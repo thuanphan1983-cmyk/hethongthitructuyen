@@ -1,0 +1,891 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  Eye,
+  Edit3,
+  Plus,
+  Trash2,
+  Save,
+  Loader2,
+  CheckCircle2,
+  ListChecks,
+} from 'lucide-react';
+import { MathRenderer, getOptionsGridClass } from './MathRenderer';
+import type {
+  EssayQuestionInput,
+  MultipleChoiceQuestionInput,
+  ParsedExamData,
+  ShortAnswerQuestionInput,
+  TrueFalseQuestionInput,
+} from '@/lib/types';
+
+interface ExamEditorProps {
+  exam: ParsedExamData;
+  onChange: (updated: ParsedExamData) => void;
+  onSave: () => Promise<void>;
+  saving: boolean;
+  saveLabel?: string;
+}
+
+export function ExamEditor({
+  exam,
+  onChange,
+  onSave,
+  saving,
+  saveLabel = 'Lưu đề thi vào Supabase',
+}: ExamEditorProps) {
+  const [previewOnly, setPreviewOnly] = useState(false);
+
+  const totalPoints = useMemo(() => {
+    const mc = exam.multiple_choice.reduce((s, q) => s + (Number(q.points) || 0), 0);
+    const tf = exam.true_false.reduce((s, q) => s + (Number(q.points) || 0), 0);
+    const sa = exam.short_answer.reduce((s, q) => s + (Number(q.points) || 0), 0);
+    const es = exam.essay.reduce((s, q) => s + (Number(q.points) || 0), 0);
+    return Math.round((mc + tf + sa + es) * 100) / 100;
+  }, [exam]);
+
+  const updateMc = (index: number, patch: Partial<MultipleChoiceQuestionInput>) => {
+    const next = [...exam.multiple_choice];
+    next[index] = { ...next[index], ...patch };
+    onChange({ ...exam, multiple_choice: next });
+  };
+
+  const updateTf = (index: number, patch: Partial<TrueFalseQuestionInput>) => {
+    const next = [...exam.true_false];
+    next[index] = { ...next[index], ...patch };
+    onChange({ ...exam, true_false: next });
+  };
+
+  const updateSa = (index: number, patch: Partial<ShortAnswerQuestionInput>) => {
+    const next = [...exam.short_answer];
+    next[index] = { ...next[index], ...patch };
+    onChange({ ...exam, short_answer: next });
+  };
+
+  const updateEssay = (index: number, patch: Partial<EssayQuestionInput>) => {
+    const next = [...exam.essay];
+    next[index] = { ...next[index], ...patch };
+    onChange({ ...exam, essay: next });
+  };
+
+  const addMcQuestion = () => {
+    const nextNum = exam.multiple_choice.length + 1;
+    onChange({
+      ...exam,
+      multiple_choice: [
+        ...exam.multiple_choice,
+        {
+          question_number: nextNum,
+          points: 0.25,
+          prompt: 'Tìm tập xác định của hàm số $y = \\frac{1}{x - 1}$.',
+          options: [
+            { label: 'A', text: '$\\mathbb{R} \\setminus \\{1\\}$' },
+            { label: 'B', text: '$\\mathbb{R}$' },
+            { label: 'C', text: '$(1; +\\infty)$' },
+            { label: 'D', text: '$\\mathbb{R} \\setminus \\{-1\\}$' },
+          ],
+          correct_answer: 'A',
+          explanation: 'Điều kiện xác định $x - 1 \\ne 0 \\Leftrightarrow x \\ne 1$.',
+        },
+      ],
+    });
+  };
+
+  const addTfQuestion = () => {
+    const nextNum = exam.true_false.length + 1;
+    onChange({
+      ...exam,
+      true_false: [
+        ...exam.true_false,
+        {
+          question_number: nextNum,
+          points: 1.0,
+          prompt: 'Cho hàm số $f(x) = x^2 - 4x + 3$. Xét tính đúng sai của các mệnh đề sau:',
+          statements: [
+            { label: 'a', text: 'Đồ thị hàm số có đỉnh $I(2; -1)$.', is_true: true },
+            { label: 'b', text: 'Hàm số đồng biến trên khoảng $(-\\infty; 2)$.', is_true: false },
+            { label: 'c', text: 'Phương trình $f(x) = 0$ có hai nghiệm phân biệt.', is_true: true },
+            { label: 'd', text: 'Giá trị nhỏ nhất của hàm số là $0$.', is_true: false },
+          ],
+          explanation: 'Parabol có $a = 1 > 0$ và đỉnh $I(2; -1)$.',
+        },
+      ],
+    });
+  };
+
+  const addSaQuestion = () => {
+    const nextNum = exam.short_answer.length + 1;
+    onChange({
+      ...exam,
+      short_answer: [
+        ...exam.short_answer,
+        {
+          question_number: nextNum,
+          points: 0.5,
+          prompt: 'Tính giá trị của tích phân $I = \\int_0^2 3x^2\\,dx$.',
+          correct_answer: '8',
+          accepted_variants: ['8.0'],
+          explanation: '$I = \\left. x^3 \\right|_0^2 = 8$.',
+        },
+      ],
+    });
+  };
+
+  const addEssayQuestion = () => {
+    const nextNum = exam.essay.length + 1;
+    onChange({
+      ...exam,
+      essay: [
+        ...exam.essay,
+        {
+          question_number: nextNum,
+          points: 1.0,
+          prompt: 'Giải phương trình $\\log_2(x - 1) = 3$.',
+          solution: 'Điều kiện: $x > 1$. Ta có $x - 1 = 2^3 = 8 \\Leftrightarrow x = 9$ (thỏa mãn).',
+          rubric: [
+            { step: 'Bước 1', description: 'Đặt điều kiện xác định $x > 1$.', points: 0.25 },
+            { step: 'Bước 2', description: 'Biến đổi tìm ra $x = 9$ và đối chiếu điều kiện kết luận.', points: 0.75 },
+          ],
+        },
+      ],
+    });
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header Controls */}
+      <div className="sticky top-16 z-30 rounded-xl border border-slate-200 bg-white/95 backdrop-blur p-4 shadow-sm flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-slate-700">
+          <span className="rounded-lg bg-blue-50 px-3 py-1.5 text-blue-700 font-semibold">
+            Tổng điểm: {totalPoints} đ
+          </span>
+          <span className="rounded-lg bg-slate-100 px-2.5 py-1.5">
+            Phần I (TN): {exam.multiple_choice.length} câu
+          </span>
+          <span className="rounded-lg bg-slate-100 px-2.5 py-1.5">
+            Phần II (Đ/S): {exam.true_false.length} câu
+          </span>
+          <span className="rounded-lg bg-slate-100 px-2.5 py-1.5">
+            Phần III (TLN): {exam.short_answer.length} câu
+          </span>
+          <span className="rounded-lg bg-slate-100 px-2.5 py-1.5">
+            Phần IV (Tự luận): {exam.essay.length} câu
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPreviewOnly((prev) => !prev)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            {previewOnly ? (
+              <>
+                <Edit3 className="h-4 w-4" />
+                <span>Chế độ Chỉnh sửa</span>
+              </>
+            ) : (
+              <>
+                <Eye className="h-4 w-4" />
+                <span>Xem trước như đề thi</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onSave}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 shadow-sm"
+          >
+            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+            <span>{saveLabel}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Exam Metadata */}
+      <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">
+              Tên đề thi
+            </label>
+            <input
+              type="text"
+              value={exam.title}
+              onChange={(e) => onChange({ ...exam, title: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">
+              Mô tả / Ghi chú đề thi
+            </label>
+            <input
+              type="text"
+              value={exam.description}
+              onChange={(e) => onChange({ ...exam, description: e.target.value })}
+              placeholder="VD: Kiểm tra giữa kỳ I - Toán 12..."
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* PHẦN I: TRẮC NGHIỆM NHIỀU LỰA CHỌN */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold text-slate-900">
+            PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn
+          </h2>
+          {!previewOnly && (
+            <button
+              type="button"
+              onClick={addMcQuestion}
+              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Thêm câu TN</span>
+            </button>
+          )}
+        </div>
+
+        {exam.multiple_choice.map((q, idx) => (
+          <div
+            key={`mc-${idx}`}
+            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex-1">
+                <MathRenderer
+                  content={`**Câu ${idx + 1}:** ${q.prompt}`}
+                  className="text-sm text-slate-900"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                  {q.points} đ
+                </span>
+                {!previewOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = exam.multiple_choice.filter((_, i) => i !== idx);
+                      onChange({
+                        ...exam,
+                        multiple_choice: next.map((item, n) => ({
+                          ...item,
+                          question_number: n + 1,
+                        })),
+                      });
+                    }}
+                    className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                    title="Xóa câu này"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Options rendered with automatic grid layout */}
+            <div className={getOptionsGridClass(q.options)}>
+              {q.options.map((opt) => {
+                const isCorrect = q.correct_answer === opt.label;
+                return (
+                  <div
+                    key={opt.label}
+                    className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-sm ${
+                      isCorrect
+                        ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
+                        : 'border-slate-200 bg-slate-50/50 text-slate-800'
+                    }`}
+                  >
+                    <span className="font-bold shrink-0">{opt.label}.</span>
+                    <div className="flex-1">
+                      <MathRenderer content={opt.text} inline />
+                    </div>
+                    {isCorrect && <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />}
+                  </div>
+                );
+              })}
+            </div>
+
+            {!previewOnly && (
+              <div className="border-t border-slate-100 pt-4 space-y-3 bg-slate-50/60 -mx-5 -mb-5 p-5 rounded-b-xl">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                  <div className="md:col-span-10">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Nội dung câu hỏi (hỗ trợ LaTeX $...$ và $$...$$)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={q.prompt}
+                      onChange={(e) => updateMc(idx, { prompt: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Điểm số
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      value={q.points}
+                      onChange={(e) =>
+                        updateMc(idx, { points: parseFloat(e.target.value) || 0 })
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {q.options.map((opt, oIdx) => (
+                    <div key={opt.label} className="flex items-center gap-2">
+                      <label className="flex items-center gap-1 cursor-pointer shrink-0">
+                        <input
+                          type="radio"
+                          name={`mc-correct-${idx}`}
+                          checked={q.correct_answer === opt.label}
+                          onChange={() => updateMc(idx, { correct_answer: opt.label })}
+                          className="text-emerald-600 focus:ring-emerald-500"
+                        />
+                        <span className="text-xs font-bold text-slate-700">{opt.label}</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={opt.text}
+                        onChange={(e) => {
+                          const nextOpts = [...q.options];
+                          nextOpts[oIdx] = { ...opt, text: e.target.value };
+                          updateMc(idx, { options: nextOpts });
+                        }}
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Lời giải chi tiết / Giải thích
+                  </label>
+                  <input
+                    type="text"
+                    value={q.explanation}
+                    onChange={(e) => updateMc(idx, { explanation: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+
+      {/* PHẦN II: TRẮC NGHIỆM ĐÚNG/SAI */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold text-slate-900">
+            PHẦN II. Câu trắc nghiệm đúng sai
+          </h2>
+          {!previewOnly && (
+            <button
+              type="button"
+              onClick={addTfQuestion}
+              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Thêm câu Đúng/Sai</span>
+            </button>
+          )}
+        </div>
+
+        {exam.true_false.map((q, idx) => (
+          <div
+            key={`tf-${idx}`}
+            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex-1">
+                <MathRenderer
+                  content={`**Câu ${idx + 1}:** ${q.prompt}`}
+                  className="text-sm text-slate-900"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                  {q.points} đ
+                </span>
+                {!previewOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = exam.true_false.filter((_, i) => i !== idx);
+                      onChange({
+                        ...exam,
+                        true_false: next.map((item, n) => ({
+                          ...item,
+                          question_number: n + 1,
+                        })),
+                      });
+                    }}
+                    className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {q.statements.map((st, sIdx) => (
+                <div
+                  key={st.label}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-sm"
+                >
+                  <div className="flex items-start gap-2 flex-1">
+                    <span className="font-bold text-slate-800">{st.label})</span>
+                    <MathRenderer content={st.text} inline />
+                  </div>
+                  {previewOnly ? (
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                        st.is_true
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-rose-100 text-rose-800'
+                      }`}
+                    >
+                      {st.is_true ? 'Đúng' : 'Sai'}
+                    </span>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextSt = [...q.statements];
+                          nextSt[sIdx] = { ...st, is_true: true };
+                          updateTf(idx, { statements: nextSt });
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+                          st.is_true
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-white border border-slate-300 text-slate-600'
+                        }`}
+                      >
+                        Đúng
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextSt = [...q.statements];
+                          nextSt[sIdx] = { ...st, is_true: false };
+                          updateTf(idx, { statements: nextSt });
+                        }}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
+                          !st.is_true
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-white border border-slate-300 text-slate-600'
+                        }`}
+                      >
+                        Sai
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {!previewOnly && (
+              <div className="border-t border-slate-100 pt-4 space-y-3 bg-slate-50/60 -mx-5 -mb-5 p-5 rounded-b-xl">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                  <div className="md:col-span-10">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Đề dẫn câu Đúng/Sai
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={q.prompt}
+                      onChange={(e) => updateTf(idx, { prompt: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Điểm tối đa
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      value={q.points}
+                      onChange={(e) =>
+                        updateTf(idx, { points: parseFloat(e.target.value) || 0 })
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {q.statements.map((st, sIdx) => (
+                    <div key={st.label} className="flex items-center gap-2">
+                      <span className="text-xs font-bold text-slate-700 w-5">{st.label})</span>
+                      <input
+                        type="text"
+                        value={st.text}
+                        onChange={(e) => {
+                          const nextSt = [...q.statements];
+                          nextSt[sIdx] = { ...st, text: e.target.value };
+                          updateTf(idx, { statements: nextSt });
+                        }}
+                        className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+
+      {/* PHẦN III: TRẢ LỜI NGẮN */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold text-slate-900">
+            PHẦN III. Câu trắc nghiệm trả lời ngắn
+          </h2>
+          {!previewOnly && (
+            <button
+              type="button"
+              onClick={addSaQuestion}
+              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Thêm câu Trả lời ngắn</span>
+            </button>
+          )}
+        </div>
+
+        {exam.short_answer.map((q, idx) => (
+          <div
+            key={`sa-${idx}`}
+            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex-1">
+                <MathRenderer
+                  content={`**Câu ${idx + 1}:** ${q.prompt}`}
+                  className="text-sm text-slate-900"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                  {q.points} đ
+                </span>
+                {!previewOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = exam.short_answer.filter((_, i) => i !== idx);
+                      onChange({
+                        ...exam,
+                        short_answer: next.map((item, n) => ({
+                          ...item,
+                          question_number: n + 1,
+                        })),
+                      });
+                    }}
+                    className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
+              <span>Đáp án chuẩn:</span>
+              <span className="font-mono text-sm">{q.correct_answer || '—'}</span>
+            </div>
+
+            {!previewOnly && (
+              <div className="border-t border-slate-100 pt-4 space-y-3 bg-slate-50/60 -mx-5 -mb-5 p-5 rounded-b-xl">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                  <div className="md:col-span-10">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Nội dung câu hỏi
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={q.prompt}
+                      onChange={(e) => updateSa(idx, { prompt: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Điểm số
+                    </label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      value={q.points}
+                      onChange={(e) =>
+                        updateSa(idx, { points: parseFloat(e.target.value) || 0 })
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Đáp án đúng chính xác
+                    </label>
+                    <input
+                      type="text"
+                      value={q.correct_answer}
+                      onChange={(e) => updateSa(idx, { correct_answer: e.target.value })}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                      Các biến thể chấp nhận (ngăn cách bởi dấu ;)
+                    </label>
+                    <input
+                      type="text"
+                      value={q.accepted_variants.join('; ')}
+                      onChange={(e) =>
+                        updateSa(idx, {
+                          accepted_variants: e.target.value
+                            .split(';')
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      placeholder="VD: 1,5; 3/2"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+
+      {/* PHẦN IV: TỰ LUẬN & RUBRIC */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-bold text-slate-900">
+            PHẦN IV. Tự luận &amp; Thang điểm Rubric từng bước
+          </h2>
+          {!previewOnly && (
+            <button
+              type="button"
+              onClick={addEssayQuestion}
+              className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Thêm câu Tự luận</span>
+            </button>
+          )}
+        </div>
+
+        {exam.essay.map((q, idx) => (
+          <div
+            key={`essay-${idx}`}
+            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex-1">
+                <MathRenderer
+                  content={`**Câu ${idx + 1}:** ${q.prompt}`}
+                  className="text-sm text-slate-900"
+                />
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="rounded bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
+                  {q.points} đ
+                </span>
+                {!previewOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = exam.essay.filter((_, i) => i !== idx);
+                      onChange({
+                        ...exam,
+                        essay: next.map((item, n) => ({
+                          ...item,
+                          question_number: n + 1,
+                        })),
+                      });
+                    }}
+                    className="rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Rubric preview */}
+            <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3.5 space-y-2">
+              <p className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
+                <ListChecks className="h-4 w-4 text-indigo-600" />
+                <span>Thang điểm chấm tự luận (Rubric):</span>
+              </p>
+              <div className="space-y-1.5">
+                {q.rubric.map((step, rIdx) => (
+                  <div
+                    key={rIdx}
+                    className="flex items-start justify-between gap-3 text-xs text-slate-800 bg-white rounded-md px-3 py-2 border border-indigo-100"
+                  >
+                    <div className="flex-1">
+                      <span className="font-semibold text-indigo-700">{step.step}: </span>
+                      <MathRenderer content={step.description} inline />
+                    </div>
+                    <span className="font-bold text-indigo-700 shrink-0">{step.points} đ</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {q.solution && (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
+                <p className="font-semibold text-slate-900 mb-1">Lời giải chi tiết:</p>
+                <MathRenderer content={q.solution} />
+              </div>
+            )}
+
+            {!previewOnly && (
+              <div className="border-t border-slate-100 pt-4 space-y-3 bg-slate-50/60 -mx-5 -mb-5 p-5 rounded-b-xl">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Đề bài tự luận
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={q.prompt}
+                    onChange={(e) => updateEssay(idx, { prompt: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Lời giải mẫu chi tiết
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={q.solution}
+                    onChange={(e) => updateEssay(idx, { solution: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-semibold text-slate-600">
+                      Chỉnh sửa các bước Rubric (tự động cộng thành tổng điểm câu)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextRubric = [
+                          ...q.rubric,
+                          {
+                            step: `Bước ${q.rubric.length + 1}`,
+                            description: 'Nội dung chấm bước tiếp theo',
+                            points: 0.25,
+                          },
+                        ];
+                        const sumPts =
+                          Math.round(
+                            nextRubric.reduce((acc, r) => acc + r.points, 0) * 100
+                          ) / 100;
+                        updateEssay(idx, { rubric: nextRubric, points: sumPts });
+                      }}
+                      className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>Thêm bước</span>
+                    </button>
+                  </div>
+
+                  {q.rubric.map((step, rIdx) => (
+                    <div key={rIdx} className="grid grid-cols-12 gap-2 items-center">
+                      <input
+                        type="text"
+                        value={step.step}
+                        onChange={(e) => {
+                          const nextRubric = [...q.rubric];
+                          nextRubric[rIdx] = { ...step, step: e.target.value };
+                          updateEssay(idx, { rubric: nextRubric });
+                        }}
+                        className="col-span-3 sm:col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold"
+                      />
+                      <input
+                        type="text"
+                        value={step.description}
+                        onChange={(e) => {
+                          const nextRubric = [...q.rubric];
+                          nextRubric[rIdx] = { ...step, description: e.target.value };
+                          updateEssay(idx, { rubric: nextRubric });
+                        }}
+                        className="col-span-6 sm:col-span-7 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
+                      />
+                      <input
+                        type="number"
+                        step="0.05"
+                        min="0"
+                        value={step.points}
+                        onChange={(e) => {
+                          const nextRubric = [...q.rubric];
+                          nextRubric[rIdx] = {
+                            ...step,
+                            points: parseFloat(e.target.value) || 0,
+                          };
+                          const sumPts =
+                            Math.round(
+                              nextRubric.reduce((acc, r) => acc + r.points, 0) * 100
+                            ) / 100;
+                          updateEssay(idx, { rubric: nextRubric, points: sumPts });
+                        }}
+                        className="col-span-2 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextRubric = q.rubric.filter((_, i) => i !== rIdx);
+                          const sumPts =
+                            Math.round(
+                              nextRubric.reduce((acc, r) => acc + r.points, 0) * 100
+                            ) / 100;
+                          updateEssay(idx, { rubric: nextRubric, points: sumPts });
+                        }}
+                        className="col-span-1 flex justify-center text-slate-400 hover:text-red-600"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,234 @@
+import { NextRequest, NextResponse } from 'next/server';
+import type { Part } from '@google/genai';
+import { gradeEssayWithGemini } from '@/lib/gemini';
+import { getSupabaseClient } from '@/lib/supabase';
+import {
+  computeFinalScore,
+  gradeObjectiveQuestions,
+} from '@/lib/scoring';
+import type {
+  EssayQuestionGrade,
+  EssayRubricStep,
+  ExamQuestionRecord,
+  SubmissionRecord,
+} from '@/lib/types';
+
+export const runtime = 'nodejs';
+export const maxDuration = 120;
+
+async function fetchImageUrlAsPart(url: string): Promise<Part | null> {
+  try {
+    const response = await fetch(url);
+    if (!response.ok) {
+      return null;
+    }
+    const contentType = response.headers.get('content-type') || 'image/jpeg';
+    const arrayBuffer = await response.arrayBuffer();
+    const base64 = Buffer.from(arrayBuffer).toString('base64');
+    return {
+      inlineData: {
+        data: base64,
+        mimeType: contentType.split(';')[0].trim(),
+      },
+    };
+  } catch (err) {
+    console.error(`Không thể tải ảnh từ URL ${url}:`, err);
+    return null;
+  }
+}
+
+interface DirectGradeRequest {
+  submissionId?: string;
+  questionId?: string;
+  questionNumber?: number;
+  questionPrompt?: string;
+  solution?: string;
+  rubric?: EssayRubricStep[];
+  maxScore?: number;
+  imageUrls?: string[];
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const body = (await request.json()) as DirectGradeRequest;
+
+    // Trường hợp 1: Chấm toàn bộ (hoặc 1 câu) trong bản ghi submission trên Supabase
+    if (body.submissionId) {
+      const supabase = getSupabaseClient();
+
+      const { data: submissionData, error: subError } = await supabase
+        .from('submissions')
+        .select('*, exam_assignments(*)')
+        .eq('id', body.submissionId)
+        .single();
+
+      if (subError || !submissionData) {
+        return NextResponse.json(
+          { error: subError?.message || 'Không tìm thấy bài nộp của học sinh.' },
+          { status: 404 }
+        );
+      }
+
+      const submission = submissionData as SubmissionRecord;
+      const examId = submission.exam_assignments?.exam_id;
+      if (!examId) {
+        return NextResponse.json(
+          { error: 'Không xác định được đề thi của bài nộp này.' },
+          { status: 400 }
+        );
+      }
+
+      const { data: questionsData, error: qError } = await supabase
+        .from('exam_questions')
+        .select('*')
+        .eq('exam_id', examId)
+        .order('question_number', { ascending: true });
+
+      if (qError) {
+        return NextResponse.json({ error: qError.message }, { status: 500 });
+      }
+
+      const questions = (questionsData || []) as ExamQuestionRecord[];
+      const essayQuestions = questions.filter((q) => q.part === 'essay');
+      const targetEssayQuestions = body.questionId
+        ? essayQuestions.filter((q) => q.id === body.questionId)
+        : essayQuestions;
+
+      const updatedEssayGrading: Record<string, EssayQuestionGrade> = {
+        ...(submission.auto_score?.essay_grading || {}),
+      };
+
+      for (const eq of targetEssayQuestions) {
+        const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+        const rubricSum = rubric.reduce((acc, step) => acc + (Number(step.points) || 0), 0);
+        const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+        const imageUrls = Array.isArray(submission.essay_images?.[eq.id])
+          ? submission.essay_images[eq.id]
+          : [];
+
+        if (imageUrls.length === 0) {
+          updatedEssayGrading[eq.id] = {
+            question_id: eq.id,
+            question_number: eq.question_number,
+            score: 0,
+            max_score: maxScore,
+            overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
+            steps: rubric.map((r, idx) => ({
+              step: r.step || `Bước ${idx + 1}`,
+              description: r.description,
+              max_points: r.points,
+              earned_points: 0,
+              status: 'missing',
+              feedback: 'Không có bài làm trong ảnh.',
+            })),
+            graded_at: new Date().toISOString(),
+          };
+          continue;
+        }
+
+        const fetchedParts = await Promise.all(imageUrls.map((url) => fetchImageUrlAsPart(url)));
+        const validImageParts = fetchedParts.filter((p): p is Part => p !== null);
+
+        if (validImageParts.length === 0) {
+          return NextResponse.json(
+            { error: `Không tải được ảnh bài làm từ Storage cho câu tự luận ${eq.question_number}.` },
+            { status: 500 }
+          );
+        }
+
+        const graded = await gradeEssayWithGemini({
+          questionId: eq.id,
+          questionNumber: eq.question_number,
+          questionPrompt: eq.content?.prompt || '',
+          solution: eq.answer?.solution || '',
+          rubric,
+          maxScore,
+          imageParts: validImageParts,
+        });
+
+        updatedEssayGrading[eq.id] = graded;
+      }
+
+      const recomputedAutoScore = gradeObjectiveQuestions(
+        questions,
+        submission.mc_answers || {},
+        submission.tf_answers || {},
+        submission.short_answers || {},
+        updatedEssayGrading
+      );
+
+      const finalScore = computeFinalScore(recomputedAutoScore);
+
+      const { data: updatedSubmission, error: updateError } = await supabase
+        .from('submissions')
+        .update({
+          auto_score: recomputedAutoScore,
+          final_score: finalScore,
+          status: 'graded',
+        })
+        .eq('id', submission.id)
+        .select('*')
+        .single();
+
+      if (updateError) {
+        return NextResponse.json({ error: updateError.message }, { status: 500 });
+      }
+
+      return NextResponse.json({
+        success: true,
+        auto_score: recomputedAutoScore,
+        final_score: finalScore,
+        submission: updatedSubmission,
+      });
+    }
+
+    // Trường hợp 2: Chấm trực tiếp từ payload (đề bài + rubric + danh sách URL ảnh)
+    if (!body.questionPrompt || !Array.isArray(body.imageUrls) || body.imageUrls.length === 0) {
+      return NextResponse.json(
+        {
+          error:
+            'Thiếu thông tin chấm bài: cần submissionId hoặc (questionPrompt + rubric + imageUrls).',
+        },
+        { status: 400 }
+      );
+    }
+
+    const fetchedParts = await Promise.all(
+      body.imageUrls.map((url) => fetchImageUrlAsPart(url))
+    );
+    const validImageParts = fetchedParts.filter((p): p is Part => p !== null);
+
+    if (validImageParts.length === 0) {
+      return NextResponse.json(
+        { error: 'Không thể tải được ảnh bài làm để gửi sang Gemini Vision.' },
+        { status: 400 }
+      );
+    }
+
+    const rubric = Array.isArray(body.rubric) ? body.rubric : [];
+    const maxScore =
+      Number(body.maxScore) ||
+      rubric.reduce((sum, item) => sum + (Number(item.points) || 0), 0) ||
+      1;
+
+    const grading = await gradeEssayWithGemini({
+      questionId: body.questionId || 'direct',
+      questionNumber: Number(body.questionNumber) || 1,
+      questionPrompt: body.questionPrompt,
+      solution: body.solution || '',
+      rubric,
+      maxScore,
+      imageParts: validImageParts,
+    });
+
+    return NextResponse.json({
+      success: true,
+      grading,
+    });
+  } catch (error) {
+    console.error('Lỗi /api/grade-essay:', error);
+    const message =
+      error instanceof Error ? error.message : 'Lỗi không xác định khi chấm bài tự luận.';
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

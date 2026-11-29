@@ -1,0 +1,1038 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  Download,
+  Search,
+  Eye,
+  X,
+  Sparkles,
+  RotateCw,
+  ZoomIn,
+  ZoomOut,
+  Save,
+  Loader2,
+  CheckCircle2,
+  RefreshCw,
+} from 'lucide-react';
+import { useSupabase } from './SupabaseProvider';
+import { MathRenderer } from './MathRenderer';
+import { computeEssayTotal, computeFinalScore } from '@/lib/scoring';
+import type {
+  ClassRecord,
+  EssayQuestionGrade,
+  ExamQuestionRecord,
+  ExamRecord,
+  SubmissionRecord,
+} from '@/lib/types';
+
+interface ResultsTableProps {
+  examId: string;
+}
+
+export function ResultsTable({ examId }: ResultsTableProps) {
+  const { supabase } = useSupabase();
+  const [loading, setLoading] = useState(true);
+  const [exam, setExam] = useState<ExamRecord | null>(null);
+  const [questions, setQuestions] = useState<ExamQuestionRecord[]>([]);
+  const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [classes, setClasses] = useState<ClassRecord[]>([]);
+
+  const [selectedClassFilter, setSelectedClassFilter] = useState('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Modal chi tiết từng học sinh
+  const [activeSubmission, setActiveSubmission] = useState<SubmissionRecord | null>(null);
+  const [modalTab, setModalTab] = useState<'essay' | 'objective'>('essay');
+  const [activeQuestionIdx, setActiveQuestionIdx] = useState(0);
+  const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const [imageZoom, setImageZoom] = useState(1);
+  const [imageRotation, setImageRotation] = useState(0);
+
+  // Sửa điểm tay
+  const [manualScores, setManualScores] = useState<Record<string, string>>({});
+  const [manualNotes, setManualNotes] = useState<Record<string, string>>({});
+  const [savingManual, setSavingManual] = useState(false);
+  const [regradingId, setRegradingId] = useState<string | null>(null);
+  const [modalNotice, setModalNotice] = useState<string | null>(null);
+
+  const loadResults = useCallback(async () => {
+    if (!supabase) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const [examRes, questionsRes, assignRes] = await Promise.all([
+        supabase.from('exams').select('*').eq('id', examId).single(),
+        supabase
+          .from('exam_questions')
+          .select('*')
+          .eq('exam_id', examId)
+          .order('question_number', { ascending: true }),
+        supabase
+          .from('exam_assignments')
+          .select('*, classes(*)')
+          .eq('exam_id', examId),
+      ]);
+
+      if (examRes.error) throw examRes.error;
+      setExam(examRes.data as ExamRecord);
+      setQuestions((questionsRes.data || []) as ExamQuestionRecord[]);
+
+      const assignRows = assignRes.data || [];
+      const assignIds = assignRows.map((a) => a.id);
+      const classList = assignRows
+        .map((a) => a.classes as ClassRecord | undefined)
+        .filter((c): c is ClassRecord => Boolean(c));
+      setClasses(classList);
+
+      if (assignIds.length > 0) {
+        const { data: subData, error: subErr } = await supabase
+          .from('submissions')
+          .select('*, students(*, classes(*)), exam_assignments(*)')
+          .in('assignment_id', assignIds)
+          .order('submitted_at', { ascending: false });
+
+        if (subErr) throw subErr;
+        setSubmissions((subData || []) as SubmissionRecord[]);
+      } else {
+        setSubmissions([]);
+      }
+    } catch (err) {
+      console.error('Lỗi tải bảng điểm:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [supabase, examId]);
+
+  useEffect(() => {
+    loadResults();
+  }, [loadResults]);
+
+  const essayQuestions = useMemo(
+    () => questions.filter((q) => q.part === 'essay'),
+    [questions]
+  );
+
+  const filteredSubmissions = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return submissions.filter((sub) => {
+      const clsId = sub.students?.class_id || sub.exam_assignments?.class_id;
+      if (selectedClassFilter !== 'ALL' && clsId !== selectedClassFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const name = (sub.students?.full_name || '').toLowerCase();
+      const sbd = (sub.students?.student_code || '').toLowerCase();
+      return name.includes(q) || sbd.includes(q);
+    });
+  }, [submissions, selectedClassFilter, searchQuery]);
+
+  const stats = useMemo(() => {
+    if (filteredSubmissions.length === 0) {
+      return { count: 0, avg: 0, max: 0, min: 0 };
+    }
+    const scores = filteredSubmissions.map((s) => Number(s.final_score) || 0);
+    const sum = scores.reduce((a, b) => a + b, 0);
+    return {
+      count: scores.length,
+      avg: Math.round((sum / scores.length) * 100) / 100,
+      max: Math.max(...scores),
+      min: Math.min(...scores),
+    };
+  }, [filteredSubmissions]);
+
+  const openDetailModal = (sub: SubmissionRecord) => {
+    setActiveSubmission(sub);
+    setModalTab(essayQuestions.length > 0 ? 'essay' : 'objective');
+    setActiveQuestionIdx(0);
+    setActiveImageIdx(0);
+    setImageZoom(1);
+    setImageRotation(0);
+    setModalNotice(null);
+
+    const nextScores: Record<string, string> = {};
+    const nextNotes: Record<string, string> = {};
+    for (const eq of essayQuestions) {
+      const g = sub.auto_score?.essay_grading?.[eq.id];
+      const val =
+        typeof g?.teacher_adjusted_score === 'number'
+          ? g.teacher_adjusted_score
+          : g?.score ?? 0;
+      nextScores[eq.id] = String(val);
+      nextNotes[eq.id] = g?.teacher_note || '';
+    }
+    setManualScores(nextScores);
+    setManualNotes(nextNotes);
+  };
+
+  const handleSaveManualOverride = async () => {
+    if (!supabase || !activeSubmission) return;
+    setSavingManual(true);
+    setModalNotice(null);
+
+    try {
+      const updatedEssayGrading: Record<string, EssayQuestionGrade> = {
+        ...(activeSubmission.auto_score?.essay_grading || {}),
+      };
+
+      for (const eq of essayQuestions) {
+        const rubricSum = Array.isArray(eq.answer?.rubric)
+          ? eq.answer.rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0)
+          : 0;
+        const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+        const existing = updatedEssayGrading[eq.id] || {
+          question_id: eq.id,
+          question_number: eq.question_number,
+          score: 0,
+          max_score: maxScore,
+          overall_comment: '',
+          steps: [],
+        };
+
+        const rawManual = parseFloat(manualScores[eq.id] ?? String(existing.score));
+        const clampedManual = Number.isFinite(rawManual)
+          ? Math.max(0, Math.min(maxScore, Math.round(rawManual * 100) / 100))
+          : existing.score;
+
+        updatedEssayGrading[eq.id] = {
+          ...existing,
+          teacher_adjusted_score: clampedManual,
+          teacher_note: (manualNotes[eq.id] || '').trim(),
+        };
+      }
+
+      const nextAutoScore = {
+        ...activeSubmission.auto_score,
+        essay_score: computeEssayTotal(updatedEssayGrading),
+        essay_grading: updatedEssayGrading,
+      };
+
+      const nextFinal = computeFinalScore(nextAutoScore);
+
+      const { data: updated, error } = await supabase
+        .from('submissions')
+        .update({
+          auto_score: nextAutoScore,
+          final_score: nextFinal,
+          status: 'graded',
+        })
+        .eq('id', activeSubmission.id)
+        .select('*, students(*, classes(*)), exam_assignments(*)')
+        .single();
+
+      if (error) throw new Error(error.message);
+
+      const updatedSub = updated as SubmissionRecord;
+      setActiveSubmission(updatedSub);
+      setSubmissions((prev) =>
+        prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
+      );
+      setModalNotice('Đã lưu điểm điều chỉnh và cập nhật tổng điểm thành công.');
+    } catch (err) {
+      setModalNotice(
+        err instanceof Error ? err.message : 'Không thể lưu điều chỉnh điểm.'
+      );
+    } finally {
+      setSavingManual(false);
+    }
+  };
+
+  const handleRegradeWithAI = async (submissionId: string, questionId?: string) => {
+    setRegradingId(questionId || submissionId);
+    setModalNotice(null);
+    try {
+      const response = await fetch('/api/grade-essay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ submissionId, questionId }),
+      });
+
+      const payload = (await response.json()) as {
+        submission?: SubmissionRecord;
+        error?: string;
+      };
+
+      if (!response.ok || !payload.submission) {
+        throw new Error(payload.error || 'Lỗi chấm lại bằng AI.');
+      }
+
+      await loadResults();
+
+      if (activeSubmission && activeSubmission.id === submissionId) {
+        const refreshed = payload.submission;
+        const merged: SubmissionRecord = {
+          ...activeSubmission,
+          auto_score: refreshed.auto_score,
+          final_score: refreshed.final_score,
+          status: refreshed.status,
+        };
+        setActiveSubmission(merged);
+
+        const nextScores: Record<string, string> = {};
+        for (const eq of essayQuestions) {
+          const g = merged.auto_score?.essay_grading?.[eq.id];
+          nextScores[eq.id] = String(g?.teacher_adjusted_score ?? g?.score ?? 0);
+        }
+        setManualScores(nextScores);
+        setModalNotice('Gemini AI đã chấm lại bài tự luận thành công.');
+      }
+    } catch (err) {
+      setModalNotice(
+        err instanceof Error ? err.message : 'Lỗi khi gọi AI chấm lại.'
+      );
+    } finally {
+      setRegradingId(null);
+    }
+  };
+
+  const handleExportExcel = () => {
+    if (!exam || filteredSubmissions.length === 0) return;
+
+    const summaryRows = filteredSubmissions.map((sub, idx) => {
+      const s = sub.auto_score;
+      const essayComments = Object.values(s?.essay_grading || {})
+        .map(
+          (g) =>
+            `Câu ${g.question_number} (${g.teacher_adjusted_score ?? g.score}/${
+              g.max_score
+            }đ): ${g.teacher_note || g.overall_comment}`
+        )
+        .join(' | ');
+
+      return {
+        STT: idx + 1,
+        'Số báo danh': sub.students?.student_code || '',
+        'Họ và tên': sub.students?.full_name || '',
+        Lớp: sub.students?.classes?.name || '',
+        'Thời gian nộp': sub.submitted_at
+          ? new Date(sub.submitted_at).toLocaleString('vi-VN')
+          : '',
+        'Phần I (Trắc nghiệm)': s?.mc_score ?? 0,
+        'Phần II (Đúng/Sai)': s?.tf_score ?? 0,
+        'Phần III (Trả lời ngắn)': s?.short_score ?? 0,
+        'Phần IV (Tự luận)': s?.essay_score ?? 0,
+        'Tổng điểm': sub.final_score ?? 0,
+        'Nhận xét tự luận': essayComments,
+      };
+    });
+
+    const essayDetailRows: Array<Record<string, unknown>> = [];
+    filteredSubmissions.forEach((sub) => {
+      Object.values(sub.auto_score?.essay_grading || {}).forEach((g) => {
+        essayDetailRows.push({
+          'Số báo danh': sub.students?.student_code || '',
+          'Họ và tên': sub.students?.full_name || '',
+          Lớp: sub.students?.classes?.name || '',
+          'Câu tự luận': `Câu ${g.question_number}`,
+          'Điểm AI': g.score,
+          'Điểm GV chốt': g.teacher_adjusted_score ?? g.score,
+          'Điểm tối đa': g.max_score,
+          'Nhận xét AI': g.overall_comment,
+          'Ghi chú GV': g.teacher_note || '',
+        });
+      });
+    });
+
+    const wb = XLSX.utils.book_new();
+    const wsSummary = XLSX.utils.json_to_sheet(summaryRows);
+    XLSX.utils.book_append_sheet(wb, wsSummary, 'Bang_diem_tong_hop');
+
+    if (essayDetailRows.length > 0) {
+      const wsEssay = XLSX.utils.json_to_sheet(essayDetailRows);
+      XLSX.utils.book_append_sheet(wb, wsEssay, 'Chi_tiet_tu_luan');
+    }
+
+    const safeFileName = exam.title
+      .replace(/[^a-zA-Z0-9À-ỹ\s_-]/g, '')
+      .trim()
+      .replace(/\s+/g, '_');
+
+    XLSX.writeFile(wb, `Bang_diem_${safeFileName || 'Bai_thi'}.xlsx`);
+  };
+
+  if (loading) {
+    return (
+      <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
+        Đang tải bảng điểm &amp; bài nộp...
+      </div>
+    );
+  }
+
+  if (!exam) {
+    return (
+      <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-sm text-red-800">
+        Không tìm thấy dữ liệu đề thi.
+      </div>
+    );
+  }
+
+  const currentEssayQuestion = essayQuestions[activeQuestionIdx] || null;
+  const currentEssayImages =
+    activeSubmission && currentEssayQuestion
+      ? activeSubmission.essay_images?.[currentEssayQuestion.id] || []
+      : [];
+  const currentEssayGrade =
+    activeSubmission && currentEssayQuestion
+      ? activeSubmission.auto_score?.essay_grading?.[currentEssayQuestion.id]
+      : undefined;
+
+  return (
+    <div className="space-y-6">
+      {/* Header + Export */}
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">{exam.title}</h1>
+          <p className="text-sm text-slate-600">
+            Thống kê kết quả, đối chiếu bài tự luận viết tay với nhận xét Gemini AI và xuất bảng điểm Excel.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={loadResults}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <RefreshCw className="h-4 w-4" />
+            <span>Làm mới</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={filteredSubmissions.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 shadow-sm"
+          >
+            <Download className="h-4 w-4" />
+            <span>Xuất Excel (.xlsx)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <p className="text-xs text-slate-500">Tổng bài đã nộp</p>
+          <p className="text-2xl font-bold text-slate-900 mt-1">{stats.count}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <p className="text-xs text-slate-500">Điểm trung bình</p>
+          <p className="text-2xl font-bold text-blue-600 mt-1">{stats.avg}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <p className="text-xs text-slate-500">Điểm cao nhất</p>
+          <p className="text-2xl font-bold text-emerald-600 mt-1">{stats.max}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+          <p className="text-xs text-slate-500">Điểm thấp nhất</p>
+          <p className="text-2xl font-bold text-amber-600 mt-1">{stats.min}</p>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <select
+          value={selectedClassFilter}
+          onChange={(e) => setSelectedClassFilter(e.target.value)}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-800 focus:border-blue-500 focus:outline-none"
+        >
+          <option value="ALL">Tất cả các lớp</option>
+          {classes.map((cls) => (
+            <option key={cls.id} value={cls.id}>
+              Lớp {cls.name}
+            </option>
+          ))}
+        </select>
+
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Tìm theo Họ tên hoặc Số báo danh..."
+            className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Submissions Table */}
+      <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
+        {filteredSubmissions.length === 0 ? (
+          <div className="p-10 text-center text-sm text-slate-500">
+            Chưa có học sinh nào nộp bài cho đề thi này.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="min-w-full divide-y divide-slate-200 text-sm">
+              <thead className="bg-slate-50">
+                <tr>
+                  <th className="px-3 py-3 text-left text-xs font-semibold text-slate-600">
+                    STT
+                  </th>
+                  <th className="px-3 py-3 text-left text-xs font-semibold text-slate-600">
+                    SBD
+                  </th>
+                  <th className="px-3 py-3 text-left text-xs font-semibold text-slate-600">
+                    Họ và tên
+                  </th>
+                  <th className="px-3 py-3 text-left text-xs font-semibold text-slate-600">
+                    Lớp
+                  </th>
+                  <th className="px-3 py-3 text-right text-xs font-semibold text-slate-600">
+                    P.I (TN)
+                  </th>
+                  <th className="px-3 py-3 text-right text-xs font-semibold text-slate-600">
+                    P.II (Đ/S)
+                  </th>
+                  <th className="px-3 py-3 text-right text-xs font-semibold text-slate-600">
+                    P.III (TLN)
+                  </th>
+                  <th className="px-3 py-3 text-right text-xs font-semibold text-slate-600">
+                    P.IV (TL)
+                  </th>
+                  <th className="px-3 py-3 text-right text-xs font-semibold text-slate-600">
+                    Tổng điểm
+                  </th>
+                  <th className="px-3 py-3 text-center text-xs font-semibold text-slate-600">
+                    Trạng thái
+                  </th>
+                  <th className="px-3 py-3 text-right text-xs font-semibold text-slate-600">
+                    Chi tiết
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 bg-white">
+                {filteredSubmissions.map((sub, idx) => {
+                  const s = sub.auto_score;
+                  return (
+                    <tr key={sub.id} className="hover:bg-slate-50/70">
+                      <td className="px-3 py-3 text-slate-500">{idx + 1}</td>
+                      <td className="px-3 py-3 font-mono text-xs font-semibold text-blue-700">
+                        {sub.students?.student_code || '—'}
+                      </td>
+                      <td className="px-3 py-3 font-medium text-slate-900">
+                        {sub.students?.full_name || 'Học sinh'}
+                      </td>
+                      <td className="px-3 py-3 text-xs text-slate-700">
+                        {sub.students?.classes?.name || '—'}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono text-xs">
+                        {s?.mc_score ?? 0}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono text-xs">
+                        {s?.tf_score ?? 0}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono text-xs">
+                        {s?.short_score ?? 0}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono text-xs font-semibold text-indigo-700">
+                        {s?.essay_score ?? 0}
+                      </td>
+                      <td className="px-3 py-3 text-right font-mono text-sm font-bold text-slate-900">
+                        {sub.final_score}
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                            sub.status === 'graded'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-amber-50 text-amber-700'
+                          }`}
+                        >
+                          {sub.status === 'graded' ? 'Đã chấm' : 'Chờ chấm AI'}
+                        </span>
+                      </td>
+                      <td className="px-3 py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => openDetailModal(sub)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          <span>Xem bài &amp; Sửa điểm</span>
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* MODAL ĐỐI CHIẾU ẢNH VIẾT TAY & CHỈNH SỬA ĐIỂM */}
+      {activeSubmission && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-2 sm:p-6">
+          <div className="flex h-[92vh] w-full max-w-7xl flex-col rounded-2xl bg-white shadow-2xl overflow-hidden">
+            {/* Modal Header */}
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">
+                  {activeSubmission.students?.full_name} — SBD:{' '}
+                  <span className="font-mono text-blue-700">
+                    {activeSubmission.students?.student_code}
+                  </span>{' '}
+                  (Lớp {activeSubmission.students?.classes?.name})
+                </h2>
+                <p className="text-xs text-slate-600">
+                  Tổng điểm hiện tại:{' '}
+                  <span className="font-bold text-blue-700 text-sm">
+                    {activeSubmission.final_score} điểm
+                  </span>{' '}
+                  (TN: {activeSubmission.auto_score?.mc_score ?? 0} | Đ/S:{' '}
+                  {activeSubmission.auto_score?.tf_score ?? 0} | TLN:{' '}
+                  {activeSubmission.auto_score?.short_score ?? 0} | Tự luận:{' '}
+                  {activeSubmission.auto_score?.essay_score ?? 0})
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {essayQuestions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleRegradeWithAI(activeSubmission.id)}
+                    disabled={regradingId !== null}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                  >
+                    {regradingId ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>Chấm lại toàn bộ tự luận bằng AI</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveSubmission(null)}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {modalNotice && (
+              <div className="bg-blue-50 border-b border-blue-200 px-5 py-2 text-xs font-medium text-blue-800 flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-blue-600" />
+                <span>{modalNotice}</span>
+              </div>
+            )}
+
+            {/* Modal Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
+                <button
+                  type="button"
+                  onClick={() => setModalTab('essay')}
+                  className={`rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+                    modalTab === 'essay'
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Phần IV: Tự luận &amp; Ảnh viết tay ({essayQuestions.length} câu)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModalTab('objective')}
+                  className={`rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
+                    modalTab === 'objective'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Phần I, II, III: Chi tiết Trắc nghiệm &amp; Trả lời ngắn
+                </button>
+              </div>
+
+              {modalTab === 'objective' ? (
+                <div className="space-y-4">
+                  {/* Phần I */}
+                  {questions.filter((q) => q.part === 'multiple_choice').length > 0 && (
+                    <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Phần I: Trắc nghiệm nhiều lựa chọn ({activeSubmission.auto_score?.mc_score ?? 0}/
+                        {activeSubmission.auto_score?.mc_max ?? 0} đ)
+                      </h3>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                        {questions
+                          .filter((q) => q.part === 'multiple_choice')
+                          .map((q, idx) => {
+                            const detail = activeSubmission.auto_score?.mc_detail?.[q.id];
+                            const ok = detail ? detail.earned > 0 : false;
+                            return (
+                              <div
+                                key={q.id}
+                                className={`rounded-lg border px-3 py-2 text-xs ${
+                                  ok
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                                }`}
+                              >
+                                <p className="font-bold">Câu {idx + 1}</p>
+                                <p>
+                                  Chọn: <strong>{detail?.selected || '—'}</strong> | Đáp án:{' '}
+                                  <strong>{detail?.correct || q.answer?.correct}</strong>
+                                </p>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Phần II */}
+                  {questions.filter((q) => q.part === 'true_false').length > 0 && (
+                    <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Phần II: Trắc nghiệm Đúng/Sai ({activeSubmission.auto_score?.tf_score ?? 0}/
+                        {activeSubmission.auto_score?.tf_max ?? 0} đ)
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {questions
+                          .filter((q) => q.part === 'true_false')
+                          .map((q, idx) => {
+                            const detail = activeSubmission.auto_score?.tf_detail?.[q.id];
+                            return (
+                              <div
+                                key={q.id}
+                                className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between font-bold">
+                                  <span>Câu {idx + 1}</span>
+                                  <span className="text-blue-700">
+                                    Đúng {detail?.correct_count ?? 0}/4 ý ({detail?.earned ?? 0}/
+                                    {detail?.max ?? q.points} đ)
+                                  </span>
+                                </div>
+                                <div className="grid grid-cols-4 gap-1.5">
+                                  {(['a', 'b', 'c', 'd'] as const).map((lbl) => {
+                                    const picked = detail?.selected?.[lbl];
+                                    const truth = detail?.correct?.[lbl];
+                                    const match = typeof picked === 'boolean' && picked === truth;
+                                    return (
+                                      <div
+                                        key={lbl}
+                                        className={`rounded px-2 py-1 text-center border ${
+                                          match
+                                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                            : 'border-rose-200 bg-rose-50 text-rose-800'
+                                        }`}
+                                      >
+                                        <span className="font-bold">{lbl}: </span>
+                                        {picked === true ? 'Đ' : picked === false ? 'S' : '—'}/
+                                        {truth ? 'Đ' : 'S'}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Phần III */}
+                  {questions.filter((q) => q.part === 'short_answer').length > 0 && (
+                    <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Phần III: Trả lời ngắn ({activeSubmission.auto_score?.short_score ?? 0}/
+                        {activeSubmission.auto_score?.short_max ?? 0} đ)
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                        {questions
+                          .filter((q) => q.part === 'short_answer')
+                          .map((q, idx) => {
+                            const detail = activeSubmission.auto_score?.short_detail?.[q.id];
+                            return (
+                              <div
+                                key={q.id}
+                                className={`rounded-lg border px-3 py-2 text-xs ${
+                                  detail?.is_correct
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                                    : 'border-rose-200 bg-rose-50 text-rose-900'
+                                }`}
+                              >
+                                <p className="font-bold">
+                                  Câu {idx + 1} ({detail?.earned ?? 0}/{detail?.max ?? q.points} đ)
+                                </p>
+                                <p>
+                                  HS nhập: <strong className="font-mono">{detail?.answer || '—'}</strong> | Đáp án:{' '}
+                                  <strong className="font-mono">{detail?.correct || q.answer?.correct}</strong>
+                                </p>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : essayQuestions.length === 0 ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-8 text-center text-sm text-slate-600">
+                  Đề thi này không có câu Tự luận. Hãy chọn tab &ldquo;Phần I, II, III&rdquo; để xem chi tiết các câu trắc nghiệm.
+                </div>
+              ) : (
+                <>
+                  {/* Selector tabs for Essay Questions */}
+                  <div className="flex flex-wrap gap-2">
+                    {essayQuestions.map((eq, idx) => {
+                      const g = activeSubmission.auto_score?.essay_grading?.[eq.id];
+                      const active = idx === activeQuestionIdx;
+                      return (
+                        <button
+                          key={eq.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveQuestionIdx(idx);
+                            setActiveImageIdx(0);
+                            setImageZoom(1);
+                            setImageRotation(0);
+                          }}
+                          className={`rounded-xl px-4 py-2 text-xs font-semibold border transition-colors ${
+                            active
+                              ? 'border-blue-600 bg-blue-50 text-blue-800'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          Câu tự luận {idx + 1} (
+                          {g ? `${g.teacher_adjusted_score ?? g.score}/${g.max_score}đ` : 'Chưa chấm'})
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {currentEssayQuestion && (
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                      {/* Cột trái: Ảnh bài làm viết tay */}
+                      <div className="lg:col-span-6 rounded-xl border border-slate-200 bg-slate-900 p-4 flex flex-col gap-3">
+                        <div className="flex items-center justify-between text-white">
+                          <span className="text-xs font-semibold">
+                            Ảnh bài làm viết tay ({currentEssayImages.length} ảnh)
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setImageZoom((z) => Math.max(0.5, z - 0.25))}
+                              className="rounded bg-white/10 p-1.5 hover:bg-white/20"
+                              title="Thu nhỏ"
+                            >
+                              <ZoomOut className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setImageZoom((z) => Math.min(3, z + 0.25))}
+                              className="rounded bg-white/10 p-1.5 hover:bg-white/20"
+                              title="Phóng to"
+                            >
+                              <ZoomIn className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setImageRotation((r) => (r + 90) % 360)}
+                              className="rounded bg-white/10 p-1.5 hover:bg-white/20"
+                              title="Xoay 90 độ"
+                            >
+                              <RotateCw className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {currentEssayImages.length === 0 ? (
+                          <div className="flex-1 min-h-[360px] flex items-center justify-center rounded-lg border border-dashed border-slate-700 text-slate-400 text-sm">
+                            Học sinh không nộp ảnh cho câu tự luận này.
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex-1 min-h-[380px] max-h-[520px] overflow-auto rounded-lg bg-black/40 flex items-center justify-center p-2">
+                              <img
+                                src={currentEssayImages[activeImageIdx]}
+                                alt={`Bài làm trang ${activeImageIdx + 1}`}
+                                style={{
+                                  transform: `scale(${imageZoom}) rotate(${imageRotation}deg)`,
+                                  transformOrigin: 'center center',
+                                }}
+                                className="max-w-full max-h-[480px] object-contain transition-transform duration-150"
+                              />
+                            </div>
+
+                            {currentEssayImages.length > 1 && (
+                              <div className="flex gap-2 overflow-x-auto pb-1">
+                                {currentEssayImages.map((url, idx) => (
+                                  <button
+                                    key={url}
+                                    type="button"
+                                    onClick={() => setActiveImageIdx(idx)}
+                                    className={`shrink-0 rounded-lg border-2 overflow-hidden ${
+                                      idx === activeImageIdx
+                                        ? 'border-blue-500'
+                                        : 'border-transparent opacity-60 hover:opacity-100'
+                                    }`}
+                                  >
+                                    <img
+                                      src={url}
+                                      alt={`Trang ${idx + 1}`}
+                                      className="h-14 w-14 object-cover"
+                                    />
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+
+                      {/* Cột phải: Đề bài, Rubric, Nhận xét AI & Sửa điểm tay */}
+                      <div className="lg:col-span-6 space-y-4">
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
+                          <p className="text-xs font-bold uppercase text-slate-500">
+                            Đề bài Câu {activeQuestionIdx + 1}
+                          </p>
+                          <MathRenderer
+                            content={currentEssayQuestion.content?.prompt || ''}
+                            className="text-sm text-slate-900"
+                          />
+                        </div>
+
+                        {currentEssayGrade ? (
+                          <div className="rounded-xl border border-indigo-200 bg-white p-4 space-y-3 shadow-sm">
+                            <div className="flex items-center justify-between">
+                              <h3 className="text-sm font-bold text-indigo-950 flex items-center gap-1.5">
+                                <Sparkles className="h-4 w-4 text-indigo-600" />
+                                <span>Kết quả chấm chi tiết của Gemini AI</span>
+                              </h3>
+                              <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-800">
+                                AI chấm: {currentEssayGrade.score} / {currentEssayGrade.max_score} đ
+                              </span>
+                            </div>
+
+                            {currentEssayGrade.overall_comment && (
+                              <div className="rounded-lg bg-indigo-50/70 p-3 text-xs text-slate-800 border border-indigo-100">
+                                <MathRenderer content={currentEssayGrade.overall_comment} />
+                              </div>
+                            )}
+
+                            <div className="space-y-2">
+                              {currentEssayGrade.steps.map((st, sIdx) => (
+                                <div
+                                  key={sIdx}
+                                  className="rounded-lg border border-slate-200 p-2.5 text-xs space-y-1"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="font-bold text-slate-900">
+                                      {st.step}: <MathRenderer content={st.description} inline />
+                                    </span>
+                                    <span
+                                      className={`shrink-0 rounded px-2 py-0.5 font-bold ${
+                                        st.status === 'correct'
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : st.status === 'partial'
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-rose-100 text-rose-800'
+                                      }`}
+                                    >
+                                      {st.earned_points} / {st.max_points} đ
+                                    </span>
+                                  </div>
+                                  <p className="text-slate-600">
+                                    <MathRenderer content={st.feedback} inline />
+                                  </p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 flex items-center justify-between">
+                            <span>Câu này chưa được chấm bởi AI.</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleRegradeWithAI(
+                                  activeSubmission.id,
+                                  currentEssayQuestion.id
+                                )
+                              }
+                              className="rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white"
+                            >
+                              Chấm ngay bằng AI
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Giáo viên chỉnh sửa lại điểm */}
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 space-y-3">
+                          <h4 className="text-sm font-bold text-emerald-950">
+                            Giáo viên duyệt &amp; Chỉnh sửa điểm tay
+                          </h4>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                Điểm chốt (tối đa {currentEssayQuestion.points}đ)
+                              </label>
+                              <input
+                                type="number"
+                                step="0.05"
+                                min="0"
+                                max={currentEssayQuestion.points}
+                                value={manualScores[currentEssayQuestion.id] ?? '0'}
+                                onChange={(e) =>
+                                  setManualScores((prev) => ({
+                                    ...prev,
+                                    [currentEssayQuestion.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-bold text-slate-900 focus:border-emerald-500 focus:outline-none"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                                Ghi chú thêm của giáo viên
+                              </label>
+                              <input
+                                type="text"
+                                value={manualNotes[currentEssayQuestion.id] || ''}
+                                onChange={(e) =>
+                                  setManualNotes((prev) => ({
+                                    ...prev,
+                                    [currentEssayQuestion.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="VD: Trừ 0.25đ vì thiếu điều kiện xác định..."
+                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+                              />
+                            </div>
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={handleSaveManualOverride}
+                              disabled={savingManual}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-60"
+                            >
+                              {savingManual ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Save className="h-4 w-4" />
+                              )}
+                              <span>Lưu điểm điều chỉnh</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

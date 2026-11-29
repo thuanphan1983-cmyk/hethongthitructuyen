@@ -1,0 +1,146 @@
+-- =============================================================================
+-- Supabase Schema: Hệ thống Kiểm tra & Chấm tự luận AI - Thầy Thuấn Phan
+-- =============================================================================
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- 1. Lớp học
+CREATE TABLE IF NOT EXISTS classes (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    name text NOT NULL UNIQUE,
+    created_at timestamp with time zone DEFAULT now()
+);
+
+-- 2. Học sinh
+CREATE TABLE IF NOT EXISTS students (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    class_id uuid NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+    order_index integer DEFAULT 0,
+    full_name text NOT NULL,
+    student_code text NOT NULL,
+    access_code text,
+    created_at timestamp with time zone DEFAULT now(),
+    UNIQUE (class_id, student_code)
+);
+
+-- 3. Đề thi
+CREATE TABLE IF NOT EXISTS exams (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    title text NOT NULL,
+    description text,
+    total_points numeric DEFAULT 10,
+    source_filename text,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now()
+);
+
+-- 4. Câu hỏi đề thi (4 phần chuẩn Bộ GD&ĐT)
+CREATE TABLE IF NOT EXISTS exam_questions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    exam_id uuid NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+    part text NOT NULL CHECK (part IN ('multiple_choice', 'true_false', 'short_answer', 'essay')),
+    question_number integer NOT NULL DEFAULT 1,
+    points numeric NOT NULL DEFAULT 0.25,
+    content jsonb NOT NULL,
+    answer jsonb NOT NULL DEFAULT '{}'::jsonb,
+    created_at timestamp with time zone DEFAULT now()
+);
+
+-- 5. Giao đề & Cấu hình phòng thi theo lớp
+CREATE TABLE IF NOT EXISTS exam_assignments (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    exam_id uuid NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
+    class_id uuid NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+    start_time timestamp with time zone NOT NULL,
+    end_time timestamp with time zone NOT NULL,
+    duration_minutes integer NOT NULL CHECK (duration_minutes > 0),
+    shuffle_questions boolean DEFAULT false,
+    shuffle_options boolean DEFAULT false,
+    require_access_code boolean DEFAULT false,
+    created_at timestamp with time zone DEFAULT now(),
+    UNIQUE (exam_id, class_id)
+);
+
+-- 6. Bài làm học sinh & Kết quả chấm điểm
+CREATE TABLE IF NOT EXISTS submissions (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    assignment_id uuid NOT NULL REFERENCES exam_assignments(id) ON DELETE CASCADE,
+    student_id uuid NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    started_at timestamp with time zone DEFAULT now(),
+    submitted_at timestamp with time zone DEFAULT now(),
+    status text NOT NULL DEFAULT 'submitted' CHECK (status IN ('in_progress', 'submitted', 'grading_essay', 'graded')),
+    mc_answers jsonb NOT NULL DEFAULT '{}'::jsonb,
+    tf_answers jsonb NOT NULL DEFAULT '{}'::jsonb,
+    short_answers jsonb NOT NULL DEFAULT '{}'::jsonb,
+    essay_images jsonb NOT NULL DEFAULT '{}'::jsonb,
+    auto_score jsonb NOT NULL DEFAULT '{}'::jsonb,
+    final_score numeric DEFAULT 0,
+    created_at timestamp with time zone DEFAULT now(),
+    UNIQUE (assignment_id, student_id)
+);
+
+-- =============================================================================
+-- Indexes tối ưu truy vấn
+-- =============================================================================
+CREATE INDEX IF NOT EXISTS idx_students_class ON students(class_id, order_index);
+CREATE INDEX IF NOT EXISTS idx_exam_questions_exam ON exam_questions(exam_id, part, question_number);
+CREATE INDEX IF NOT EXISTS idx_exam_assignments_exam ON exam_assignments(exam_id);
+CREATE INDEX IF NOT EXISTS idx_exam_assignments_class ON exam_assignments(class_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_assignment ON submissions(assignment_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_id);
+
+-- =============================================================================
+-- Row Level Security (Cho phép ứng dụng dùng NEXT_PUBLIC_SUPABASE_ANON_KEY hoạt động ngay)
+-- Nếu triển khai có Supabase Auth cho giáo viên, bạn có thể siết chặt policy sau.
+-- =============================================================================
+ALTER TABLE classes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE students ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exams ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exam_questions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exam_assignments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE submissions ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Allow all access on classes" ON classes;
+CREATE POLICY "Allow all access on classes" ON classes FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow all access on students" ON students;
+CREATE POLICY "Allow all access on students" ON students FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow all access on exams" ON exams;
+CREATE POLICY "Allow all access on exams" ON exams FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow all access on exam_questions" ON exam_questions;
+CREATE POLICY "Allow all access on exam_questions" ON exam_questions FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow all access on exam_assignments" ON exam_assignments;
+CREATE POLICY "Allow all access on exam_assignments" ON exam_assignments FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow all access on submissions" ON submissions;
+CREATE POLICY "Allow all access on submissions" ON submissions FOR ALL USING (true) WITH CHECK (true);
+
+-- =============================================================================
+-- Supabase Storage Bucket cho ảnh bài làm tự luận
+-- =============================================================================
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('essay-images', 'essay-images', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+DROP POLICY IF EXISTS "Public read essay-images" ON storage.objects;
+CREATE POLICY "Public read essay-images"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'essay-images');
+
+DROP POLICY IF EXISTS "Public upload essay-images" ON storage.objects;
+CREATE POLICY "Public upload essay-images"
+ON storage.objects FOR INSERT
+WITH CHECK (bucket_id = 'essay-images');
+
+DROP POLICY IF EXISTS "Public update essay-images" ON storage.objects;
+CREATE POLICY "Public update essay-images"
+ON storage.objects FOR UPDATE
+USING (bucket_id = 'essay-images');
+
+DROP POLICY IF EXISTS "Public delete essay-images" ON storage.objects;
+CREATE POLICY "Public delete essay-images"
+ON storage.objects FOR DELETE
+USING (bucket_id = 'essay-images');

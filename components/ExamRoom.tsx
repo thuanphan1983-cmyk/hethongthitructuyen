@@ -1,0 +1,1313 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Clock,
+  Camera,
+  ImagePlus,
+  Trash2,
+  Send,
+  Loader2,
+  CheckCircle2,
+  AlertCircle,
+  UserCheck,
+  Sparkles,
+  FileWarning,
+  ArrowLeft,
+} from 'lucide-react';
+import Link from 'next/link';
+import { useSupabase } from './SupabaseProvider';
+import { MathRenderer, getOptionsGridClass } from './MathRenderer';
+import {
+  compressHandwritingImage,
+  formatFileSize,
+} from '@/lib/imageCompression';
+import { computeFinalScore, gradeObjectiveQuestions } from '@/lib/scoring';
+import type {
+  ClassRecord,
+  ExamAssignmentRecord,
+  ExamQuestionRecord,
+  ExamRecord,
+  MultipleChoiceOption,
+  StudentRecord,
+  SubmissionRecord,
+} from '@/lib/types';
+
+interface QueuedEssayImage {
+  id: string;
+  file: File;
+  previewUrl: string;
+  originalSize: number;
+  compressedSize: number;
+}
+
+interface ShuffledOptionItem {
+  displayLabel: 'A' | 'B' | 'C' | 'D';
+  originalLabel: 'A' | 'B' | 'C' | 'D';
+  text: string;
+}
+
+function hashStringToSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function seededShuffle<T>(items: T[], seedInput: string): T[] {
+  const arr = [...items];
+  let seed = hashStringToSeed(seedInput);
+  const nextRand = () => {
+    seed += 0x6d2b79f5;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function formatCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, totalSeconds);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (hrs > 0) {
+    return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
+interface ExamRoomProps {
+  examId: string;
+}
+
+export function ExamRoom({ examId }: ExamRoomProps) {
+  const { supabase, isConfigured } = useSupabase();
+
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [exam, setExam] = useState<ExamRecord | null>(null);
+  const [questions, setQuestions] = useState<ExamQuestionRecord[]>([]);
+  const [assignments, setAssignments] = useState<ExamAssignmentRecord[]>([]);
+
+  // Lobby selection
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [students, setStudents] = useState<StudentRecord[]>([]);
+  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [studentFilter, setStudentFilter] = useState('');
+  const [selectedStudentId, setSelectedStudentId] = useState('');
+  const [accessPinInput, setAccessPinInput] = useState('');
+  const [lobbyError, setLobbyError] = useState<string | null>(null);
+
+  // Active exam state
+  const [phase, setPhase] = useState<'lobby' | 'taking' | 'submitted'>('lobby');
+  const [activeAssignment, setActiveAssignment] = useState<ExamAssignmentRecord | null>(null);
+  const [activeStudent, setActiveStudent] = useState<StudentRecord | null>(null);
+  const [startedAtIso, setStartedAtIso] = useState<string>('');
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
+
+  // Student answers
+  const [mcAnswers, setMcAnswers] = useState<Record<string, string>>({});
+  const [tfAnswers, setTfAnswers] = useState<
+    Record<string, Record<string, boolean | null>>
+  >({});
+  const [shortAnswers, setShortAnswers] = useState<Record<string, string>>({});
+  const [essayImageQueue, setEssayImageQueue] = useState<
+    Record<string, QueuedEssayImage[]>
+  >({});
+  const [compressingId, setCompressingId] = useState<string | null>(null);
+
+  // Submission state
+  const [submitting, setSubmitting] = useState(false);
+  const [submitStatusText, setSubmitStatusText] = useState('');
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [completedSubmission, setCompletedSubmission] =
+    useState<SubmissionRecord | null>(null);
+
+  const hasAutoSubmittedRef = useRef(false);
+  const submitLatestRef = useRef<(isAuto?: boolean) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    const loadExamAndAssignments = async () => {
+      if (!supabase) {
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setLoadError(null);
+
+      try {
+        let resolvedExamId = examId;
+        let { data: examData, error: examErr } = await supabase
+          .from('exams')
+          .select('*')
+          .eq('id', examId)
+          .maybeSingle();
+
+        if (!examData) {
+          // Hỗ trợ trường hợp link truyền assignmentId thay vì examId
+          const { data: assignFallback } = await supabase
+            .from('exam_assignments')
+            .select('exam_id')
+            .eq('id', examId)
+            .maybeSingle();
+
+          if (assignFallback?.exam_id) {
+            resolvedExamId = assignFallback.exam_id;
+            const retryExam = await supabase
+              .from('exams')
+              .select('*')
+              .eq('id', resolvedExamId)
+              .single();
+            examData = retryExam.data;
+            examErr = retryExam.error;
+          }
+        }
+
+        if (examErr || !examData) {
+          throw new Error('Không tìm thấy đề thi theo đường dẫn này.');
+        }
+
+        const [questionsRes, assignRes] = await Promise.all([
+          supabase
+            .from('exam_questions')
+            .select('*')
+            .eq('exam_id', resolvedExamId)
+            .order('question_number', { ascending: true }),
+          supabase
+            .from('exam_assignments')
+            .select('*, classes(*)')
+            .eq('exam_id', resolvedExamId)
+            .order('created_at', { ascending: true }),
+        ]);
+
+        if (questionsRes.error) throw questionsRes.error;
+        if (assignRes.error) throw assignRes.error;
+
+        const assignList = (assignRes.data || []) as ExamAssignmentRecord[];
+        setExam(examData as ExamRecord);
+        setQuestions((questionsRes.data || []) as ExamQuestionRecord[]);
+        setAssignments(assignList);
+
+        if (assignList.length > 0) {
+          setSelectedClassId(assignList[0].class_id);
+        }
+      } catch (err) {
+        setLoadError(
+          err instanceof Error ? err.message : 'Lỗi tải thông tin phòng thi.'
+        );
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadExamAndAssignments();
+  }, [supabase, examId]);
+
+  useEffect(() => {
+    const loadClassStudents = async () => {
+      if (!supabase || !selectedClassId) {
+        setStudents([]);
+        return;
+      }
+      setLoadingStudents(true);
+      setSelectedStudentId('');
+      try {
+        const { data, error } = await supabase
+          .from('students')
+          .select('*')
+          .eq('class_id', selectedClassId)
+          .order('order_index', { ascending: true })
+          .order('full_name', { ascending: true });
+        if (error) throw error;
+        setStudents((data || []) as StudentRecord[]);
+      } catch (err) {
+        console.error('Lỗi tải danh sách học sinh:', err);
+      } finally {
+        setLoadingStudents(false);
+      }
+    };
+
+    loadClassStudents();
+  }, [supabase, selectedClassId]);
+
+  const selectedAssignment = useMemo(
+    () => assignments.find((a) => a.class_id === selectedClassId) || null,
+    [assignments, selectedClassId]
+  );
+
+  const filteredStudents = useMemo(() => {
+    const q = studentFilter.trim().toLowerCase();
+    if (!q) return students;
+    return students.filter(
+      (s) =>
+        s.full_name.toLowerCase().includes(q) ||
+        s.student_code.toLowerCase().includes(q)
+    );
+  }, [students, studentFilter]);
+
+  const sessionStorageKey = useMemo(() => {
+    if (!activeAssignment || !activeStudent) return '';
+    return `thuanphan_exam_${activeAssignment.id}_${activeStudent.id}`;
+  }, [activeAssignment, activeStudent]);
+
+  // Persist draft answers locally
+  useEffect(() => {
+    if (phase !== 'taking' || !sessionStorageKey) return;
+    try {
+      localStorage.setItem(
+        sessionStorageKey,
+        JSON.stringify({
+          startedAtIso,
+          mcAnswers,
+          tfAnswers,
+          shortAnswers,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [phase, sessionStorageKey, startedAtIso, mcAnswers, tfAnswers, shortAnswers]);
+
+  const orderedParts = useMemo(() => {
+    const mc = questions.filter((q) => q.part === 'multiple_choice');
+    const tf = questions.filter((q) => q.part === 'true_false');
+    const sa = questions.filter((q) => q.part === 'short_answer');
+    const es = questions.filter((q) => q.part === 'essay');
+
+    const seedBase =
+      activeAssignment && activeStudent
+        ? `${activeAssignment.id}_${activeStudent.id}`
+        : 'default';
+
+    const maybeShuffle = (list: ExamQuestionRecord[], salt: string) =>
+      activeAssignment?.shuffle_questions
+        ? seededShuffle(list, `${seedBase}_${salt}`)
+        : list;
+
+    return {
+      mc: maybeShuffle(mc, 'mc'),
+      tf: maybeShuffle(tf, 'tf'),
+      sa: maybeShuffle(sa, 'sa'),
+      es: maybeShuffle(es, 'es'),
+    };
+  }, [questions, activeAssignment, activeStudent]);
+
+  const getDisplayOptions = useCallback(
+    (q: ExamQuestionRecord): ShuffledOptionItem[] => {
+      const baseOptions: MultipleChoiceOption[] = q.content?.options || [];
+      const labels: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+      const arranged =
+        activeAssignment?.shuffle_options && activeStudent
+          ? seededShuffle(
+              baseOptions,
+              `${activeAssignment.id}_${activeStudent.id}_${q.id}`
+            )
+          : baseOptions;
+
+      return arranged.map((opt, idx) => ({
+        displayLabel: labels[idx] || opt.label,
+        originalLabel: opt.label,
+        text: opt.text,
+      }));
+    },
+    [activeAssignment, activeStudent]
+  );
+
+  const handleStartExam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase || !selectedAssignment) return;
+    setLobbyError(null);
+
+    const chosenStudent =
+      students.find((s) => s.id === selectedStudentId) ||
+      (filteredStudents.length === 1 ? filteredStudents[0] : null);
+
+    if (!chosenStudent) {
+      setLobbyError('Vui lòng chọn đúng Họ tên / Số báo danh của bạn.');
+      return;
+    }
+
+    if (selectedAssignment.require_access_code) {
+      const expected = (chosenStudent.access_code || '').trim().toUpperCase();
+      if (expected && accessPinInput.trim().toUpperCase() !== expected) {
+        setLobbyError('Mã truy cập cá nhân chưa chính xác.');
+        return;
+      }
+    }
+
+    const nowMs = Date.now();
+    const startMs = new Date(selectedAssignment.start_time).getTime();
+    const endMs = new Date(selectedAssignment.end_time).getTime();
+
+    if (nowMs < startMs) {
+      setLobbyError(
+        `Phòng thi chưa mở. Thời gian mở đề: ${new Date(
+          selectedAssignment.start_time
+        ).toLocaleString('vi-VN')}.`
+      );
+      return;
+    }
+
+    // Kiểm tra học sinh đã nộp bài trước đó chưa
+    const { data: existingSub } = await supabase
+      .from('submissions')
+      .select('*')
+      .eq('assignment_id', selectedAssignment.id)
+      .eq('student_id', chosenStudent.id)
+      .maybeSingle();
+
+    if (existingSub) {
+      setActiveAssignment(selectedAssignment);
+      setActiveStudent(chosenStudent);
+      setCompletedSubmission(existingSub as SubmissionRecord);
+      setPhase('submitted');
+      return;
+    }
+
+    if (nowMs > endMs) {
+      setLobbyError(
+        `Đã quá thời gian đóng đề (${new Date(
+          selectedAssignment.end_time
+        ).toLocaleString('vi-VN')}).`
+      );
+      return;
+    }
+
+    const storageKey = `thuanphan_exam_${selectedAssignment.id}_${chosenStudent.id}`;
+    let restoredStartedAt = new Date().toISOString();
+
+    try {
+      const savedRaw = localStorage.getItem(storageKey);
+      if (savedRaw) {
+        const saved = JSON.parse(savedRaw) as {
+          startedAtIso?: string;
+          mcAnswers?: Record<string, string>;
+          tfAnswers?: Record<string, Record<string, boolean | null>>;
+          shortAnswers?: Record<string, string>;
+        };
+        if (saved.startedAtIso) restoredStartedAt = saved.startedAtIso;
+        if (saved.mcAnswers) setMcAnswers(saved.mcAnswers);
+        if (saved.tfAnswers) setTfAnswers(saved.tfAnswers);
+        if (saved.shortAnswers) setShortAnswers(saved.shortAnswers);
+      }
+    } catch {
+      // Ignore parse error
+    }
+
+    const startTimestamp = new Date(restoredStartedAt).getTime();
+    const durationDeadline = startTimestamp + selectedAssignment.duration_minutes * 60_000;
+    const hardDeadline = Math.min(durationDeadline, endMs);
+    const initialRemaining = Math.max(0, Math.floor((hardDeadline - Date.now()) / 1000));
+
+    hasAutoSubmittedRef.current = false;
+    setActiveAssignment(selectedAssignment);
+    setActiveStudent(chosenStudent);
+    setStartedAtIso(restoredStartedAt);
+    setSecondsLeft(initialRemaining);
+    setPhase('taking');
+  };
+
+  const handleEssayFilesSelected = async (
+    questionId: string,
+    files: FileList | null
+  ) => {
+    if (!files || files.length === 0) return;
+    setCompressingId(questionId);
+    setSubmitError(null);
+
+    try {
+      const results: QueuedEssayImage[] = [];
+      for (const file of Array.from(files)) {
+        const compressed = await compressHandwritingImage(file);
+        results.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          file: compressed.file,
+          previewUrl: compressed.previewUrl,
+          originalSize: compressed.originalSize,
+          compressedSize: compressed.compressedSize,
+        });
+      }
+      setEssayImageQueue((prev) => ({
+        ...prev,
+        [questionId]: [...(prev[questionId] || []), ...results],
+      }));
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : 'Lỗi nén ảnh bài làm tự luận.'
+      );
+    } finally {
+      setCompressingId(null);
+    }
+  };
+
+  const handleRemoveQueuedImage = (questionId: string, imageId: string) => {
+    setEssayImageQueue((prev) => {
+      const current = prev[questionId] || [];
+      const removed = current.find((img) => img.id === imageId);
+      if (removed) {
+        URL.revokeObjectURL(removed.previewUrl);
+      }
+      return {
+        ...prev,
+        [questionId]: current.filter((img) => img.id !== imageId),
+      };
+    });
+  };
+
+  const handleSubmitExam = useCallback(
+    async (isAutoSubmit = false) => {
+      if (!supabase || !exam || !activeAssignment || !activeStudent || submitting) {
+        return;
+      }
+
+      if (
+        !isAutoSubmit &&
+        !window.confirm('Bạn có chắc chắn muốn nộp bài thi ngay bây giờ?')
+      ) {
+        return;
+      }
+
+      setSubmitting(true);
+      setSubmitError(null);
+      setSubmitStatusText('Đang tải ảnh bài làm tự luận lên hệ thống...');
+
+      try {
+        const uploadedEssayUrls: Record<string, string[]> = {};
+
+        for (const eq of orderedParts.es) {
+          const queued = essayImageQueue[eq.id] || [];
+          if (queued.length === 0) continue;
+
+          const urls: string[] = [];
+          for (let i = 0; i < queued.length; i += 1) {
+            const item = queued[i];
+            const storagePath = `${exam.id}/${activeStudent.id}/${eq.id}/${Date.now()}-${i}.jpg`;
+            const { error: uploadErr } = await supabase.storage
+              .from('essay-images')
+              .upload(storagePath, item.file, {
+                contentType: 'image/jpeg',
+                upsert: true,
+              });
+
+            if (uploadErr) {
+              throw new Error(
+                `Không thể tải ảnh lên Supabase Storage (${uploadErr.message}). Hãy kiểm tra đã chạy schema.sql tạo bucket "essay-images" chưa.`
+              );
+            }
+
+            const { data: publicUrlData } = supabase.storage
+              .from('essay-images')
+              .getPublicUrl(storagePath);
+
+            urls.push(publicUrlData.publicUrl);
+          }
+
+          uploadedEssayUrls[eq.id] = urls;
+        }
+
+        setSubmitStatusText('Đang chấm điểm Trắc nghiệm & Trả lời ngắn...');
+        const objectiveBreakdown = gradeObjectiveQuestions(
+          questions,
+          mcAnswers,
+          tfAnswers,
+          shortAnswers
+        );
+        const initialFinalScore = computeFinalScore(objectiveBreakdown);
+        const hasEssayQuestions = orderedParts.es.length > 0;
+        const hasAnyEssayImages = Object.values(uploadedEssayUrls).some(
+          (arr) => arr.length > 0
+        );
+
+        const { data: savedSub, error: saveErr } = await supabase
+          .from('submissions')
+          .upsert(
+            {
+              assignment_id: activeAssignment.id,
+              student_id: activeStudent.id,
+              started_at: startedAtIso || new Date().toISOString(),
+              submitted_at: new Date().toISOString(),
+              status: hasEssayQuestions && hasAnyEssayImages ? 'grading_essay' : 'graded',
+              mc_answers: mcAnswers,
+              tf_answers: tfAnswers,
+              short_answers: shortAnswers,
+              essay_images: uploadedEssayUrls,
+              auto_score: objectiveBreakdown,
+              final_score: initialFinalScore,
+            },
+            { onConflict: 'assignment_id,student_id' }
+          )
+          .select('*')
+          .single();
+
+        if (saveErr || !savedSub) {
+          throw new Error(saveErr?.message || 'Không thể lưu bài làm vào Supabase.');
+        }
+
+        let finalSubmission = savedSub as SubmissionRecord;
+
+        if (hasEssayQuestions) {
+          setSubmitStatusText(
+            'Gemini AI đang chấm bài tự luận viết tay theo Rubric từng bước...'
+          );
+          const gradeResponse = await fetch('/api/grade-essay', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ submissionId: finalSubmission.id }),
+          });
+
+          const gradePayload = (await gradeResponse.json()) as {
+            submission?: SubmissionRecord;
+            error?: string;
+          };
+
+          if (gradeResponse.ok && gradePayload.submission) {
+            finalSubmission = gradePayload.submission;
+          } else if (gradePayload.error) {
+            // Vẫn cho học sinh nộp thành công, ghi chú giáo viên có thể chấm lại trong /admin/results
+            setSubmitError(
+              `Bài trắc nghiệm đã được lưu và chấm xong, nhưng AI chấm tự luận tạm thời gặp lỗi: ${gradePayload.error}`
+            );
+          }
+        }
+
+        if (sessionStorageKey) {
+          localStorage.removeItem(sessionStorageKey);
+        }
+
+        setCompletedSubmission(finalSubmission);
+        setPhase('submitted');
+      } catch (err) {
+        setSubmitError(
+          err instanceof Error ? err.message : 'Có lỗi xảy ra khi nộp bài.'
+        );
+      } finally {
+        setSubmitting(false);
+        setSubmitStatusText('');
+      }
+    },
+    [
+      supabase,
+      exam,
+      activeAssignment,
+      activeStudent,
+      submitting,
+      orderedParts.es,
+      essayImageQueue,
+      questions,
+      mcAnswers,
+      tfAnswers,
+      shortAnswers,
+      startedAtIso,
+      sessionStorageKey,
+    ]
+  );
+
+  useEffect(() => {
+    submitLatestRef.current = handleSubmitExam;
+  }, [handleSubmitExam]);
+
+  // Countdown tick
+  useEffect(() => {
+    if (phase !== 'taking' || !activeAssignment || !startedAtIso) return;
+
+    const startMs = new Date(startedAtIso).getTime();
+    const endMs = new Date(activeAssignment.end_time).getTime();
+    const deadlineMs = Math.min(
+      startMs + activeAssignment.duration_minutes * 60_000,
+      endMs
+    );
+
+    const interval = setInterval(() => {
+      const remaining = Math.max(0, Math.floor((deadlineMs - Date.now()) / 1000));
+      setSecondsLeft(remaining);
+      if (remaining <= 0 && !hasAutoSubmittedRef.current) {
+        hasAutoSubmittedRef.current = true;
+        clearInterval(interval);
+        submitLatestRef.current(true);
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [phase, activeAssignment, startedAtIso]);
+
+  if (!isConfigured) {
+    return (
+      <div className="mx-auto max-w-2xl my-12 rounded-xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-900">
+        Hệ thống chưa cấu hình Supabase trong <code className="font-mono">.env.local</code>.
+      </div>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="mx-auto max-w-2xl my-16 flex flex-col items-center gap-3 text-slate-600">
+        <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
+        <p className="text-sm font-medium">Đang tải dữ liệu phòng thi...</p>
+      </div>
+    );
+  }
+
+  if (loadError || !exam) {
+    return (
+      <div className="mx-auto max-w-xl my-12 rounded-xl border border-red-200 bg-white p-8 text-center shadow-sm space-y-3">
+        <FileWarning className="h-10 w-10 text-red-500 mx-auto" />
+        <h2 className="text-lg font-bold text-slate-900">Không mở được phòng thi</h2>
+        <p className="text-sm text-slate-600">{loadError || 'Đề thi không tồn tại.'}</p>
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>Về trang chủ</span>
+        </Link>
+      </div>
+    );
+  }
+
+  // ==================== PHASE 1: LOBBY ====================
+  if (phase === 'lobby') {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-8 space-y-6">
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
+          <div className="space-y-1.5 border-b border-slate-100 pb-4">
+            <p className="text-xs font-bold uppercase tracking-wider text-blue-600">
+              Phòng thi Trực tuyến - Thầy Thuấn Phan
+            </p>
+            <h1 className="text-2xl font-bold text-slate-900">{exam.title}</h1>
+            {exam.description && (
+              <p className="text-sm text-slate-600">{exam.description}</p>
+            )}
+          </div>
+
+          {assignments.length === 0 ? (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              Đề thi này chưa được giáo viên giao cho lớp học nào.
+            </div>
+          ) : (
+            <form onSubmit={handleStartExam} className="space-y-5">
+              <div>
+                <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                  1. Chọn lớp của bạn
+                </label>
+                <select
+                  value={selectedClassId}
+                  onChange={(e) => setSelectedClassId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
+                >
+                  {assignments.map((assign) => (
+                    <option key={assign.id} value={assign.class_id}>
+                      Lớp {(assign.classes as ClassRecord | undefined)?.name || 'Lớp'} —{' '}
+                      {assign.duration_minutes} phút
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {selectedAssignment && (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 rounded-xl bg-slate-50 p-3.5 text-xs text-slate-700 border border-slate-200">
+                  <div>
+                    <span className="text-slate-500">Thời gian làm bài:</span>
+                    <p className="font-bold text-slate-900">
+                      {selectedAssignment.duration_minutes} phút
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Mở đề:</span>
+                    <p className="font-semibold">
+                      {new Date(selectedAssignment.start_time).toLocaleString('vi-VN')}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Đóng đề:</span>
+                    <p className="font-semibold">
+                      {new Date(selectedAssignment.end_time).toLocaleString('vi-VN')}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <label className="block text-sm font-semibold text-slate-800">
+                  2. Tìm và chọn Họ tên / Số báo danh (SBD)
+                </label>
+                <input
+                  type="text"
+                  value={studentFilter}
+                  onChange={(e) => setStudentFilter(e.target.value)}
+                  placeholder="Gõ nhanh tên hoặc SBD của bạn (VD: 12A10_01 hoặc Nguyễn Văn An)..."
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                />
+
+                {loadingStudents ? (
+                  <p className="text-xs text-slate-500 py-2">Đang tải danh sách lớp...</p>
+                ) : (
+                  <select
+                    size={Math.min(6, Math.max(2, filteredStudents.length))}
+                    value={selectedStudentId}
+                    onChange={(e) => setSelectedStudentId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white p-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                  >
+                    {filteredStudents.length === 0 ? (
+                      <option value="" disabled>
+                        Không tìm thấy học sinh phù hợp trong lớp này
+                      </option>
+                    ) : (
+                      filteredStudents.map((st) => (
+                        <option key={st.id} value={st.id} className="py-1.5 px-2 rounded">
+                          [{st.student_code}] {st.full_name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                )}
+              </div>
+
+              {selectedAssignment?.require_access_code && (
+                <div>
+                  <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                    3. Nhập mã truy cập cá nhân
+                  </label>
+                  <input
+                    type="text"
+                    value={accessPinInput}
+                    onChange={(e) => setAccessPinInput(e.target.value)}
+                    placeholder="Nhập mã PIN giáo viên cung cấp..."
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono uppercase focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              {lobbyError && (
+                <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{lobbyError}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={!selectedAssignment || students.length === 0}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 transition-colors"
+              >
+                <UserCheck className="h-4 w-4" />
+                <span>Vào phòng thi &amp; Bắt đầu tính giờ</span>
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== PHASE 3: SUBMITTED SUMMARY ====================
+  if (phase === 'submitted' && completedSubmission) {
+    const scoreData = completedSubmission.auto_score;
+    const essayGrades = Object.values(scoreData?.essay_grading || {});
+
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-8 space-y-6">
+        <div className="rounded-2xl border border-emerald-200 bg-white p-6 sm:p-8 shadow-sm space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+                <CheckCircle2 className="h-7 w-7" />
+              </div>
+              <div>
+                <h1 className="text-xl font-bold text-slate-900">Đã nộp bài thành công!</h1>
+                <p className="text-sm text-slate-600">
+                  Thí sinh: <span className="font-semibold">{activeStudent?.full_name}</span> (SBD:{' '}
+                  <span className="font-mono font-semibold">{activeStudent?.student_code}</span>)
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-2xl bg-blue-600 px-5 py-3 text-white text-center shadow-sm">
+              <p className="text-[11px] uppercase tracking-wider text-blue-100 font-semibold">
+                Tổng điểm đạt được
+              </p>
+              <p className="text-3xl font-extrabold">{completedSubmission.final_score}</p>
+            </div>
+          </div>
+
+          {submitError && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              {submitError}
+            </div>
+          )}
+
+          {/* Breakdown 4 phần */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <p className="text-xs text-slate-500">Phần I (Trắc nghiệm)</p>
+              <p className="text-lg font-bold text-slate-900">
+                {scoreData?.mc_score ?? 0} / {scoreData?.mc_max ?? 0}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <p className="text-xs text-slate-500">Phần II (Đúng/Sai)</p>
+              <p className="text-lg font-bold text-slate-900">
+                {scoreData?.tf_score ?? 0} / {scoreData?.tf_max ?? 0}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <p className="text-xs text-slate-500">Phần III (Trả lời ngắn)</p>
+              <p className="text-lg font-bold text-slate-900">
+                {scoreData?.short_score ?? 0} / {scoreData?.short_max ?? 0}
+              </p>
+            </div>
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5">
+              <p className="text-xs text-indigo-700 font-medium">Phần IV (Tự luận AI)</p>
+              <p className="text-lg font-bold text-indigo-900">
+                {scoreData?.essay_score ?? 0} / {scoreData?.essay_max ?? 0}
+              </p>
+            </div>
+          </div>
+
+          {/* Chi tiết chấm AI cho phần tự luận */}
+          {essayGrades.length > 0 && (
+            <div className="space-y-4 pt-2">
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-indigo-600" />
+                <span>Nhận xét chi tiết bài tự luận từ Gemini AI</span>
+              </h2>
+
+              {essayGrades.map((grade) => (
+                <div
+                  key={grade.question_id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-sm text-slate-900">
+                      Câu Tự luận {grade.question_number}
+                    </span>
+                    <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-800">
+                      {grade.teacher_adjusted_score ?? grade.score} / {grade.max_score} điểm
+                    </span>
+                  </div>
+
+                  {grade.overall_comment && (
+                    <div className="rounded-lg bg-white p-3 border border-slate-200 text-sm text-slate-700">
+                      <MathRenderer content={grade.overall_comment} />
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    {grade.steps.map((step, sIdx) => (
+                      <div
+                        key={sIdx}
+                        className="flex items-start justify-between gap-3 rounded-lg bg-white px-3 py-2 border border-slate-200 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <p className="font-semibold text-slate-800">
+                            {step.step}: <MathRenderer content={step.description} inline />
+                          </p>
+                          <p className="text-slate-600">
+                            <MathRenderer content={step.feedback} inline />
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded px-2 py-0.5 font-bold ${
+                            step.status === 'correct'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : step.status === 'partial'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {step.earned_points}/{step.max_points} đ
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex justify-end pt-2">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Quay lại Trang chủ</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== PHASE 2: TAKING EXAM ====================
+  const isTimeCritical = secondsLeft <= 300;
+
+  return (
+    <div className="min-h-screen bg-slate-50 pb-16">
+      {/* Sticky Exam Timer Header */}
+      <div className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur shadow-sm">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div>
+            <h1 className="text-sm sm:text-base font-bold text-slate-900 line-clamp-1">
+              {exam.title}
+            </h1>
+            <p className="text-xs text-slate-600">
+              Thí sinh: <span className="font-semibold">{activeStudent?.full_name}</span> • SBD:{' '}
+              <span className="font-mono font-semibold text-blue-700">
+                {activeStudent?.student_code}
+              </span>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div
+              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 font-mono text-sm font-bold border ${
+                isTimeCritical
+                  ? 'border-red-300 bg-red-50 text-red-700 animate-pulse'
+                  : 'border-blue-200 bg-blue-50 text-blue-800'
+              }`}
+            >
+              <Clock className="h-4 w-4" />
+              <span>{formatCountdown(secondsLeft)}</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleSubmitExam(false)}
+              disabled={submitting}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60 shadow-sm"
+            >
+              {submitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+              <span>Nộp bài</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {submitting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-sm p-4">
+          <div className="max-w-md w-full rounded-2xl bg-white p-6 text-center shadow-xl space-y-3">
+            <Loader2 className="h-10 w-10 animate-spin text-blue-600 mx-auto" />
+            <h3 className="text-base font-bold text-slate-900">Đang thu bài &amp; chấm điểm</h3>
+            <p className="text-sm text-slate-600">
+              {submitStatusText || 'Vui lòng giữ nguyên trang trong giây lát...'}
+            </p>
+          </div>
+        </div>
+      )}
+
+      <div className="mx-auto max-w-5xl px-4 py-6 space-y-8">
+        {submitError && (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+            {submitError}
+          </div>
+        )}
+
+        {/* PHẦN I: TRẮC NGHIỆM NHIỀU LỰA CHỌN */}
+        {orderedParts.mc.length > 0 && (
+          <section className="space-y-4">
+            <div className="rounded-xl bg-blue-600 px-4 py-2.5 text-white font-bold text-sm">
+              PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn ({orderedParts.mc.length} câu)
+            </div>
+
+            {orderedParts.mc.map((q, idx) => {
+              const displayOptions = getDisplayOptions(q);
+              const selectedOriginal = mcAnswers[q.id];
+
+              return (
+                <div
+                  key={q.id}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                >
+                  <MathRenderer
+                    content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
+                    className="text-sm sm:text-base text-slate-900"
+                  />
+
+                  <div className={getOptionsGridClass(displayOptions)}>
+                    {displayOptions.map((opt) => {
+                      const isChosen = selectedOriginal === opt.originalLabel;
+                      return (
+                        <button
+                          key={opt.displayLabel}
+                          type="button"
+                          onClick={() =>
+                            setMcAnswers((prev) => ({
+                              ...prev,
+                              [q.id]: opt.originalLabel,
+                            }))
+                          }
+                          className={`flex items-start gap-2.5 rounded-xl border p-3 text-left text-sm transition-all ${
+                            isChosen
+                              ? 'border-blue-600 bg-blue-50 text-blue-950 ring-2 ring-blue-500/20'
+                              : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                              isChosen
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {opt.displayLabel}
+                          </span>
+                          <div className="flex-1 pt-0.5">
+                            <MathRenderer content={opt.text} inline />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        {/* PHẦN II: TRẮC NGHIỆM ĐÚNG / SAI */}
+        {orderedParts.tf.length > 0 && (
+          <section className="space-y-4">
+            <div className="rounded-xl bg-indigo-600 px-4 py-2.5 text-white font-bold text-sm">
+              PHẦN II. Câu trắc nghiệm đúng sai ({orderedParts.tf.length} câu)
+            </div>
+
+            {orderedParts.tf.map((q, idx) => {
+              const currentMap = tfAnswers[q.id] || {};
+              const statements = q.content?.statements || [];
+
+              return (
+                <div
+                  key={q.id}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                >
+                  <MathRenderer
+                    content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
+                    className="text-sm sm:text-base text-slate-900"
+                  />
+
+                  <div className="space-y-2.5">
+                    {statements.map((st) => {
+                      const val = currentMap[st.label];
+                      return (
+                        <div
+                          key={st.label}
+                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm"
+                        >
+                          <div className="flex items-start gap-2 flex-1 min-w-[220px]">
+                            <span className="font-bold text-slate-800">{st.label})</span>
+                            <MathRenderer content={st.text} inline />
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTfAnswers((prev) => ({
+                                  ...prev,
+                                  [q.id]: { ...(prev[q.id] || {}), [st.label]: true },
+                                }))
+                              }
+                              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                                val === true
+                                  ? 'bg-emerald-600 text-white shadow-sm'
+                                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              Đúng
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTfAnswers((prev) => ({
+                                  ...prev,
+                                  [q.id]: { ...(prev[q.id] || {}), [st.label]: false },
+                                }))
+                              }
+                              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                                val === false
+                                  ? 'bg-rose-600 text-white shadow-sm'
+                                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              Sai
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        {/* PHẦN III: TRẢ LỜI NGẮN */}
+        {orderedParts.sa.length > 0 && (
+          <section className="space-y-4">
+            <div className="rounded-xl bg-teal-600 px-4 py-2.5 text-white font-bold text-sm">
+              PHẦN III. Câu trắc nghiệm trả lời ngắn ({orderedParts.sa.length} câu)
+            </div>
+
+            {orderedParts.sa.map((q, idx) => (
+              <div
+                key={q.id}
+                className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+              >
+                <MathRenderer
+                  content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
+                  className="text-sm sm:text-base text-slate-900"
+                />
+
+                <div className="max-w-xs">
+                  <label className="block text-xs font-semibold text-slate-600 mb-1">
+                    Nhập đáp án của bạn (chỉ điền số/giá trị):
+                  </label>
+                  <input
+                    type="text"
+                    value={shortAnswers[q.id] || ''}
+                    onChange={(e) =>
+                      setShortAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                    }
+                    placeholder="VD: 12.5 hoặc -4"
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono font-semibold focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                  />
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* PHẦN IV: TỰ LUẬN (NỘP ẢNH VIẾT TAY) */}
+        {orderedParts.es.length > 0 && (
+          <section className="space-y-4">
+            <div className="rounded-xl bg-slate-900 px-4 py-2.5 text-white font-bold text-sm">
+              PHẦN IV. Tự luận - Chụp &amp; Tải ảnh bài làm viết tay ({orderedParts.es.length} câu)
+            </div>
+
+            {orderedParts.es.map((q, idx) => {
+              const queuedImages = essayImageQueue[q.id] || [];
+
+              return (
+                <div
+                  key={q.id}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <MathRenderer
+                      content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
+                      className="text-sm sm:text-base text-slate-900"
+                    />
+                    <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                      {q.points} đ
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white cursor-pointer hover:bg-blue-700 transition-colors">
+                        <ImagePlus className="h-4 w-4" />
+                        <span>Tải ảnh bài làm viết tay</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={(e) => {
+                            handleEssayFilesSelected(q.id, e.target.files);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+
+                      <label className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 py-2.5 text-xs font-semibold text-blue-700 cursor-pointer hover:bg-blue-50 transition-colors">
+                        <Camera className="h-4 w-4" />
+                        <span>Chụp ảnh bằng Camera</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          onChange={(e) => {
+                            handleEssayFilesSelected(q.id, e.target.files);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+
+                      {compressingId === q.id && (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Đang nén ảnh cho rõ nét và nhẹ...
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-slate-500">
+                      Hỗ trợ chọn nhiều trang giấy. Ảnh được tự động nén gọn phía trình duyệt trước khi gửi lên hệ thống chấm AI.
+                    </p>
+
+                    {queuedImages.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+                        {queuedImages.map((img, imgIdx) => (
+                          <div
+                            key={img.id}
+                            className="relative group rounded-xl border border-slate-200 bg-white overflow-hidden shadow-sm"
+                          >
+                            <img
+                              src={img.previewUrl}
+                              alt={`Trang ${imgIdx + 1}`}
+                              className="h-36 w-full object-cover"
+                            />
+                            <div className="p-2 text-[10px] text-slate-600 flex items-center justify-between bg-slate-50">
+                              <span>
+                                Trang {imgIdx + 1} ({formatFileSize(img.compressedSize)})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveQueuedImage(q.id, img.id)}
+                                className="text-red-500 hover:text-red-700"
+                                title="Xóa ảnh này"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        )}
+
+        <div className="flex justify-center pt-4">
+          <button
+            type="button"
+            onClick={() => handleSubmitExam(false)}
+            disabled={submitting}
+            className="inline-flex items-center gap-2 rounded-2xl bg-emerald-600 px-8 py-3.5 text-base font-bold text-white shadow-md hover:bg-emerald-700 disabled:opacity-60 transition-colors"
+          >
+            <Send className="h-5 w-5" />
+            <span>Hoàn tất &amp; Nộp bài thi</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

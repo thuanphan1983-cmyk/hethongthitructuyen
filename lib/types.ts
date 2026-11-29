@@ -1,0 +1,212 @@
+export type QuestionPart = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
+
+export interface MultipleChoiceOption {
+  label: 'A' | 'B' | 'C' | 'D';
+  text: string;
+}
+
+export interface TrueFalseStatement {
+  label: 'a' | 'b' | 'c' | 'd';
+  text: string;
+  is_true: boolean;
+}
+
+export interface EssayRubricStep {
+  step: string;
+  description: string;
+  points: number;
+}
+
+export interface MultipleChoiceQuestionInput {
+  id?: string;
+  question_number: number;
+  points: number;
+  prompt: string;
+  options: MultipleChoiceOption[];
+  correct_answer: 'A' | 'B' | 'C' | 'D';
+  explanation: string;
+}
+
+export interface TrueFalseQuestionInput {
+  id?: string;
+  question_number: number;
+  points: number;
+  prompt: string;
+  statements: TrueFalseStatement[];
+  explanation: string;
+}
+
+export interface ShortAnswerQuestionInput {
+  id?: string;
+  question_number: number;
+  points: number;
+  prompt: string;
+  correct_answer: string;
+  accepted_variants: string[];
+  explanation: string;
+}
+
+export interface EssayQuestionInput {
+  id?: string;
+  question_number: number;
+  points: number;
+  prompt: string;
+  solution: string;
+  rubric: EssayRubricStep[];
+}
+
+export interface ParsedExamData {
+  title: string;
+  description: string;
+  multiple_choice: MultipleChoiceQuestionInput[];
+  true_false: TrueFalseQuestionInput[];
+  short_answer: ShortAnswerQuestionInput[];
+  essay: EssayQuestionInput[];
+}
+
+export interface ClassRecord {
+  id: string;
+  name: string;
+  created_at: string;
+}
+
+export interface StudentRecord {
+  id: string;
+  class_id: string;
+  order_index: number;
+  full_name: string;
+  student_code: string;
+  access_code: string | null;
+  created_at: string;
+}
+
+export interface ExamRecord {
+  id: string;
+  title: string;
+  description: string | null;
+  total_points: number;
+  source_filename: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface ExamQuestionContent {
+  prompt: string;
+  options?: MultipleChoiceOption[];
+  statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string }>;
+}
+
+export interface ExamQuestionAnswer {
+  correct?: string;
+  statements?: Record<'a' | 'b' | 'c' | 'd', boolean>;
+  accepted_variants?: string[];
+  explanation?: string;
+  solution?: string;
+  rubric?: EssayRubricStep[];
+}
+
+export interface ExamQuestionRecord {
+  id: string;
+  exam_id: string;
+  part: QuestionPart;
+  question_number: number;
+  points: number;
+  content: ExamQuestionContent;
+  answer: ExamQuestionAnswer;
+  created_at: string;
+}
+
+export interface ExamAssignmentRecord {
+  id: string;
+  exam_id: string;
+  class_id: string;
+  start_time: string;
+  end_time: string;
+  duration_minutes: number;
+  shuffle_questions: boolean;
+  shuffle_options: boolean;
+  require_access_code: boolean;
+  created_at: string;
+  classes?: ClassRecord;
+  exams?: ExamRecord;
+}
+
+export interface EssayStepGrade {
+  step: string;
+  description: string;
+  max_points: number;
+  earned_points: number;
+  status: 'correct' | 'partial' | 'incorrect' | 'missing';
+  feedback: string;
+}
+
+export interface EssayQuestionGrade {
+  question_id: string;
+  question_number: number;
+  score: number;
+  max_score: number;
+  overall_comment: string;
+  steps: EssayStepGrade[];
+  teacher_adjusted_score?: number;
+  teacher_note?: string;
+  graded_at?: string;
+}
+
+export interface AutoScoreBreakdown {
+  mc_score: number;
+  mc_max: number;
+  mc_detail: Record<
+    string,
+    {
+      selected: string | null;
+      correct: string;
+      earned: number;
+      max: number;
+    }
+  >;
+  tf_score: number;
+  tf_max: number;
+  tf_detail: Record<
+    string,
+    {
+      selected: Record<string, boolean | null>;
+      correct: Record<string, boolean>;
+      correct_count: number;
+      earned: number;
+      max: number;
+    }
+  >;
+  short_score: number;
+  short_max: number;
+  short_detail: Record<
+    string,
+    {
+      answer: string;
+      correct: string;
+      is_correct: boolean;
+      earned: number;
+      max: number;
+    }
+  >;
+  essay_score: number;
+  essay_max: number;
+  essay_grading: Record<string, EssayQuestionGrade>;
+}
+
+export interface SubmissionRecord {
+  id: string;
+  assignment_id: string;
+  student_id: string;
+  started_at: string | null;
+  submitted_at: string | null;
+  status: 'in_progress' | 'submitted' | 'grading_essay' | 'graded';
+  mc_answers: Record<string, string>;
+  tf_answers: Record<string, Record<string, boolean | null>>;
+  short_answers: Record<string, string>;
+  essay_images: Record<string, string[]>;
+  auto_score: AutoScoreBreakdown;
+  final_score: number;
+  created_at: string;
+  students?: StudentRecord & { classes?: ClassRecord };
+  exam_assignments?: ExamAssignmentRecord;
+}
