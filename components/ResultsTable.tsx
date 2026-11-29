@@ -19,6 +19,7 @@ import {
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
 import { computeEssayTotal, computeFinalScore } from '@/lib/scoring';
+import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
 import type {
   ClassRecord,
   EssayQuestionGrade,
@@ -244,10 +245,17 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     setRegradingId(questionId || submissionId);
     setModalNotice(null);
     try {
+      const browserCreds = getBrowserSavedSupabaseCredentials();
       const response = await fetch('/api/grade-essay', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ submissionId, questionId }),
+        body: JSON.stringify({
+          submissionId,
+          questionId,
+          ...(browserCreds
+            ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
+            : {}),
+        }),
       });
 
       const payload = (await response.json()) as {

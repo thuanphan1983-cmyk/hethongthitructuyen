@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   Users,
@@ -13,9 +13,19 @@ import {
   Sparkles,
   AlertTriangle,
   BookOpenCheck,
+  CheckCircle2,
+  Copy,
+  Check,
+  Database,
+  Cpu,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
 } from 'lucide-react';
+import { createClient } from '@supabase/supabase-js';
 import { Navbar } from '@/components/Navbar';
 import { useSupabase } from '@/components/SupabaseProvider';
+import { SUPABASE_SCHEMA_SQL } from '@/lib/schemaSql';
 import type { ExamAssignmentRecord } from '@/lib/types';
 
 interface DashboardStats {
@@ -35,8 +45,21 @@ interface GroupedOpenExam {
   endTime: string;
 }
 
+interface HealthStatus {
+  supabaseConfigured: boolean;
+  geminiConfigured: boolean;
+  environment: 'vercel' | 'local';
+}
+
 export default function HomePage() {
-  const { supabase, isConfigured, configError } = useSupabase();
+  const {
+    supabase,
+    isConfigured,
+    configSource,
+    saveQuickCredentials,
+    clearQuickCredentials,
+  } = useSupabase();
+
   const [stats, setStats] = useState<DashboardStats>({
     classesCount: 0,
     studentsCount: 0,
@@ -45,87 +68,347 @@ export default function HomePage() {
   });
   const [openExams, setOpenExams] = useState<GroupedOpenExam[]>([]);
   const [loading, setLoading] = useState(true);
+  const [dbSchemaMissing, setDbSchemaMissing] = useState(false);
+
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [showSetupWizard, setShowSetupWizard] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
+
+  // Form kết nối nhanh trên trình duyệt
+  const [quickUrl, setQuickUrl] = useState('');
+  const [quickAnonKey, setQuickAnonKey] = useState('');
+  const [testingConn, setTestingConn] = useState(false);
+  const [connFeedback, setConnFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setDbSchemaMissing(false);
+
+    try {
+      const healthRes = await fetch('/api/health');
+      if (healthRes.ok) {
+        const h = (await healthRes.json()) as HealthStatus;
+        setHealth(h);
+      }
+    } catch {
+      // Ignore health check error
+    }
+
+    if (!supabase) {
+      setShowSetupWizard(true);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const [classesRes, studentsRes, examsRes, submissionsRes, assignmentsRes] =
+        await Promise.all([
+          supabase.from('classes').select('id', { count: 'exact', head: true }),
+          supabase.from('students').select('id', { count: 'exact', head: true }),
+          supabase.from('exams').select('id', { count: 'exact', head: true }),
+          supabase.from('submissions').select('id', { count: 'exact', head: true }),
+          supabase
+            .from('exam_assignments')
+            .select('*, exams(*), classes(*)')
+            .gte('end_time', new Date().toISOString())
+            .order('start_time', { ascending: true }),
+        ]);
+
+      if (classesRes.error) {
+        const msg = classesRes.error.message.toLowerCase();
+        if (msg.includes('relation') || msg.includes('does not exist') || msg.includes('schema cache')) {
+          setDbSchemaMissing(true);
+          setShowSetupWizard(true);
+        }
+      }
+
+      setStats({
+        classesCount: classesRes.count || 0,
+        studentsCount: studentsRes.count || 0,
+        examsCount: examsRes.count || 0,
+        submissionsCount: submissionsRes.count || 0,
+      });
+
+      const groupedMap = new Map<string, GroupedOpenExam>();
+      const rows = (assignmentsRes.data || []) as ExamAssignmentRecord[];
+
+      for (const row of rows) {
+        if (!row.exams) continue;
+        const existing = groupedMap.get(row.exam_id);
+        const className = row.classes?.name || 'Lớp học';
+        if (existing) {
+          if (!existing.classNames.includes(className)) {
+            existing.classNames.push(className);
+          }
+        } else {
+          groupedMap.set(row.exam_id, {
+            examId: row.exam_id,
+            title: row.exams.title,
+            description: row.exams.description,
+            classNames: [className],
+            durationMinutes: row.duration_minutes,
+            startTime: row.start_time,
+            endTime: row.end_time,
+          });
+        }
+      }
+
+      setOpenExams(Array.from(groupedMap.values()));
+    } catch (err) {
+      console.error('Lỗi tải dữ liệu trang chủ:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [supabase]);
 
   useEffect(() => {
-    const loadDashboard = async () => {
-      if (!supabase) {
-        setLoading(false);
-        return;
-      }
-
-      try {
-        const [classesRes, studentsRes, examsRes, submissionsRes, assignmentsRes] =
-          await Promise.all([
-            supabase.from('classes').select('id', { count: 'exact', head: true }),
-            supabase.from('students').select('id', { count: 'exact', head: true }),
-            supabase.from('exams').select('id', { count: 'exact', head: true }),
-            supabase.from('submissions').select('id', { count: 'exact', head: true }),
-            supabase
-              .from('exam_assignments')
-              .select('*, exams(*), classes(*)')
-              .gte('end_time', new Date().toISOString())
-              .order('start_time', { ascending: true }),
-          ]);
-
-        setStats({
-          classesCount: classesRes.count || 0,
-          studentsCount: studentsRes.count || 0,
-          examsCount: examsRes.count || 0,
-          submissionsCount: submissionsRes.count || 0,
-        });
-
-        const groupedMap = new Map<string, GroupedOpenExam>();
-        const rows = (assignmentsRes.data || []) as ExamAssignmentRecord[];
-
-        for (const row of rows) {
-          if (!row.exams) continue;
-          const existing = groupedMap.get(row.exam_id);
-          const className = row.classes?.name || 'Lớp học';
-          if (existing) {
-            if (!existing.classNames.includes(className)) {
-              existing.classNames.push(className);
-            }
-          } else {
-            groupedMap.set(row.exam_id, {
-              examId: row.exam_id,
-              title: row.exams.title,
-              description: row.exams.description,
-              classNames: [className],
-              durationMinutes: row.duration_minutes,
-              startTime: row.start_time,
-              endTime: row.end_time,
-            });
-          }
-        }
-
-        setOpenExams(Array.from(groupedMap.values()));
-      } catch (err) {
-        console.error('Lỗi tải dữ liệu trang chủ:', err);
-      } finally {
-        setLoading(false);
-      }
-    };
-
     loadDashboard();
-  }, [supabase]);
+  }, [loadDashboard]);
+
+  const handleCopySql = async () => {
+    await navigator.clipboard.writeText(SUPABASE_SCHEMA_SQL);
+    setCopiedSql(true);
+    setTimeout(() => setCopiedSql(false), 2500);
+  };
+
+  const handleQuickConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = quickUrl.trim();
+    const key = quickAnonKey.trim();
+
+    if (!url.startsWith('https://') || !key) {
+      setConnFeedback({
+        type: 'error',
+        text: 'Vui lòng nhập đúng định dạng Supabase Project URL (https://...) và Anon Key.',
+      });
+      return;
+    }
+
+    setTestingConn(true);
+    setConnFeedback(null);
+
+    try {
+      const testClient = createClient(url, key, { auth: { persistSession: false } });
+      const { error } = await testClient
+        .from('classes')
+        .select('id', { count: 'exact', head: true });
+
+      if (error) {
+        const lower = error.message.toLowerCase();
+        if (lower.includes('relation') || lower.includes('schema cache') || lower.includes('does not exist')) {
+          saveQuickCredentials(url, key);
+          setDbSchemaMissing(true);
+          setConnFeedback({
+            type: 'error',
+            text: 'Đã kết nối tới Supabase URL, nhưng chưa có bảng dữ liệu! Hãy copy schema.sql bên dưới và chạy trong Supabase SQL Editor.',
+          });
+          return;
+        }
+        throw new Error(error.message);
+      }
+
+      saveQuickCredentials(url, key);
+      setConnFeedback({
+        type: 'success',
+        text: 'Kết nối Supabase thành công! Trình duyệt hiện đã sẵn sàng thao tác ngay.',
+      });
+    } catch (err) {
+      setConnFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không thể kết nối tới Supabase.',
+      });
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const geminiReady = health?.geminiConfigured ?? false;
 
   return (
     <div className="min-h-screen flex flex-col">
       <Navbar />
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 space-y-8">
-        {!isConfigured && (
-          <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-amber-900">
-            <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5 text-amber-600" />
-            <div className="text-sm">
-              <p className="font-semibold">Chưa kết nối Supabase</p>
-              <p className="mt-0.5">
-                {configError} Hãy tạo file <code className="font-mono bg-amber-100 px-1.5 py-0.5 rounded">.env.local</code> từ{' '}
-                <code className="font-mono bg-amber-100 px-1.5 py-0.5 rounded">.env.local.example</code> và chạy file{' '}
-                <code className="font-mono bg-amber-100 px-1.5 py-0.5 rounded">schema.sql</code> trong Supabase SQL Editor.
-              </p>
+        {/* Status Bar & Setup Assistant */}
+        {(!isConfigured || dbSchemaMissing || (health && !geminiReady) || configSource === 'browser') && (
+          <section className="rounded-2xl border border-amber-300 bg-amber-50/90 p-5 text-amber-950 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5 text-amber-600" />
+                <div className="space-y-1 text-sm">
+                  <p className="font-bold">
+                    {!isConfigured
+                      ? 'Chưa kết nối Supabase'
+                      : dbSchemaMissing
+                      ? 'Đã kết nối Supabase nhưng chưa chạy bảng schema.sql'
+                      : !geminiReady
+                      ? 'Chưa cấu hình GEMINI_API_KEY cho tính năng AI'
+                      : 'Đang dùng cấu hình kết nối nhanh trên trình duyệt'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
+                        isConfigured && !dbSchemaMissing
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-200/80 text-amber-900'
+                      }`}
+                    >
+                      <Database className="h-3.5 w-3.5" />
+                      Supabase:{' '}
+                      {!isConfigured
+                        ? 'Chưa cấu hình'
+                        : dbSchemaMissing
+                        ? 'Thiếu bảng schema.sql'
+                        : 'Đã kết nối'}
+                    </span>
+
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
+                        geminiReady
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-200/80 text-amber-900'
+                      }`}
+                    >
+                      <Cpu className="h-3.5 w-3.5" />
+                      Gemini AI: {geminiReady ? 'Sẵn sàng' : 'Thiếu GEMINI_API_KEY'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowSetupWizard((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100/70"
+              >
+                <span>{showSetupWizard ? 'Ẩn hướng dẫn cài đặt' : 'Mở cấu hình kết nối'}</span>
+                {showSetupWizard ? (
+                  <ChevronUp className="h-4 w-4" />
+                ) : (
+                  <ChevronDown className="h-4 w-4" />
+                )}
+              </button>
             </div>
-          </div>
+
+            {showSetupWizard && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 border-t border-amber-200 pt-4">
+                {/* Cột 1: Cấu hình Vercel + Copy SQL */}
+                <div className="rounded-xl border border-amber-200 bg-white p-4 space-y-3 text-xs text-slate-700">
+                  <p className="text-sm font-bold text-slate-900">
+                    1. Cài đặt chuẩn trên Vercel (cho cả Học sinh &amp; AI)
+                  </p>
+                  <ol className="list-decimal pl-4 space-y-1.5 leading-relaxed">
+                    <li>
+                      Mở <strong>Supabase -&gt; SQL Editor</strong>, dán mã SQL bên dưới và bấm{' '}
+                      <strong>Run</strong> để khởi tạo 6 bảng &amp; Storage bucket{' '}
+                      <code className="bg-slate-100 px-1 rounded">essay-images</code>.
+                    </li>
+                    <li>
+                      Trên <strong>Vercel Dashboard -&gt; Settings -&gt; Environment Variables</strong>{' '}
+                      (hoặc file <code className="bg-slate-100 px-1 rounded">.env.local</code> nếu chạy local), thêm đủ 3 biến:
+                      <ul className="mt-1 space-y-0.5 font-mono text-[11px] text-blue-700">
+                        <li>NEXT_PUBLIC_SUPABASE_URL</li>
+                        <li>NEXT_PUBLIC_SUPABASE_ANON_KEY</li>
+                        <li>GEMINI_API_KEY</li>
+                      </ul>
+                    </li>
+                    <li>
+                      Vào tab <strong>Deployments -&gt; Redeploy</strong> trên Vercel để áp dụng biến môi trường mới.
+                    </li>
+                  </ol>
+
+                  <div className="pt-1 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCopySql}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                    >
+                      {copiedSql ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                          <span>Đã sao chép schema.sql!</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>Sao chép toàn bộ schema.sql</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Cột 2: Kết nối nhanh trình duyệt */}
+                <form
+                  onSubmit={handleQuickConnect}
+                  className="rounded-xl border border-amber-200 bg-white p-4 space-y-3 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm font-bold text-slate-900">
+                      2. Kết nối nhanh Supabase trên trình duyệt này
+                    </p>
+                    {configSource === 'browser' && (
+                      <button
+                        type="button"
+                        onClick={clearQuickCredentials}
+                        className="text-red-600 font-semibold hover:underline"
+                      >
+                        Xóa cấu hình tạm
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-slate-600">
+                    Dùng để giáo viên kiểm tra kết nối và nhập lớp/đề ngay trước khi cấu hình xong Environment Variables trên Vercel.
+                  </p>
+
+                  <div className="space-y-2">
+                    <input
+                      type="url"
+                      value={quickUrl}
+                      onChange={(e) => setQuickUrl(e.target.value)}
+                      placeholder="NEXT_PUBLIC_SUPABASE_URL (VD: https://xxxx.supabase.co)"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                    />
+                    <input
+                      type="password"
+                      value={quickAnonKey}
+                      onChange={(e) => setQuickAnonKey(e.target.value)}
+                      placeholder="NEXT_PUBLIC_SUPABASE_ANON_KEY (eyJ...)"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+
+                  {connFeedback && (
+                    <div
+                      className={`rounded-lg px-3 py-2 font-medium ${
+                        connFeedback.type === 'success'
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : 'bg-red-50 text-red-800 border border-red-200'
+                      }`}
+                    >
+                      {connFeedback.text}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={testingConn}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    {testingConn ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>Kiểm tra &amp; Kết nối ngay</span>
+                  </button>
+                </form>
+              </div>
+            )}
+          </section>
         )}
 
         {/* Hero Banner */}

@@ -41,6 +41,8 @@ export default function ClassesAdminPage() {
   const [manualCode, setManualCode] = useState('');
   const [manualAccessCode, setManualAccessCode] = useState('');
   const [addingManual, setAddingManual] = useState(false);
+  const [creatingDemo, setCreatingDemo] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
   const loadClasses = useCallback(async () => {
@@ -49,6 +51,7 @@ export default function ClassesAdminPage() {
       return;
     }
     setLoadingClasses(true);
+    setLoadError(null);
     try {
       const { data, error } = await supabase
         .from('classes')
@@ -61,11 +64,47 @@ export default function ClassesAdminPage() {
         setSelectedClassId(list[0].id);
       }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Lỗi tải danh sách lớp.';
+      setLoadError(msg);
       console.error('Lỗi tải danh sách lớp:', err);
     } finally {
       setLoadingClasses(false);
     }
   }, [supabase, selectedClassId]);
+
+  const handleSeedDemoClass = async () => {
+    if (!supabase) return;
+    setCreatingDemo(true);
+    setLoadError(null);
+    try {
+      const { data: cls, error: clsErr } = await supabase
+        .from('classes')
+        .upsert({ name: '12A10' }, { onConflict: 'name' })
+        .select('*')
+        .single();
+      if (clsErr || !cls) throw new Error(clsErr?.message || 'Không tạo được lớp mẫu.');
+
+      const demoStudents = [
+        { order_index: 1, full_name: 'Nguyễn Minh Anh', student_code: '12A10_01', access_code: 'AN1001' },
+        { order_index: 2, full_name: 'Trần Hoàng Bảo', student_code: '12A10_02', access_code: 'BA1002' },
+        { order_index: 3, full_name: 'Lê Thảo Chi', student_code: '12A10_03', access_code: 'CH1003' },
+        { order_index: 4, full_name: 'Phạm Quốc Dũng', student_code: '12A10_04', access_code: 'DU1004' },
+        { order_index: 5, full_name: 'Võ Khánh Linh', student_code: '12A10_05', access_code: 'LI1005' },
+      ].map((s) => ({ ...s, class_id: cls.id }));
+
+      const { error: stErr } = await supabase
+        .from('students')
+        .upsert(demoStudents, { onConflict: 'class_id,student_code' });
+      if (stErr) throw new Error(stErr.message);
+
+      await loadClasses();
+      setSelectedClassId(cls.id);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Không tạo được lớp mẫu.');
+    } finally {
+      setCreatingDemo(false);
+    }
+  };
 
   const loadStudents = useCallback(async () => {
     if (!supabase || !selectedClassId) {
@@ -239,7 +278,18 @@ export default function ClassesAdminPage() {
 
         {!isConfigured && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-            Vui lòng cấu hình Supabase trong <code className="font-mono">.env.local</code> để sử dụng tính năng quản lý lớp học.
+            Vui lòng kết nối Supabase tại{' '}
+            <a href="/" className="font-semibold underline">
+              Trang chủ
+            </a>{' '}
+            hoặc cấu hình biến môi trường trên Vercel để sử dụng tính năng quản lý lớp học.
+          </div>
+        )}
+
+        {loadError && (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+            Lỗi truy vấn Supabase: {loadError}. Hãy kiểm tra bạn đã chạy file{' '}
+            <code className="font-mono">schema.sql</code> trong Supabase SQL Editor chưa.
           </div>
         )}
 
@@ -268,8 +318,21 @@ export default function ClassesAdminPage() {
               {loadingClasses ? (
                 <div className="py-6 text-center text-sm text-slate-500">Đang tải lớp...</div>
               ) : classes.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-                  Chưa có lớp học nào. Hãy tạo lớp đầu tiên ở phía trên (VD: 11A2, 12A10).
+                <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 space-y-3">
+                  <p>
+                    Chưa có lớp học nào. Hãy tạo lớp đầu tiên ở phía trên (VD: 11A2, 12A10).
+                  </p>
+                  {isConfigured && (
+                    <button
+                      type="button"
+                      onClick={handleSeedDemoClass}
+                      disabled={creatingDemo}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                    >
+                      {creatingDemo && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>Tạo lớp mẫu 12A10 (5 HS)</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-1.5">

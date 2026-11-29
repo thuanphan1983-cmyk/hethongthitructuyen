@@ -23,6 +23,7 @@ import {
   formatFileSize,
 } from '@/lib/imageCompression';
 import { computeFinalScore, gradeObjectiveQuestions } from '@/lib/scoring';
+import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
 import type {
   ClassRecord,
   ExamAssignmentRecord,
@@ -558,10 +559,16 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           setSubmitStatusText(
             'Gemini AI đang chấm bài tự luận viết tay theo Rubric từng bước...'
           );
+          const browserCreds = getBrowserSavedSupabaseCredentials();
           const gradeResponse = await fetch('/api/grade-essay', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ submissionId: finalSubmission.id }),
+            body: JSON.stringify({
+              submissionId: finalSubmission.id,
+              ...(browserCreds
+                ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
+                : {}),
+            }),
           });
 
           const gradePayload = (await gradeResponse.json()) as {
@@ -1015,6 +1022,95 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           </div>
         )}
 
+        {/* Bảng điều hướng câu hỏi nhanh */}
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+            <span className="font-bold text-slate-800">Bảng theo dõi câu hỏi</span>
+            <div className="flex items-center gap-3">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-blue-600" />
+                Đã trả lời
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-slate-200 border border-slate-300" />
+                Chưa trả lời
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {orderedParts.mc.map((q, idx) => {
+              const done = Boolean(mcAnswers[q.id]);
+              return (
+                <a
+                  key={q.id}
+                  href={`#q-${q.id}`}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    done
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  I.{idx + 1}
+                </a>
+              );
+            })}
+            {orderedParts.tf.map((q, idx) => {
+              const map = tfAnswers[q.id] || {};
+              const count = Object.values(map).filter((v) => typeof v === 'boolean').length;
+              const done = count === 4;
+              const partial = count > 0 && count < 4;
+              return (
+                <a
+                  key={q.id}
+                  href={`#q-${q.id}`}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    done
+                      ? 'bg-indigo-600 text-white'
+                      : partial
+                      ? 'bg-indigo-100 text-indigo-800'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  II.{idx + 1}
+                </a>
+              );
+            })}
+            {orderedParts.sa.map((q, idx) => {
+              const done = Boolean((shortAnswers[q.id] || '').trim());
+              return (
+                <a
+                  key={q.id}
+                  href={`#q-${q.id}`}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    done
+                      ? 'bg-teal-600 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  III.{idx + 1}
+                </a>
+              );
+            })}
+            {orderedParts.es.map((q, idx) => {
+              const done = (essayImageQueue[q.id] || []).length > 0;
+              return (
+                <a
+                  key={q.id}
+                  href={`#q-${q.id}`}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    done
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  IV.{idx + 1}
+                </a>
+              );
+            })}
+          </div>
+        </div>
+
         {/* PHẦN I: TRẮC NGHIỆM NHIỀU LỰA CHỌN */}
         {orderedParts.mc.length > 0 && (
           <section className="space-y-4">
@@ -1029,7 +1125,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               return (
                 <div
                   key={q.id}
-                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                  id={`q-${q.id}`}
+                  className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
                 >
                   <MathRenderer
                     content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
@@ -1091,7 +1188,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               return (
                 <div
                   key={q.id}
-                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                  id={`q-${q.id}`}
+                  className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
                 >
                   <MathRenderer
                     content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
@@ -1165,7 +1263,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             {orderedParts.sa.map((q, idx) => (
               <div
                 key={q.id}
-                className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+                id={`q-${q.id}`}
+                className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
               >
                 <MathRenderer
                   content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
@@ -1204,7 +1303,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               return (
                 <div
                   key={q.id}
-                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                  id={`q-${q.id}`}
+                  className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <MathRenderer

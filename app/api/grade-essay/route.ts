@@ -46,6 +46,8 @@ interface DirectGradeRequest {
   rubric?: EssayRubricStep[];
   maxScore?: number;
   imageUrls?: string[];
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
 }
 
 export async function POST(request: NextRequest) {
@@ -54,7 +56,11 @@ export async function POST(request: NextRequest) {
 
     // Trường hợp 1: Chấm toàn bộ (hoặc 1 câu) trong bản ghi submission trên Supabase
     if (body.submissionId) {
-      const supabase = getSupabaseClient();
+      const supabase = getSupabaseClient(
+        body.supabaseUrl && body.supabaseAnonKey
+          ? { url: body.supabaseUrl, anonKey: body.supabaseAnonKey }
+          : undefined
+      );
 
       const { data: submissionData, error: subError } = await supabase
         .from('submissions')

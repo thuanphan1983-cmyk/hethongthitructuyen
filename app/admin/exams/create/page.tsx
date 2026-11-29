@@ -12,11 +12,14 @@ import {
   Trash2,
   Send,
   ExternalLink,
+  BookOpen,
+  Edit3,
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
 import { useSupabase } from '@/components/SupabaseProvider';
-import type { ExamRecord, ParsedExamData } from '@/lib/types';
+import { compressHandwritingImage } from '@/lib/imageCompression';
+import type { ExamQuestionRecord, ExamRecord, ParsedExamData } from '@/lib/types';
 
 const EMPTY_EXAM: ParsedExamData = {
   title: 'Đề kiểm tra môn Toán',
@@ -27,6 +30,77 @@ const EMPTY_EXAM: ParsedExamData = {
   essay: [],
 };
 
+const SAMPLE_MATH_12_EXAM: ParsedExamData = {
+  title: 'Đề kiểm tra Minh họa Toán 12 (4 phần chuẩn Bộ GD&ĐT)',
+  description: 'Khảo sát hàm số, Nguyên hàm - Tích phân và Hình học không gian Oxyz',
+  multiple_choice: [
+    {
+      question_number: 1,
+      points: 0.25,
+      prompt: 'Cho hàm số $y = x^3 - 3x^2 + 2$. Số điểm cực trị của hàm số đã cho là:',
+      options: [
+        { label: 'A', text: '$2$' },
+        { label: 'B', text: '$1$' },
+        { label: 'C', text: '$0$' },
+        { label: 'D', text: '$3$' },
+      ],
+      correct_answer: 'A',
+      explanation: "Ta có $y' = 3x^2 - 6x = 0 \\Leftrightarrow x = 0$ hoặc $x = 2$, nên hàm số có 2 điểm cực trị.",
+    },
+    {
+      question_number: 2,
+      points: 0.25,
+      prompt: 'Tập nghiệm của bất phương trình $\\log_2(x - 1) < 3$ là:',
+      options: [
+        { label: 'A', text: '$(1; 9)$' },
+        { label: 'B', text: '$(-\\infty; 9)$' },
+        { label: 'C', text: '$(1; 7)$' },
+        { label: 'D', text: '$(9; +\\infty)$' },
+      ],
+      correct_answer: 'A',
+      explanation: 'Điều kiện $x > 1$ và $x - 1 < 2^3 = 8 \\Leftrightarrow 1 < x < 9$.',
+    },
+  ],
+  true_false: [
+    {
+      question_number: 1,
+      points: 1.0,
+      prompt: 'Cho hàm số $f(x) = \\frac{x^2 - 3x + 3}{x - 1}$. Xét tính đúng sai của các mệnh đề sau:',
+      statements: [
+        { label: 'a', text: 'Tập xác định của hàm số là $D = \\mathbb{R} \\setminus \\{1\\}$.', is_true: true },
+        { label: 'b', text: 'Đạo hàm của hàm số là $f\'(x) = \\frac{x^2 - 2x}{(x - 1)^2}$.', is_true: true },
+        { label: 'c', text: 'Hàm số đạt cực đại tại $x = 2$.', is_true: false },
+        { label: 'd', text: 'Đồ thị hàm số có đường tiệm cận xiên là $y = x - 2$.', is_true: true },
+      ],
+      explanation: 'Biến đổi $f(x) = x - 2 + \\frac{1}{x - 1}$, suy ra tiệm cận xiên $y = x - 2$ và $x = 0$ là cực đại, $x = 2$ là cực tiểu.',
+    },
+  ],
+  short_answer: [
+    {
+      question_number: 1,
+      points: 0.5,
+      prompt: 'Tính giá trị của tích phân $I = \\int_1^2 \\left(3x^2 + 2x\\right)\\,dx$.',
+      correct_answer: '10',
+      accepted_variants: ['10.0'],
+      explanation: '$I = \\left.(x^3 + x^2)\\right|_1^2 = (8 + 4) - (1 + 1) = 10$.',
+    },
+  ],
+  essay: [
+    {
+      question_number: 1,
+      points: 2.0,
+      prompt: 'Tìm giá trị lớn nhất và giá trị nhỏ nhất của hàm số $y = x^3 - 3x + 4$ trên đoạn $[0; 2]$.',
+      solution:
+        "Hàm số liên tục trên $[0; 2]$. Ta có $y' = 3x^2 - 3 = 0 \\Leftrightarrow x = 1 \\in [0; 2]$ (loại $x = -1$). Tính $y(0) = 4$, $y(1) = 2$, $y(2) = 6$. Vậy $\\max_{[0;2]} y = 6$ tại $x = 2$ và $\\min_{[0;2]} y = 2$ tại $x = 1$.",
+      rubric: [
+        { step: 'Bước 1', description: "Tính đúng đạo hàm $y' = 3x^2 - 3$ và tìm nghiệm $x = 1 \\in [0; 2]$.", points: 0.75 },
+        { step: 'Bước 2', description: 'Tính đúng các giá trị $y(0) = 4$, $y(1) = 2$, $y(2) = 6$.', points: 0.75 },
+        { step: 'Bước 3', description: 'Kết luận chính xác $\\max = 6$ và $\\min = 2$.', points: 0.5 },
+      ],
+    },
+  ],
+};
+
 export default function CreateExamPage() {
   const { supabase, isConfigured } = useSupabase();
 
@@ -35,6 +109,7 @@ export default function CreateExamPage() {
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [examData, setExamData] = useState<ParsedExamData | null>(null);
+  const [editingExamId, setEditingExamId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedExamId, setSavedExamId] = useState<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<{
@@ -59,16 +134,29 @@ export default function CreateExamPage() {
     loadExistingExams();
   }, [loadExistingExams]);
 
-  const handleParseFile = async (fileToParse: File) => {
-    setSelectedFile(fileToParse);
+  const handleParseFile = async (rawFile: File) => {
+    setSelectedFile(rawFile);
     setParsing(true);
     setParseError(null);
     setSavedExamId(null);
     setSaveMessage(null);
+    setEditingExamId(null);
 
     try {
+      let fileToSend = rawFile;
+
+      // Nén ảnh lớn để tránh vượt giới hạn 4.5MB payload của Vercel Function
+      if (rawFile.type.startsWith('image/') && rawFile.size > 3.5 * 1024 * 1024) {
+        const compressed = await compressHandwritingImage(rawFile, 2000);
+        fileToSend = compressed.file;
+      } else if (rawFile.size > 4.4 * 1024 * 1024) {
+        throw new Error(
+          'Dung lượng tệp PDF/Word vượt quá 4.4 MB (giới hạn serverless Vercel). Vui lòng nén nhẹ file hoặc chuyển thành ảnh/Word gọn hơn.'
+        );
+      }
+
       const formData = new FormData();
-      formData.append('file', fileToParse);
+      formData.append('file', fileToSend);
 
       const response = await fetch('/api/parse-exam', {
         method: 'POST',
@@ -94,11 +182,87 @@ export default function CreateExamPage() {
     }
   };
 
+  const handleLoadExamToEdit = async (examRecord: ExamRecord) => {
+    if (!supabase) return;
+    setSaveMessage(null);
+    setSavedExamId(null);
+    try {
+      const { data: qData, error } = await supabase
+        .from('exam_questions')
+        .select('*')
+        .eq('exam_id', examRecord.id)
+        .order('question_number', { ascending: true });
+      if (error) throw error;
+
+      const rows = (qData || []) as ExamQuestionRecord[];
+      const loaded: ParsedExamData = {
+        title: examRecord.title,
+        description: examRecord.description || '',
+        multiple_choice: rows
+          .filter((q) => q.part === 'multiple_choice')
+          .map((q, idx) => ({
+            question_number: idx + 1,
+            points: Number(q.points) || 0.25,
+            prompt: q.content?.prompt || '',
+            options: q.content?.options || [
+              { label: 'A', text: '' },
+              { label: 'B', text: '' },
+              { label: 'C', text: '' },
+              { label: 'D', text: '' },
+            ],
+            correct_answer: (q.answer?.correct || 'A') as 'A' | 'B' | 'C' | 'D',
+            explanation: q.answer?.explanation || '',
+          })),
+        true_false: rows
+          .filter((q) => q.part === 'true_false')
+          .map((q, idx) => ({
+            question_number: idx + 1,
+            points: Number(q.points) || 1.0,
+            prompt: q.content?.prompt || '',
+            statements: (q.content?.statements || []).map((st) => ({
+              label: st.label,
+              text: st.text,
+              is_true: Boolean(q.answer?.statements?.[st.label]),
+            })),
+            explanation: q.answer?.explanation || '',
+          })),
+        short_answer: rows
+          .filter((q) => q.part === 'short_answer')
+          .map((q, idx) => ({
+            question_number: idx + 1,
+            points: Number(q.points) || 0.5,
+            prompt: q.content?.prompt || '',
+            correct_answer: q.answer?.correct || '',
+            accepted_variants: q.answer?.accepted_variants || [],
+            explanation: q.answer?.explanation || '',
+          })),
+        essay: rows
+          .filter((q) => q.part === 'essay')
+          .map((q, idx) => ({
+            question_number: idx + 1,
+            points: Number(q.points) || 1.0,
+            prompt: q.content?.prompt || '',
+            solution: q.answer?.solution || '',
+            rubric: q.answer?.rubric || [],
+          })),
+      };
+
+      setEditingExamId(examRecord.id);
+      setExamData(loaded);
+      window.scrollTo({ top: 320, behavior: 'smooth' });
+    } catch (err) {
+      setSaveMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không tải được đề thi.',
+      });
+    }
+  };
+
   const handleSaveExam = async () => {
     if (!supabase || !examData) {
       setSaveMessage({
         type: 'error',
-        text: 'Chưa kết nối được Supabase. Hãy kiểm tra file .env.local.',
+        text: 'Chưa kết nối được Supabase. Hãy cấu hình Supabase tại Trang chủ hoặc Vercel Environment Variables.',
       });
       return;
     }
@@ -130,22 +294,38 @@ export default function CreateExamPage() {
             100
         ) / 100;
 
-      const { data: insertedExam, error: examErr } = await supabase
-        .from('exams')
-        .insert({
-          title: examData.title.trim() || 'Đề kiểm tra môn Toán',
-          description: examData.description.trim() || null,
-          total_points: totalPoints,
-          source_filename: selectedFile?.name || null,
-        })
-        .select('*')
-        .single();
+      let targetExamId = editingExamId;
 
-      if (examErr || !insertedExam) {
-        throw new Error(examErr?.message || 'Không thể lưu thông tin đề thi.');
+      if (targetExamId) {
+        const { error: updateErr } = await supabase
+          .from('exams')
+          .update({
+            title: examData.title.trim() || 'Đề kiểm tra môn Toán',
+            description: examData.description.trim() || null,
+            total_points: totalPoints,
+          })
+          .eq('id', targetExamId);
+        if (updateErr) throw new Error(updateErr.message);
+
+        await supabase.from('exam_questions').delete().eq('exam_id', targetExamId);
+      } else {
+        const { data: insertedExam, error: examErr } = await supabase
+          .from('exams')
+          .insert({
+            title: examData.title.trim() || 'Đề kiểm tra môn Toán',
+            description: examData.description.trim() || null,
+            total_points: totalPoints,
+            source_filename: selectedFile?.name || null,
+          })
+          .select('*')
+          .single();
+
+        if (examErr || !insertedExam) {
+          throw new Error(examErr?.message || 'Không thể lưu thông tin đề thi.');
+        }
+        targetExamId = insertedExam.id as string;
       }
 
-      const examId = insertedExam.id as string;
       const questionRows: Array<{
         exam_id: string;
         part: 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
@@ -157,7 +337,7 @@ export default function CreateExamPage() {
 
       examData.multiple_choice.forEach((q, idx) => {
         questionRows.push({
-          exam_id: examId,
+          exam_id: targetExamId!,
           part: 'multiple_choice',
           question_number: idx + 1,
           points: Number(q.points) || 0.25,
@@ -178,7 +358,7 @@ export default function CreateExamPage() {
           statementAnswers[st.label] = Boolean(st.is_true);
         });
         questionRows.push({
-          exam_id: examId,
+          exam_id: targetExamId!,
           part: 'true_false',
           question_number: idx + 1,
           points: Number(q.points) || 1.0,
@@ -198,7 +378,7 @@ export default function CreateExamPage() {
 
       examData.short_answer.forEach((q, idx) => {
         questionRows.push({
-          exam_id: examId,
+          exam_id: targetExamId!,
           part: 'short_answer',
           question_number: idx + 1,
           points: Number(q.points) || 0.5,
@@ -215,7 +395,7 @@ export default function CreateExamPage() {
 
       examData.essay.forEach((q, idx) => {
         questionRows.push({
-          exam_id: examId,
+          exam_id: targetExamId!,
           part: 'essay',
           question_number: idx + 1,
           points: Number(q.points) || 1.0,
@@ -237,10 +417,11 @@ export default function CreateExamPage() {
         throw new Error(qErr.message);
       }
 
-      setSavedExamId(examId);
+      setSavedExamId(targetExamId);
+      setEditingExamId(targetExamId);
       setSaveMessage({
         type: 'success',
-        text: `Đã lưu thành công đề thi "${insertedExam.title}" (${questionRows.length} câu hỏi).`,
+        text: `Đã lưu thành công đề thi "${examData.title}" (${questionRows.length} câu hỏi).`,
       });
       await loadExistingExams();
     } catch (err) {
@@ -261,6 +442,9 @@ export default function CreateExamPage() {
     const { error } = await supabase.from('exams').delete().eq('id', id);
     if (!error) {
       setExistingExams((prev) => prev.filter((item) => item.id !== id));
+      if (editingExamId === id) {
+        setEditingExamId(null);
+      }
     }
   };
 
@@ -278,23 +462,43 @@ export default function CreateExamPage() {
               Tải lên đề thi PDF, Ảnh (.jpg, .png) hoặc Word (.docx). AI tự bóc tách 4 phần, giải đáp án và chia thang điểm Rubric tự luận.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setExamData({ ...EMPTY_EXAM });
-              setSavedExamId(null);
-              setSaveMessage(null);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <FilePlus2 className="h-4 w-4" />
-            <span>Soạn đề mới thủ công</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setExamData({ ...SAMPLE_MATH_12_EXAM });
+                setEditingExamId(null);
+                setSavedExamId(null);
+                setSaveMessage(null);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+            >
+              <BookOpen className="h-4 w-4" />
+              <span>Nạp đề mẫu Toán 12 (4 phần)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setExamData({ ...EMPTY_EXAM });
+                setEditingExamId(null);
+                setSavedExamId(null);
+                setSaveMessage(null);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <FilePlus2 className="h-4 w-4" />
+              <span>Soạn đề mới thủ công</span>
+            </button>
+          </div>
         </div>
 
         {!isConfigured && (
           <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-            Lưu ý: Cần cấu hình Supabase và <code className="font-mono">GEMINI_API_KEY</code> trong <code className="font-mono">.env.local</code> để phân tích và lưu đề thi.
+            Lưu ý: Cần kết nối Supabase tại{' '}
+            <Link href="/" className="font-semibold underline">
+              Trang chủ
+            </Link>{' '}
+            và cấu hình <code className="font-mono">GEMINI_API_KEY</code> trên Vercel để phân tích và lưu đề thi.
           </div>
         )}
 
@@ -411,6 +615,7 @@ export default function CreateExamPage() {
             onChange={setExamData}
             onSave={handleSaveExam}
             saving={saving}
+            saveLabel={editingExamId ? 'Cập nhật đề thi đã lưu' : 'Lưu đề thi vào Supabase'}
           />
         )}
 
@@ -436,7 +641,15 @@ export default function CreateExamPage() {
                       {new Date(ex.created_at).toLocaleString('vi-VN')}
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleLoadExamToEdit(ex)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      <span>Xem / Sửa đề</span>
+                    </button>
                     <Link
                       href={`/admin/results/${ex.id}`}
                       className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
