@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer, getOptionsGridClass } from './MathRenderer';
+import { QuestionFigure } from './QuestionFigure';
 import {
   compressHandwritingImage,
   formatFileSize,
@@ -1387,6 +1388,12 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                     className="text-sm sm:text-base text-slate-900"
                   />
 
+                  <QuestionFigure
+                    figureUrl={q.content?.figure_url}
+                    figureSvg={q.content?.figure_svg}
+                    alt={`Hình minh họa Câu ${idx + 1} Phần I`}
+                  />
+
                   <div className={getOptionsGridClass(displayOptions)}>
                     {displayOptions.map((opt) => {
                       const isChosen = selectedOriginal === opt.originalLabel;
@@ -1448,6 +1455,12 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   <MathRenderer
                     content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
                     className="text-sm sm:text-base text-slate-900"
+                  />
+
+                  <QuestionFigure
+                    figureUrl={q.content?.figure_url}
+                    figureSvg={q.content?.figure_svg}
+                    alt={`Hình minh họa Câu ${idx + 1} Phần II`}
                   />
 
                   <div className="space-y-2.5">
@@ -1525,6 +1538,12 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   className="text-sm sm:text-base text-slate-900"
                 />
 
+                <QuestionFigure
+                  figureUrl={q.content?.figure_url}
+                  figureSvg={q.content?.figure_svg}
+                  alt={`Hình minh họa Câu ${idx + 1} Phần III`}
+                />
+
                 <div className="max-w-xs">
                   <label className="block text-xs font-semibold text-slate-600 mb-1">
                     Nhập đáp án của bạn (chỉ điền số/giá trị):
@@ -1569,6 +1588,12 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                       {q.points} đ
                     </span>
                   </div>
+
+                  <QuestionFigure
+                    figureUrl={q.content?.figure_url}
+                    figureSvg={q.content?.figure_svg}
+                    alt={`Hình minh họa Câu ${idx + 1} Phần IV`}
+                  />
 
                   <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 space-y-3">
                     <div className="flex flex-wrap items-center gap-3">

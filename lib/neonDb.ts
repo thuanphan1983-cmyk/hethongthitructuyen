@@ -371,6 +371,10 @@ export async function saveExamWithQuestionsNeon(params: {
   };
 
   const questionRows: QuestionInsert[] = [];
+  const figureFields = (q: { figure_svg?: string; figure_url?: string }) => ({
+    ...(q.figure_svg ? { figure_svg: q.figure_svg } : {}),
+    ...(q.figure_url ? { figure_url: q.figure_url } : {}),
+  });
 
   examData.multiple_choice.forEach((q, idx) => {
     questionRows.push({
@@ -378,7 +382,7 @@ export async function saveExamWithQuestionsNeon(params: {
       part: 'multiple_choice',
       question_number: idx + 1,
       points: Number(q.points) || 0.25,
-      content: { prompt: q.prompt, options: q.options },
+      content: { prompt: q.prompt, ...figureFields(q), options: q.options },
       answer: { correct: q.correct_answer, explanation: q.explanation },
     });
   });
@@ -400,6 +404,7 @@ export async function saveExamWithQuestionsNeon(params: {
       points: Number(q.points) || 1.0,
       content: {
         prompt: q.prompt,
+        ...figureFields(q),
         statements: q.statements.map((st) => ({
           label: st.label,
           text: st.text,
@@ -415,7 +420,7 @@ export async function saveExamWithQuestionsNeon(params: {
       part: 'short_answer',
       question_number: idx + 1,
       points: Number(q.points) || 0.5,
-      content: { prompt: q.prompt },
+      content: { prompt: q.prompt, ...figureFields(q) },
       answer: {
         correct: q.correct_answer,
         accepted_variants: q.accepted_variants,
@@ -430,7 +435,7 @@ export async function saveExamWithQuestionsNeon(params: {
       part: 'essay',
       question_number: idx + 1,
       points: Number(q.points) || 1.0,
-      content: { prompt: q.prompt },
+      content: { prompt: q.prompt, ...figureFields(q) },
       answer: { solution: q.solution, rubric: q.rubric },
     });
   });

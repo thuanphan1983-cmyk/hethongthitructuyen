@@ -155,6 +155,19 @@ export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
 
+const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
+  source_image_ref: {
+    type: Type.STRING,
+    description:
+      'Chỉ dùng khi đề gốc là file Word (.docx) có ảnh đính kèm nhãn DOCX_IMG_k khớp đúng hình vẽ/đồ thị/bảng biến thiên của câu này (VD: "DOCX_IMG_3"). Để rỗng "" nếu không có ảnh đính kèm tương ứng.',
+  },
+  figure_svg: {
+    type: Type.STRING,
+    description:
+      'Chuỗi SVG hoàn chỉnh (<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 420 260\'>...</svg>) tái tạo chính xác 100% hình vẽ minh họa (đồ thị hàm số, bảng biến thiên/xét dấu chuẩn SGK, hình học phẳng/không gian có cạnh khuất nét đứt và nhãn đỉnh in nghiêng, biểu đồ...) nếu câu hỏi trong đề gốc có hình. Trong <text> của SVG chỉ dùng Unicode (−∞, +∞, x₀, f\'(x), √2, π/2), không dùng $...$. Để rỗng "" nếu câu hỏi thuần văn bản không có hình.',
+  },
+};
+
 /**
  * Schema JSON chuẩn để Gemini bóc tách đề thi Toán 4 phần theo cấu trúc Bộ GD&ĐT
  */
@@ -201,6 +214,7 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
             description:
               'Nội dung câu hỏi (không kèm tiền tố Câu X:). Mọi công thức Toán bọc trong $...$ hoặc $$...$$, escape backslash chuẩn JSON.',
           },
+          ...FIGURE_SCHEMA_FIELDS,
           options: {
             type: Type.ARRAY,
             items: {
@@ -237,6 +251,7 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
             description: 'Điểm tối đa của cả câu Đúng/Sai (mặc định 1.0).',
           },
           prompt: { type: Type.STRING },
+          ...FIGURE_SCHEMA_FIELDS,
           statements: {
             type: Type.ARRAY,
             items: {
@@ -277,6 +292,7 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
             description:
               'Nội dung câu hỏi. Không chèn dòng Đáp số: .... vào đề bài.',
           },
+          ...FIGURE_SCHEMA_FIELDS,
           correct_answer: {
             type: Type.STRING,
             description: 'Giá trị đáp án số học duy nhất, gọn gàng (ví dụ: 12.5 hoặc -3).',
@@ -303,6 +319,7 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
             description: 'Tổng điểm câu tự luận (phải bằng tổng điểm các bước trong rubric).',
           },
           prompt: { type: Type.STRING },
+          ...FIGURE_SCHEMA_FIELDS,
           solution: {
             type: Type.STRING,
             description: 'Lời giải tự luận mẫu chuẩn sư phạm từng bước.',
@@ -471,6 +488,9 @@ export function repairJsonBackslashes(raw: string): string {
  * Khôi phục nếu JSON.parse đã lỡ chuyển \frac -> \x0crac, \text -> \x09ext, \beta -> \x08eta...
  */
 function restoreAccidentalControlChars(text: string): string {
+  if (/^\s*<svg[\s>]/i.test(text)) {
+    return text;
+  }
   return text
     .replace(/\x0c/g, '\\f')
     .replace(/\x08/g, '\\b')
@@ -522,16 +542,59 @@ export function safeParseGeminiJson<T>(rawText: string): T {
   }
 }
 
+export function sanitizeSvgMarkup(rawSvg: unknown): string | undefined {
+  if (typeof rawSvg !== 'string') return undefined;
+  let cleaned = rawSvg
+    .trim()
+    .replace(/^```(?:svg|xml|html)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  const match = cleaned.match(/<svg\b[\s\S]*<\/svg>/i);
+  if (!match) return undefined;
+
+  cleaned = match[0]
+    .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/<(iframe|object|embed)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
+
+  return cleaned || undefined;
+}
+
+function normalizeOptionalString(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string): ParsedExamData {
   const cleanPromptPrefix = (text: string) =>
     (text || '')
       .replace(/^\s*(?:\*{0,2})Câu\s+\d+\s*[:.]\s*(?:\*{0,2})\s*/i, '')
       .trim();
 
+  const buildFigureFields = (q: {
+    figure_svg?: unknown;
+    figure_url?: unknown;
+    source_image_ref?: unknown;
+  }) => {
+    const figure_svg = sanitizeSvgMarkup(q.figure_svg);
+    const figure_url = normalizeOptionalString(q.figure_url);
+    const source_image_ref = normalizeOptionalString(q.source_image_ref);
+    return {
+      ...(figure_svg ? { figure_svg } : {}),
+      ...(figure_url ? { figure_url } : {}),
+      ...(source_image_ref ? { source_image_ref } : {}),
+    };
+  };
+
   const multiple_choice = (raw.multiple_choice || []).map((q, idx) => ({
     question_number: Number(q.question_number) || idx + 1,
     points: Number(q.points) > 0 ? Number(q.points) : 0.25,
     prompt: cleanPromptPrefix(q.prompt),
+    ...buildFigureFields(q),
     options: (['A', 'B', 'C', 'D'] as const).map((label, optIdx) => {
       const found =
         q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[optIdx];
@@ -551,6 +614,7 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     question_number: Number(q.question_number) || idx + 1,
     points: Number(q.points) > 0 ? Number(q.points) : 1.0,
     prompt: cleanPromptPrefix(q.prompt),
+    ...buildFigureFields(q),
     statements: (['a', 'b', 'c', 'd'] as const).map((label, sIdx) => {
       const found =
         q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
@@ -569,6 +633,7 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     question_number: Number(q.question_number) || idx + 1,
     points: Number(q.points) > 0 ? Number(q.points) : 0.5,
     prompt: cleanPromptPrefix(q.prompt),
+    ...buildFigureFields(q),
     correct_answer: String(q.correct_answer ?? '').trim(),
     accepted_variants: Array.isArray(q.accepted_variants)
       ? q.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
@@ -589,6 +654,7 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
       question_number: Number(q.question_number) || idx + 1,
       points,
       prompt: cleanPromptPrefix(q.prompt),
+      ...buildFigureFields(q),
       solution: (q.solution || '').trim(),
       rubric:
         rubric.length > 0
@@ -627,7 +693,17 @@ Nhiệm vụ của bạn:
    - Với Tự luận: viết lời giải chi tiết chuẩn sư phạm và chia thang điểm Rubric từng bước cụ thể (Bước 1: ..., Bước 2: ..., sao cho tổng điểm các bước bằng điểm của câu).
 4. Định dạng LaTeX & JSON cực kỳ cẩn thận:
    - Bọc mọi biểu thức Toán bằng $...$ (nội tuyến) hoặc $$...$$ (hiển thị riêng dòng).
-   - Trong chuỗi JSON trả về, MỌI dấu gạch chéo ngược của LaTeX PHẢI được escape thành hai dấu (ví dụ: "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge") để JSON hợp lệ tuyệt đối.`;
+   - Trong chuỗi JSON trả về, MỌI dấu gạch chéo ngược của LaTeX PHẢI được escape thành hai dấu (ví dụ: "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge") để JSON hợp lệ tuyệt đối.
+5. BẮT BUỘC GIỮ NGUYÊN VÀ TÁI TẠO ĐẦY ĐỦ HÌNH VẼ MINH HỌA:
+   - Với BẤT KỲ câu hỏi nào trong đề gốc có hình vẽ minh họa (đồ thị hàm số, bảng biến thiên, bảng xét dấu, hình chóp/lăng trụ/hình hộp/nón/trụ/cầu, hình phẳng/parabol/đường tròn, hệ trục Oxy/Oxyz, biểu đồ thống kê, bảng tần số ghép nhóm dạng hình):
+     + Nếu nguồn là file Word (.docx) có ảnh đính kèm [DOCX_IMG_k] chính là hình vẽ minh họa của câu đó (KHÔNG phải ảnh công thức lẻ): điền đúng source_image_ref="DOCX_IMG_k" VÀ vẫn nên cung cấp figure_svg nếu cần rõ nét hơn (ưu tiên giữ source_image_ref chính xác).
+     + Nếu nguồn là PDF, Ảnh (PNG/JPG), hoặc hình vẽ trong Word không có raster [DOCX_IMG_k] (ví dụ bảng biến thiên kẻ bảng, Word Shapes, WMF/EMF): BẮT BUỘC sinh figure_svg là thẻ <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 260'>...</svg> tái tạo GIỐNG HỆT hình trong đề gốc về số liệu, nhãn, chiều biến thiên, điểm đi qua, tiệm cận và vị trí các đỉnh.
+   - Quy chuẩn bắt buộc khi vẽ figure_svg:
+     + Bảng biến thiên / Bảng xét dấu (chuẩn SGK Bộ GD&ĐT / tkz-tab): CHỈ có đúng 1 đường kẻ dọc phân cách cột tiêu đề (x, f'(x)/y', f(x)/y) và vùng biến thiên bên phải; TUYỆT ĐỐI KHÔNG kẻ lưới cột dọc chia ô trong vùng dữ liệu. Có đủ đường kẻ ngang mép trên, đường phân cách hàng và mép đáy. Các nghiệm ở hàng x phải thẳng hàng dọc tuyệt đối với số 0 hoặc vạch kép || ở hàng đạo hàm; dấu +, - nằm chính giữa khoảng; mũi tên hướng lên khi +, hướng xuống khi -.
+     + Hình học không gian & phẳng: Khớp 100% giả thiết (đường cao dựng thẳng đứng đúng đỉnh vuông góc xuống đáy), cạnh nhìn thấy vẽ nét liền (stroke='#0f172a' stroke-width='1.6'), cạnh khuất/bị che lấp BẮT BUỘC vẽ nét đứt (stroke-dasharray='5,4'). Ghi đầy đủ tên các đỉnh và điểm (S, A, B, C, D, H, O, M...) bằng font-family='Times New Roman, Georgia, serif' font-style='italic', đặt cách điểm 6-10px phía ngoài, không để nét vẽ đè qua chữ.
+     + Đồ thị hàm số: Có đầy đủ trục Ox, Oy kèm mũi tên, gốc O, vạch chia và số tọa độ đúng như đề gốc, đường tiệm cận nét đứt, đường cong <path> mượt khớp đúng cực trị và giao điểm của đề gốc.
+     + Kỹ thuật SVG trong JSON: Dùng dấu nháy đơn '...' cho attribute SVG (<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 260'>), đặt nền trắng/trong suốt sạch sẽ, và trong <text> dùng ký tự Toán học Unicode (−∞, +∞, x₀, y', √2, π/2), TUYỆT ĐỐI KHÔNG viết $ ... $ bên trong <text> của SVG.
+     + Với câu hỏi thuần văn bản không có hình vẽ minh họa trong đề gốc, để figure_svg="" và source_image_ref="".`;
 
   const { data: parsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,

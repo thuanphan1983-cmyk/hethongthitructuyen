@@ -22,6 +22,9 @@ export interface MultipleChoiceQuestionInput {
   question_number: number;
   points: number;
   prompt: string;
+  figure_svg?: string;
+  figure_url?: string;
+  source_image_ref?: string;
   options: MultipleChoiceOption[];
   correct_answer: 'A' | 'B' | 'C' | 'D';
   explanation: string;
@@ -32,6 +35,9 @@ export interface TrueFalseQuestionInput {
   question_number: number;
   points: number;
   prompt: string;
+  figure_svg?: string;
+  figure_url?: string;
+  source_image_ref?: string;
   statements: TrueFalseStatement[];
   explanation: string;
 }
@@ -41,6 +47,9 @@ export interface ShortAnswerQuestionInput {
   question_number: number;
   points: number;
   prompt: string;
+  figure_svg?: string;
+  figure_url?: string;
+  source_image_ref?: string;
   correct_answer: string;
   accepted_variants: string[];
   explanation: string;
@@ -51,6 +60,9 @@ export interface EssayQuestionInput {
   question_number: number;
   points: number;
   prompt: string;
+  figure_svg?: string;
+  figure_url?: string;
+  source_image_ref?: string;
   solution: string;
   rubric: EssayRubricStep[];
 }
@@ -92,6 +104,8 @@ export interface ExamRecord {
 
 export interface ExamQuestionContent {
   prompt: string;
+  figure_svg?: string;
+  figure_url?: string;
   options?: MultipleChoiceOption[];
   statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string }>;
 }

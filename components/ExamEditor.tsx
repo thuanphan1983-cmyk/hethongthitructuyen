@@ -12,6 +12,8 @@ import {
   ListChecks,
 } from 'lucide-react';
 import { MathRenderer, getOptionsGridClass } from './MathRenderer';
+import { QuestionFigure } from './QuestionFigure';
+import { FigureEditorControl } from './FigureEditorControl';
 import type {
   EssayQuestionInput,
   MultipleChoiceQuestionInput,
@@ -290,6 +292,12 @@ export function ExamEditor({
               </div>
             </div>
 
+            <QuestionFigure
+              figureUrl={q.figure_url}
+              figureSvg={q.figure_svg}
+              alt={`Hình minh họa Câu ${idx + 1} Phần I`}
+            />
+
             {/* Options rendered with automatic grid layout */}
             <div className={getOptionsGridClass(q.options)}>
               {q.options.map((opt) => {
@@ -382,6 +390,12 @@ export function ExamEditor({
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
                   />
                 </div>
+
+                <FigureEditorControl
+                  figureUrl={q.figure_url}
+                  figureSvg={q.figure_svg}
+                  onChange={(patch) => updateMc(idx, patch)}
+                />
               </div>
             )}
           </div>
@@ -442,6 +456,12 @@ export function ExamEditor({
                 )}
               </div>
             </div>
+
+            <QuestionFigure
+              figureUrl={q.figure_url}
+              figureSvg={q.figure_svg}
+              alt={`Hình minh họa Câu ${idx + 1} Phần II`}
+            />
 
             <div className="space-y-2">
               {q.statements.map((st, sIdx) => (
@@ -549,6 +569,12 @@ export function ExamEditor({
                     </div>
                   ))}
                 </div>
+
+                <FigureEditorControl
+                  figureUrl={q.figure_url}
+                  figureSvg={q.figure_svg}
+                  onChange={(patch) => updateTf(idx, patch)}
+                />
               </div>
             )}
           </div>
@@ -609,6 +635,12 @@ export function ExamEditor({
                 )}
               </div>
             </div>
+
+            <QuestionFigure
+              figureUrl={q.figure_url}
+              figureSvg={q.figure_svg}
+              alt={`Hình minh họa Câu ${idx + 1} Phần III`}
+            />
 
             <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
               <span>Đáp án chuẩn:</span>
@@ -678,6 +710,12 @@ export function ExamEditor({
                     />
                   </div>
                 </div>
+
+                <FigureEditorControl
+                  figureUrl={q.figure_url}
+                  figureSvg={q.figure_svg}
+                  onChange={(patch) => updateSa(idx, patch)}
+                />
               </div>
             )}
           </div>
@@ -739,6 +777,12 @@ export function ExamEditor({
               </div>
             </div>
 
+            <QuestionFigure
+              figureUrl={q.figure_url}
+              figureSvg={q.figure_svg}
+              alt={`Hình minh họa Câu ${idx + 1} Phần IV`}
+            />
+
             {/* Rubric preview */}
             <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3.5 space-y-2">
               <p className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
@@ -781,6 +825,12 @@ export function ExamEditor({
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
                   />
                 </div>
+
+                <FigureEditorControl
+                  figureUrl={q.figure_url}
+                  figureSvg={q.figure_svg}
+                  onChange={(patch) => updateEssay(idx, patch)}
+                />
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">

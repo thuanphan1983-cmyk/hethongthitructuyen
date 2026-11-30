@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
+import { QuestionFigure } from './QuestionFigure';
 import { computeEssayTotal, computeFinalScore, gradeObjectiveQuestions } from '@/lib/scoring';
 import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
 import { listExamResultsData, updateSubmissionScore } from '@/lib/db';
@@ -1145,6 +1146,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                           <MathRenderer
                             content={currentEssayQuestion.content?.prompt || ''}
                             className="text-sm text-slate-900"
+                          />
+                          <QuestionFigure
+                            figureUrl={currentEssayQuestion.content?.figure_url}
+                            figureSvg={currentEssayQuestion.content?.figure_svg}
+                            alt={`Hình minh họa câu tự luận ${activeQuestionIdx + 1}`}
                           />
                         </div>
 
