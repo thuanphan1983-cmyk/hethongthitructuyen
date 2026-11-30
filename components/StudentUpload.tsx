@@ -48,6 +48,43 @@ function isHeaderRow(cells: string[]): boolean {
   );
 }
 
+function looksLikeStudentCode(token: string): boolean {
+  const trimmed = token.trim();
+  if (!trimmed) return false;
+  // Chỉ coi là mã HS/SBD khi có chữ số hoặc dấu gạch nối/gạch dưới (tránh cắt nhầm tên riêng như "Anh", "Bảo")
+  return /[\d_-]/.test(trimmed);
+}
+
+function allocateUniqueStudentCode(
+  rawCode: string,
+  preferredOrder: number,
+  usedCodes: Set<string>
+): string {
+  const trimmed = rawCode.trim().toUpperCase();
+  if (trimmed) {
+    if (!usedCodes.has(trimmed)) {
+      usedCodes.add(trimmed);
+      return trimmed;
+    }
+    let suffix = 2;
+    while (usedCodes.has(`${trimmed}_${suffix}`)) {
+      suffix += 1;
+    }
+    const disambiguated = `${trimmed}_${suffix}`;
+    usedCodes.add(disambiguated);
+    return disambiguated;
+  }
+
+  let seq = Math.max(1, preferredOrder);
+  let candidate = `HS${String(seq).padStart(2, '0')}`;
+  while (usedCodes.has(candidate)) {
+    seq += 1;
+    candidate = `HS${String(seq).padStart(2, '0')}`;
+  }
+  usedCodes.add(candidate);
+  return candidate;
+}
+
 export function StudentUpload({ classId, classNameLabel, onImported }: StudentUploadProps) {
   const { db } = useSupabase();
   const [mode, setMode] = useState<'paste' | 'file'>('paste');
@@ -64,71 +101,90 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
       .filter(Boolean);
 
     const parsed: ParsedStudentRow[] = [];
+    const usedCodes = new Set<string>();
 
-    lines.forEach((line, idx) => {
-      let cols: string[] = [];
-      if (line.includes('\t')) {
-        cols = line.split('\t').map((c) => c.trim());
-      } else if (line.includes(';')) {
-        cols = line.split(';').map((c) => c.trim());
-      } else if (line.includes(',')) {
-        cols = line.split(',').map((c) => c.trim());
-      } else {
-        // Tách theo khoảng trắng nhiều ký tự hoặc cấu trúc: "1 Nguyễn Văn A 12A10_01"
-        const parts = line.split(/\s{2,}/).map((c) => c.trim());
-        if (parts.length >= 2) {
-          cols = parts;
+    lines.forEach((line) => {
+      let orderIndex = parsed.length + 1;
+      let fullName = '';
+      let rawStudentCode = '';
+      let accessCode = '';
+
+      const hasExplicitDelimiter =
+        line.includes('\t') ||
+        line.includes(';') ||
+        line.includes(',') ||
+        /\s{2,}/.test(line);
+
+      if (hasExplicitDelimiter) {
+        let cols: string[] = [];
+        if (line.includes('\t')) {
+          cols = line.split('\t').map((c) => c.trim());
+        } else if (line.includes(';')) {
+          cols = line.split(';').map((c) => c.trim());
+        } else if (line.includes(',')) {
+          cols = line.split(',').map((c) => c.trim());
         } else {
-          const tokens = line.split(/\s+/);
-          if (tokens.length >= 3 && /^\d+$/.test(tokens[0])) {
-            const stt = tokens[0];
-            const sbd = tokens[tokens.length - 1];
-            const name = tokens.slice(1, -1).join(' ');
-            cols = [stt, name, sbd];
-          } else if (tokens.length >= 2) {
-            const sbd = tokens[tokens.length - 1];
-            const name = tokens.slice(0, -1).join(' ');
-            cols = [name, sbd];
+          cols = line.split(/\s{2,}/).map((c) => c.trim());
+        }
+
+        while (cols.length > 0 && !cols[cols.length - 1]) {
+          cols.pop();
+        }
+        if (cols.length === 0 || isHeaderRow(cols)) {
+          return;
+        }
+
+        if (cols.length === 1) {
+          fullName = cols[0];
+        } else if (cols.length === 2) {
+          if (/^\d+[.)]?$/.test(cols[0])) {
+            orderIndex = parseInt(cols[0], 10);
+            fullName = cols[1] || '';
+          } else {
+            fullName = cols[0] || '';
+            rawStudentCode = cols[1] || '';
           }
+        } else if (/^\d+[.)]?$/.test(cols[0])) {
+          orderIndex = parseInt(cols[0], 10);
+          fullName = cols[1] || '';
+          rawStudentCode = cols[2] || '';
+          accessCode = cols[3] || '';
+        } else {
+          fullName = cols[0] || '';
+          rawStudentCode = cols[1] || '';
+          accessCode = cols[2] || '';
+        }
+      } else {
+        const tokens = line.split(/\s+/).filter(Boolean);
+        if (tokens.length === 0 || isHeaderRow(tokens)) {
+          return;
+        }
+
+        let remaining = tokens;
+        if (tokens.length >= 2 && /^\d+[.)]?$/.test(tokens[0])) {
+          orderIndex = parseInt(tokens[0], 10);
+          remaining = tokens.slice(1);
+        }
+
+        if (remaining.length >= 2 && looksLikeStudentCode(remaining[remaining.length - 1])) {
+          rawStudentCode = remaining[remaining.length - 1];
+          fullName = remaining.slice(0, -1).join(' ');
+        } else {
+          fullName = remaining.join(' ');
         }
       }
 
-      if (cols.length === 0 || isHeaderRow(cols)) {
-        return;
-      }
+      fullName = fullName.trim();
+      if (!fullName) return;
 
-      let orderIndex = parsed.length + 1;
-      let fullName = '';
-      let studentCode = '';
-      let accessCode = '';
+      const finalCode = allocateUniqueStudentCode(rawStudentCode, orderIndex, usedCodes);
 
-      if (cols.length >= 3 && /^\d+$/.test(cols[0])) {
-        orderIndex = parseInt(cols[0], 10);
-        fullName = cols[1] || '';
-        studentCode = cols[2] || '';
-        accessCode = cols[3] || '';
-      } else if (cols.length >= 2) {
-        fullName = cols[0] || '';
-        studentCode = cols[1] || '';
-        accessCode = cols[2] || '';
-      }
-
-      if (fullName && studentCode) {
-        parsed.push({
-          order_index: orderIndex,
-          full_name: fullName,
-          student_code: studentCode.toUpperCase(),
-          access_code: accessCode || (autoGenerateAccessCode ? generateRandomCode() : ''),
-        });
-      } else if (fullName && idx >= 0) {
-        // Nếu người dùng chỉ dán danh sách tên không có SBD, tự sinh SBD theo lớp + STT
-        parsed.push({
-          order_index: orderIndex,
-          full_name: fullName,
-          student_code: `${classNameLabel.replace(/\s+/g, '').toUpperCase()}_${String(orderIndex).padStart(2, '0')}`,
-          access_code: autoGenerateAccessCode ? generateRandomCode() : '',
-        });
-      }
+      parsed.push({
+        order_index: orderIndex,
+        full_name: fullName,
+        student_code: finalCode,
+        access_code: accessCode || (autoGenerateAccessCode ? generateRandomCode() : ''),
+      });
     });
 
     setPreviewRows(parsed);
@@ -152,6 +208,7 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
       });
 
       const parsed: ParsedStudentRow[] = [];
+      const usedCodes = new Set<string>();
 
       rows.forEach((row, index) => {
         const keys = Object.keys(row);
@@ -168,11 +225,15 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
         const accessCodeRaw = findVal(['mã truy cập', 'access', 'pin', 'mật khẩu']);
 
         if (!fullName && !studentCode) {
-          const values = Object.values(row).map((v) => String(v ?? '').trim());
-          if (values.length >= 3 && /^\d+$/.test(values[0])) {
+          const values = Object.values(row)
+            .map((v) => String(v ?? '').trim())
+            .filter(Boolean);
+          if (values.length === 1) {
+            fullName = values[0];
+          } else if (values.length >= 2 && /^\d+$/.test(values[0])) {
             sttRaw = values[0];
             fullName = values[1];
-            studentCode = values[2];
+            studentCode = values[2] || '';
           } else if (values.length >= 2) {
             fullName = values[0];
             studentCode = values[1];
@@ -182,14 +243,12 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
         if (!fullName) return;
 
         const orderIndex = /^\d+$/.test(sttRaw) ? parseInt(sttRaw, 10) : index + 1;
-        const finalCode =
-          studentCode ||
-          `${classNameLabel.replace(/\s+/g, '').toUpperCase()}_${String(orderIndex).padStart(2, '0')}`;
+        const finalCode = allocateUniqueStudentCode(studentCode, orderIndex, usedCodes);
 
         parsed.push({
           order_index: orderIndex,
           full_name: fullName,
-          student_code: finalCode.toUpperCase(),
+          student_code: finalCode,
           access_code: accessCodeRaw || (autoGenerateAccessCode ? generateRandomCode() : ''),
         });
       });
@@ -205,6 +264,8 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
         type: 'error',
         text: err instanceof Error ? err.message : 'Lỗi đọc file Excel/CSV.',
       });
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -262,7 +323,7 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
             Nhập nhanh học sinh cho lớp {classNameLabel}
           </h3>
           <p className="text-xs text-slate-500">
-            Cột chuẩn: STT, Họ và tên, Số báo danh / Mã học sinh (hỗ trợ dán từ Excel/Word hoặc tải .xlsx/.csv)
+            Hỗ trợ dán 1 cột Họ và tên (tự sinh HS01, HS02...), cặp STT + Họ tên, hoặc đủ cột STT, Họ tên, SBD từ Excel/Word / .xlsx / .csv
           </p>
         </div>
 
@@ -310,7 +371,7 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
             rows={5}
             value={pastedText}
             onChange={(e) => setPastedText(e.target.value)}
-            placeholder={`Dán bảng từ Excel hoặc Word vào đây. Ví dụ:\n1\tNguyễn Văn An\t12A10_01\n2\tTrần Thị Bình\t12A10_02\n3\tLê Minh Cường\t12A10_03`}
+            placeholder={`Dán từ Excel/Word (chỉ cần Họ tên hoặc đủ cột đều được). Ví dụ:\nNguyễn Công Anh\nTrần Đức Anh\nhoặc:\n1\tNguyễn Công Anh\tHS01`}
             className="w-full rounded-lg border border-slate-300 p-3 text-sm font-mono text-slate-800 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
           />
           <button

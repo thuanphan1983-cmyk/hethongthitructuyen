@@ -321,13 +321,28 @@ export async function upsertStudents(
     access_code: string | null;
   }>
 ): Promise<void> {
+  const dedupedMap = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    const normalizedCode = String(row.student_code || '').trim().toUpperCase();
+    const normalizedName = String(row.full_name || '').trim();
+    if (!row.class_id || !normalizedCode || !normalizedName) continue;
+    dedupedMap.set(`${row.class_id}::${normalizedCode}`, {
+      ...row,
+      full_name: normalizedName,
+      student_code: normalizedCode,
+      access_code: row.access_code ? String(row.access_code).trim() : null,
+    });
+  }
+  const uniqueRows = Array.from(dedupedMap.values());
+  if (uniqueRows.length === 0) return;
+
   if (supabase === 'neon') {
-    return callNeonDbApi('upsertStudents', { rows });
+    return callNeonDbApi('upsertStudents', { rows: uniqueRows });
   }
   if (!supabase) {
     const db = readLocalDb();
     const now = new Date().toISOString();
-    for (const row of rows) {
+    for (const row of uniqueRows) {
       const idx = db.students.findIndex(
         (s) =>
           s.class_id === row.class_id &&
@@ -359,7 +374,7 @@ export async function upsertStudents(
 
   const { error } = await supabase
     .from('students')
-    .upsert(rows, { onConflict: 'class_id,student_code' });
+    .upsert(uniqueRows, { onConflict: 'class_id,student_code' });
   if (error) throw new Error(error.message);
 }
 
@@ -667,13 +682,21 @@ export async function upsertAssignments(
     require_access_code: boolean;
   }>
 ): Promise<void> {
+  const dedupedMap = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    if (!row.exam_id || !row.class_id) continue;
+    dedupedMap.set(`${row.exam_id}::${row.class_id}`, row);
+  }
+  const uniqueRows = Array.from(dedupedMap.values());
+  if (uniqueRows.length === 0) return;
+
   if (supabase === 'neon') {
-    return callNeonDbApi('upsertAssignments', { rows });
+    return callNeonDbApi('upsertAssignments', { rows: uniqueRows });
   }
   if (!supabase) {
     const db = readLocalDb();
     const now = new Date().toISOString();
-    for (const row of rows) {
+    for (const row of uniqueRows) {
       const idx = db.exam_assignments.findIndex(
         (a) => a.exam_id === row.exam_id && a.class_id === row.class_id
       );
@@ -696,7 +719,7 @@ export async function upsertAssignments(
 
   const { error } = await supabase
     .from('exam_assignments')
-    .upsert(rows, { onConflict: 'exam_id,class_id' });
+    .upsert(uniqueRows, { onConflict: 'exam_id,class_id' });
   if (error) throw new Error(error.message);
 }
 

@@ -245,19 +245,48 @@ export async function upsertStudentsNeon(
   }>
 ): Promise<void> {
   if (rows.length === 0) return;
-  const sql = getNeonSql();
 
+  // Lọc trùng theo khóa xung đột UNIQUE (class_id, student_code) để tránh lỗi PostgreSQL 21000
+  const dedupedMap = new Map<
+    string,
+    {
+      class_id: string;
+      order_index: number;
+      full_name: string;
+      student_code: string;
+      access_code: string | null;
+    }
+  >();
+
+  for (const r of rows) {
+    const normalizedCode = String(r.student_code || '').trim().toUpperCase();
+    const normalizedName = String(r.full_name || '').trim();
+    if (!r.class_id || !normalizedCode || !normalizedName) continue;
+
+    dedupedMap.set(`${r.class_id}::${normalizedCode}`, {
+      class_id: r.class_id,
+      order_index: Number(r.order_index) || 0,
+      full_name: normalizedName,
+      student_code: normalizedCode,
+      access_code: r.access_code ? String(r.access_code).trim() : null,
+    });
+  }
+
+  const uniqueRows = Array.from(dedupedMap.values());
+  if (uniqueRows.length === 0) return;
+
+  const sql = getNeonSql();
   const values: unknown[] = [];
   const tuples: string[] = [];
-  rows.forEach((r, idx) => {
+  uniqueRows.forEach((r, idx) => {
     const base = idx * 5;
     tuples.push(`($${base + 1}::uuid, $${base + 2}::int, $${base + 3}, $${base + 4}, $${base + 5})`);
     values.push(
       r.class_id,
-      Number(r.order_index) || 0,
+      r.order_index,
       r.full_name,
-      r.student_code.toUpperCase(),
-      r.access_code || null
+      r.student_code,
+      r.access_code
     );
   });
 
@@ -469,10 +498,19 @@ export async function upsertAssignmentsNeon(
   }>
 ): Promise<void> {
   if (rows.length === 0) return;
+
+  const dedupedMap = new Map<string, (typeof rows)[number]>();
+  for (const r of rows) {
+    if (!r.exam_id || !r.class_id) continue;
+    dedupedMap.set(`${r.exam_id}::${r.class_id}`, r);
+  }
+  const uniqueRows = Array.from(dedupedMap.values());
+  if (uniqueRows.length === 0) return;
+
   const sql = getNeonSql();
   const values: unknown[] = [];
   const tuples: string[] = [];
-  rows.forEach((r, idx) => {
+  uniqueRows.forEach((r, idx) => {
     const base = idx * 8;
     tuples.push(
       `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}::timestamptz, $${base + 4}::timestamptz, $${base + 5}::int, $${base + 6}::boolean, $${base + 7}::boolean, $${base + 8}::boolean)`
