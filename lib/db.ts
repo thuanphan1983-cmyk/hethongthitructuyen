@@ -1,0 +1,971 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type {
+  AutoScoreBreakdown,
+  ClassRecord,
+  ExamAssignmentRecord,
+  ExamQuestionRecord,
+  ExamRecord,
+  ParsedExamData,
+  StudentRecord,
+  SubmissionRecord,
+} from './types';
+
+const LOCAL_DB_KEY = 'thuanphan_local_db_v1';
+
+interface LocalDatabaseState {
+  classes: ClassRecord[];
+  students: StudentRecord[];
+  exams: ExamRecord[];
+  exam_questions: ExamQuestionRecord[];
+  exam_assignments: ExamAssignmentRecord[];
+  submissions: SubmissionRecord[];
+}
+
+function emptyLocalDb(): LocalDatabaseState {
+  return {
+    classes: [],
+    students: [],
+    exams: [],
+    exam_questions: [],
+    exam_assignments: [],
+    submissions: [],
+  };
+}
+
+function readLocalDb(): LocalDatabaseState {
+  if (typeof window === 'undefined') return emptyLocalDb();
+  try {
+    const raw = localStorage.getItem(LOCAL_DB_KEY);
+    if (!raw) return emptyLocalDb();
+    const parsed = JSON.parse(raw) as Partial<LocalDatabaseState>;
+    return {
+      classes: Array.isArray(parsed.classes) ? parsed.classes : [],
+      students: Array.isArray(parsed.students) ? parsed.students : [],
+      exams: Array.isArray(parsed.exams) ? parsed.exams : [],
+      exam_questions: Array.isArray(parsed.exam_questions) ? parsed.exam_questions : [],
+      exam_assignments: Array.isArray(parsed.exam_assignments)
+        ? parsed.exam_assignments
+        : [],
+      submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
+    };
+  } catch {
+    return emptyLocalDb();
+  }
+}
+
+function writeLocalDb(db: LocalDatabaseState): void {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(db));
+}
+
+function makeUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Không thể đọc ảnh đã chọn.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+// ============================================================================
+// Dashboard
+// ============================================================================
+export async function fetchDashboardData(supabase: SupabaseClient | null): Promise<{
+  classesCount: number;
+  studentsCount: number;
+  examsCount: number;
+  submissionsCount: number;
+  openAssignments: ExamAssignmentRecord[];
+  schemaError: boolean;
+}> {
+  if (!supabase) {
+    const db = readLocalDb();
+    const nowIso = new Date().toISOString();
+    const openAssignments = db.exam_assignments
+      .filter((a) => a.end_time >= nowIso)
+      .map((a) => ({
+        ...a,
+        exams: db.exams.find((e) => e.id === a.exam_id),
+        classes: db.classes.find((c) => c.id === a.class_id),
+      }))
+      .sort((a, b) => a.start_time.localeCompare(b.start_time));
+
+    return {
+      classesCount: db.classes.length,
+      studentsCount: db.students.length,
+      examsCount: db.exams.length,
+      submissionsCount: db.submissions.length,
+      openAssignments,
+      schemaError: false,
+    };
+  }
+
+  const [classesRes, studentsRes, examsRes, submissionsRes, assignmentsRes] =
+    await Promise.all([
+      supabase.from('classes').select('id', { count: 'exact', head: true }),
+      supabase.from('students').select('id', { count: 'exact', head: true }),
+      supabase.from('exams').select('id', { count: 'exact', head: true }),
+      supabase.from('submissions').select('id', { count: 'exact', head: true }),
+      supabase
+        .from('exam_assignments')
+        .select('*, exams(*), classes(*)')
+        .gte('end_time', new Date().toISOString())
+        .order('start_time', { ascending: true }),
+    ]);
+
+  let schemaError = false;
+  if (classesRes.error) {
+    const msg = classesRes.error.message.toLowerCase();
+    if (
+      msg.includes('relation') ||
+      msg.includes('does not exist') ||
+      msg.includes('schema cache')
+    ) {
+      schemaError = true;
+    }
+  }
+
+  return {
+    classesCount: classesRes.count || 0,
+    studentsCount: studentsRes.count || 0,
+    examsCount: examsRes.count || 0,
+    submissionsCount: submissionsRes.count || 0,
+    openAssignments: (assignmentsRes.data || []) as ExamAssignmentRecord[],
+    schemaError,
+  };
+}
+
+// ============================================================================
+// Classes & Students
+// ============================================================================
+export async function listClasses(
+  supabase: SupabaseClient | null
+): Promise<ClassRecord[]> {
+  if (!supabase) {
+    return [...readLocalDb().classes].sort((a, b) =>
+      a.name.localeCompare(b.name, 'vi')
+    );
+  }
+  const { data, error } = await supabase
+    .from('classes')
+    .select('*')
+    .order('name', { ascending: true });
+  if (error) throw new Error(error.message);
+  return (data || []) as ClassRecord[];
+}
+
+export async function createClass(
+  supabase: SupabaseClient | null,
+  name: string
+): Promise<ClassRecord> {
+  const trimmed = name.trim();
+  if (!supabase) {
+    const db = readLocalDb();
+    if (db.classes.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
+      throw new Error(`Lớp "${trimmed}" đã tồn tại.`);
+    }
+    const created: ClassRecord = {
+      id: makeUuid(),
+      name: trimmed,
+      created_at: new Date().toISOString(),
+    };
+    db.classes.push(created);
+    writeLocalDb(db);
+    return created;
+  }
+
+  const { data, error } = await supabase
+    .from('classes')
+    .insert({ name: trimmed })
+    .select('*')
+    .single();
+  if (error) {
+    if (error.code === '23505') {
+      throw new Error(`Lớp "${trimmed}" đã tồn tại.`);
+    }
+    throw new Error(error.message);
+  }
+  return data as ClassRecord;
+}
+
+export async function upsertClassByName(
+  supabase: SupabaseClient | null,
+  name: string
+): Promise<ClassRecord> {
+  const trimmed = name.trim();
+  if (!supabase) {
+    const db = readLocalDb();
+    const existing = db.classes.find(
+      (c) => c.name.toLowerCase() === trimmed.toLowerCase()
+    );
+    if (existing) return existing;
+    return createClass(null, trimmed);
+  }
+  const { data, error } = await supabase
+    .from('classes')
+    .upsert({ name: trimmed }, { onConflict: 'name' })
+    .select('*')
+    .single();
+  if (error || !data) throw new Error(error?.message || 'Không thể tạo lớp.');
+  return data as ClassRecord;
+}
+
+export async function deleteClass(
+  supabase: SupabaseClient | null,
+  classId: string
+): Promise<void> {
+  if (!supabase) {
+    const db = readLocalDb();
+    const deletedAssignIds = new Set(
+      db.exam_assignments.filter((a) => a.class_id === classId).map((a) => a.id)
+    );
+    db.classes = db.classes.filter((c) => c.id !== classId);
+    db.students = db.students.filter((s) => s.class_id !== classId);
+    db.exam_assignments = db.exam_assignments.filter((a) => a.class_id !== classId);
+    db.submissions = db.submissions.filter(
+      (s) => !deletedAssignIds.has(s.assignment_id)
+    );
+    writeLocalDb(db);
+    return;
+  }
+  const { error } = await supabase.from('classes').delete().eq('id', classId);
+  if (error) throw new Error(error.message);
+}
+
+export async function listStudentsByClass(
+  supabase: SupabaseClient | null,
+  classId: string
+): Promise<StudentRecord[]> {
+  if (!supabase) {
+    return readLocalDb()
+      .students.filter((s) => s.class_id === classId)
+      .sort(
+        (a, b) =>
+          (a.order_index || 0) - (b.order_index || 0) ||
+          a.full_name.localeCompare(b.full_name, 'vi')
+      );
+  }
+  const { data, error } = await supabase
+    .from('students')
+    .select('*')
+    .eq('class_id', classId)
+    .order('order_index', { ascending: true })
+    .order('full_name', { ascending: true });
+  if (error) throw new Error(error.message);
+  return (data || []) as StudentRecord[];
+}
+
+export async function upsertStudents(
+  supabase: SupabaseClient | null,
+  rows: Array<{
+    id?: string;
+    class_id: string;
+    order_index: number;
+    full_name: string;
+    student_code: string;
+    access_code: string | null;
+  }>
+): Promise<void> {
+  if (!supabase) {
+    const db = readLocalDb();
+    const now = new Date().toISOString();
+    for (const row of rows) {
+      const idx = db.students.findIndex(
+        (s) =>
+          s.class_id === row.class_id &&
+          s.student_code.toUpperCase() === row.student_code.toUpperCase()
+      );
+      if (idx >= 0) {
+        db.students[idx] = {
+          ...db.students[idx],
+          order_index: row.order_index,
+          full_name: row.full_name,
+          student_code: row.student_code.toUpperCase(),
+          access_code: row.access_code,
+        };
+      } else {
+        db.students.push({
+          id: row.id || makeUuid(),
+          class_id: row.class_id,
+          order_index: row.order_index,
+          full_name: row.full_name,
+          student_code: row.student_code.toUpperCase(),
+          access_code: row.access_code,
+          created_at: now,
+        });
+      }
+    }
+    writeLocalDb(db);
+    return;
+  }
+
+  const { error } = await supabase
+    .from('students')
+    .upsert(rows, { onConflict: 'class_id,student_code' });
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteStudent(
+  supabase: SupabaseClient | null,
+  studentId: string
+): Promise<void> {
+  if (!supabase) {
+    const db = readLocalDb();
+    db.students = db.students.filter((s) => s.id !== studentId);
+    db.submissions = db.submissions.filter((sub) => sub.student_id !== studentId);
+    writeLocalDb(db);
+    return;
+  }
+  const { error } = await supabase.from('students').delete().eq('id', studentId);
+  if (error) throw new Error(error.message);
+}
+
+// ============================================================================
+// Exams & Questions
+// ============================================================================
+export async function listExams(
+  supabase: SupabaseClient | null
+): Promise<ExamRecord[]> {
+  if (!supabase) {
+    return [...readLocalDb().exams].sort((a, b) =>
+      b.created_at.localeCompare(a.created_at)
+    );
+  }
+  const { data, error } = await supabase
+    .from('exams')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data || []) as ExamRecord[];
+}
+
+export async function listExamQuestions(
+  supabase: SupabaseClient | null,
+  examId: string
+): Promise<ExamQuestionRecord[]> {
+  if (!supabase) {
+    return readLocalDb()
+      .exam_questions.filter((q) => q.exam_id === examId)
+      .sort((a, b) => a.question_number - b.question_number);
+  }
+  const { data, error } = await supabase
+    .from('exam_questions')
+    .select('*')
+    .eq('exam_id', examId)
+    .order('question_number', { ascending: true });
+  if (error) throw new Error(error.message);
+  return (data || []) as ExamQuestionRecord[];
+}
+
+export async function saveExamWithQuestions(
+  supabase: SupabaseClient | null,
+  params: {
+    editingExamId: string | null;
+    examData: ParsedExamData;
+    sourceFilename: string | null;
+  }
+): Promise<{ examId: string; questionCount: number }> {
+  const { editingExamId, examData, sourceFilename } = params;
+  const totalPoints =
+    Math.round(
+      (examData.multiple_choice.reduce((s, q) => s + (Number(q.points) || 0), 0) +
+        examData.true_false.reduce((s, q) => s + (Number(q.points) || 0), 0) +
+        examData.short_answer.reduce((s, q) => s + (Number(q.points) || 0), 0) +
+        examData.essay.reduce((s, q) => s + (Number(q.points) || 0), 0)) *
+        100
+    ) / 100;
+
+  const buildQuestions = (examId: string): ExamQuestionRecord[] => {
+    const now = new Date().toISOString();
+    const list: ExamQuestionRecord[] = [];
+
+    examData.multiple_choice.forEach((q, idx) => {
+      list.push({
+        id: makeUuid(),
+        exam_id: examId,
+        part: 'multiple_choice',
+        question_number: idx + 1,
+        points: Number(q.points) || 0.25,
+        content: { prompt: q.prompt, options: q.options },
+        answer: { correct: q.correct_answer, explanation: q.explanation },
+        created_at: now,
+      });
+    });
+
+    examData.true_false.forEach((q, idx) => {
+      const statementAnswers: Record<'a' | 'b' | 'c' | 'd', boolean> = {
+        a: false,
+        b: false,
+        c: false,
+        d: false,
+      };
+      q.statements.forEach((st) => {
+        statementAnswers[st.label] = Boolean(st.is_true);
+      });
+      list.push({
+        id: makeUuid(),
+        exam_id: examId,
+        part: 'true_false',
+        question_number: idx + 1,
+        points: Number(q.points) || 1.0,
+        content: {
+          prompt: q.prompt,
+          statements: q.statements.map((st) => ({
+            label: st.label,
+            text: st.text,
+          })),
+        },
+        answer: { statements: statementAnswers, explanation: q.explanation },
+        created_at: now,
+      });
+    });
+
+    examData.short_answer.forEach((q, idx) => {
+      list.push({
+        id: makeUuid(),
+        exam_id: examId,
+        part: 'short_answer',
+        question_number: idx + 1,
+        points: Number(q.points) || 0.5,
+        content: { prompt: q.prompt },
+        answer: {
+          correct: q.correct_answer,
+          accepted_variants: q.accepted_variants,
+          explanation: q.explanation,
+        },
+        created_at: now,
+      });
+    });
+
+    examData.essay.forEach((q, idx) => {
+      list.push({
+        id: makeUuid(),
+        exam_id: examId,
+        part: 'essay',
+        question_number: idx + 1,
+        points: Number(q.points) || 1.0,
+        content: { prompt: q.prompt },
+        answer: { solution: q.solution, rubric: q.rubric },
+        created_at: now,
+      });
+    });
+
+    return list;
+  };
+
+  if (!supabase) {
+    const db = readLocalDb();
+    let targetExamId = editingExamId;
+
+    if (targetExamId) {
+      const idx = db.exams.findIndex((e) => e.id === targetExamId);
+      if (idx >= 0) {
+        db.exams[idx] = {
+          ...db.exams[idx],
+          title: examData.title.trim() || 'Đề kiểm tra môn Toán',
+          description: examData.description.trim() || null,
+          total_points: totalPoints,
+        };
+      }
+      db.exam_questions = db.exam_questions.filter(
+        (q) => q.exam_id !== targetExamId
+      );
+    } else {
+      targetExamId = makeUuid();
+      db.exams.unshift({
+        id: targetExamId,
+        title: examData.title.trim() || 'Đề kiểm tra môn Toán',
+        description: examData.description.trim() || null,
+        total_points: totalPoints,
+        source_filename: sourceFilename,
+        created_at: new Date().toISOString(),
+      });
+    }
+
+    const questionRows = buildQuestions(targetExamId);
+    db.exam_questions.push(...questionRows);
+    writeLocalDb(db);
+    return { examId: targetExamId, questionCount: questionRows.length };
+  }
+
+  let targetExamId = editingExamId;
+  if (targetExamId) {
+    const { error: updateErr } = await supabase
+      .from('exams')
+      .update({
+        title: examData.title.trim() || 'Đề kiểm tra môn Toán',
+        description: examData.description.trim() || null,
+        total_points: totalPoints,
+      })
+      .eq('id', targetExamId);
+    if (updateErr) throw new Error(updateErr.message);
+
+    await supabase.from('exam_questions').delete().eq('exam_id', targetExamId);
+  } else {
+    const { data: insertedExam, error: examErr } = await supabase
+      .from('exams')
+      .insert({
+        title: examData.title.trim() || 'Đề kiểm tra môn Toán',
+        description: examData.description.trim() || null,
+        total_points: totalPoints,
+        source_filename: sourceFilename,
+      })
+      .select('*')
+      .single();
+
+    if (examErr || !insertedExam) {
+      throw new Error(examErr?.message || 'Không thể lưu thông tin đề thi.');
+    }
+    targetExamId = insertedExam.id as string;
+  }
+
+  const questionRows = buildQuestions(targetExamId).map(
+    ({ id: _omit, created_at: _c, ...rest }) => rest
+  );
+
+  const { error: qErr } = await supabase
+    .from('exam_questions')
+    .insert(questionRows);
+  if (qErr) throw new Error(qErr.message);
+
+  return { examId: targetExamId, questionCount: questionRows.length };
+}
+
+export async function deleteExam(
+  supabase: SupabaseClient | null,
+  examId: string
+): Promise<void> {
+  if (!supabase) {
+    const db = readLocalDb();
+    const removedAssignIds = new Set(
+      db.exam_assignments.filter((a) => a.exam_id === examId).map((a) => a.id)
+    );
+    db.exams = db.exams.filter((e) => e.id !== examId);
+    db.exam_questions = db.exam_questions.filter((q) => q.exam_id !== examId);
+    db.exam_assignments = db.exam_assignments.filter((a) => a.exam_id !== examId);
+    db.submissions = db.submissions.filter(
+      (s) => !removedAssignIds.has(s.assignment_id)
+    );
+    writeLocalDb(db);
+    return;
+  }
+  const { error } = await supabase.from('exams').delete().eq('id', examId);
+  if (error) throw new Error(error.message);
+}
+
+// ============================================================================
+// Exam Assignments
+// ============================================================================
+export async function listAssignmentsWithDetails(
+  supabase: SupabaseClient | null
+): Promise<ExamAssignmentRecord[]> {
+  if (!supabase) {
+    const db = readLocalDb();
+    return [...db.exam_assignments]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((a) => ({
+        ...a,
+        exams: db.exams.find((e) => e.id === a.exam_id),
+        classes: db.classes.find((c) => c.id === a.class_id),
+      }));
+  }
+
+  const { data, error } = await supabase
+    .from('exam_assignments')
+    .select('*, exams(*), classes(*)')
+    .order('created_at', { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data || []) as ExamAssignmentRecord[];
+}
+
+export async function upsertAssignments(
+  supabase: SupabaseClient | null,
+  rows: Array<{
+    exam_id: string;
+    class_id: string;
+    start_time: string;
+    end_time: string;
+    duration_minutes: number;
+    shuffle_questions: boolean;
+    shuffle_options: boolean;
+    require_access_code: boolean;
+  }>
+): Promise<void> {
+  if (!supabase) {
+    const db = readLocalDb();
+    const now = new Date().toISOString();
+    for (const row of rows) {
+      const idx = db.exam_assignments.findIndex(
+        (a) => a.exam_id === row.exam_id && a.class_id === row.class_id
+      );
+      if (idx >= 0) {
+        db.exam_assignments[idx] = {
+          ...db.exam_assignments[idx],
+          ...row,
+        };
+      } else {
+        db.exam_assignments.unshift({
+          id: makeUuid(),
+          ...row,
+          created_at: now,
+        });
+      }
+    }
+    writeLocalDb(db);
+    return;
+  }
+
+  const { error } = await supabase
+    .from('exam_assignments')
+    .upsert(rows, { onConflict: 'exam_id,class_id' });
+  if (error) throw new Error(error.message);
+}
+
+export async function deleteAssignment(
+  supabase: SupabaseClient | null,
+  id: string
+): Promise<void> {
+  if (!supabase) {
+    const db = readLocalDb();
+    db.exam_assignments = db.exam_assignments.filter((a) => a.id !== id);
+    db.submissions = db.submissions.filter((s) => s.assignment_id !== id);
+    writeLocalDb(db);
+    return;
+  }
+  const { error } = await supabase.from('exam_assignments').delete().eq('id', id);
+  if (error) throw new Error(error.message);
+}
+
+// ============================================================================
+// Exam Room & Submissions
+// ============================================================================
+export async function loadExamRoomBundle(
+  supabase: SupabaseClient | null,
+  examIdOrAssignId: string
+): Promise<{
+  exam: ExamRecord;
+  questions: ExamQuestionRecord[];
+  assignments: ExamAssignmentRecord[];
+}> {
+  if (!supabase) {
+    const db = readLocalDb();
+    let exam = db.exams.find((e) => e.id === examIdOrAssignId);
+    if (!exam) {
+      const assign = db.exam_assignments.find((a) => a.id === examIdOrAssignId);
+      if (assign) {
+        exam = db.exams.find((e) => e.id === assign.exam_id);
+      }
+    }
+    if (!exam) {
+      throw new Error('Không tìm thấy đề thi theo đường dẫn này.');
+    }
+    const questions = db.exam_questions
+      .filter((q) => q.exam_id === exam!.id)
+      .sort((a, b) => a.question_number - b.question_number);
+    const assignments = db.exam_assignments
+      .filter((a) => a.exam_id === exam!.id)
+      .map((a) => ({
+        ...a,
+        classes: db.classes.find((c) => c.id === a.class_id),
+      }));
+    return { exam, questions, assignments };
+  }
+
+  let resolvedExamId = examIdOrAssignId;
+  let { data: examData, error: examErr } = await supabase
+    .from('exams')
+    .select('*')
+    .eq('id', examIdOrAssignId)
+    .maybeSingle();
+
+  if (!examData) {
+    const { data: assignFallback } = await supabase
+      .from('exam_assignments')
+      .select('exam_id')
+      .eq('id', examIdOrAssignId)
+      .maybeSingle();
+
+    if (assignFallback?.exam_id) {
+      resolvedExamId = assignFallback.exam_id;
+      const retryExam = await supabase
+        .from('exams')
+        .select('*')
+        .eq('id', resolvedExamId)
+        .single();
+      examData = retryExam.data;
+      examErr = retryExam.error;
+    }
+  }
+
+  if (examErr || !examData) {
+    throw new Error('Không tìm thấy đề thi theo đường dẫn này.');
+  }
+
+  const [questionsRes, assignRes] = await Promise.all([
+    supabase
+      .from('exam_questions')
+      .select('*')
+      .eq('exam_id', resolvedExamId)
+      .order('question_number', { ascending: true }),
+    supabase
+      .from('exam_assignments')
+      .select('*, classes(*)')
+      .eq('exam_id', resolvedExamId)
+      .order('created_at', { ascending: true }),
+  ]);
+
+  if (questionsRes.error) throw new Error(questionsRes.error.message);
+  if (assignRes.error) throw new Error(assignRes.error.message);
+
+  return {
+    exam: examData as ExamRecord,
+    questions: (questionsRes.data || []) as ExamQuestionRecord[],
+    assignments: (assignRes.data || []) as ExamAssignmentRecord[],
+  };
+}
+
+export async function getStudentSubmission(
+  supabase: SupabaseClient | null,
+  assignmentId: string,
+  studentId: string
+): Promise<SubmissionRecord | null> {
+  if (!supabase) {
+    const db = readLocalDb();
+    return (
+      db.submissions.find(
+        (s) => s.assignment_id === assignmentId && s.student_id === studentId
+      ) || null
+    );
+  }
+  const { data } = await supabase
+    .from('submissions')
+    .select('*')
+    .eq('assignment_id', assignmentId)
+    .eq('student_id', studentId)
+    .maybeSingle();
+  return (data as SubmissionRecord | null) || null;
+}
+
+export async function uploadEssayImage(
+  supabase: SupabaseClient | null,
+  params: {
+    examId: string;
+    studentId: string;
+    questionId: string;
+    index: number;
+    file: File;
+  }
+): Promise<string> {
+  if (!supabase) {
+    return fileToDataUrl(params.file);
+  }
+
+  const storagePath = `${params.examId}/${params.studentId}/${params.questionId}/${Date.now()}-${params.index}.jpg`;
+  const { error: uploadErr } = await supabase.storage
+    .from('essay-images')
+    .upload(storagePath, params.file, {
+      contentType: 'image/jpeg',
+      upsert: true,
+    });
+
+  if (uploadErr) {
+    throw new Error(
+      `Không thể tải ảnh lên Supabase Storage (${uploadErr.message}). Hãy kiểm tra đã chạy schema.sql tạo bucket "essay-images" chưa.`
+    );
+  }
+
+  const { data: publicUrlData } = supabase.storage
+    .from('essay-images')
+    .getPublicUrl(storagePath);
+
+  return publicUrlData.publicUrl;
+}
+
+export async function upsertSubmission(
+  supabase: SupabaseClient | null,
+  payload: {
+    assignment_id: string;
+    student_id: string;
+    started_at: string;
+    submitted_at: string;
+    status: SubmissionRecord['status'];
+    mc_answers: Record<string, string>;
+    tf_answers: Record<string, Record<string, boolean | null>>;
+    short_answers: Record<string, string>;
+    essay_images: Record<string, string[]>;
+    auto_score: AutoScoreBreakdown;
+    final_score: number;
+  }
+): Promise<SubmissionRecord> {
+  if (!supabase) {
+    const db = readLocalDb();
+    const idx = db.submissions.findIndex(
+      (s) =>
+        s.assignment_id === payload.assignment_id &&
+        s.student_id === payload.student_id
+    );
+    const record: SubmissionRecord = {
+      id: idx >= 0 ? db.submissions[idx].id : makeUuid(),
+      ...payload,
+      created_at:
+        idx >= 0 ? db.submissions[idx].created_at : new Date().toISOString(),
+    };
+    if (idx >= 0) {
+      db.submissions[idx] = record;
+    } else {
+      db.submissions.unshift(record);
+    }
+    writeLocalDb(db);
+    return record;
+  }
+
+  const { data, error } = await supabase
+    .from('submissions')
+    .upsert(payload, { onConflict: 'assignment_id,student_id' })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(error?.message || 'Không thể lưu bài làm vào Supabase.');
+  }
+  return data as SubmissionRecord;
+}
+
+export async function updateSubmissionScore(
+  supabase: SupabaseClient | null,
+  submissionId: string,
+  patch: {
+    auto_score: AutoScoreBreakdown;
+    final_score: number;
+    status: SubmissionRecord['status'];
+  }
+): Promise<SubmissionRecord> {
+  if (!supabase) {
+    const db = readLocalDb();
+    const idx = db.submissions.findIndex((s) => s.id === submissionId);
+    if (idx < 0) throw new Error('Không tìm thấy bài nộp.');
+    db.submissions[idx] = {
+      ...db.submissions[idx],
+      ...patch,
+    };
+    writeLocalDb(db);
+    const sub = db.submissions[idx];
+    const student = db.students.find((st) => st.id === sub.student_id);
+    const cls = student
+      ? db.classes.find((c) => c.id === student.class_id)
+      : undefined;
+    const assign = db.exam_assignments.find((a) => a.id === sub.assignment_id);
+    return {
+      ...sub,
+      students: student ? { ...student, classes: cls } : undefined,
+      exam_assignments: assign,
+    };
+  }
+
+  const { data, error } = await supabase
+    .from('submissions')
+    .update(patch)
+    .eq('id', submissionId)
+    .select('*, students(*, classes(*)), exam_assignments(*)')
+    .single();
+  if (error || !data) throw new Error(error?.message || 'Không thể cập nhật điểm.');
+  return data as SubmissionRecord;
+}
+
+export async function listExamResultsData(
+  supabase: SupabaseClient | null,
+  examId: string
+): Promise<{
+  exam: ExamRecord;
+  questions: ExamQuestionRecord[];
+  classes: ClassRecord[];
+  submissions: SubmissionRecord[];
+}> {
+  if (!supabase) {
+    const db = readLocalDb();
+    const exam = db.exams.find((e) => e.id === examId);
+    if (!exam) throw new Error('Không tìm thấy dữ liệu đề thi.');
+
+    const questions = db.exam_questions
+      .filter((q) => q.exam_id === examId)
+      .sort((a, b) => a.question_number - b.question_number);
+
+    const assignRows = db.exam_assignments.filter((a) => a.exam_id === examId);
+    const assignIds = new Set(assignRows.map((a) => a.id));
+    const classes = assignRows
+      .map((a) => db.classes.find((c) => c.id === a.class_id))
+      .filter((c): c is ClassRecord => Boolean(c));
+
+    const submissions: SubmissionRecord[] = db.submissions
+      .filter((s) => assignIds.has(s.assignment_id))
+      .sort((a, b) =>
+        (b.submitted_at || '').localeCompare(a.submitted_at || '')
+      )
+      .map((sub) => {
+        const student = db.students.find((st) => st.id === sub.student_id);
+        const cls = student
+          ? db.classes.find((c) => c.id === student.class_id)
+          : undefined;
+        const assign = assignRows.find((a) => a.id === sub.assignment_id);
+        return {
+          ...sub,
+          students: student ? { ...student, classes: cls } : undefined,
+          exam_assignments: assign,
+        };
+      });
+
+    return { exam, questions, classes, submissions };
+  }
+
+  const [examRes, questionsRes, assignRes] = await Promise.all([
+    supabase.from('exams').select('*').eq('id', examId).single(),
+    supabase
+      .from('exam_questions')
+      .select('*')
+      .eq('exam_id', examId)
+      .order('question_number', { ascending: true }),
+    supabase
+      .from('exam_assignments')
+      .select('*, classes(*)')
+      .eq('exam_id', examId),
+  ]);
+
+  if (examRes.error || !examRes.data) {
+    throw new Error(examRes.error?.message || 'Không tìm thấy đề thi.');
+  }
+
+  const assignRows = (assignRes.data || []) as ExamAssignmentRecord[];
+  const assignIds = assignRows.map((a) => a.id);
+  const classes = assignRows
+    .map((a) => a.classes as ClassRecord | undefined)
+    .filter((c): c is ClassRecord => Boolean(c));
+
+  let submissions: SubmissionRecord[] = [];
+  if (assignIds.length > 0) {
+    const { data: subData, error: subErr } = await supabase
+      .from('submissions')
+      .select('*, students(*, classes(*)), exam_assignments(*)')
+      .in('assignment_id', assignIds)
+      .order('submitted_at', { ascending: false });
+
+    if (subErr) throw new Error(subErr.message);
+    submissions = (subData || []) as SubmissionRecord[];
+  }
+
+  return {
+    exam: examRes.data as ExamRecord,
+    questions: (questionsRes.data || []) as ExamQuestionRecord[],
+    classes,
+    submissions,
+  };
+}

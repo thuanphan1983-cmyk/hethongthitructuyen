@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { BarChart3, ArrowRight, FileText } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { useSupabase } from '@/components/SupabaseProvider';
+import { listExams } from '@/lib/db';
 import type { ExamRecord } from '@/lib/types';
 
 export default function ResultsIndexPage() {
@@ -14,16 +15,14 @@ export default function ResultsIndexPage() {
 
   useEffect(() => {
     const load = async () => {
-      if (!supabase) {
+      try {
+        const list = await listExams(supabase);
+        setExams(list);
+      } catch (err) {
+        console.error('Lỗi tải danh sách đề thi:', err);
+      } finally {
         setLoading(false);
-        return;
       }
-      const { data } = await supabase
-        .from('exams')
-        .select('*')
-        .order('created_at', { ascending: false });
-      setExams((data || []) as ExamRecord[]);
-      setLoading(false);
     };
     load();
   }, [supabase]);

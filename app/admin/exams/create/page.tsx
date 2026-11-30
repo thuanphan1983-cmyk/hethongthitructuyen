@@ -14,12 +14,21 @@ import {
   ExternalLink,
   BookOpen,
   Edit3,
+  KeyRound,
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
 import { useSupabase } from '@/components/SupabaseProvider';
 import { compressHandwritingImage } from '@/lib/imageCompression';
-import type { ExamQuestionRecord, ExamRecord, ParsedExamData } from '@/lib/types';
+import {
+  deleteExam,
+  listExamQuestions,
+  listExams,
+  saveExamWithQuestions,
+} from '@/lib/db';
+import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import { SAMPLE_MATH_12_EXAM } from '@/lib/sampleData';
+import type { ExamRecord, ParsedExamData } from '@/lib/types';
 
 const EMPTY_EXAM: ParsedExamData = {
   title: 'Đề kiểm tra môn Toán',
@@ -30,83 +39,16 @@ const EMPTY_EXAM: ParsedExamData = {
   essay: [],
 };
 
-const SAMPLE_MATH_12_EXAM: ParsedExamData = {
-  title: 'Đề kiểm tra Minh họa Toán 12 (4 phần chuẩn Bộ GD&ĐT)',
-  description: 'Khảo sát hàm số, Nguyên hàm - Tích phân và Hình học không gian Oxyz',
-  multiple_choice: [
-    {
-      question_number: 1,
-      points: 0.25,
-      prompt: 'Cho hàm số $y = x^3 - 3x^2 + 2$. Số điểm cực trị của hàm số đã cho là:',
-      options: [
-        { label: 'A', text: '$2$' },
-        { label: 'B', text: '$1$' },
-        { label: 'C', text: '$0$' },
-        { label: 'D', text: '$3$' },
-      ],
-      correct_answer: 'A',
-      explanation: "Ta có $y' = 3x^2 - 6x = 0 \\Leftrightarrow x = 0$ hoặc $x = 2$, nên hàm số có 2 điểm cực trị.",
-    },
-    {
-      question_number: 2,
-      points: 0.25,
-      prompt: 'Tập nghiệm của bất phương trình $\\log_2(x - 1) < 3$ là:',
-      options: [
-        { label: 'A', text: '$(1; 9)$' },
-        { label: 'B', text: '$(-\\infty; 9)$' },
-        { label: 'C', text: '$(1; 7)$' },
-        { label: 'D', text: '$(9; +\\infty)$' },
-      ],
-      correct_answer: 'A',
-      explanation: 'Điều kiện $x > 1$ và $x - 1 < 2^3 = 8 \\Leftrightarrow 1 < x < 9$.',
-    },
-  ],
-  true_false: [
-    {
-      question_number: 1,
-      points: 1.0,
-      prompt: 'Cho hàm số $f(x) = \\frac{x^2 - 3x + 3}{x - 1}$. Xét tính đúng sai của các mệnh đề sau:',
-      statements: [
-        { label: 'a', text: 'Tập xác định của hàm số là $D = \\mathbb{R} \\setminus \\{1\\}$.', is_true: true },
-        { label: 'b', text: 'Đạo hàm của hàm số là $f\'(x) = \\frac{x^2 - 2x}{(x - 1)^2}$.', is_true: true },
-        { label: 'c', text: 'Hàm số đạt cực đại tại $x = 2$.', is_true: false },
-        { label: 'd', text: 'Đồ thị hàm số có đường tiệm cận xiên là $y = x - 2$.', is_true: true },
-      ],
-      explanation: 'Biến đổi $f(x) = x - 2 + \\frac{1}{x - 1}$, suy ra tiệm cận xiên $y = x - 2$ và $x = 0$ là cực đại, $x = 2$ là cực tiểu.',
-    },
-  ],
-  short_answer: [
-    {
-      question_number: 1,
-      points: 0.5,
-      prompt: 'Tính giá trị của tích phân $I = \\int_1^2 \\left(3x^2 + 2x\\right)\\,dx$.',
-      correct_answer: '10',
-      accepted_variants: ['10.0'],
-      explanation: '$I = \\left.(x^3 + x^2)\\right|_1^2 = (8 + 4) - (1 + 1) = 10$.',
-    },
-  ],
-  essay: [
-    {
-      question_number: 1,
-      points: 2.0,
-      prompt: 'Tìm giá trị lớn nhất và giá trị nhỏ nhất của hàm số $y = x^3 - 3x + 4$ trên đoạn $[0; 2]$.',
-      solution:
-        "Hàm số liên tục trên $[0; 2]$. Ta có $y' = 3x^2 - 3 = 0 \\Leftrightarrow x = 1 \\in [0; 2]$ (loại $x = -1$). Tính $y(0) = 4$, $y(1) = 2$, $y(2) = 6$. Vậy $\\max_{[0;2]} y = 6$ tại $x = 2$ và $\\min_{[0;2]} y = 2$ tại $x = 1$.",
-      rubric: [
-        { step: 'Bước 1', description: "Tính đúng đạo hàm $y' = 3x^2 - 3$ và tìm nghiệm $x = 1 \\in [0; 2]$.", points: 0.75 },
-        { step: 'Bước 2', description: 'Tính đúng các giá trị $y(0) = 4$, $y(1) = 2$, $y(2) = 6$.', points: 0.75 },
-        { step: 'Bước 3', description: 'Kết luận chính xác $\\max = 6$ và $\\min = 2$.', points: 0.5 },
-      ],
-    },
-  ],
-};
-
 export default function CreateExamPage() {
   const { supabase, isConfigured } = useSupabase();
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [parsing, setParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
+
+  const [serverGeminiReady, setServerGeminiReady] = useState<boolean | null>(null);
+  const [clientGeminiKey, setClientGeminiKey] = useState('');
+  const [geminiSavedToast, setGeminiSavedToast] = useState(false);
 
   const [examData, setExamData] = useState<ParsedExamData | null>(null);
   const [editingExamId, setEditingExamId] = useState<string | null>(null);
@@ -120,19 +62,31 @@ export default function CreateExamPage() {
   const [existingExams, setExistingExams] = useState<ExamRecord[]>([]);
 
   const loadExistingExams = useCallback(async () => {
-    if (!supabase) return;
-    const { data } = await supabase
-      .from('exams')
-      .select('*')
-      .order('created_at', { ascending: false });
-    if (data) {
-      setExistingExams(data as ExamRecord[]);
+    try {
+      const list = await listExams(supabase);
+      setExistingExams(list);
+    } catch (err) {
+      console.error('Lỗi tải ngân hàng đề:', err);
     }
   }, [supabase]);
 
   useEffect(() => {
     loadExistingExams();
+    setClientGeminiKey(getSavedGeminiKey());
+    fetch('/api/health')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { geminiConfigured?: boolean } | null) => {
+        if (data) setServerGeminiReady(Boolean(data.geminiConfigured));
+      })
+      .catch(() => {});
   }, [loadExistingExams]);
+
+  const handleSaveClientGeminiKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveGeminiKey(clientGeminiKey);
+    setGeminiSavedToast(true);
+    setTimeout(() => setGeminiSavedToast(false), 2500);
+  };
 
   const handleParseFile = async (rawFile: File) => {
     setSelectedFile(rawFile);
@@ -145,7 +99,6 @@ export default function CreateExamPage() {
     try {
       let fileToSend = rawFile;
 
-      // Nén ảnh lớn để tránh vượt giới hạn 4.5MB payload của Vercel Function
       if (rawFile.type.startsWith('image/') && rawFile.size > 3.5 * 1024 * 1024) {
         const compressed = await compressHandwritingImage(rawFile, 2000);
         fileToSend = compressed.file;
@@ -157,6 +110,10 @@ export default function CreateExamPage() {
 
       const formData = new FormData();
       formData.append('file', fileToSend);
+      const savedKey = getSavedGeminiKey() || clientGeminiKey.trim();
+      if (savedKey) {
+        formData.append('geminiApiKey', savedKey);
+      }
 
       const response = await fetch('/api/parse-exam', {
         method: 'POST',
@@ -183,18 +140,11 @@ export default function CreateExamPage() {
   };
 
   const handleLoadExamToEdit = async (examRecord: ExamRecord) => {
-    if (!supabase) return;
     setSaveMessage(null);
     setSavedExamId(null);
     try {
-      const { data: qData, error } = await supabase
-        .from('exam_questions')
-        .select('*')
-        .eq('exam_id', examRecord.id)
-        .order('question_number', { ascending: true });
-      if (error) throw error;
+      const rows = await listExamQuestions(supabase, examRecord.id);
 
-      const rows = (qData || []) as ExamQuestionRecord[];
       const loaded: ParsedExamData = {
         title: examRecord.title,
         description: examRecord.description || '',
@@ -259,13 +209,7 @@ export default function CreateExamPage() {
   };
 
   const handleSaveExam = async () => {
-    if (!supabase || !examData) {
-      setSaveMessage({
-        type: 'error',
-        text: 'Chưa kết nối được Supabase. Hãy cấu hình Supabase tại Trang chủ hoặc Vercel Environment Variables.',
-      });
-      return;
-    }
+    if (!examData) return;
 
     const totalQuestions =
       examData.multiple_choice.length +
@@ -285,149 +229,23 @@ export default function CreateExamPage() {
     setSaveMessage(null);
 
     try {
-      const totalPoints =
-        Math.round(
-          (examData.multiple_choice.reduce((s, q) => s + (Number(q.points) || 0), 0) +
-            examData.true_false.reduce((s, q) => s + (Number(q.points) || 0), 0) +
-            examData.short_answer.reduce((s, q) => s + (Number(q.points) || 0), 0) +
-            examData.essay.reduce((s, q) => s + (Number(q.points) || 0), 0)) *
-            100
-        ) / 100;
-
-      let targetExamId = editingExamId;
-
-      if (targetExamId) {
-        const { error: updateErr } = await supabase
-          .from('exams')
-          .update({
-            title: examData.title.trim() || 'Đề kiểm tra môn Toán',
-            description: examData.description.trim() || null,
-            total_points: totalPoints,
-          })
-          .eq('id', targetExamId);
-        if (updateErr) throw new Error(updateErr.message);
-
-        await supabase.from('exam_questions').delete().eq('exam_id', targetExamId);
-      } else {
-        const { data: insertedExam, error: examErr } = await supabase
-          .from('exams')
-          .insert({
-            title: examData.title.trim() || 'Đề kiểm tra môn Toán',
-            description: examData.description.trim() || null,
-            total_points: totalPoints,
-            source_filename: selectedFile?.name || null,
-          })
-          .select('*')
-          .single();
-
-        if (examErr || !insertedExam) {
-          throw new Error(examErr?.message || 'Không thể lưu thông tin đề thi.');
-        }
-        targetExamId = insertedExam.id as string;
-      }
-
-      const questionRows: Array<{
-        exam_id: string;
-        part: 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
-        question_number: number;
-        points: number;
-        content: Record<string, unknown>;
-        answer: Record<string, unknown>;
-      }> = [];
-
-      examData.multiple_choice.forEach((q, idx) => {
-        questionRows.push({
-          exam_id: targetExamId!,
-          part: 'multiple_choice',
-          question_number: idx + 1,
-          points: Number(q.points) || 0.25,
-          content: {
-            prompt: q.prompt,
-            options: q.options,
-          },
-          answer: {
-            correct: q.correct_answer,
-            explanation: q.explanation,
-          },
-        });
+      const { examId, questionCount } = await saveExamWithQuestions(supabase, {
+        editingExamId,
+        examData,
+        sourceFilename: selectedFile?.name || null,
       });
 
-      examData.true_false.forEach((q, idx) => {
-        const statementAnswers: Record<string, boolean> = {};
-        q.statements.forEach((st) => {
-          statementAnswers[st.label] = Boolean(st.is_true);
-        });
-        questionRows.push({
-          exam_id: targetExamId!,
-          part: 'true_false',
-          question_number: idx + 1,
-          points: Number(q.points) || 1.0,
-          content: {
-            prompt: q.prompt,
-            statements: q.statements.map((st) => ({
-              label: st.label,
-              text: st.text,
-            })),
-          },
-          answer: {
-            statements: statementAnswers,
-            explanation: q.explanation,
-          },
-        });
-      });
-
-      examData.short_answer.forEach((q, idx) => {
-        questionRows.push({
-          exam_id: targetExamId!,
-          part: 'short_answer',
-          question_number: idx + 1,
-          points: Number(q.points) || 0.5,
-          content: {
-            prompt: q.prompt,
-          },
-          answer: {
-            correct: q.correct_answer,
-            accepted_variants: q.accepted_variants,
-            explanation: q.explanation,
-          },
-        });
-      });
-
-      examData.essay.forEach((q, idx) => {
-        questionRows.push({
-          exam_id: targetExamId!,
-          part: 'essay',
-          question_number: idx + 1,
-          points: Number(q.points) || 1.0,
-          content: {
-            prompt: q.prompt,
-          },
-          answer: {
-            solution: q.solution,
-            rubric: q.rubric,
-          },
-        });
-      });
-
-      const { error: qErr } = await supabase
-        .from('exam_questions')
-        .insert(questionRows);
-
-      if (qErr) {
-        throw new Error(qErr.message);
-      }
-
-      setSavedExamId(targetExamId);
-      setEditingExamId(targetExamId);
+      setSavedExamId(examId);
+      setEditingExamId(examId);
       setSaveMessage({
         type: 'success',
-        text: `Đã lưu thành công đề thi "${examData.title}" (${questionRows.length} câu hỏi).`,
+        text: `Đã lưu thành công đề thi "${examData.title}" (${questionCount} câu hỏi).`,
       });
       await loadExistingExams();
     } catch (err) {
       setSaveMessage({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Lỗi lưu đề thi vào Supabase.',
+        text: err instanceof Error ? err.message : 'Lỗi lưu đề thi.',
       });
     } finally {
       setSaving(false);
@@ -435,16 +253,20 @@ export default function CreateExamPage() {
   };
 
   const handleDeleteSavedExam = async (id: string) => {
-    if (!supabase) return;
     if (!window.confirm('Xóa đề thi này? Toàn bộ câu hỏi và bài nộp liên quan sẽ bị xóa.')) {
       return;
     }
-    const { error } = await supabase.from('exams').delete().eq('id', id);
-    if (!error) {
+    try {
+      await deleteExam(supabase, id);
       setExistingExams((prev) => prev.filter((item) => item.id !== id));
       if (editingExamId === id) {
         setEditingExamId(null);
       }
+    } catch (err) {
+      setSaveMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không xóa được đề thi.',
+      });
     }
   };
 
@@ -492,13 +314,39 @@ export default function CreateExamPage() {
           </div>
         </div>
 
+        {/* Nếu server chưa có GEMINI_API_KEY, cho phép giáo viên nhập nhanh khóa Google AI Studio ngay tại đây */}
+        {serverGeminiReady === false && (
+          <form
+            onSubmit={handleSaveClientGeminiKey}
+            className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2 text-xs text-indigo-950">
+              <KeyRound className="h-4 w-4 text-indigo-600 shrink-0" />
+              <span>
+                Máy chủ chưa cấu hình <code className="font-mono font-semibold">GEMINI_API_KEY</code>. Dán nhanh khóa Google AI Studio tại đây để bóc tách đề AI ngay:
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 flex-1 max-w-md">
+              <input
+                type="password"
+                value={clientGeminiKey}
+                onChange={(e) => setClientGeminiKey(e.target.value)}
+                placeholder="AIzaSy..."
+                className="flex-1 min-w-[180px] rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-mono focus:border-indigo-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                {geminiSavedToast ? 'Đã lưu khóa!' : 'Lưu Gemini Key'}
+              </button>
+            </div>
+          </form>
+        )}
+
         {!isConfigured && (
-          <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-            Lưu ý: Cần kết nối Supabase tại{' '}
-            <Link href="/" className="font-semibold underline">
-              Trang chủ
-            </Link>{' '}
-            và cấu hình <code className="font-mono">GEMINI_API_KEY</code> trên Vercel để phân tích và lưu đề thi.
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-900">
+            Đang ở chế độ <strong>Lưu cục bộ trên trình duyệt</strong>: đề thi sẽ lưu ngay trên máy này để bạn xem thử và thi thử. Để học sinh trên thiết bị khác vào thi online, hãy kết nối Supabase tại Trang chủ.
           </div>
         )}
 
@@ -615,7 +463,7 @@ export default function CreateExamPage() {
             onChange={setExamData}
             onSave={handleSaveExam}
             saving={saving}
-            saveLabel={editingExamId ? 'Cập nhật đề thi đã lưu' : 'Lưu đề thi vào Supabase'}
+            saveLabel={editingExamId ? 'Cập nhật đề thi đã lưu' : 'Lưu đề thi'}
           />
         )}
 

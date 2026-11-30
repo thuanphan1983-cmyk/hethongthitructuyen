@@ -18,6 +18,17 @@ export const maxDuration = 120;
 
 async function fetchImageUrlAsPart(url: string): Promise<Part | null> {
   try {
+    if (url.startsWith('data:')) {
+      const match = url.match(/^data:([^;]+);base64,(.+)$/);
+      if (!match) return null;
+      return {
+        inlineData: {
+          mimeType: match[1] || 'image/jpeg',
+          data: match[2],
+        },
+      };
+    }
+
     const response = await fetch(url);
     if (!response.ok) {
       return null;
@@ -48,6 +59,7 @@ interface DirectGradeRequest {
   imageUrls?: string[];
   supabaseUrl?: string;
   supabaseAnonKey?: string;
+  geminiApiKey?: string;
 }
 
 export async function POST(request: NextRequest) {
@@ -150,6 +162,7 @@ export async function POST(request: NextRequest) {
           rubric,
           maxScore,
           imageParts: validImageParts,
+          apiKey: body.geminiApiKey,
         });
 
         updatedEssayGrading[eq.id] = graded;
@@ -225,6 +238,7 @@ export async function POST(request: NextRequest) {
       rubric,
       maxScore,
       imageParts: validImageParts,
+      apiKey: body.geminiApiKey,
     });
 
     return NextResponse.json({

@@ -11,7 +11,6 @@ import {
   ArrowRight,
   GraduationCap,
   Sparkles,
-  AlertTriangle,
   BookOpenCheck,
   CheckCircle2,
   Copy,
@@ -21,11 +20,16 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
+  Wand2,
+  KeyRound,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 import { Navbar } from '@/components/Navbar';
 import { useSupabase } from '@/components/SupabaseProvider';
+import { fetchDashboardData } from '@/lib/db';
 import { SUPABASE_SCHEMA_SQL } from '@/lib/schemaSql';
+import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import { seedFullDemoWorkspace } from '@/lib/sampleData';
 import type { ExamAssignmentRecord } from '@/lib/types';
 
 interface DashboardStats {
@@ -73,8 +77,10 @@ export default function HomePage() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [showSetupWizard, setShowSetupWizard] = useState(false);
   const [copiedSql, setCopiedSql] = useState(false);
+  const [seedingDemo, setSeedingDemo] = useState(false);
+  const [demoFeedback, setDemoFeedback] = useState<string | null>(null);
 
-  // Form kết nối nhanh trên trình duyệt
+  // Quick Connect Supabase
   const [quickUrl, setQuickUrl] = useState('');
   const [quickAnonKey, setQuickAnonKey] = useState('');
   const [testingConn, setTestingConn] = useState(false);
@@ -83,9 +89,14 @@ export default function HomePage() {
     text: string;
   } | null>(null);
 
+  // Quick Gemini Key
+  const [quickGeminiKey, setQuickGeminiKey] = useState('');
+  const [geminiSaved, setGeminiSaved] = useState(false);
+
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     setDbSchemaMissing(false);
+    setQuickGeminiKey(getSavedGeminiKey());
 
     try {
       const healthRes = await fetch('/api/health');
@@ -94,48 +105,25 @@ export default function HomePage() {
         setHealth(h);
       }
     } catch {
-      // Ignore health check error
-    }
-
-    if (!supabase) {
-      setShowSetupWizard(true);
-      setLoading(false);
-      return;
+      // Ignore health check failure
     }
 
     try {
-      const [classesRes, studentsRes, examsRes, submissionsRes, assignmentsRes] =
-        await Promise.all([
-          supabase.from('classes').select('id', { count: 'exact', head: true }),
-          supabase.from('students').select('id', { count: 'exact', head: true }),
-          supabase.from('exams').select('id', { count: 'exact', head: true }),
-          supabase.from('submissions').select('id', { count: 'exact', head: true }),
-          supabase
-            .from('exam_assignments')
-            .select('*, exams(*), classes(*)')
-            .gte('end_time', new Date().toISOString())
-            .order('start_time', { ascending: true }),
-        ]);
-
-      if (classesRes.error) {
-        const msg = classesRes.error.message.toLowerCase();
-        if (msg.includes('relation') || msg.includes('does not exist') || msg.includes('schema cache')) {
-          setDbSchemaMissing(true);
-          setShowSetupWizard(true);
-        }
+      const data = await fetchDashboardData(supabase);
+      setDbSchemaMissing(data.schemaError);
+      if (data.schemaError) {
+        setShowSetupWizard(true);
       }
 
       setStats({
-        classesCount: classesRes.count || 0,
-        studentsCount: studentsRes.count || 0,
-        examsCount: examsRes.count || 0,
-        submissionsCount: submissionsRes.count || 0,
+        classesCount: data.classesCount,
+        studentsCount: data.studentsCount,
+        examsCount: data.examsCount,
+        submissionsCount: data.submissionsCount,
       });
 
       const groupedMap = new Map<string, GroupedOpenExam>();
-      const rows = (assignmentsRes.data || []) as ExamAssignmentRecord[];
-
-      for (const row of rows) {
+      for (const row of data.openAssignments as ExamAssignmentRecord[]) {
         if (!row.exams) continue;
         const existing = groupedMap.get(row.exam_id);
         const className = row.classes?.name || 'Lớp học';
@@ -174,6 +162,24 @@ export default function HomePage() {
     setTimeout(() => setCopiedSql(false), 2500);
   };
 
+  const handleSeedDemo = async () => {
+    setSeedingDemo(true);
+    setDemoFeedback(null);
+    try {
+      await seedFullDemoWorkspace(supabase);
+      await loadDashboard();
+      setDemoFeedback(
+        'Đã khởi tạo xong Lớp 12A10 (5 HS), Đề minh họa Toán 12 (4 phần) và mở Phòng thi 45 phút!'
+      );
+    } catch (err) {
+      setDemoFeedback(
+        err instanceof Error ? err.message : 'Không thể khởi tạo dữ liệu mẫu.'
+      );
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   const handleQuickConnect = async (e: React.FormEvent) => {
     e.preventDefault();
     const url = quickUrl.trim();
@@ -198,12 +204,16 @@ export default function HomePage() {
 
       if (error) {
         const lower = error.message.toLowerCase();
-        if (lower.includes('relation') || lower.includes('schema cache') || lower.includes('does not exist')) {
+        if (
+          lower.includes('relation') ||
+          lower.includes('schema cache') ||
+          lower.includes('does not exist')
+        ) {
           saveQuickCredentials(url, key);
           setDbSchemaMissing(true);
           setConnFeedback({
             type: 'error',
-            text: 'Đã kết nối tới Supabase URL, nhưng chưa có bảng dữ liệu! Hãy copy schema.sql bên dưới và chạy trong Supabase SQL Editor.',
+            text: 'Đã kết nối tới Supabase URL, nhưng chưa có bảng dữ liệu! Hãy sao chép schema.sql bên trái và chạy trong Supabase SQL Editor.',
           });
           return;
         }
@@ -213,7 +223,7 @@ export default function HomePage() {
       saveQuickCredentials(url, key);
       setConnFeedback({
         type: 'success',
-        text: 'Kết nối Supabase thành công! Trình duyệt hiện đã sẵn sàng thao tác ngay.',
+        text: 'Kết nối Supabase Cloud thành công!',
       });
     } catch (err) {
       setConnFeedback({
@@ -225,66 +235,98 @@ export default function HomePage() {
     }
   };
 
-  const geminiReady = health?.geminiConfigured ?? false;
+  const handleSaveQuickGemini = (e: React.FormEvent) => {
+    e.preventDefault();
+    saveGeminiKey(quickGeminiKey);
+    setGeminiSaved(true);
+    setTimeout(() => setGeminiSaved(false), 2500);
+  };
+
+  const serverGeminiReady = health?.geminiConfigured ?? false;
+  const anyGeminiReady = serverGeminiReady || Boolean(quickGeminiKey.trim());
 
   return (
     <div className="min-h-screen flex flex-col">
       <Navbar />
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 space-y-8">
-        {/* Status Bar & Setup Assistant */}
-        {(!isConfigured || dbSchemaMissing || (health && !geminiReady) || configSource === 'browser') && (
-          <section className="rounded-2xl border border-amber-300 bg-amber-50/90 p-5 text-amber-950 shadow-sm space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5 text-amber-600" />
-                <div className="space-y-1 text-sm">
-                  <p className="font-bold">
-                    {!isConfigured
-                      ? 'Chưa kết nối Supabase'
+        {/* Status & Setup Strip */}
+        <section
+          className={`rounded-2xl border p-4 sm:p-5 shadow-sm space-y-4 ${
+            isConfigured && !dbSchemaMissing && anyGeminiReady
+              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+              : 'border-slate-200 bg-white text-slate-900'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold ${
+                    isConfigured && !dbSchemaMissing
+                      ? 'bg-emerald-100 text-emerald-800'
                       : dbSchemaMissing
-                      ? 'Đã kết nối Supabase nhưng chưa chạy bảng schema.sql'
-                      : !geminiReady
-                      ? 'Chưa cấu hình GEMINI_API_KEY cho tính năng AI'
-                      : 'Đang dùng cấu hình kết nối nhanh trên trình duyệt'}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
-                        isConfigured && !dbSchemaMissing
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-amber-200/80 text-amber-900'
-                      }`}
-                    >
-                      <Database className="h-3.5 w-3.5" />
-                      Supabase:{' '}
-                      {!isConfigured
-                        ? 'Chưa cấu hình'
-                        : dbSchemaMissing
-                        ? 'Thiếu bảng schema.sql'
-                        : 'Đã kết nối'}
-                    </span>
+                      ? 'bg-amber-100 text-amber-900'
+                      : 'bg-blue-100 text-blue-800'
+                  }`}
+                >
+                  <Database className="h-3.5 w-3.5" />
+                  {isConfigured && !dbSchemaMissing
+                    ? configSource === 'browser'
+                      ? 'Supabase Cloud (Kết nối trình duyệt)'
+                      : 'Supabase Cloud (Đã kết nối)'
+                    : dbSchemaMissing
+                    ? 'Supabase: Thiếu bảng schema.sql'
+                    : 'Chế độ Lưu cục bộ (Dùng ngay trên trình duyệt)'}
+                </span>
 
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
-                        geminiReady
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-amber-200/80 text-amber-900'
-                      }`}
-                    >
-                      <Cpu className="h-3.5 w-3.5" />
-                      Gemini AI: {geminiReady ? 'Sẵn sàng' : 'Thiếu GEMINI_API_KEY'}
-                    </span>
-                  </div>
-                </div>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold ${
+                    anyGeminiReady
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}
+                >
+                  <Cpu className="h-3.5 w-3.5" />
+                  Gemini 2.5 Pro AI:{' '}
+                  {serverGeminiReady
+                    ? 'Sẵn sàng (Server)'
+                    : quickGeminiKey.trim()
+                    ? 'Sẵn sàng (Key cá nhân)'
+                    : 'Chưa nhập Key'}
+                </span>
               </div>
+
+              {!isConfigured && (
+                <p className="text-xs text-slate-600 pt-1">
+                  Bạn có thể tạo lớp, soạn đề, giao đề, thi thử và xuất Excel ngay bây giờ trên trình duyệt này. Khi muốn đồng bộ cho học sinh thi từ điện thoại/máy khác, hãy kết nối Supabase trong phần Cấu hình.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {stats.examsCount === 0 && !dbSchemaMissing && (
+                <button
+                  type="button"
+                  onClick={handleSeedDemo}
+                  disabled={seedingDemo}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {seedingDemo ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>Tạo dữ liệu mẫu dùng thử</span>
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={() => setShowSetupWizard((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100/70"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <span>{showSetupWizard ? 'Ẩn hướng dẫn cài đặt' : 'Mở cấu hình kết nối'}</span>
+                <span>{showSetupWizard ? 'Ẩn cấu hình Cloud / AI' : 'Cấu hình Supabase & AI'}</span>
                 {showSetupWizard ? (
                   <ChevronUp className="h-4 w-4" />
                 ) : (
@@ -292,124 +334,144 @@ export default function HomePage() {
                 )}
               </button>
             </div>
+          </div>
 
-            {showSetupWizard && (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 border-t border-amber-200 pt-4">
-                {/* Cột 1: Cấu hình Vercel + Copy SQL */}
-                <div className="rounded-xl border border-amber-200 bg-white p-4 space-y-3 text-xs text-slate-700">
+          {demoFeedback && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+              {demoFeedback}
+            </div>
+          )}
+
+          {showSetupWizard && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 border-t border-slate-200 pt-4">
+              {/* Cột 1: Vercel + Copy SQL */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs text-slate-700">
+                <p className="text-sm font-bold text-slate-900">
+                  1. Đồng bộ đa thiết bị (Supabase + Vercel)
+                </p>
+                <ol className="list-decimal pl-4 space-y-1 leading-relaxed">
+                  <li>
+                    Mở <strong>Supabase -&gt; SQL Editor</strong>, dán và chạy{' '}
+                    <code className="bg-white px-1 rounded border">schema.sql</code>.
+                  </li>
+                  <li>
+                    Trên <strong>Vercel -&gt; Settings -&gt; Environment Variables</strong>, thêm 3 biến:{' '}
+                    <code className="font-mono text-blue-700">
+                      NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_ANON_KEY, GEMINI_API_KEY
+                    </code>
+                    .
+                  </li>
+                  <li>
+                    Vào <strong>Deployments -&gt; Redeploy</strong> để hoàn tất.
+                  </li>
+                </ol>
+
+                <button
+                  type="button"
+                  onClick={handleCopySql}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  {copiedSql ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <span>Đã sao chép schema.sql!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Sao chép schema.sql</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Cột 2: Quick Connect Supabase */}
+              <form
+                onSubmit={handleQuickConnect}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between">
                   <p className="text-sm font-bold text-slate-900">
-                    1. Cài đặt chuẩn trên Vercel (cho cả Học sinh &amp; AI)
+                    2. Kết nối nhanh Supabase
                   </p>
-                  <ol className="list-decimal pl-4 space-y-1.5 leading-relaxed">
-                    <li>
-                      Mở <strong>Supabase -&gt; SQL Editor</strong>, dán mã SQL bên dưới và bấm{' '}
-                      <strong>Run</strong> để khởi tạo 6 bảng &amp; Storage bucket{' '}
-                      <code className="bg-slate-100 px-1 rounded">essay-images</code>.
-                    </li>
-                    <li>
-                      Trên <strong>Vercel Dashboard -&gt; Settings -&gt; Environment Variables</strong>{' '}
-                      (hoặc file <code className="bg-slate-100 px-1 rounded">.env.local</code> nếu chạy local), thêm đủ 3 biến:
-                      <ul className="mt-1 space-y-0.5 font-mono text-[11px] text-blue-700">
-                        <li>NEXT_PUBLIC_SUPABASE_URL</li>
-                        <li>NEXT_PUBLIC_SUPABASE_ANON_KEY</li>
-                        <li>GEMINI_API_KEY</li>
-                      </ul>
-                    </li>
-                    <li>
-                      Vào tab <strong>Deployments -&gt; Redeploy</strong> trên Vercel để áp dụng biến môi trường mới.
-                    </li>
-                  </ol>
-
-                  <div className="pt-1 flex flex-wrap gap-2">
+                  {configSource === 'browser' && (
                     <button
                       type="button"
-                      onClick={handleCopySql}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+                      onClick={clearQuickCredentials}
+                      className="text-red-600 font-semibold hover:underline"
                     >
-                      {copiedSql ? (
-                        <>
-                          <Check className="h-3.5 w-3.5 text-emerald-400" />
-                          <span>Đã sao chép schema.sql!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3.5 w-3.5" />
-                          <span>Sao chép toàn bộ schema.sql</span>
-                        </>
-                      )}
+                      Ngắt kết nối
                     </button>
-                  </div>
-                </div>
-
-                {/* Cột 2: Kết nối nhanh trình duyệt */}
-                <form
-                  onSubmit={handleQuickConnect}
-                  className="rounded-xl border border-amber-200 bg-white p-4 space-y-3 text-xs"
-                >
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-bold text-slate-900">
-                      2. Kết nối nhanh Supabase trên trình duyệt này
-                    </p>
-                    {configSource === 'browser' && (
-                      <button
-                        type="button"
-                        onClick={clearQuickCredentials}
-                        className="text-red-600 font-semibold hover:underline"
-                      >
-                        Xóa cấu hình tạm
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-slate-600">
-                    Dùng để giáo viên kiểm tra kết nối và nhập lớp/đề ngay trước khi cấu hình xong Environment Variables trên Vercel.
-                  </p>
-
-                  <div className="space-y-2">
-                    <input
-                      type="url"
-                      value={quickUrl}
-                      onChange={(e) => setQuickUrl(e.target.value)}
-                      placeholder="NEXT_PUBLIC_SUPABASE_URL (VD: https://xxxx.supabase.co)"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
-                    />
-                    <input
-                      type="password"
-                      value={quickAnonKey}
-                      onChange={(e) => setQuickAnonKey(e.target.value)}
-                      placeholder="NEXT_PUBLIC_SUPABASE_ANON_KEY (eyJ...)"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
-                    />
-                  </div>
-
-                  {connFeedback && (
-                    <div
-                      className={`rounded-lg px-3 py-2 font-medium ${
-                        connFeedback.type === 'success'
-                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                          : 'bg-red-50 text-red-800 border border-red-200'
-                      }`}
-                    >
-                      {connFeedback.text}
-                    </div>
                   )}
-
-                  <button
-                    type="submit"
-                    disabled={testingConn}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                </div>
+                <input
+                  type="url"
+                  value={quickUrl}
+                  onChange={(e) => setQuickUrl(e.target.value)}
+                  placeholder="Project URL (https://xxxx.supabase.co)"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                />
+                <input
+                  type="password"
+                  value={quickAnonKey}
+                  onChange={(e) => setQuickAnonKey(e.target.value)}
+                  placeholder="Anon public key (eyJ...)"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-blue-500 focus:outline-none"
+                />
+                {connFeedback && (
+                  <p
+                    className={`font-medium ${
+                      connFeedback.type === 'success' ? 'text-emerald-700' : 'text-red-600'
+                    }`}
                   >
-                    {testingConn ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    )}
-                    <span>Kiểm tra &amp; Kết nối ngay</span>
-                  </button>
-                </form>
-              </div>
-            )}
-          </section>
-        )}
+                    {connFeedback.text}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={testingConn}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {testingConn ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>Kiểm tra &amp; Kết nối</span>
+                </button>
+              </form>
+
+              {/* Cột 3: Quick Gemini API Key */}
+              <form
+                onSubmit={handleSaveQuickGemini}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-2.5 text-xs"
+              >
+                <p className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <KeyRound className="h-4 w-4 text-indigo-600" />
+                  <span>3. Khóa Gemini AI (Bóc tách &amp; Chấm bài)</span>
+                </p>
+                <p className="text-slate-600">
+                  {serverGeminiReady
+                    ? 'Máy chủ đã cấu hình sẵn GEMINI_API_KEY.'
+                    : 'Dán khóa Google AI Studio tại đây nếu chưa cấu hình trên Vercel.'}
+                </p>
+                <input
+                  type="password"
+                  value={quickGeminiKey}
+                  onChange={(e) => setQuickGeminiKey(e.target.value)}
+                  placeholder="AIzaSy..."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-indigo-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                >
+                  <span>{geminiSaved ? 'Đã lưu khóa Gemini!' : 'Lưu khóa Gemini'}</span>
+                </button>
+              </form>
+            </div>
+          )}
+        </section>
 
         {/* Hero Banner */}
         <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-700 p-6 sm:p-10 text-white shadow-lg">
@@ -556,12 +618,12 @@ export default function HomePage() {
               Đang tải danh sách phòng thi...
             </div>
           ) : openExams.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
+            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-3">
               <p className="text-sm font-medium text-slate-700">
                 Hiện chưa có phòng thi nào đang mở hoặc sắp diễn ra.
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Giáo viên vui lòng tạo đề thi và vào mục &ldquo;Giao đề &amp; Phòng thi&rdquo; để mở phòng cho lớp.
+              <p className="text-xs text-slate-500">
+                Bạn có thể bấm &ldquo;Tạo dữ liệu mẫu dùng thử&rdquo; ở phía trên hoặc vào Tạo đề AI &amp; Giao đề để mở phòng thi mới.
               </p>
             </div>
           ) : (

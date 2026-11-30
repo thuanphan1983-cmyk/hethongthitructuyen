@@ -16,6 +16,14 @@ import { Navbar } from '@/components/Navbar';
 import { ClassForm } from '@/components/ClassForm';
 import { StudentUpload } from '@/components/StudentUpload';
 import { useSupabase } from '@/components/SupabaseProvider';
+import {
+  deleteClass,
+  deleteStudent,
+  listClasses,
+  listStudentsByClass,
+  upsertStudents,
+} from '@/lib/db';
+import { seedSampleClassAndStudents } from '@/lib/sampleData';
 import type { ClassRecord, StudentRecord } from '@/lib/types';
 
 function generatePin(length = 6): string {
@@ -45,20 +53,11 @@ export default function ClassesAdminPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
-  const loadClasses = useCallback(async () => {
-    if (!supabase) {
-      setLoadingClasses(false);
-      return;
-    }
+  const loadClassesData = useCallback(async () => {
     setLoadingClasses(true);
     setLoadError(null);
     try {
-      const { data, error } = await supabase
-        .from('classes')
-        .select('*')
-        .order('name', { ascending: true });
-      if (error) throw error;
-      const list = (data || []) as ClassRecord[];
+      const list = await listClasses(supabase);
       setClasses(list);
       if (list.length > 0 && !list.some((c) => c.id === selectedClassId)) {
         setSelectedClassId(list[0].id);
@@ -73,32 +72,12 @@ export default function ClassesAdminPage() {
   }, [supabase, selectedClassId]);
 
   const handleSeedDemoClass = async () => {
-    if (!supabase) return;
     setCreatingDemo(true);
     setLoadError(null);
     try {
-      const { data: cls, error: clsErr } = await supabase
-        .from('classes')
-        .upsert({ name: '12A10' }, { onConflict: 'name' })
-        .select('*')
-        .single();
-      if (clsErr || !cls) throw new Error(clsErr?.message || 'Không tạo được lớp mẫu.');
-
-      const demoStudents = [
-        { order_index: 1, full_name: 'Nguyễn Minh Anh', student_code: '12A10_01', access_code: 'AN1001' },
-        { order_index: 2, full_name: 'Trần Hoàng Bảo', student_code: '12A10_02', access_code: 'BA1002' },
-        { order_index: 3, full_name: 'Lê Thảo Chi', student_code: '12A10_03', access_code: 'CH1003' },
-        { order_index: 4, full_name: 'Phạm Quốc Dũng', student_code: '12A10_04', access_code: 'DU1004' },
-        { order_index: 5, full_name: 'Võ Khánh Linh', student_code: '12A10_05', access_code: 'LI1005' },
-      ].map((s) => ({ ...s, class_id: cls.id }));
-
-      const { error: stErr } = await supabase
-        .from('students')
-        .upsert(demoStudents, { onConflict: 'class_id,student_code' });
-      if (stErr) throw new Error(stErr.message);
-
-      await loadClasses();
-      setSelectedClassId(cls.id);
+      const clsId = await seedSampleClassAndStudents(supabase);
+      await loadClassesData();
+      setSelectedClassId(clsId);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Không tạo được lớp mẫu.');
     } finally {
@@ -106,21 +85,15 @@ export default function ClassesAdminPage() {
     }
   };
 
-  const loadStudents = useCallback(async () => {
-    if (!supabase || !selectedClassId) {
+  const loadStudentsData = useCallback(async () => {
+    if (!selectedClassId) {
       setStudents([]);
       return;
     }
     setLoadingStudents(true);
     try {
-      const { data, error } = await supabase
-        .from('students')
-        .select('*')
-        .eq('class_id', selectedClassId)
-        .order('order_index', { ascending: true })
-        .order('full_name', { ascending: true });
-      if (error) throw error;
-      setStudents((data || []) as StudentRecord[]);
+      const list = await listStudentsByClass(supabase, selectedClassId);
+      setStudents(list);
     } catch (err) {
       console.error('Lỗi tải học sinh:', err);
     } finally {
@@ -129,12 +102,12 @@ export default function ClassesAdminPage() {
   }, [supabase, selectedClassId]);
 
   useEffect(() => {
-    loadClasses();
-  }, [loadClasses]);
+    loadClassesData();
+  }, [loadClassesData]);
 
   useEffect(() => {
-    loadStudents();
-  }, [loadStudents]);
+    loadStudentsData();
+  }, [loadStudentsData]);
 
   const selectedClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) || null,
@@ -153,7 +126,6 @@ export default function ClassesAdminPage() {
   }, [students, searchQuery]);
 
   const handleDeleteClass = async (cls: ClassRecord) => {
-    if (!supabase) return;
     if (
       !window.confirm(
         `Bạn có chắc muốn xóa lớp "${cls.name}"? Toàn bộ học sinh và dữ liệu giao đề của lớp này cũng sẽ bị xóa.`
@@ -161,18 +133,20 @@ export default function ClassesAdminPage() {
     ) {
       return;
     }
-    const { error } = await supabase.from('classes').delete().eq('id', cls.id);
-    if (!error) {
+    try {
+      await deleteClass(supabase, cls.id);
       setClasses((prev) => prev.filter((item) => item.id !== cls.id));
       if (selectedClassId === cls.id) {
         setSelectedClassId('');
       }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Không xóa được lớp.');
     }
   };
 
   const handleAddSingleStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || !selectedClassId) return;
+    if (!selectedClassId) return;
     const fullName = manualName.trim();
     const studentCode = manualCode.trim().toUpperCase();
     if (!fullName || !studentCode) {
@@ -188,7 +162,7 @@ export default function ClassesAdminPage() {
           ? Math.max(...students.map((s) => s.order_index || 0)) + 1
           : 1;
 
-      const { error } = await supabase.from('students').upsert(
+      await upsertStudents(supabase, [
         {
           class_id: selectedClassId,
           order_index: nextOrder,
@@ -196,14 +170,12 @@ export default function ClassesAdminPage() {
           student_code: studentCode,
           access_code: manualAccessCode.trim() || generatePin(),
         },
-        { onConflict: 'class_id,student_code' }
-      );
-      if (error) throw new Error(error.message);
+      ]);
 
       setManualName('');
       setManualCode('');
       setManualAccessCode('');
-      await loadStudents();
+      await loadStudentsData();
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : 'Không thể thêm học sinh.');
     } finally {
@@ -212,7 +184,7 @@ export default function ClassesAdminPage() {
   };
 
   const handleGenerateMissingPins = async () => {
-    if (!supabase || !selectedClassId) return;
+    if (!selectedClassId) return;
     const missing = students.filter((s) => !s.access_code);
     if (missing.length === 0) {
       setActionMsg('Tất cả học sinh trong lớp đều đã có mã truy cập.');
@@ -228,20 +200,23 @@ export default function ClassesAdminPage() {
       access_code: generatePin(),
     }));
 
-    const { error } = await supabase.from('students').upsert(updates);
-    if (error) {
-      setActionMsg(`Lỗi tạo mã: ${error.message}`);
-      return;
+    try {
+      await upsertStudents(supabase, updates);
+      setActionMsg(`Đã tạo mã truy cập cho ${updates.length} học sinh.`);
+      await loadStudentsData();
+    } catch (err) {
+      setActionMsg(
+        `Lỗi tạo mã: ${err instanceof Error ? err.message : 'Không xác định'}`
+      );
     }
-    setActionMsg(`Đã tạo mã truy cập cho ${updates.length} học sinh.`);
-    await loadStudents();
   };
 
   const handleDeleteStudent = async (studentId: string) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('students').delete().eq('id', studentId);
-    if (!error) {
+    try {
+      await deleteStudent(supabase, studentId);
       setStudents((prev) => prev.filter((s) => s.id !== studentId));
+    } catch (err) {
+      setActionMsg(err instanceof Error ? err.message : 'Không xóa được học sinh.');
     }
   };
 
@@ -274,17 +249,12 @@ export default function ClassesAdminPage() {
               Tạo lớp học, nhập nhanh danh sách từ Excel/Word và cấp mã truy cập phòng thi cho học sinh.
             </p>
           </div>
+          {!isConfigured && (
+            <span className="rounded-full bg-blue-50 border border-blue-200 px-3 py-1 text-xs font-semibold text-blue-700">
+              Chế độ lưu cục bộ (trình duyệt này)
+            </span>
+          )}
         </div>
-
-        {!isConfigured && (
-          <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-            Vui lòng kết nối Supabase tại{' '}
-            <a href="/" className="font-semibold underline">
-              Trang chủ
-            </a>{' '}
-            hoặc cấu hình biến môi trường trên Vercel để sử dụng tính năng quản lý lớp học.
-          </div>
-        )}
 
         {loadError && (
           <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
@@ -322,17 +292,15 @@ export default function ClassesAdminPage() {
                   <p>
                     Chưa có lớp học nào. Hãy tạo lớp đầu tiên ở phía trên (VD: 11A2, 12A10).
                   </p>
-                  {isConfigured && (
-                    <button
-                      type="button"
-                      onClick={handleSeedDemoClass}
-                      disabled={creatingDemo}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
-                    >
-                      {creatingDemo && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      <span>Tạo lớp mẫu 12A10 (5 HS)</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={handleSeedDemoClass}
+                    disabled={creatingDemo}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    {creatingDemo && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>Tạo lớp mẫu 12A10 (5 HS)</span>
+                  </button>
                 </div>
               ) : (
                 <div className="space-y-1.5">
@@ -382,7 +350,7 @@ export default function ClassesAdminPage() {
                 <StudentUpload
                   classId={selectedClass.id}
                   classNameLabel={selectedClass.name}
-                  onImported={loadStudents}
+                  onImported={loadStudentsData}
                 />
 
                 {/* Thêm học sinh lẻ */}

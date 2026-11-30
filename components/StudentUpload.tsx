@@ -12,6 +12,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
+import { upsertStudents } from '@/lib/db';
 
 interface ParsedStudentRow {
   order_index: number;
@@ -208,10 +209,6 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
   };
 
   const handleSaveToSupabase = async () => {
-    if (!supabase) {
-      setMessage({ type: 'error', text: 'Chưa cấu hình kết nối Supabase.' });
-      return;
-    }
     if (previewRows.length === 0) {
       setMessage({ type: 'error', text: 'Chưa có dữ liệu học sinh để lưu.' });
       return;
@@ -229,13 +226,7 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
         access_code: row.access_code || null,
       }));
 
-      const { error } = await supabase
-        .from('students')
-        .upsert(payload, { onConflict: 'class_id,student_code' });
-
-      if (error) {
-        throw new Error(error.message);
-      }
+      await upsertStudents(supabase, payload);
 
       setMessage({
         type: 'success',

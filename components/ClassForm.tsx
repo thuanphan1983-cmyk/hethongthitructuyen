@@ -3,6 +3,7 @@
 import React, { useState } from 'react';
 import { Plus, Loader2 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
+import { createClass } from '@/lib/db';
 import type { ClassRecord } from '@/lib/types';
 
 interface ClassFormProps {
@@ -22,32 +23,14 @@ export function ClassForm({ onCreated }: ClassFormProps) {
       setError('Vui lòng nhập tên lớp (ví dụ: 11A2, 12A10).');
       return;
     }
-    if (!supabase) {
-      setError('Chưa kết nối được Supabase. Kiểm tra .env.local.');
-      return;
-    }
 
     setSubmitting(true);
     setError(null);
 
     try {
-      const { data, error: dbError } = await supabase
-        .from('classes')
-        .insert({ name: trimmed })
-        .select('*')
-        .single();
-
-      if (dbError) {
-        if (dbError.code === '23505') {
-          throw new Error(`Lớp "${trimmed}" đã tồn tại.`);
-        }
-        throw new Error(dbError.message);
-      }
-
-      if (data) {
-        onCreated(data as ClassRecord);
-        setName('');
-      }
+      const created = await createClass(supabase, trimmed);
+      onCreated(created);
+      setName('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Không thể tạo lớp mới.');
     } finally {

@@ -24,8 +24,18 @@ import {
 } from '@/lib/imageCompression';
 import { computeFinalScore, gradeObjectiveQuestions } from '@/lib/scoring';
 import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
+import {
+  getStudentSubmission,
+  listStudentsByClass,
+  loadExamRoomBundle,
+  updateSubmissionScore,
+  uploadEssayImage,
+  upsertSubmission,
+} from '@/lib/db';
+import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import type {
   ClassRecord,
+  EssayQuestionGrade,
   ExamAssignmentRecord,
   ExamQuestionRecord,
   ExamRecord,
@@ -91,7 +101,7 @@ interface ExamRoomProps {
 }
 
 export function ExamRoom({ examId }: ExamRoomProps) {
-  const { supabase, isConfigured } = useSupabase();
+  const { supabase } = useSupabase();
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -138,68 +148,17 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
   useEffect(() => {
     const loadExamAndAssignments = async () => {
-      if (!supabase) {
-        setLoading(false);
-        return;
-      }
       setLoading(true);
       setLoadError(null);
 
       try {
-        let resolvedExamId = examId;
-        let { data: examData, error: examErr } = await supabase
-          .from('exams')
-          .select('*')
-          .eq('id', examId)
-          .maybeSingle();
+        const bundle = await loadExamRoomBundle(supabase, examId);
+        setExam(bundle.exam);
+        setQuestions(bundle.questions);
+        setAssignments(bundle.assignments);
 
-        if (!examData) {
-          // Hỗ trợ trường hợp link truyền assignmentId thay vì examId
-          const { data: assignFallback } = await supabase
-            .from('exam_assignments')
-            .select('exam_id')
-            .eq('id', examId)
-            .maybeSingle();
-
-          if (assignFallback?.exam_id) {
-            resolvedExamId = assignFallback.exam_id;
-            const retryExam = await supabase
-              .from('exams')
-              .select('*')
-              .eq('id', resolvedExamId)
-              .single();
-            examData = retryExam.data;
-            examErr = retryExam.error;
-          }
-        }
-
-        if (examErr || !examData) {
-          throw new Error('Không tìm thấy đề thi theo đường dẫn này.');
-        }
-
-        const [questionsRes, assignRes] = await Promise.all([
-          supabase
-            .from('exam_questions')
-            .select('*')
-            .eq('exam_id', resolvedExamId)
-            .order('question_number', { ascending: true }),
-          supabase
-            .from('exam_assignments')
-            .select('*, classes(*)')
-            .eq('exam_id', resolvedExamId)
-            .order('created_at', { ascending: true }),
-        ]);
-
-        if (questionsRes.error) throw questionsRes.error;
-        if (assignRes.error) throw assignRes.error;
-
-        const assignList = (assignRes.data || []) as ExamAssignmentRecord[];
-        setExam(examData as ExamRecord);
-        setQuestions((questionsRes.data || []) as ExamQuestionRecord[]);
-        setAssignments(assignList);
-
-        if (assignList.length > 0) {
-          setSelectedClassId(assignList[0].class_id);
+        if (bundle.assignments.length > 0) {
+          setSelectedClassId(bundle.assignments[0].class_id);
         }
       } catch (err) {
         setLoadError(
@@ -215,21 +174,15 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
   useEffect(() => {
     const loadClassStudents = async () => {
-      if (!supabase || !selectedClassId) {
+      if (!selectedClassId) {
         setStudents([]);
         return;
       }
       setLoadingStudents(true);
       setSelectedStudentId('');
       try {
-        const { data, error } = await supabase
-          .from('students')
-          .select('*')
-          .eq('class_id', selectedClassId)
-          .order('order_index', { ascending: true })
-          .order('full_name', { ascending: true });
-        if (error) throw error;
-        setStudents((data || []) as StudentRecord[]);
+        const list = await listStudentsByClass(supabase, selectedClassId);
+        setStudents(list);
       } catch (err) {
         console.error('Lỗi tải danh sách học sinh:', err);
       } finally {
@@ -325,7 +278,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
   const handleStartExam = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || !selectedAssignment) return;
+    if (!selectedAssignment) return;
     setLobbyError(null);
 
     const chosenStudent =
@@ -359,17 +312,16 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     }
 
     // Kiểm tra học sinh đã nộp bài trước đó chưa
-    const { data: existingSub } = await supabase
-      .from('submissions')
-      .select('*')
-      .eq('assignment_id', selectedAssignment.id)
-      .eq('student_id', chosenStudent.id)
-      .maybeSingle();
+    const existingSub = await getStudentSubmission(
+      supabase,
+      selectedAssignment.id,
+      chosenStudent.id
+    );
 
     if (existingSub) {
       setActiveAssignment(selectedAssignment);
       setActiveStudent(chosenStudent);
-      setCompletedSubmission(existingSub as SubmissionRecord);
+      setCompletedSubmission(existingSub);
       setPhase('submitted');
       return;
     }
@@ -466,7 +418,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
   const handleSubmitExam = useCallback(
     async (isAutoSubmit = false) => {
-      if (!supabase || !exam || !activeAssignment || !activeStudent || submitting) {
+      if (!exam || !activeAssignment || !activeStudent || submitting) {
         return;
       }
 
@@ -479,7 +431,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
       setSubmitting(true);
       setSubmitError(null);
-      setSubmitStatusText('Đang tải ảnh bài làm tự luận lên hệ thống...');
+      setSubmitStatusText('Đang xử lý ảnh bài làm tự luận...');
 
       try {
         const uploadedEssayUrls: Record<string, string[]> = {};
@@ -490,26 +442,14 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
           const urls: string[] = [];
           for (let i = 0; i < queued.length; i += 1) {
-            const item = queued[i];
-            const storagePath = `${exam.id}/${activeStudent.id}/${eq.id}/${Date.now()}-${i}.jpg`;
-            const { error: uploadErr } = await supabase.storage
-              .from('essay-images')
-              .upload(storagePath, item.file, {
-                contentType: 'image/jpeg',
-                upsert: true,
-              });
-
-            if (uploadErr) {
-              throw new Error(
-                `Không thể tải ảnh lên Supabase Storage (${uploadErr.message}). Hãy kiểm tra đã chạy schema.sql tạo bucket "essay-images" chưa.`
-              );
-            }
-
-            const { data: publicUrlData } = supabase.storage
-              .from('essay-images')
-              .getPublicUrl(storagePath);
-
-            urls.push(publicUrlData.publicUrl);
+            const url = await uploadEssayImage(supabase, {
+              examId: exam.id,
+              studentId: activeStudent.id,
+              questionId: eq.id,
+              index: i,
+              file: queued[i].file,
+            });
+            urls.push(url);
           }
 
           uploadedEssayUrls[eq.id] = urls;
@@ -528,61 +468,130 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           (arr) => arr.length > 0
         );
 
-        const { data: savedSub, error: saveErr } = await supabase
-          .from('submissions')
-          .upsert(
-            {
-              assignment_id: activeAssignment.id,
-              student_id: activeStudent.id,
-              started_at: startedAtIso || new Date().toISOString(),
-              submitted_at: new Date().toISOString(),
-              status: hasEssayQuestions && hasAnyEssayImages ? 'grading_essay' : 'graded',
-              mc_answers: mcAnswers,
-              tf_answers: tfAnswers,
-              short_answers: shortAnswers,
-              essay_images: uploadedEssayUrls,
-              auto_score: objectiveBreakdown,
-              final_score: initialFinalScore,
-            },
-            { onConflict: 'assignment_id,student_id' }
-          )
-          .select('*')
-          .single();
-
-        if (saveErr || !savedSub) {
-          throw new Error(saveErr?.message || 'Không thể lưu bài làm vào Supabase.');
-        }
-
-        let finalSubmission = savedSub as SubmissionRecord;
+        let finalSubmission = await upsertSubmission(supabase, {
+          assignment_id: activeAssignment.id,
+          student_id: activeStudent.id,
+          started_at: startedAtIso || new Date().toISOString(),
+          submitted_at: new Date().toISOString(),
+          status: hasEssayQuestions && hasAnyEssayImages ? 'grading_essay' : 'graded',
+          mc_answers: mcAnswers,
+          tf_answers: tfAnswers,
+          short_answers: shortAnswers,
+          essay_images: uploadedEssayUrls,
+          auto_score: objectiveBreakdown,
+          final_score: initialFinalScore,
+        });
 
         if (hasEssayQuestions) {
           setSubmitStatusText(
             'Gemini AI đang chấm bài tự luận viết tay theo Rubric từng bước...'
           );
-          const browserCreds = getBrowserSavedSupabaseCredentials();
-          const gradeResponse = await fetch('/api/grade-essay', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              submissionId: finalSubmission.id,
-              ...(browserCreds
-                ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
-                : {}),
-            }),
-          });
+          const geminiApiKey = getSavedGeminiKey();
 
-          const gradePayload = (await gradeResponse.json()) as {
-            submission?: SubmissionRecord;
-            error?: string;
-          };
+          if (supabase) {
+            const browserCreds = getBrowserSavedSupabaseCredentials();
+            const gradeResponse = await fetch('/api/grade-essay', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                submissionId: finalSubmission.id,
+                ...(geminiApiKey ? { geminiApiKey } : {}),
+                ...(browserCreds
+                  ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
+                  : {}),
+              }),
+            });
 
-          if (gradeResponse.ok && gradePayload.submission) {
-            finalSubmission = gradePayload.submission;
-          } else if (gradePayload.error) {
-            // Vẫn cho học sinh nộp thành công, ghi chú giáo viên có thể chấm lại trong /admin/results
-            setSubmitError(
-              `Bài trắc nghiệm đã được lưu và chấm xong, nhưng AI chấm tự luận tạm thời gặp lỗi: ${gradePayload.error}`
+            const gradePayload = (await gradeResponse.json()) as {
+              submission?: SubmissionRecord;
+              error?: string;
+            };
+
+            if (gradeResponse.ok && gradePayload.submission) {
+              finalSubmission = gradePayload.submission;
+            } else if (gradePayload.error) {
+              setSubmitError(
+                `Bài trắc nghiệm đã được lưu và chấm xong, nhưng AI chấm tự luận tạm thời gặp lỗi: ${gradePayload.error}`
+              );
+            }
+          } else {
+            // Chế độ cục bộ: chấm trực tiếp từng câu tự luận qua /api/grade-essay
+            const essayGradingMap: Record<string, EssayQuestionGrade> = {};
+            let aiWarning: string | null = null;
+
+            for (const eq of orderedParts.es) {
+              const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+              const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
+              const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+              const imgs = uploadedEssayUrls[eq.id] || [];
+
+              if (imgs.length === 0) {
+                essayGradingMap[eq.id] = {
+                  question_id: eq.id,
+                  question_number: eq.question_number,
+                  score: 0,
+                  max_score: maxScore,
+                  overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
+                  steps: rubric.map((r, rIdx) => ({
+                    step: r.step || `Bước ${rIdx + 1}`,
+                    description: r.description,
+                    max_points: r.points,
+                    earned_points: 0,
+                    status: 'missing',
+                    feedback: 'Không có bài làm trong ảnh.',
+                  })),
+                  graded_at: new Date().toISOString(),
+                };
+                continue;
+              }
+
+              const gradeRes = await fetch('/api/grade-essay', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  questionId: eq.id,
+                  questionNumber: eq.question_number,
+                  questionPrompt: eq.content?.prompt || '',
+                  solution: eq.answer?.solution || '',
+                  rubric,
+                  maxScore,
+                  imageUrls: imgs,
+                  ...(geminiApiKey ? { geminiApiKey } : {}),
+                }),
+              });
+
+              const gradeJson = (await gradeRes.json()) as {
+                grading?: EssayQuestionGrade;
+                error?: string;
+              };
+
+              if (gradeRes.ok && gradeJson.grading) {
+                essayGradingMap[eq.id] = gradeJson.grading;
+              } else {
+                aiWarning = gradeJson.error || 'Chưa cấu hình GEMINI_API_KEY.';
+              }
+            }
+
+            const recomputedAuto = gradeObjectiveQuestions(
+              questions,
+              mcAnswers,
+              tfAnswers,
+              shortAnswers,
+              essayGradingMap
             );
+            const recomputedFinal = computeFinalScore(recomputedAuto);
+
+            finalSubmission = await updateSubmissionScore(null, finalSubmission.id, {
+              auto_score: recomputedAuto,
+              final_score: recomputedFinal,
+              status: aiWarning ? 'submitted' : 'graded',
+            });
+
+            if (aiWarning) {
+              setSubmitError(
+                `Bài trắc nghiệm đã được lưu và chấm xong, nhưng AI chấm tự luận chưa chạy: ${aiWarning}`
+              );
+            }
           }
         }
 
@@ -645,14 +654,6 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
     return () => clearInterval(interval);
   }, [phase, activeAssignment, startedAtIso]);
-
-  if (!isConfigured) {
-    return (
-      <div className="mx-auto max-w-2xl my-12 rounded-xl border border-amber-300 bg-amber-50 p-6 text-sm text-amber-900">
-        Hệ thống chưa cấu hình Supabase trong <code className="font-mono">.env.local</code>.
-      </div>
-    );
-  }
 
   if (loading) {
     return (

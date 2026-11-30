@@ -18,8 +18,10 @@ import {
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
-import { computeEssayTotal, computeFinalScore } from '@/lib/scoring';
+import { computeEssayTotal, computeFinalScore, gradeObjectiveQuestions } from '@/lib/scoring';
 import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
+import { listExamResultsData, updateSubmissionScore } from '@/lib/db';
+import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import type {
   ClassRecord,
   EssayQuestionGrade,
@@ -59,48 +61,13 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const [modalNotice, setModalNotice] = useState<string | null>(null);
 
   const loadResults = useCallback(async () => {
-    if (!supabase) {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     try {
-      const [examRes, questionsRes, assignRes] = await Promise.all([
-        supabase.from('exams').select('*').eq('id', examId).single(),
-        supabase
-          .from('exam_questions')
-          .select('*')
-          .eq('exam_id', examId)
-          .order('question_number', { ascending: true }),
-        supabase
-          .from('exam_assignments')
-          .select('*, classes(*)')
-          .eq('exam_id', examId),
-      ]);
-
-      if (examRes.error) throw examRes.error;
-      setExam(examRes.data as ExamRecord);
-      setQuestions((questionsRes.data || []) as ExamQuestionRecord[]);
-
-      const assignRows = assignRes.data || [];
-      const assignIds = assignRows.map((a) => a.id);
-      const classList = assignRows
-        .map((a) => a.classes as ClassRecord | undefined)
-        .filter((c): c is ClassRecord => Boolean(c));
-      setClasses(classList);
-
-      if (assignIds.length > 0) {
-        const { data: subData, error: subErr } = await supabase
-          .from('submissions')
-          .select('*, students(*, classes(*)), exam_assignments(*)')
-          .in('assignment_id', assignIds)
-          .order('submitted_at', { ascending: false });
-
-        if (subErr) throw subErr;
-        setSubmissions((subData || []) as SubmissionRecord[]);
-      } else {
-        setSubmissions([]);
-      }
+      const data = await listExamResultsData(supabase, examId);
+      setExam(data.exam);
+      setQuestions(data.questions);
+      setClasses(data.classes);
+      setSubmissions(data.submissions);
     } catch (err) {
       console.error('Lỗi tải bảng điểm:', err);
     } finally {
@@ -170,7 +137,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   };
 
   const handleSaveManualOverride = async () => {
-    if (!supabase || !activeSubmission) return;
+    if (!activeSubmission) return;
     setSavingManual(true);
     setModalNotice(null);
 
@@ -213,20 +180,12 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
       const nextFinal = computeFinalScore(nextAutoScore);
 
-      const { data: updated, error } = await supabase
-        .from('submissions')
-        .update({
-          auto_score: nextAutoScore,
-          final_score: nextFinal,
-          status: 'graded',
-        })
-        .eq('id', activeSubmission.id)
-        .select('*, students(*, classes(*)), exam_assignments(*)')
-        .single();
+      const updatedSub = await updateSubmissionScore(supabase, activeSubmission.id, {
+        auto_score: nextAutoScore,
+        final_score: nextFinal,
+        status: 'graded',
+      });
 
-      if (error) throw new Error(error.message);
-
-      const updatedSub = updated as SubmissionRecord;
       setActiveSubmission(updatedSub);
       setSubmissions((prev) =>
         prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
@@ -245,43 +204,143 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     setRegradingId(questionId || submissionId);
     setModalNotice(null);
     try {
-      const browserCreds = getBrowserSavedSupabaseCredentials();
-      const response = await fetch('/api/grade-essay', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          submissionId,
-          questionId,
-          ...(browserCreds
-            ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
-            : {}),
-        }),
-      });
+      const geminiApiKey = getSavedGeminiKey();
 
-      const payload = (await response.json()) as {
-        submission?: SubmissionRecord;
-        error?: string;
-      };
+      if (supabase) {
+        const browserCreds = getBrowserSavedSupabaseCredentials();
+        const response = await fetch('/api/grade-essay', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            submissionId,
+            questionId,
+            ...(geminiApiKey ? { geminiApiKey } : {}),
+            ...(browserCreds
+              ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
+              : {}),
+          }),
+        });
 
-      if (!response.ok || !payload.submission) {
-        throw new Error(payload.error || 'Lỗi chấm lại bằng AI.');
+        const payload = (await response.json()) as {
+          submission?: SubmissionRecord;
+          error?: string;
+        };
+
+        if (!response.ok || !payload.submission) {
+          throw new Error(payload.error || 'Lỗi chấm lại bằng AI.');
+        }
+
+        await loadResults();
+
+        if (activeSubmission && activeSubmission.id === submissionId) {
+          const refreshed = payload.submission;
+          const merged: SubmissionRecord = {
+            ...activeSubmission,
+            auto_score: refreshed.auto_score,
+            final_score: refreshed.final_score,
+            status: refreshed.status,
+          };
+          setActiveSubmission(merged);
+
+          const nextScores: Record<string, string> = {};
+          for (const eq of essayQuestions) {
+            const g = merged.auto_score?.essay_grading?.[eq.id];
+            nextScores[eq.id] = String(g?.teacher_adjusted_score ?? g?.score ?? 0);
+          }
+          setManualScores(nextScores);
+          setModalNotice('Gemini AI đã chấm lại bài tự luận thành công.');
+        }
+        return;
       }
 
-      await loadResults();
+      // Chế độ lưu cục bộ
+      const targetSub =
+        activeSubmission?.id === submissionId
+          ? activeSubmission
+          : submissions.find((s) => s.id === submissionId);
+      if (!targetSub) throw new Error('Không tìm thấy bài nộp.');
 
-      if (activeSubmission && activeSubmission.id === submissionId) {
-        const refreshed = payload.submission;
-        const merged: SubmissionRecord = {
-          ...activeSubmission,
-          auto_score: refreshed.auto_score,
-          final_score: refreshed.final_score,
-          status: refreshed.status,
+      const targetQuestions = questionId
+        ? essayQuestions.filter((q) => q.id === questionId)
+        : essayQuestions;
+
+      const updatedEssayGrading: Record<string, EssayQuestionGrade> = {
+        ...(targetSub.auto_score?.essay_grading || {}),
+      };
+
+      for (const eq of targetQuestions) {
+        const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+        const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
+        const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+        const imgs = targetSub.essay_images?.[eq.id] || [];
+
+        if (imgs.length === 0) {
+          updatedEssayGrading[eq.id] = {
+            question_id: eq.id,
+            question_number: eq.question_number,
+            score: 0,
+            max_score: maxScore,
+            overall_comment: 'Học sinh chưa tải ảnh bài làm cho câu này.',
+            steps: rubric.map((r, idx) => ({
+              step: r.step || `Bước ${idx + 1}`,
+              description: r.description,
+              max_points: r.points,
+              earned_points: 0,
+              status: 'missing',
+              feedback: 'Không có ảnh bài làm.',
+            })),
+            graded_at: new Date().toISOString(),
+          };
+          continue;
+        }
+
+        const res = await fetch('/api/grade-essay', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            questionId: eq.id,
+            questionNumber: eq.question_number,
+            questionPrompt: eq.content?.prompt || '',
+            solution: eq.answer?.solution || '',
+            rubric,
+            maxScore,
+            imageUrls: imgs,
+            ...(geminiApiKey ? { geminiApiKey } : {}),
+          }),
+        });
+        const data = (await res.json()) as {
+          grading?: EssayQuestionGrade;
+          error?: string;
         };
-        setActiveSubmission(merged);
+        if (!res.ok || !data.grading) {
+          throw new Error(data.error || 'Lỗi chấm lại bằng AI.');
+        }
+        updatedEssayGrading[eq.id] = data.grading;
+      }
 
+      const recomputedAuto = gradeObjectiveQuestions(
+        questions,
+        targetSub.mc_answers || {},
+        targetSub.tf_answers || {},
+        targetSub.short_answers || {},
+        updatedEssayGrading
+      );
+      const recomputedFinal = computeFinalScore(recomputedAuto);
+
+      const updatedSub = await updateSubmissionScore(null, targetSub.id, {
+        auto_score: recomputedAuto,
+        final_score: recomputedFinal,
+        status: 'graded',
+      });
+
+      setSubmissions((prev) =>
+        prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
+      );
+      if (activeSubmission && activeSubmission.id === submissionId) {
+        setActiveSubmission(updatedSub);
         const nextScores: Record<string, string> = {};
         for (const eq of essayQuestions) {
-          const g = merged.auto_score?.essay_grading?.[eq.id];
+          const g = updatedSub.auto_score?.essay_grading?.[eq.id];
           nextScores[eq.id] = String(g?.teacher_adjusted_score ?? g?.score ?? 0);
         }
         setManualScores(nextScores);

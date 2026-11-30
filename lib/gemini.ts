@@ -7,11 +7,15 @@ import type {
 
 export const GEMINI_MODEL = 'gemini-2.5-pro';
 
-export function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
+  const envKey = (process.env.GEMINI_API_KEY || '').trim();
+  const effectiveEnvKey =
+    envKey && !envKey.includes('your-gemini-api-key') ? envKey : '';
+  const apiKey = effectiveEnvKey || (overrideApiKey || '').trim();
+
   if (!apiKey) {
     throw new Error(
-      'Thiếu biến môi trường GEMINI_API_KEY trong file .env.local.'
+      'Chưa cấu hình GEMINI_API_KEY. Hãy thêm biến môi trường trên Vercel/máy chủ hoặc nhập khóa tại mục Cài đặt Gemini Key.'
     );
   }
   return new GoogleGenAI({ apiKey });
@@ -472,8 +476,9 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
 export async function parseExamWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
+  apiKey?: string;
 }): Promise<ParsedExamData> {
-  const ai = getGeminiClient();
+  const ai = getGeminiClient(params.apiKey);
 
   const systemInstruction = `Bạn là chuyên gia giáo dục môn Toán cấp THPT tại Việt Nam (chuẩn chương trình Bộ GD&ĐT).
 Nhiệm vụ của bạn:
@@ -523,8 +528,9 @@ export async function gradeEssayWithGemini(params: {
   rubric: EssayRubricStep[];
   maxScore: number;
   imageParts: Part[];
+  apiKey?: string;
 }): Promise<EssayQuestionGrade> {
-  const ai = getGeminiClient();
+  const ai = getGeminiClient(params.apiKey);
 
   const rubricText = params.rubric
     .map(

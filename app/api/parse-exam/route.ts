@@ -18,6 +18,10 @@ export async function POST(request: NextRequest) {
     const formData = await request.formData();
     const file = formData.get('file');
     const customTitle = formData.get('title');
+    const clientApiKey =
+      (typeof formData.get('geminiApiKey') === 'string'
+        ? String(formData.get('geminiApiKey'))
+        : '') || request.headers.get('x-gemini-api-key') || '';
 
     if (!(file instanceof File)) {
       return NextResponse.json(
@@ -113,6 +117,7 @@ export async function POST(request: NextRequest) {
     const parsedExam = await parseExamWithGemini({
       parts,
       fallbackTitle: titleHint,
+      apiKey: clientApiKey,
     });
 
     return NextResponse.json({

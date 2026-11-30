@@ -15,6 +15,13 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
+import {
+  deleteAssignment,
+  listAssignmentsWithDetails,
+  listClasses,
+  listExams,
+  upsertAssignments,
+} from '@/lib/db';
 import type {
   ClassRecord,
   ExamAssignmentRecord,
@@ -54,24 +61,13 @@ export function ExamAssign() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    if (!supabase) {
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     try {
-      const [examsRes, classesRes, assignRes] = await Promise.all([
-        supabase.from('exams').select('*').order('created_at', { ascending: false }),
-        supabase.from('classes').select('*').order('name', { ascending: true }),
-        supabase
-          .from('exam_assignments')
-          .select('*, exams(*), classes(*)')
-          .order('created_at', { ascending: false }),
+      const [examList, classList, assignList] = await Promise.all([
+        listExams(supabase),
+        listClasses(supabase),
+        listAssignmentsWithDetails(supabase),
       ]);
-
-      const examList = (examsRes.data || []) as ExamRecord[];
-      const classList = (classesRes.data || []) as ClassRecord[];
-      const assignList = (assignRes.data || []) as ExamAssignmentRecord[];
 
       setExams(examList);
       setClasses(classList);
@@ -99,7 +95,6 @@ export function ExamAssign() {
 
   const handleAssignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase) return;
 
     if (!selectedExamId) {
       setFeedback({ type: 'error', text: 'Vui lòng chọn đề thi cần giao.' });
@@ -135,13 +130,7 @@ export function ExamAssign() {
         require_access_code: requireAccessCode,
       }));
 
-      const { error } = await supabase
-        .from('exam_assignments')
-        .upsert(rows, { onConflict: 'exam_id,class_id' });
-
-      if (error) {
-        throw new Error(error.message);
-      }
+      await upsertAssignments(supabase, rows);
 
       setFeedback({
         type: 'success',
@@ -160,11 +149,15 @@ export function ExamAssign() {
   };
 
   const handleDeleteAssignment = async (id: string) => {
-    if (!supabase) return;
     if (!window.confirm('Hủy cấu hình phòng thi cho lớp này?')) return;
-    const { error } = await supabase.from('exam_assignments').delete().eq('id', id);
-    if (!error) {
+    try {
+      await deleteAssignment(supabase, id);
       setAssignments((prev) => prev.filter((item) => item.id !== id));
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không thể xóa cấu hình phòng thi.',
+      });
     }
   };
 
