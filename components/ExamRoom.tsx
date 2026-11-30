@@ -494,13 +494,27 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
       while (true) {
         try {
+          const headers: Record<string, string> = {
+            'Content-Type': 'application/json',
+          };
+          if (typeof payloadBody.geminiApiKey === 'string' && payloadBody.geminiApiKey.trim()) {
+            headers['x-gemini-api-key'] = payloadBody.geminiApiKey.trim();
+          }
           const response = await fetch('/api/grade-essay', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify(payloadBody),
           });
 
-          const json = (await response.json()) as T & { error?: string };
+          const rawText = await response.text();
+          let json = {} as T & { error?: string };
+          try {
+            json = (rawText ? JSON.parse(rawText) : {}) as T & { error?: string };
+          } catch {
+            throw new Error(
+              `Máy chủ chấm bài trả về phản hồi không hợp lệ (HTTP ${response.status}).`
+            );
+          }
           if (response.ok) {
             return json;
           }

@@ -5,8 +5,9 @@ import type { Part } from '@google/genai';
 import { GeminiApiError, parseExamWithGemini } from '@/lib/gemini';
 import type { ParsedExamData } from '@/lib/types';
 
+export const maxDuration = 60;
 export const runtime = 'nodejs';
-export const maxDuration = 120;
+export const dynamic = 'force-dynamic';
 
 interface DocxExtractedImage {
   refId: string;
@@ -114,10 +115,12 @@ export async function POST(request: NextRequest) {
     const formData = await request.formData();
     const file = formData.get('file');
     const customTitle = formData.get('title');
-    const clientApiKey =
-      (typeof formData.get('geminiApiKey') === 'string'
-        ? String(formData.get('geminiApiKey'))
-        : '') || request.headers.get('x-gemini-api-key') || '';
+    const headerApiKey = request.headers.get('x-gemini-api-key')?.trim() || '';
+    const formApiKey =
+      typeof formData.get('geminiApiKey') === 'string'
+        ? String(formData.get('geminiApiKey')).trim()
+        : '';
+    const clientApiKey = headerApiKey || formApiKey;
 
     if (!(file instanceof File)) {
       return NextResponse.json(
@@ -180,12 +183,13 @@ export async function POST(request: NextRequest) {
         }
       );
 
-      const textResult = await mammoth.extractRawText({ buffer });
+      const htmlBody = (htmlResult.value || '').trim();
+      const docContent =
+        htmlBody || (await mammoth.extractRawText({ buffer })).value || '(Trống)';
       const combinedDocText = [
         `Hãy phân tích đề thi Toán từ tài liệu Word (.docx) "${fileName}" dưới đây.`,
         `Lưu ý hình ảnh: Trong HTML có các thẻ <img src="DOCX_IMG_k" /> ứng với từng hình đính kèm [Hình đính kèm DOCX_IMG_k]. Nếu hình nào là hình vẽ/đồ thị/bảng biến thiên minh họa cho câu hỏi, hãy điền source_image_ref="DOCX_IMG_k". Nếu đề gốc có hình vẽ dạng Word Shape/WMF/EMF hoặc bảng biến thiên gõ chữ không có ảnh PNG/JPEG, hãy tái tạo bằng figure_svg chuẩn SVG.`,
-        `--- NỘI DUNG VĂN BẢN THUẦN ---\n${textResult.value || '(Trống)'}`,
-        `--- NỘI DUNG HTML (giữ chỉ số trên/dưới, vị trí ảnh & bảng) ---\n${htmlResult.value || '(Trống)'}`,
+        `--- NỘI DUNG TÀI LIỆU WORD ---\n${docContent}`,
       ].join('\n\n');
 
       parts.push({ text: combinedDocText });
@@ -242,11 +246,13 @@ export async function POST(request: NextRequest) {
       success: true,
       exam: parsedExam,
     });
-  } catch (error) {
-    console.error('Lỗi /api/parse-exam:', error);
-    const status = error instanceof GeminiApiError ? error.status : 500;
+  } catch (err: unknown) {
+    console.error('Lỗi /api/parse-exam:', err);
+    const status = err instanceof GeminiApiError ? err.status : 500;
     const message =
-      error instanceof Error ? error.message : 'Lỗi không xác định khi phân tích đề thi.';
+      err instanceof Error && err.message
+        ? err.message
+        : 'Lỗi xử lý AI khi phân tích đề thi.';
     return NextResponse.json({ error: message }, { status });
   }
 }

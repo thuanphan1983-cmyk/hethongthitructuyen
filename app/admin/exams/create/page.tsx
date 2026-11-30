@@ -117,16 +117,28 @@ export default function CreateExamPage() {
 
       const response = await fetch('/api/parse-exam', {
         method: 'POST',
+        headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
         body: formData,
       });
 
-      const payload = (await response.json()) as {
-        exam?: ParsedExamData;
-        error?: string;
-      };
+      const rawResponseText = await response.text();
+      let payload: { exam?: ParsedExamData; error?: string } = {};
+      try {
+        payload = rawResponseText
+          ? (JSON.parse(rawResponseText) as { exam?: ParsedExamData; error?: string })
+          : {};
+      } catch {
+        throw new Error(
+          response.status === 504 || /timeout|an error occurred/i.test(rawResponseText)
+            ? 'Máy chủ xử lý đề thi quá thời gian cho phép (timeout). Vui lòng thử lại hoặc tách nhỏ tệp đề.'
+            : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng thử lại.`
+        );
+      }
 
       if (!response.ok || !payload.exam) {
-        throw new Error(payload.error || 'Không thể phân tích đề thi.');
+        throw new Error(
+          payload.error || `Không thể phân tích đề thi (HTTP ${response.status}).`
+        );
       }
 
       setExamData(payload.exam);

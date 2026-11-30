@@ -44,9 +44,15 @@ async function postGradeEssayWithRetry<T>(
   let attempt = 0;
   while (true) {
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) {
+        headers['x-gemini-api-key'] = body.geminiApiKey.trim();
+      }
       const response = await fetch('/api/grade-essay', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(body),
       });
 

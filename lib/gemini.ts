@@ -6,10 +6,8 @@ import type {
 } from './types';
 
 export const GEMINI_FREE_MODEL_CHAIN = [
-  'gemini-3.8-flash',
-  'gemini-3.6-flash',
-  'gemini-3.5-flash-lite',
-  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -50,6 +48,17 @@ function isRateLimitOrOverloadMessage(msg: string): boolean {
   );
 }
 
+function isTimeoutErrorMessage(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('timeout') ||
+    lower.includes('timed out') ||
+    lower.includes('aborterror') ||
+    lower.includes('abort') ||
+    lower.includes('504')
+  );
+}
+
 function shouldFallbackModel(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error || '');
   if (isAuthErrorMessage(msg)) {
@@ -58,15 +67,14 @@ function shouldFallbackModel(error: unknown): boolean {
   const lower = msg.toLowerCase();
   return (
     isRateLimitOrOverloadMessage(msg) ||
+    isTimeoutErrorMessage(msg) ||
     lower.includes('500') ||
-    lower.includes('504') ||
     lower.includes('404') ||
     lower.includes('400') ||
     lower.includes('not_found') ||
     lower.includes('not found') ||
     lower.includes('not supported') ||
     lower.includes('no longer available') ||
-    lower.includes('timeout') ||
     lower.includes('empty') ||
     lower.includes('syntaxerror') ||
     lower.includes('json')
@@ -78,12 +86,31 @@ async function generateStructuredJsonWithFallback<T>(params: {
   parts: Part[];
   systemInstruction: string;
   responseSchema: Schema;
+  totalBudgetMs?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   let lastError: unknown = null;
+  const deadlineAt = Date.now() + (params.totalBudgetMs ?? 48_000);
 
   for (let i = 0; i < GEMINI_FREE_MODEL_CHAIN.length; i += 1) {
     const model = GEMINI_FREE_MODEL_CHAIN[i];
     const isLastModel = i === GEMINI_FREE_MODEL_CHAIN.length - 1;
+    const remainingMs = deadlineAt - Date.now();
+
+    if (remainingMs <= 3000) {
+      lastError =
+        lastError ||
+        new GeminiApiError(
+          'Hết thời gian chờ phản hồi từ Gemini AI (timeout). Vui lòng thử lại hoặc tách nhỏ đề thi.',
+          504
+        );
+      break;
+    }
+
+    // Dành khoảng thời gian dự phòng cho model dự phòng nếu model đầu chậm/lỗi
+    const attemptTimeoutMs = isLastModel
+      ? remainingMs
+      : Math.min(remainingMs - 8000, 38_000);
+    const effectiveTimeoutMs = Math.max(attemptTimeoutMs, Math.min(remainingMs, 15_000));
 
     try {
       const response = await params.ai.models.generateContent({
@@ -99,6 +126,14 @@ async function generateStructuredJsonWithFallback<T>(params: {
           temperature: 0.1,
           responseMimeType: 'application/json',
           responseSchema: params.responseSchema,
+          ...(model === 'gemini-2.5-flash'
+            ? { thinkingConfig: { thinkingBudget: 1024 } }
+            : {}),
+          abortSignal: AbortSignal.timeout(effectiveTimeoutMs),
+          httpOptions: {
+            timeout: effectiveTimeoutMs,
+            retryOptions: { attempts: 1 },
+          },
         },
       });
 
@@ -112,14 +147,17 @@ async function generateStructuredJsonWithFallback<T>(params: {
     } catch (error) {
       lastError = error;
       console.warn(
-        `[Gemini Free Tier] Lỗi model ${model}:`,
+        `[Gemini AI] Lỗi model ${model}:`,
         error instanceof Error ? error.message : error
       );
       if (isLastModel || !shouldFallbackModel(error)) {
         break;
       }
+      if (deadlineAt - Date.now() <= 6000) {
+        break;
+      }
       console.info(
-        `[Gemini Free Tier] Chuyển sang model dự phòng ${GEMINI_FREE_MODEL_CHAIN[i + 1]}...`
+        `[Gemini AI] Chuyển sang model dự phòng ${GEMINI_FREE_MODEL_CHAIN[i + 1]}...`
       );
     }
   }
@@ -129,12 +167,21 @@ async function generateStructuredJsonWithFallback<T>(params: {
       ? lastError.message
       : 'Không thể nhận phản hồi từ Gemini API.';
 
+  if (lastError instanceof GeminiApiError) {
+    throw lastError;
+  }
   if (isAuthErrorMessage(finalMsg)) {
     throw new GeminiApiError(finalMsg, 401);
   }
+  if (isTimeoutErrorMessage(finalMsg)) {
+    throw new GeminiApiError(
+      'Yêu cầu phân tích đề thi vượt quá thời gian xử lý của AI. Vui lòng thử lại hoặc nén file gọn hơn.',
+      504
+    );
+  }
   if (isRateLimitOrOverloadMessage(finalMsg)) {
     throw new GeminiApiError(
-      `Hệ thống AI đang quá tải (429/quota) trên toàn bộ ${GEMINI_FREE_MODEL_CHAIN.length} model miễn phí. Chi tiết: ${finalMsg}`,
+      `Hệ thống AI đang quá tải (429/503). Vui lòng thử lại sau ít giây hoặc nhập Gemini API Key cá nhân. Chi tiết: ${finalMsg}`,
       429
     );
   }
@@ -145,11 +192,13 @@ export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
   const envKey = (process.env.GEMINI_API_KEY || '').trim();
   const effectiveEnvKey =
     envKey && !envKey.includes('your-gemini-api-key') ? envKey : '';
-  const apiKey = effectiveEnvKey || (overrideApiKey || '').trim();
+  // Ưu tiên API key giáo viên truyền từ header x-gemini-api-key / trình duyệt trước, sau đó mới dùng env server
+  const apiKey = (overrideApiKey || '').trim() || effectiveEnvKey;
 
   if (!apiKey) {
-    throw new Error(
-      'Chưa cấu hình GEMINI_API_KEY. Hãy thêm biến môi trường trên Vercel/máy chủ hoặc nhập khóa tại mục Cài đặt Gemini Key.'
+    throw new GeminiApiError(
+      'Chưa cấu hình GEMINI_API_KEY. Hãy thêm biến môi trường trên Vercel hoặc nhập khóa tại mục Cài đặt Gemini Key.',
+      401
     );
   }
   return new GoogleGenAI({ apiKey });
@@ -164,7 +213,7 @@ const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
   figure_svg: {
     type: Type.STRING,
     description:
-      'Chuỗi SVG hoàn chỉnh (<svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 420 260\'>...</svg>) tái tạo chính xác 100% hình vẽ minh họa (đồ thị hàm số, bảng biến thiên/xét dấu chuẩn SGK, hình học phẳng/không gian có cạnh khuất nét đứt và nhãn đỉnh in nghiêng, biểu đồ...) nếu câu hỏi trong đề gốc có hình. Trong <text> của SVG chỉ dùng Unicode (−∞, +∞, x₀, f\'(x), √2, π/2), không dùng $...$. Để rỗng "" nếu câu hỏi thuần văn bản không có hình.',
+      'Chuỗi SVG gọn (<1200 ký tự, <svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 420 260\'>...</svg>) tái tạo chính xác hình vẽ minh họa (đồ thị hàm số, bảng biến thiên/xét dấu chuẩn SGK, hình học 2D/3D nét liền/nét đứt, nhãn đỉnh in nghiêng) nếu câu hỏi gốc có hình. Trong <text> chỉ dùng Unicode (−∞, +∞, x₀, f\'(x), √2, π/2), không dùng $...$. Để rỗng "" nếu không có hình.',
   },
 };
 
@@ -416,6 +465,20 @@ export function repairJsonBackslashes(raw: string): string {
       continue;
     }
 
+    if (ch === '\n') {
+      out += '\\n';
+      continue;
+    }
+
+    if (ch === '\r') {
+      continue;
+    }
+
+    if (ch === '\t') {
+      out += '\\t';
+      continue;
+    }
+
     if (ch !== '\\') {
       out += ch;
       continue;
@@ -517,13 +580,11 @@ function sanitizeDeepStrings<T>(input: T): T {
 }
 
 export function safeParseGeminiJson<T>(rawText: string): T {
-  let cleaned = (rawText || '').trim();
-
-  // Gỡ markdown code fence nếu có
-  const fenceMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fenceMatch) {
-    cleaned = fenceMatch[1].trim();
-  }
+  // Gỡ toàn bộ markdown code fence thừa (```json ... ``` hoặc ```)
+  let cleaned = (rawText || '')
+    .replace(/```(?:json)?\s*/gi, '')
+    .replace(/```/g, '')
+    .trim();
 
   // Cắt phần ngoài cặp ngoặc nhọn nếu mô hình thêm văn bản thừa
   const firstBrace = cleaned.indexOf('{');
@@ -536,9 +597,16 @@ export function safeParseGeminiJson<T>(rawText: string): T {
     const parsed = JSON.parse(cleaned) as T;
     return sanitizeDeepStrings(parsed);
   } catch {
-    const repaired = repairJsonBackslashes(cleaned);
-    const parsed = JSON.parse(repaired) as T;
-    return sanitizeDeepStrings(parsed);
+    try {
+      const repaired = repairJsonBackslashes(cleaned);
+      const parsed = JSON.parse(repaired) as T;
+      return sanitizeDeepStrings(parsed);
+    } catch {
+      throw new GeminiApiError(
+        'Dữ liệu AI trả về không phải JSON hợp lệ sau khi làm sạch. Vui lòng thử phân tích lại.',
+        502
+      );
+    }
   }
 }
 

@@ -19,8 +19,9 @@ import type {
   SubmissionRecord,
 } from '@/lib/types';
 
+export const maxDuration = 60;
 export const runtime = 'nodejs';
-export const maxDuration = 120;
+export const dynamic = 'force-dynamic';
 
 async function fetchImageUrlAsPart(url: string): Promise<Part | null> {
   try {
@@ -71,6 +72,8 @@ interface DirectGradeRequest {
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as DirectGradeRequest;
+    const headerApiKey = request.headers.get('x-gemini-api-key')?.trim() || '';
+    const effectiveGeminiKey = headerApiKey || body.geminiApiKey;
 
     // Trường hợp 1: Chấm toàn bộ (hoặc 1 câu) trong bản ghi submission trên Cloud DB (Supabase hoặc Neon Postgres)
     if (body.submissionId) {
@@ -199,7 +202,7 @@ export async function POST(request: NextRequest) {
           rubric,
           maxScore,
           imageParts: validImageParts,
-          apiKey: body.geminiApiKey,
+          apiKey: effectiveGeminiKey,
         });
 
         updatedEssayGrading[eq.id] = graded;
@@ -288,7 +291,7 @@ export async function POST(request: NextRequest) {
       rubric,
       maxScore,
       imageParts: validImageParts,
-      apiKey: body.geminiApiKey,
+      apiKey: effectiveGeminiKey,
     });
 
     return NextResponse.json({
