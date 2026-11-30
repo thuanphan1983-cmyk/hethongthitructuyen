@@ -363,7 +363,7 @@ export default function CreateExamPage() {
               <>
                 <Loader2 className="h-10 w-10 animate-spin text-blue-600 mb-3" />
                 <p className="text-sm font-bold text-blue-800">
-                  Gemini 2.5 Pro đang đọc tài liệu &amp; giải đề Toán...
+                  Gemini 3.1 Pro đang đọc tài liệu &amp; giải đề Toán...
                 </p>
                 <p className="text-xs text-slate-600 mt-1">
                   Quá trình bóc tách công thức LaTeX, tạo đáp án và Rubric thường mất 15 - 45 giây.

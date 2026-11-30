@@ -1,11 +1,105 @@
-import { GoogleGenAI, Part, Schema, Type } from '@google/genai';
+import { GoogleGenAI, Part, Schema, ThinkingLevel, Type } from '@google/genai';
 import type {
   EssayQuestionGrade,
   EssayRubricStep,
   ParsedExamData,
 } from './types';
 
-export const GEMINI_MODEL = 'gemini-2.5-pro';
+export const GEMINI_MODEL = 'gemini-3.1-pro-preview';
+export const GEMINI_FALLBACK_MODEL = 'gemini-2.5-flash';
+const GEMINI_MODEL_CHAIN = [GEMINI_MODEL, GEMINI_FALLBACK_MODEL] as const;
+
+function shouldFallbackModel(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  // Không fallback nếu lỗi rõ ràng do sai API Key
+  if (
+    msg.includes('api_key_invalid') ||
+    msg.includes('api key not valid') ||
+    msg.includes('invalid api key') ||
+    msg.includes('permission_denied') ||
+    msg.includes('401')
+  ) {
+    return false;
+  }
+
+  return (
+    msg.includes('429') ||
+    msg.includes('503') ||
+    msg.includes('500') ||
+    msg.includes('504') ||
+    msg.includes('404') ||
+    msg.includes('resource_exhausted') ||
+    msg.includes('unavailable') ||
+    msg.includes('overloaded') ||
+    msg.includes('high demand') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('not_found') ||
+    msg.includes('no longer available') ||
+    msg.includes('not found') ||
+    msg.includes('timeout') ||
+    msg.includes('empty')
+  );
+}
+
+async function generateStructuredJsonWithFallback<T>(params: {
+  ai: GoogleGenAI;
+  parts: Part[];
+  systemInstruction: string;
+  responseSchema: Schema;
+}): Promise<{ data: T; modelUsed: string }> {
+  let lastError: unknown = null;
+
+  for (let i = 0; i < GEMINI_MODEL_CHAIN.length; i += 1) {
+    const model = GEMINI_MODEL_CHAIN[i];
+    const isLastModel = i === GEMINI_MODEL_CHAIN.length - 1;
+
+    try {
+      const response = await params.ai.models.generateContent({
+        model,
+        contents: [
+          {
+            role: 'user',
+            parts: params.parts,
+          },
+        ],
+        config: {
+          systemInstruction: params.systemInstruction,
+          temperature: 0.1,
+          responseMimeType: 'application/json',
+          responseSchema: params.responseSchema,
+          ...(model.startsWith('gemini-3')
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
+            : {}),
+        },
+      });
+
+      const rawText = response.text || '';
+      if (!rawText) {
+        throw new Error(`Model ${model} returned empty response text.`);
+      }
+
+      const data = safeParseGeminiJson<T>(rawText);
+      return { data, modelUsed: model };
+    } catch (error) {
+      lastError = error;
+      console.warn(
+        `[Gemini] Lỗi khi gọi model ${model}:`,
+        error instanceof Error ? error.message : error
+      );
+      if (isLastModel || !shouldFallbackModel(error)) {
+        throw error;
+      }
+      console.info(
+        `[Gemini] Tự động chuyển sang model dự phòng ${GEMINI_MODEL_CHAIN[i + 1]}...`
+      );
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('Không thể nhận phản hồi từ Gemini API.');
+}
 
 export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
   const envKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -495,28 +589,13 @@ Nhiệm vụ của bạn:
    - Bọc mọi biểu thức Toán bằng $...$ (nội tuyến) hoặc $$...$$ (hiển thị riêng dòng).
    - Trong chuỗi JSON trả về, MỌI dấu gạch chéo ngược của LaTeX PHẢI được escape thành hai dấu (ví dụ: "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge") để JSON hợp lệ tuyệt đối.`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: [
-      {
-        role: 'user',
-        parts: params.parts,
-      },
-    ],
-    config: {
-      systemInstruction,
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-      responseSchema: EXAM_EXTRACTION_SCHEMA,
-    },
+  const { data: parsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
+    ai,
+    parts: params.parts,
+    systemInstruction,
+    responseSchema: EXAM_EXTRACTION_SCHEMA,
   });
 
-  const rawText = response.text || '';
-  if (!rawText) {
-    throw new Error('Gemini API không trả về dữ liệu văn bản.');
-  }
-
-  const parsed = safeParseGeminiJson<ParsedExamData>(rawText);
   return normalizeParsedExam(parsed, params.fallbackTitle);
 }
 
@@ -559,33 +638,17 @@ YÊU CẦU CHẤM ĐIỂM:
 4. Trong overall_comment và feedback từng bước, chỉ rõ học sinh đúng ở đâu và sai cụ thể ở phép tính/dòng nào (dùng LaTeX $...$ khi trích công thức, nhớ escape backslash chuẩn JSON).
 5. Đảm bảo tổng "score" bằng đúng tổng "earned_points" của các bước và không vượt quá ${params.maxScore}.`;
 
-  const response = await ai.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: prompt }, ...params.imageParts],
-      },
-    ],
-    config: {
-      systemInstruction:
-        'Bạn là giáo viên Toán THPT giàu kinh nghiệm đang chấm thi tự luận viết tay trên giấy. Luôn trả về JSON hợp lệ theo schema và escape chuẩn ký tự LaTeX (\\\\frac, \\\\sqrt...).',
-      temperature: 0.1,
-      responseMimeType: 'application/json',
-      responseSchema: ESSAY_GRADING_SCHEMA,
-    },
-  });
-
-  const rawText = response.text || '';
-  if (!rawText) {
-    throw new Error('Gemini API không trả về kết quả chấm bài.');
-  }
-
-  const parsed = safeParseGeminiJson<{
+  const { data: parsed } = await generateStructuredJsonWithFallback<{
     score: number;
     overall_comment: string;
     steps: EssayQuestionGrade['steps'];
-  }>(rawText);
+  }>({
+    ai,
+    parts: [{ text: prompt }, ...params.imageParts],
+    systemInstruction:
+      'Bạn là giáo viên Toán THPT giàu kinh nghiệm đang chấm thi tự luận viết tay trên giấy. Luôn trả về JSON hợp lệ theo schema và escape chuẩn ký tự LaTeX (\\\\frac, \\\\sqrt...).',
+    responseSchema: ESSAY_GRADING_SCHEMA,
+  });
 
   const clampedSteps = (parsed.steps || []).map((st, idx) => {
     const fallbackRubric = params.rubric[idx];

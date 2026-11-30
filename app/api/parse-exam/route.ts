@@ -13,6 +13,14 @@ const ALLOWED_IMAGE_MIME: Record<string, string> = {
   webp: 'image/webp',
 };
 
+const SUPPORTED_DOCX_IMAGE_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+]);
+
 export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
@@ -55,12 +63,13 @@ export async function POST(request: NextRequest) {
         { buffer },
         {
           convertImage: mammoth.images.imgElement(async (image) => {
-            if (embeddedImages.length < 15) {
+            const rawMime = (image.contentType || '').toLowerCase().trim();
+            if (embeddedImages.length < 15 && SUPPORTED_DOCX_IMAGE_MIME.has(rawMime)) {
               const base64 = await image.readAsBase64String();
               embeddedImages.push({
                 inlineData: {
                   data: base64,
-                  mimeType: image.contentType || 'image/png',
+                  mimeType: rawMime === 'image/jpg' ? 'image/jpeg' : rawMime,
                 },
               });
             }

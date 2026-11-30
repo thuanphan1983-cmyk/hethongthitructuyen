@@ -1,6 +1,6 @@
 # Hệ thống Kiểm tra & Chấm tự luận AI - Thầy Thuấn Phan
 
-Ứng dụng web kiểm tra trực tuyến môn Toán xây dựng trên **Next.js App Router**, **Tailwind CSS**, **Lucide Icons**, **KaTeX**, kết nối **Supabase (Database + Storage)** và **Google Gemini API (`@google/genai`, model `gemini-2.5-pro`)**.
+Ứng dụng web kiểm tra trực tuyến môn Toán xây dựng trên **Next.js App Router**, **Tailwind CSS**, **Lucide Icons**, **KaTeX**, kết nối **Supabase (Database + Storage)** và **Google Gemini API (`@google/genai`, model `gemini-3.1-pro-preview` với fallback tự động sang `gemini-2.5-flash`)**.
 
 ## Chức năng chính
 
@@ -11,7 +11,7 @@
 
 2. **Tạo đề thi tự động từ PDF / Ảnh / Word (`/admin/exams/create`)**:
    - Đọc `.docx` (bằng `mammoth`), `.pdf`, `.jpg`, `.png`.
-   - Gọi Gemini `gemini-2.5-pro` với `responseSchema` chuẩn JSON để bóc tách 4 phần (Trắc nghiệm 4 lựa chọn, Đúng/Sai, Trả lời ngắn, Tự luận), tự giải đáp án và chia thang điểm Rubric từng bước cho câu tự luận.
+   - Gọi Gemini `gemini-3.1-pro-preview` (tự động dự phòng sang `gemini-2.5-flash` khi quá tải) với `responseSchema` chuẩn JSON để bóc tách 4 phần (Trắc nghiệm 4 lựa chọn, Đúng/Sai, Trả lời ngắn, Tự luận), tự giải đáp án và chia thang điểm Rubric từng bước cho câu tự luận.
    - Xem trước & chỉnh sửa toàn bộ nội dung, công thức KaTeX, đáp án và Rubric trước khi lưu.
 
 3. **Giao đề & cấu hình phòng thi (`/admin/exams/assign`)**:
