@@ -7,6 +7,8 @@ import type {
 
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
   'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
@@ -84,22 +86,26 @@ function shouldFallbackModel(error: unknown): boolean {
   );
 }
 
-async function generateStructuredJsonWithFallback<T>(params: {
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export async function generateStructuredJsonWithFallback<T>(params: {
   ai: GoogleGenAI;
   parts: Part[];
   systemInstruction: string;
   responseSchema: Schema;
   totalBudgetMs?: number;
+  overloadRetryDelayMs?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   let lastError: unknown = null;
-  const deadlineAt = Date.now() + (params.totalBudgetMs ?? 48_000);
+  const deadlineAt = Date.now() + (params.totalBudgetMs ?? 52_000);
+  const overloadDelayMs = params.overloadRetryDelayMs ?? 800;
 
   for (let i = 0; i < GEMINI_FREE_MODEL_CHAIN.length; i += 1) {
     const model = GEMINI_FREE_MODEL_CHAIN[i];
     const isLastModel = i === GEMINI_FREE_MODEL_CHAIN.length - 1;
     const remainingMs = deadlineAt - Date.now();
 
-    if (remainingMs <= 3000) {
+    if (remainingMs <= 2500) {
       lastError =
         lastError ||
         new GeminiApiError(
@@ -109,38 +115,70 @@ async function generateStructuredJsonWithFallback<T>(params: {
       break;
     }
 
-    // Dành khoảng thời gian dự phòng cho các model dự phòng nếu model đầu chậm/503
-    const attemptTimeoutMs = isLastModel
-      ? remainingMs
-      : Math.min(Math.max(remainingMs - 14_000, 12_000), 25_000);
-    const effectiveTimeoutMs = Math.max(attemptTimeoutMs, Math.min(remainingMs, 12_000));
+    const overallMs = Math.max(remainingMs, 2500);
+    const controller = new AbortController();
+    const overallTimer = setTimeout(
+      () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
+      overallMs
+    );
+    let firstChunkTimer: ReturnType<typeof setTimeout> | null = !isLastModel
+      ? setTimeout(
+          () => controller.abort(new Error(`First chunk timeout on ${model}`)),
+          Math.min(overallMs, 16_000)
+        )
+      : null;
+
+    const clearTimers = () => {
+      clearTimeout(overallTimer);
+      if (firstChunkTimer) {
+        clearTimeout(firstChunkTimer);
+        firstChunkTimer = null;
+      }
+    };
 
     try {
-      const response = await params.ai.models.generateContent({
-        model,
-        contents: [
-          {
-            role: 'user',
-            parts: params.parts,
-          },
-        ],
-        config: {
-          systemInstruction: params.systemInstruction,
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema: params.responseSchema,
-          ...(model === 'gemini-2.5-flash'
-            ? { thinkingConfig: { thinkingBudget: 1024 } }
-            : {}),
-          abortSignal: AbortSignal.timeout(effectiveTimeoutMs),
-          httpOptions: {
-            timeout: effectiveTimeoutMs,
-            retryOptions: { attempts: 1 },
-          },
+      const requestConfig = {
+        systemInstruction: params.systemInstruction,
+        temperature: 0.1,
+        responseMimeType: 'application/json' as const,
+        responseSchema: params.responseSchema,
+        ...(model === 'gemini-2.5-flash'
+          ? { thinkingConfig: { thinkingBudget: 512 } }
+          : {}),
+        abortSignal: controller.signal,
+        httpOptions: {
+          timeout: overallMs,
+          retryOptions: { attempts: 1 },
         },
-      });
+      };
 
-      const rawText = response.text || '';
+      let rawText = '';
+      if (typeof params.ai.models.generateContentStream === 'function') {
+        const stream = await params.ai.models.generateContentStream({
+          model,
+          contents: [{ role: 'user', parts: params.parts }],
+          config: requestConfig,
+        });
+        const chunks: string[] = [];
+        for await (const chunk of stream) {
+          if (firstChunkTimer) {
+            clearTimeout(firstChunkTimer);
+            firstChunkTimer = null;
+          }
+          if (chunk?.text) {
+            chunks.push(chunk.text);
+          }
+        }
+        rawText = chunks.join('');
+      } else {
+        const response = await params.ai.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts: params.parts }],
+          config: requestConfig,
+        });
+        rawText = response.text || '';
+      }
+
       if (!rawText) {
         throw new Error(`Model ${model} returned empty response text.`);
       }
@@ -149,19 +187,28 @@ async function generateStructuredJsonWithFallback<T>(params: {
       return { data, modelUsed: model };
     } catch (error) {
       lastError = error;
-      console.warn(
-        `[Gemini AI] Lỗi model ${model}:`,
-        error instanceof Error ? error.message : error
-      );
+      const errMsg = error instanceof Error ? error.message : String(error || '');
+      console.warn(`[Gemini AI] Lỗi model ${model}:`, errMsg);
+
       if (isLastModel || !shouldFallbackModel(error)) {
         break;
       }
-      if (deadlineAt - Date.now() <= 6000) {
+
+      const msLeft = deadlineAt - Date.now();
+      if (msLeft <= 3500) {
         break;
       }
+
+      // Chờ ngắn trước khi chuyển model nếu lỗi 503/429 (không chờ khi 404 model cũ)
+      if (isRateLimitOrOverloadMessage(errMsg) && overloadDelayMs > 0 && msLeft > 6000) {
+        await sleep(Math.min(overloadDelayMs, msLeft - 4000));
+      }
+
       console.info(
         `[Gemini AI] Chuyển sang model dự phòng ${GEMINI_FREE_MODEL_CHAIN[i + 1]}...`
       );
+    } finally {
+      clearTimers();
     }
   }
 
@@ -183,9 +230,13 @@ async function generateStructuredJsonWithFallback<T>(params: {
     );
   }
   if (isRateLimitOrOverloadMessage(finalMsg)) {
+    const is503 =
+      finalMsg.includes('503') ||
+      finalMsg.toLowerCase().includes('unavailable') ||
+      finalMsg.toLowerCase().includes('high demand');
     throw new GeminiApiError(
-      `Hệ thống AI đang quá tải (429/503). Vui lòng thử lại sau ít giây hoặc nhập Gemini API Key cá nhân. Chi tiết: ${finalMsg}`,
-      429
+      `Hệ thống AI đang quá tải (${is503 ? '503' : '429'}). Đã thử qua tất cả các model dự phòng nhưng chưa thành công. Vui lòng thử lại sau ít giây hoặc nhập Gemini API Key cá nhân. Chi tiết: ${finalMsg}`,
+      is503 ? 503 : 429
     );
   }
   throw new GeminiApiError(finalMsg, 500);

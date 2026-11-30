@@ -108,31 +108,41 @@ export default function CreateExamPage() {
         );
       }
 
-      const formData = new FormData();
-      formData.append('file', fileToSend);
-      const savedKey = getSavedGeminiKey() || clientGeminiKey.trim();
-      if (savedKey) {
-        formData.append('geminiApiKey', savedKey);
-      }
+      const sendParseRequest = async () => {
+        const formData = new FormData();
+        formData.append('file', fileToSend);
+        const savedKey = getSavedGeminiKey() || clientGeminiKey.trim();
+        if (savedKey) {
+          formData.append('geminiApiKey', savedKey);
+        }
 
-      const response = await fetch('/api/parse-exam', {
-        method: 'POST',
-        headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
-        body: formData,
-      });
+        const response = await fetch('/api/parse-exam', {
+          method: 'POST',
+          headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
+          body: formData,
+        });
 
-      const rawResponseText = await response.text();
-      let payload: { exam?: ParsedExamData; error?: string } = {};
-      try {
-        payload = rawResponseText
-          ? (JSON.parse(rawResponseText) as { exam?: ParsedExamData; error?: string })
-          : {};
-      } catch {
-        throw new Error(
-          response.status === 504 || /timeout|an error occurred/i.test(rawResponseText)
-            ? 'Máy chủ xử lý đề thi quá thời gian cho phép (timeout). Vui lòng thử lại hoặc tách nhỏ tệp đề.'
-            : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng thử lại.`
-        );
+        const rawResponseText = await response.text();
+        let payload: { exam?: ParsedExamData; error?: string } = {};
+        try {
+          payload = rawResponseText
+            ? (JSON.parse(rawResponseText) as { exam?: ParsedExamData; error?: string })
+            : {};
+        } catch {
+          throw new Error(
+            response.status === 504 || /timeout|an error occurred/i.test(rawResponseText)
+              ? 'Máy chủ xử lý đề thi quá thời gian cho phép (timeout). Vui lòng thử lại hoặc tách nhỏ tệp đề.'
+              : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng thử lại.`
+          );
+        }
+
+        return { response, payload };
+      };
+
+      let { response, payload } = await sendParseRequest();
+      if ((response.status === 503 || response.status === 429) && !payload.exam) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        ({ response, payload } = await sendParseRequest());
       }
 
       if (!response.ok || !payload.exam) {
