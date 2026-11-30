@@ -7,7 +7,10 @@ import type {
 
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -106,11 +109,11 @@ async function generateStructuredJsonWithFallback<T>(params: {
       break;
     }
 
-    // Dành khoảng thời gian dự phòng cho model dự phòng nếu model đầu chậm/lỗi
+    // Dành khoảng thời gian dự phòng cho các model dự phòng nếu model đầu chậm/503
     const attemptTimeoutMs = isLastModel
       ? remainingMs
-      : Math.min(remainingMs - 8000, 38_000);
-    const effectiveTimeoutMs = Math.max(attemptTimeoutMs, Math.min(remainingMs, 15_000));
+      : Math.min(Math.max(remainingMs - 14_000, 12_000), 25_000);
+    const effectiveTimeoutMs = Math.max(attemptTimeoutMs, Math.min(remainingMs, 12_000));
 
     try {
       const response = await params.ai.models.generateContent({
