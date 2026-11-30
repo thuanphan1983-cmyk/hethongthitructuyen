@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { ADMIN_COOKIE_NAME, verifyAdminSessionToken } from '@/lib/adminAuth';
 import { isNeonConfigured } from '@/lib/neon';
 import {
   createClassNeon,
@@ -53,6 +54,13 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
   listExamResultsData: (p) => listExamResultsDataNeon(String(p?.examId || '')),
 };
 
+const STUDENT_ALLOWED_ACTIONS = new Set([
+  'loadExamRoomBundle',
+  'listStudentsByClass',
+  'getStudentSubmission',
+  'upsertSubmission',
+]);
+
 export async function POST(request: NextRequest) {
   try {
     if (!isNeonConfigured()) {
@@ -71,6 +79,17 @@ export async function POST(request: NextRequest) {
         { error: `Thao tác cơ sở dữ liệu không hợp lệ: ${action}` },
         { status: 400 }
       );
+    }
+
+    if (!STUDENT_ALLOWED_ACTIONS.has(action)) {
+      const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
+      const isAuthed = await verifyAdminSessionToken(token);
+      if (!isAuthed) {
+        return NextResponse.json(
+          { error: 'Yêu cầu đăng nhập Giáo viên để thực hiện thao tác này.' },
+          { status: 401 }
+        );
+      }
     }
 
     const data = await handler(body.payload);

@@ -681,14 +681,14 @@ export async function upsertAssignments(
     shuffle_options: boolean;
     require_access_code: boolean;
   }>
-): Promise<void> {
+): Promise<ExamAssignmentRecord[]> {
   const dedupedMap = new Map<string, (typeof rows)[number]>();
   for (const row of rows) {
     if (!row.exam_id || !row.class_id) continue;
     dedupedMap.set(`${row.exam_id}::${row.class_id}`, row);
   }
   const uniqueRows = Array.from(dedupedMap.values());
-  if (uniqueRows.length === 0) return;
+  if (uniqueRows.length === 0) return [];
 
   if (supabase === 'neon') {
     return callNeonDbApi('upsertAssignments', { rows: uniqueRows });
@@ -696,31 +696,42 @@ export async function upsertAssignments(
   if (!supabase) {
     const db = readLocalDb();
     const now = new Date().toISOString();
+    const saved: ExamAssignmentRecord[] = [];
     for (const row of uniqueRows) {
       const idx = db.exam_assignments.findIndex(
         (a) => a.exam_id === row.exam_id && a.class_id === row.class_id
       );
+      let record: ExamAssignmentRecord;
       if (idx >= 0) {
-        db.exam_assignments[idx] = {
+        record = {
           ...db.exam_assignments[idx],
           ...row,
         };
+        db.exam_assignments[idx] = record;
       } else {
-        db.exam_assignments.unshift({
+        record = {
           id: makeUuid(),
           ...row,
           created_at: now,
-        });
+        };
+        db.exam_assignments.unshift(record);
       }
+      saved.push({
+        ...record,
+        exams: db.exams.find((e) => e.id === record.exam_id),
+        classes: db.classes.find((c) => c.id === record.class_id),
+      });
     }
     writeLocalDb(db);
-    return;
+    return saved;
   }
 
-  const { error } = await supabase
+  const { data, error } = await supabase
     .from('exam_assignments')
-    .upsert(uniqueRows, { onConflict: 'exam_id,class_id' });
+    .upsert(uniqueRows, { onConflict: 'exam_id,class_id' })
+    .select('*, exams(*), classes(*)');
   if (error) throw new Error(error.message);
+  return (data || []) as ExamAssignmentRecord[];
 }
 
 export async function deleteAssignment(
@@ -751,6 +762,8 @@ export async function loadExamRoomBundle(
   exam: ExamRecord;
   questions: ExamQuestionRecord[];
   assignments: ExamAssignmentRecord[];
+  lockedAssignmentId?: string;
+  serverNow?: string;
 }> {
   if (supabase === 'neon') {
     return callNeonDbApi('loadExamRoomBundle', { examIdOrAssignId });
@@ -758,28 +771,39 @@ export async function loadExamRoomBundle(
   if (!supabase) {
     const db = readLocalDb();
     let exam = db.exams.find((e) => e.id === examIdOrAssignId);
+    let lockedAssignmentId: string | undefined;
     if (!exam) {
       const assign = db.exam_assignments.find((a) => a.id === examIdOrAssignId);
       if (assign) {
+        lockedAssignmentId = assign.id;
         exam = db.exams.find((e) => e.id === assign.exam_id);
       }
     }
     if (!exam) {
-      throw new Error('Không tìm thấy đề thi theo đường dẫn này.');
+      throw new Error('Không tìm thấy phòng thi hoặc đề thi theo đường dẫn này.');
     }
     const questions = db.exam_questions
       .filter((q) => q.exam_id === exam!.id)
       .sort((a, b) => a.question_number - b.question_number);
     const assignments = db.exam_assignments
-      .filter((a) => a.exam_id === exam!.id)
+      .filter((a) =>
+        lockedAssignmentId ? a.id === lockedAssignmentId : a.exam_id === exam!.id
+      )
       .map((a) => ({
         ...a,
         classes: db.classes.find((c) => c.id === a.class_id),
       }));
-    return { exam, questions, assignments };
+    return {
+      exam,
+      questions,
+      assignments,
+      ...(lockedAssignmentId ? { lockedAssignmentId } : {}),
+      serverNow: new Date().toISOString(),
+    };
   }
 
   let resolvedExamId = examIdOrAssignId;
+  let lockedAssignmentId: string | undefined;
   let { data: examData, error: examErr } = await supabase
     .from('exams')
     .select('*')
@@ -789,11 +813,12 @@ export async function loadExamRoomBundle(
   if (!examData) {
     const { data: assignFallback } = await supabase
       .from('exam_assignments')
-      .select('exam_id')
+      .select('id, exam_id')
       .eq('id', examIdOrAssignId)
       .maybeSingle();
 
     if (assignFallback?.exam_id) {
+      lockedAssignmentId = assignFallback.id;
       resolvedExamId = assignFallback.exam_id;
       const retryExam = await supabase
         .from('exams')
@@ -806,8 +831,19 @@ export async function loadExamRoomBundle(
   }
 
   if (examErr || !examData) {
-    throw new Error('Không tìm thấy đề thi theo đường dẫn này.');
+    throw new Error('Không tìm thấy phòng thi hoặc đề thi theo đường dẫn này.');
   }
+
+  const assignQuery = lockedAssignmentId
+    ? supabase
+        .from('exam_assignments')
+        .select('*, classes(*)')
+        .eq('id', lockedAssignmentId)
+    : supabase
+        .from('exam_assignments')
+        .select('*, classes(*)')
+        .eq('exam_id', resolvedExamId)
+        .order('created_at', { ascending: true });
 
   const [questionsRes, assignRes] = await Promise.all([
     supabase
@@ -815,11 +851,7 @@ export async function loadExamRoomBundle(
       .select('*')
       .eq('exam_id', resolvedExamId)
       .order('question_number', { ascending: true }),
-    supabase
-      .from('exam_assignments')
-      .select('*, classes(*)')
-      .eq('exam_id', resolvedExamId)
-      .order('created_at', { ascending: true }),
+    assignQuery,
   ]);
 
   if (questionsRes.error) throw new Error(questionsRes.error.message);
@@ -829,6 +861,8 @@ export async function loadExamRoomBundle(
     exam: examData as ExamRecord,
     questions: (questionsRes.data || []) as ExamQuestionRecord[],
     assignments: (assignRes.data || []) as ExamAssignmentRecord[],
+    ...(lockedAssignmentId ? { lockedAssignmentId } : {}),
+    serverNow: new Date().toISOString(),
   };
 }
 

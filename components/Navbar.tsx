@@ -1,8 +1,8 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   Calculator,
   Users,
@@ -10,6 +10,7 @@ import {
   Send,
   BarChart3,
   Home,
+  LogOut,
 } from 'lucide-react';
 
 const NAV_ITEMS = [
@@ -22,6 +23,18 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
+  const router = useRouter();
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  const handleLogout = async () => {
+    setLoggingOut(true);
+    try {
+      await fetch('/api/admin/auth', { method: 'DELETE' });
+    } finally {
+      router.replace('/login');
+      router.refresh();
+    }
+  };
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur">
@@ -61,6 +74,16 @@ export function Navbar() {
               </Link>
             );
           })}
+          <button
+            type="button"
+            onClick={handleLogout}
+            disabled={loggingOut}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-red-50 hover:border-red-200 hover:text-red-700 transition-colors ml-1"
+            title="Khóa khu vực Giáo viên"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Đăng xuất</span>
+          </button>
         </nav>
       </div>
     </header>

@@ -13,9 +13,9 @@ import {
   UserCheck,
   Sparkles,
   FileWarning,
-  ArrowLeft,
+  Lock,
+  RefreshCw,
 } from 'lucide-react';
-import Link from 'next/link';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer, getOptionsGridClass } from './MathRenderer';
 import {
@@ -96,6 +96,18 @@ function formatCountdown(totalSeconds: number): string {
   return `${pad(mins)}:${pad(secs)}`;
 }
 
+function formatWaitingCountdown(totalSeconds: number): string {
+  const safe = Math.max(0, totalSeconds);
+  const days = Math.floor(safe / 86400);
+  const rem = safe % 86400;
+  const hrs = Math.floor(rem / 3600);
+  const mins = Math.floor((rem % 3600) / 60);
+  const secs = rem % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hms = `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+  return days > 0 ? `${days} ngày ${hms}` : hms;
+}
+
 interface ExamRoomProps {
   examId: string;
 }
@@ -108,6 +120,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   const [exam, setExam] = useState<ExamRecord | null>(null);
   const [questions, setQuestions] = useState<ExamQuestionRecord[]>([]);
   const [assignments, setAssignments] = useState<ExamAssignmentRecord[]>([]);
+  const [lockedAssignmentId, setLockedAssignmentId] = useState<string | null>(null);
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+  const [lobbyNowMs, setLobbyNowMs] = useState<number>(() => Date.now());
 
   // Lobby selection
   const [selectedClassId, setSelectedClassId] = useState('');
@@ -158,6 +173,30 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     };
   }, []);
 
+  const syncServerClock = useCallback(async (): Promise<number> => {
+    try {
+      const res = await fetch('/api/time', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { serverMs?: number; serverNow?: string };
+        const serverMs =
+          typeof data.serverMs === 'number'
+            ? data.serverMs
+            : data.serverNow
+            ? new Date(data.serverNow).getTime()
+            : NaN;
+        if (!Number.isNaN(serverMs)) {
+          const offset = serverMs - Date.now();
+          setServerOffsetMs(offset);
+          setLobbyNowMs(serverMs);
+          return serverMs;
+        }
+      }
+    } catch {
+      // Fallback to existing offset
+    }
+    return Date.now() + serverOffsetMs;
+  }, [serverOffsetMs]);
+
   useEffect(() => {
     const loadExamAndAssignments = async () => {
       setLoading(true);
@@ -168,6 +207,15 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         setExam(bundle.exam);
         setQuestions(bundle.questions);
         setAssignments(bundle.assignments);
+        setLockedAssignmentId(bundle.lockedAssignmentId || null);
+
+        if (bundle.serverNow) {
+          const srvMs = new Date(bundle.serverNow).getTime();
+          if (!Number.isNaN(srvMs)) {
+            setServerOffsetMs(srvMs - Date.now());
+            setLobbyNowMs(srvMs);
+          }
+        }
 
         if (bundle.assignments.length > 0) {
           setSelectedClassId(bundle.assignments[0].class_id);
@@ -183,6 +231,15 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
     loadExamAndAssignments();
   }, [db, examId]);
+
+  useEffect(() => {
+    if (phase !== 'lobby') return;
+    setLobbyNowMs(Date.now() + serverOffsetMs);
+    const timer = setInterval(() => {
+      setLobbyNowMs(Date.now() + serverOffsetMs);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [phase, serverOffsetMs]);
 
   useEffect(() => {
     const loadClassStudents = async () => {
@@ -303,20 +360,22 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     }
 
     if (selectedAssignment.require_access_code) {
-      const expected = (chosenStudent.access_code || '').trim().toUpperCase();
-      if (expected && accessPinInput.trim().toUpperCase() !== expected) {
-        setLobbyError('Mã truy cập cá nhân chưa chính xác.');
+      const expectedPin = (chosenStudent.access_code || '').trim().toUpperCase();
+      const expectedCode = (chosenStudent.student_code || '').trim().toUpperCase();
+      const entered = accessPinInput.trim().toUpperCase();
+      if (!entered || (entered !== expectedPin && entered !== expectedCode)) {
+        setLobbyError('Mã truy cập cá nhân / SBD chưa chính xác.');
         return;
       }
     }
 
-    const nowMs = Date.now();
+    const nowMs = await syncServerClock();
     const startMs = new Date(selectedAssignment.start_time).getTime();
     const endMs = new Date(selectedAssignment.end_time).getTime();
 
     if (nowMs < startMs) {
       setLobbyError(
-        `Phòng thi chưa mở. Thời gian mở đề: ${new Date(
+        `Phòng thi chưa mở theo giờ máy chủ. Thời gian mở đề: ${new Date(
           selectedAssignment.start_time
         ).toLocaleString('vi-VN')}.`
       );
@@ -340,7 +399,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
     if (nowMs > endMs) {
       setLobbyError(
-        `Đã quá thời gian đóng đề (${new Date(
+        `Phòng thi đã đóng theo giờ máy chủ (${new Date(
           selectedAssignment.end_time
         ).toLocaleString('vi-VN')}).`
       );
@@ -348,7 +407,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     }
 
     const storageKey = `thuanphan_exam_${selectedAssignment.id}_${chosenStudent.id}`;
-    let restoredStartedAt = new Date().toISOString();
+    let restoredStartedAt = new Date(nowMs).toISOString();
 
     try {
       const savedRaw = localStorage.getItem(storageKey);
@@ -371,7 +430,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     const startTimestamp = new Date(restoredStartedAt).getTime();
     const durationDeadline = startTimestamp + selectedAssignment.duration_minutes * 60_000;
     const hardDeadline = Math.min(durationDeadline, endMs);
-    const initialRemaining = Math.max(0, Math.floor((hardDeadline - Date.now()) / 1000));
+    const initialRemaining = Math.max(0, Math.floor((hardDeadline - nowMs) / 1000));
 
     hasAutoSubmittedRef.current = false;
     setActiveAssignment(selectedAssignment);
@@ -729,7 +788,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     );
 
     const interval = setInterval(() => {
-      const remaining = Math.max(0, Math.floor((deadlineMs - Date.now()) / 1000));
+      const currentServerMs = Date.now() + serverOffsetMs;
+      const remaining = Math.max(0, Math.floor((deadlineMs - currentServerMs) / 1000));
       setSecondsLeft(remaining);
       if (remaining <= 0 && !hasAutoSubmittedRef.current) {
         hasAutoSubmittedRef.current = true;
@@ -739,7 +799,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [phase, activeAssignment, startedAtIso]);
+  }, [phase, activeAssignment, startedAtIso, serverOffsetMs]);
 
   if (loading) {
     return (
@@ -755,20 +815,41 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       <div className="mx-auto max-w-xl my-12 rounded-xl border border-red-200 bg-white p-8 text-center shadow-sm space-y-3">
         <FileWarning className="h-10 w-10 text-red-500 mx-auto" />
         <h2 className="text-lg font-bold text-slate-900">Không mở được phòng thi</h2>
-        <p className="text-sm text-slate-600">{loadError || 'Đề thi không tồn tại.'}</p>
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white"
+        <p className="text-sm text-slate-600">
+          {loadError || 'Phòng thi hoặc đề thi không tồn tại.'}
+        </p>
+        <p className="text-xs text-slate-500">
+          Vui lòng kiểm tra lại đường link do giáo viên gửi qua Zalo hoặc thử tải lại trang.
+        </p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
         >
-          <ArrowLeft className="h-4 w-4" />
-          <span>Về trang chủ</span>
-        </Link>
+          <RefreshCw className="h-4 w-4" />
+          <span>Tải lại phòng thi</span>
+        </button>
       </div>
     );
   }
 
   // ==================== PHASE 1: LOBBY ====================
   if (phase === 'lobby') {
+    const startMs = selectedAssignment
+      ? new Date(selectedAssignment.start_time).getTime()
+      : 0;
+    const endMs = selectedAssignment
+      ? new Date(selectedAssignment.end_time).getTime()
+      : 0;
+    const isBeforeStart = Boolean(selectedAssignment && lobbyNowMs < startMs);
+    const isAfterEnd = Boolean(selectedAssignment && lobbyNowMs > endMs);
+    const secondsUntilOpen = selectedAssignment
+      ? Math.max(0, Math.ceil((startMs - lobbyNowMs) / 1000))
+      : 0;
+    const isLockedSingleClass = Boolean(lockedAssignmentId || assignments.length === 1);
+    const lockedClassName =
+      (selectedAssignment?.classes as ClassRecord | undefined)?.name || 'Lớp';
+
     return (
       <div className="mx-auto max-w-2xl px-4 py-8 space-y-6">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
@@ -788,23 +869,40 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             </div>
           ) : (
             <form onSubmit={handleStartExam} className="space-y-5">
-              <div>
-                <label className="block text-sm font-semibold text-slate-800 mb-1.5">
-                  1. Chọn lớp của bạn
-                </label>
-                <select
-                  value={selectedClassId}
-                  onChange={(e) => setSelectedClassId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
-                >
-                  {assignments.map((assign) => (
-                    <option key={assign.id} value={assign.class_id}>
-                      Lớp {(assign.classes as ClassRecord | undefined)?.name || 'Lớp'} —{' '}
-                      {assign.duration_minutes} phút
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {isLockedSingleClass ? (
+                <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-medium text-blue-700">Lớp dự thi</span>
+                    <p className="text-base font-extrabold text-blue-950">
+                      Lớp {lockedClassName}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-xs font-medium text-blue-700">Thời gian làm bài</span>
+                    <p className="text-base font-extrabold text-blue-950">
+                      {selectedAssignment?.duration_minutes} phút
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                    1. Chọn lớp của bạn
+                  </label>
+                  <select
+                    value={selectedClassId}
+                    onChange={(e) => setSelectedClassId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
+                  >
+                    {assignments.map((assign) => (
+                      <option key={assign.id} value={assign.class_id}>
+                        Lớp {(assign.classes as ClassRecord | undefined)?.name || 'Lớp'} —{' '}
+                        {assign.duration_minutes} phút
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
 
               {selectedAssignment && (
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 rounded-xl bg-slate-50 p-3.5 text-xs text-slate-700 border border-slate-200">
@@ -829,15 +927,43 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                 </div>
               )}
 
+              {isBeforeStart && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-center space-y-1.5">
+                  <p className="text-xs font-bold uppercase tracking-wider text-amber-800 flex items-center justify-center gap-1.5">
+                    <Clock className="h-4 w-4" />
+                    <span>Chưa đến giờ mở đề (theo giờ máy chủ)</span>
+                  </p>
+                  <p className="text-2xl font-mono font-extrabold text-amber-950">
+                    {formatWaitingCountdown(secondsUntilOpen)}
+                  </p>
+                  <p className="text-xs text-amber-800">
+                    Phòng thi sẽ tự động mở khóa khi đồng hồ đếm ngược về 00:00:00.
+                  </p>
+                </div>
+              )}
+
+              {isAfterEnd && (
+                <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-center space-y-1">
+                  <p className="text-sm font-bold text-red-800 flex items-center justify-center gap-1.5">
+                    <Lock className="h-4 w-4" />
+                    <span>Phòng thi đã tự động khóa do hết giờ</span>
+                  </p>
+                  <p className="text-xs text-red-700">
+                    Thời gian đóng đề đã kết thúc lúc{' '}
+                    {new Date(selectedAssignment!.end_time).toLocaleString('vi-VN')}.
+                  </p>
+                </div>
+              )}
+
               <div className="space-y-2">
                 <label className="block text-sm font-semibold text-slate-800">
-                  2. Tìm và chọn Họ tên / Số báo danh (SBD)
+                  {isLockedSingleClass ? '1.' : '2.'} Chọn Họ tên / Số báo danh (SBD) của bạn
                 </label>
                 <input
                   type="text"
                   value={studentFilter}
                   onChange={(e) => setStudentFilter(e.target.value)}
-                  placeholder="Gõ nhanh tên hoặc SBD của bạn (VD: 12A10_01 hoặc Nguyễn Văn An)..."
+                  placeholder="Gõ nhanh tên hoặc SBD của bạn..."
                   className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
                 />
 
@@ -868,13 +994,13 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               {selectedAssignment?.require_access_code && (
                 <div>
                   <label className="block text-sm font-semibold text-slate-800 mb-1.5">
-                    3. Nhập mã truy cập cá nhân
+                    {isLockedSingleClass ? '2.' : '3.'} Nhập mã truy cập cá nhân / SBD
                   </label>
                   <input
                     type="text"
                     value={accessPinInput}
                     onChange={(e) => setAccessPinInput(e.target.value)}
-                    placeholder="Nhập mã PIN giáo viên cung cấp..."
+                    placeholder="Nhập mã truy cập hoặc SBD do giáo viên cung cấp..."
                     className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono uppercase focus:border-blue-500 focus:outline-none"
                   />
                 </div>
@@ -889,11 +1015,22 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
               <button
                 type="submit"
-                disabled={!selectedAssignment || students.length === 0}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 transition-colors"
+                disabled={
+                  !selectedAssignment ||
+                  students.length === 0 ||
+                  isBeforeStart ||
+                  isAfterEnd
+                }
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
                 <UserCheck className="h-4 w-4" />
-                <span>Vào phòng thi &amp; Bắt đầu tính giờ</span>
+                <span>
+                  {isAfterEnd
+                    ? 'Phòng thi đã đóng'
+                    : isBeforeStart
+                    ? 'Chưa đến giờ mở đề'
+                    : 'Bắt đầu làm bài'}
+                </span>
               </button>
             </form>
           )}
@@ -1056,14 +1193,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             </div>
           )}
 
-          <div className="flex justify-end pt-2">
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <ArrowLeft className="h-4 w-4" />
-              <span>Quay lại Trang chủ</span>
-            </Link>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-center text-xs font-medium text-emerald-800">
+            Bài làm của riêng bạn đã được lưu an toàn lên hệ thống. Bạn có thể đóng trình duyệt hoặc giữ trang để xem nhận xét chấm điểm.
           </div>
         </div>
       </div>
@@ -1072,6 +1203,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
   // ==================== PHASE 2: TAKING EXAM ====================
   const isTimeCritical = secondsLeft <= 300;
+  const activeClassName =
+    (activeAssignment?.classes as ClassRecord | undefined)?.name || '';
 
   return (
     <div className="min-h-screen bg-slate-50 pb-16">
@@ -1083,6 +1216,11 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               {exam.title}
             </h1>
             <p className="text-xs text-slate-600">
+              {activeClassName && (
+                <>
+                  <span className="font-semibold text-blue-700">Lớp {activeClassName}</span> •{' '}
+                </>
+              )}
               Thí sinh: <span className="font-semibold">{activeStudent?.full_name}</span> • SBD:{' '}
               <span className="font-mono font-semibold text-blue-700">
                 {activeStudent?.student_code}

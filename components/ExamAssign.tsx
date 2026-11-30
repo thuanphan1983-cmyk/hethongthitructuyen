@@ -13,6 +13,8 @@ import {
   BarChart3,
   Loader2,
   KeyRound,
+  MessageSquareShare,
+  Link2,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import {
@@ -58,7 +60,9 @@ export function ExamAssign() {
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null
   );
+  const [recentLinks, setRecentLinks] = useState<ExamAssignmentRecord[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedZaloId, setCopiedZaloId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -130,11 +134,12 @@ export function ExamAssign() {
         require_access_code: requireAccessCode,
       }));
 
-      await upsertAssignments(db, rows);
+      const savedAssignments = await upsertAssignments(db, rows);
 
+      setRecentLinks(savedAssignments);
       setFeedback({
         type: 'success',
-        text: `Đã giao đề và cấu hình phòng thi cho ${rows.length} lớp thành công.`,
+        text: `Đã giao đề và mở ${savedAssignments.length} link phòng thi riêng cho từng lớp thành công.`,
       });
       setSelectedClassIds([]);
       await loadData();
@@ -153,6 +158,7 @@ export function ExamAssign() {
     try {
       await deleteAssignment(db, id);
       setAssignments((prev) => prev.filter((item) => item.id !== id));
+      setRecentLinks((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
       setFeedback({
         type: 'error',
@@ -161,11 +167,28 @@ export function ExamAssign() {
     }
   };
 
-  const handleCopyExamLink = async (examId: string, assignId: string) => {
-    const url = `${window.location.origin}/exam/${examId}`;
+  const buildPublicExamUrl = (assignId: string) => {
+    if (typeof window === 'undefined') return `/exam/${assignId}`;
+    return `${window.location.origin}/exam/${assignId}`;
+  };
+
+  const handleCopyExamLink = async (assignId: string) => {
+    const url = buildPublicExamUrl(assignId);
     await navigator.clipboard.writeText(url);
     setCopiedId(assignId);
     setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const handleCopyZaloInvite = async (assign: ExamAssignmentRecord) => {
+    const examTitle =
+      assign.exams?.title ||
+      exams.find((e) => e.id === assign.exam_id)?.title ||
+      'Bài kiểm tra';
+    const url = buildPublicExamUrl(assign.id);
+    const inviteText = `Mời các em vào làm bài kiểm tra ${examTitle} tại đường link: ${url}`;
+    await navigator.clipboard.writeText(inviteText);
+    setCopiedZaloId(assign.id);
+    setTimeout(() => setCopiedZaloId(null), 2500);
   };
 
   if (loading) {
@@ -392,6 +415,101 @@ export function ExamAssign() {
         </div>
       </form>
 
+      {/* Link phòng thi công khai vừa tạo để gửi Zalo */}
+      {recentLinks.length > 0 && (
+        <div className="rounded-xl border border-emerald-300 bg-emerald-50/70 p-5 shadow-sm space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-emerald-950 flex items-center gap-2">
+                <Link2 className="h-4 w-4 text-emerald-700" />
+                <span>Link phòng thi công khai vừa tạo (gửi trực tiếp cho học sinh qua Zalo)</span>
+              </h2>
+              <p className="text-xs text-emerald-800">
+                Mỗi lớp có 1 link phòng thi riêng biệt, không hiển thị thanh quản trị và không yêu cầu đăng nhập tài khoản.
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {recentLinks.map((assign) => {
+              const clsName =
+                assign.classes?.name ||
+                classes.find((c) => c.id === assign.class_id)?.name ||
+                'Lớp';
+              const examTitle =
+                assign.exams?.title ||
+                exams.find((e) => e.id === assign.exam_id)?.title ||
+                'Đề kiểm tra';
+              const url = buildPublicExamUrl(assign.id);
+
+              return (
+                <div
+                  key={assign.id}
+                  className="rounded-xl border border-emerald-200 bg-white p-3.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="rounded-md bg-blue-50 px-2.5 py-0.5 font-bold text-blue-700">
+                        Lớp {clsName}
+                      </span>
+                      <span className="font-semibold text-slate-800">{examTitle}</span>
+                    </div>
+                    <span className="text-slate-500">
+                      Thời lượng: {assign.duration_minutes} phút
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={url}
+                      onFocus={(e) => e.target.select()}
+                      className="flex-1 min-w-[240px] rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-800 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleCopyZaloInvite(assign)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 shadow-sm"
+                    >
+                      {copiedZaloId === assign.id ? (
+                        <>
+                          <Check className="h-3.5 w-3.5" />
+                          <span>Đã sao chép lời mời Zalo!</span>
+                        </>
+                      ) : (
+                        <>
+                          <MessageSquareShare className="h-3.5 w-3.5" />
+                          <span>Sao chép link gửi Zalo</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyExamLink(assign.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      title="Chỉ sao chép đường link URL"
+                    >
+                      {copiedId === assign.id ? (
+                        <>
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          <span className="text-emerald-700">Đã chép URL</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>Copy URL</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Danh sách phòng thi đã giao */}
       <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
         <h2 className="text-base font-bold text-slate-900">
@@ -487,12 +605,31 @@ export function ExamAssign() {
                           !item.require_access_code && <span>Mặc định</span>}
                       </td>
                       <td className="px-3 py-3 text-right">
-                        <div className="inline-flex items-center gap-1.5">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           <button
                             type="button"
-                            onClick={() => handleCopyExamLink(item.exam_id, item.id)}
+                            onClick={() => handleCopyZaloInvite(item)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                            title="Sao chép lời mời và link phòng thi gửi Zalo"
+                          >
+                            {copiedZaloId === item.id ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" />
+                                <span>Đã chép Zalo</span>
+                              </>
+                            ) : (
+                              <>
+                                <MessageSquareShare className="h-3.5 w-3.5" />
+                                <span>Sao chép link gửi Zalo</span>
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleCopyExamLink(item.id)}
                             className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                            title="Sao chép link phòng thi gửi học sinh"
+                            title="Chỉ sao chép URL phòng thi"
                           >
                             {copiedId === item.id ? (
                               <>
@@ -502,13 +639,13 @@ export function ExamAssign() {
                             ) : (
                               <>
                                 <Copy className="h-3.5 w-3.5" />
-                                <span>Copy link</span>
+                                <span>URL</span>
                               </>
                             )}
                           </button>
 
                           <Link
-                            href={`/exam/${item.exam_id}`}
+                            href={`/exam/${item.id}`}
                             className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />

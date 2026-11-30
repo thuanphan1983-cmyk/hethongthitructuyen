@@ -496,8 +496,8 @@ export async function upsertAssignmentsNeon(
     shuffle_options: boolean;
     require_access_code: boolean;
   }>
-): Promise<void> {
-  if (rows.length === 0) return;
+): Promise<ExamAssignmentRecord[]> {
+  if (rows.length === 0) return [];
 
   const dedupedMap = new Map<string, (typeof rows)[number]>();
   for (const r of rows) {
@@ -505,7 +505,7 @@ export async function upsertAssignmentsNeon(
     dedupedMap.set(`${r.exam_id}::${r.class_id}`, r);
   }
   const uniqueRows = Array.from(dedupedMap.values());
-  if (uniqueRows.length === 0) return;
+  if (uniqueRows.length === 0) return [];
 
   const sql = getNeonSql();
   const values: unknown[] = [];
@@ -527,24 +527,36 @@ export async function upsertAssignmentsNeon(
     );
   });
 
-  await sql.query(
+  const savedRows = await sql.query(
     `
-    INSERT INTO exam_assignments (
-      exam_id, class_id, start_time, end_time, duration_minutes,
-      shuffle_questions, shuffle_options, require_access_code
+    WITH upserted AS (
+      INSERT INTO exam_assignments (
+        exam_id, class_id, start_time, end_time, duration_minutes,
+        shuffle_questions, shuffle_options, require_access_code
+      )
+      VALUES ${tuples.join(', ')}
+      ON CONFLICT (exam_id, class_id)
+      DO UPDATE SET
+        start_time = EXCLUDED.start_time,
+        end_time = EXCLUDED.end_time,
+        duration_minutes = EXCLUDED.duration_minutes,
+        shuffle_questions = EXCLUDED.shuffle_questions,
+        shuffle_options = EXCLUDED.shuffle_options,
+        require_access_code = EXCLUDED.require_access_code
+      RETURNING *
     )
-    VALUES ${tuples.join(', ')}
-    ON CONFLICT (exam_id, class_id)
-    DO UPDATE SET
-      start_time = EXCLUDED.start_time,
-      end_time = EXCLUDED.end_time,
-      duration_minutes = EXCLUDED.duration_minutes,
-      shuffle_questions = EXCLUDED.shuffle_questions,
-      shuffle_options = EXCLUDED.shuffle_options,
-      require_access_code = EXCLUDED.require_access_code
+    SELECT
+      u.*,
+      row_to_json(e.*) AS exams,
+      row_to_json(c.*) AS classes
+    FROM upserted u
+    LEFT JOIN exams e ON e.id = u.exam_id
+    LEFT JOIN classes c ON c.id = u.class_id
     `,
     values
   );
+
+  return (savedRows as Record<string, unknown>[]).map(mapAssignmentRow);
 }
 
 export async function deleteAssignmentNeon(id: string): Promise<void> {
@@ -556,19 +568,24 @@ export async function loadExamRoomBundleNeon(examIdOrAssignId: string): Promise<
   exam: ExamRecord;
   questions: ExamQuestionRecord[];
   assignments: ExamAssignmentRecord[];
+  lockedAssignmentId?: string;
+  serverNow: string;
 }> {
   const sql = getNeonSql();
   let resolvedExamId = examIdOrAssignId;
+  let lockedAssignmentId: string | undefined;
+
   let examRows = await sql.query(`SELECT * FROM exams WHERE id = $1::uuid LIMIT 1`, [
     examIdOrAssignId,
   ]);
 
   if (examRows.length === 0) {
     const assignFallback = await sql.query(
-      `SELECT exam_id FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
+      `SELECT id, exam_id FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
       [examIdOrAssignId]
     );
     if (assignFallback[0]?.exam_id) {
+      lockedAssignmentId = String((assignFallback[0] as Record<string, unknown>).id);
       resolvedExamId = String((assignFallback[0] as Record<string, unknown>).exam_id);
       examRows = await sql.query(`SELECT * FROM exams WHERE id = $1::uuid LIMIT 1`, [
         resolvedExamId,
@@ -577,7 +594,7 @@ export async function loadExamRoomBundleNeon(examIdOrAssignId: string): Promise<
   }
 
   if (examRows.length === 0) {
-    throw new Error('Không tìm thấy đề thi theo đường dẫn này.');
+    throw new Error('Không tìm thấy phòng thi hoặc đề thi theo đường dẫn này.');
   }
 
   const [questionRows, assignRows] = await Promise.all([
@@ -585,22 +602,35 @@ export async function loadExamRoomBundleNeon(examIdOrAssignId: string): Promise<
       `SELECT * FROM exam_questions WHERE exam_id = $1::uuid ORDER BY question_number ASC`,
       [resolvedExamId]
     ),
-    sql.query(
-      `
-      SELECT a.*, row_to_json(c.*) AS classes
-      FROM exam_assignments a
-      LEFT JOIN classes c ON c.id = a.class_id
-      WHERE a.exam_id = $1::uuid
-      ORDER BY a.created_at ASC
-      `,
-      [resolvedExamId]
-    ),
+    lockedAssignmentId
+      ? sql.query(
+          `
+          SELECT a.*, row_to_json(c.*) AS classes
+          FROM exam_assignments a
+          LEFT JOIN classes c ON c.id = a.class_id
+          WHERE a.id = $1::uuid
+          LIMIT 1
+          `,
+          [lockedAssignmentId]
+        )
+      : sql.query(
+          `
+          SELECT a.*, row_to_json(c.*) AS classes
+          FROM exam_assignments a
+          LEFT JOIN classes c ON c.id = a.class_id
+          WHERE a.exam_id = $1::uuid
+          ORDER BY a.created_at ASC
+          `,
+          [resolvedExamId]
+        ),
   ]);
 
   return {
     exam: mapExamRow(examRows[0] as Record<string, unknown>),
     questions: (questionRows as Record<string, unknown>[]).map(mapQuestionRow),
     assignments: (assignRows as Record<string, unknown>[]).map(mapAssignmentRow),
+    ...(lockedAssignmentId ? { lockedAssignmentId } : {}),
+    serverNow: new Date().toISOString(),
   };
 }
 
@@ -631,6 +661,26 @@ export async function upsertSubmissionNeon(payload: {
   final_score: number;
 }): Promise<SubmissionRecord> {
   const sql = getNeonSql();
+  const assignRows = await sql.query(
+    `SELECT start_time, end_time FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
+    [payload.assignment_id]
+  );
+  if (assignRows.length === 0) {
+    throw new Error('Phòng thi không tồn tại hoặc đã bị hủy.');
+  }
+
+  const nowMs = Date.now();
+  const assignRow = assignRows[0] as Record<string, unknown>;
+  const startMs = new Date(toIso(assignRow.start_time)).getTime();
+  const endMs = new Date(toIso(assignRow.end_time)).getTime();
+  if (nowMs < startMs - 30_000) {
+    throw new Error('Phòng thi chưa tới giờ mở đề.');
+  }
+  if (nowMs > endMs + 180_000) {
+    throw new Error('Phòng thi đã đóng, không thể nộp bài sau giờ kết thúc.');
+  }
+
+  const serverSubmittedAt = new Date(nowMs).toISOString();
   const rows = await sql.query(
     `
     INSERT INTO submissions (
@@ -658,7 +708,7 @@ export async function upsertSubmissionNeon(payload: {
       payload.assignment_id,
       payload.student_id,
       payload.started_at,
-      payload.submitted_at,
+      serverSubmittedAt,
       payload.status,
       JSON.stringify(payload.mc_answers || {}),
       JSON.stringify(payload.tf_answers || {}),
