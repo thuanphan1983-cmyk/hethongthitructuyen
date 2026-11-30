@@ -36,7 +36,7 @@ function generatePin(length = 6): string {
 }
 
 export default function ClassesAdminPage() {
-  const { supabase, isConfigured } = useSupabase();
+  const { db, isConfigured } = useSupabase();
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const [students, setStudents] = useState<StudentRecord[]>([]);
@@ -57,7 +57,7 @@ export default function ClassesAdminPage() {
     setLoadingClasses(true);
     setLoadError(null);
     try {
-      const list = await listClasses(supabase);
+      const list = await listClasses(db);
       setClasses(list);
       if (list.length > 0 && !list.some((c) => c.id === selectedClassId)) {
         setSelectedClassId(list[0].id);
@@ -69,13 +69,13 @@ export default function ClassesAdminPage() {
     } finally {
       setLoadingClasses(false);
     }
-  }, [supabase, selectedClassId]);
+  }, [db, selectedClassId]);
 
   const handleSeedDemoClass = async () => {
     setCreatingDemo(true);
     setLoadError(null);
     try {
-      const clsId = await seedSampleClassAndStudents(supabase);
+      const clsId = await seedSampleClassAndStudents(db);
       await loadClassesData();
       setSelectedClassId(clsId);
     } catch (err) {
@@ -92,14 +92,14 @@ export default function ClassesAdminPage() {
     }
     setLoadingStudents(true);
     try {
-      const list = await listStudentsByClass(supabase, selectedClassId);
+      const list = await listStudentsByClass(db, selectedClassId);
       setStudents(list);
     } catch (err) {
       console.error('Lỗi tải học sinh:', err);
     } finally {
       setLoadingStudents(false);
     }
-  }, [supabase, selectedClassId]);
+  }, [db, selectedClassId]);
 
   useEffect(() => {
     loadClassesData();
@@ -134,7 +134,7 @@ export default function ClassesAdminPage() {
       return;
     }
     try {
-      await deleteClass(supabase, cls.id);
+      await deleteClass(db, cls.id);
       setClasses((prev) => prev.filter((item) => item.id !== cls.id));
       if (selectedClassId === cls.id) {
         setSelectedClassId('');
@@ -162,7 +162,7 @@ export default function ClassesAdminPage() {
           ? Math.max(...students.map((s) => s.order_index || 0)) + 1
           : 1;
 
-      await upsertStudents(supabase, [
+      await upsertStudents(db, [
         {
           class_id: selectedClassId,
           order_index: nextOrder,
@@ -201,7 +201,7 @@ export default function ClassesAdminPage() {
     }));
 
     try {
-      await upsertStudents(supabase, updates);
+      await upsertStudents(db, updates);
       setActionMsg(`Đã tạo mã truy cập cho ${updates.length} học sinh.`);
       await loadStudentsData();
     } catch (err) {
@@ -213,7 +213,7 @@ export default function ClassesAdminPage() {
 
   const handleDeleteStudent = async (studentId: string) => {
     try {
-      await deleteStudent(supabase, studentId);
+      await deleteStudent(db, studentId);
       setStudents((prev) => prev.filter((s) => s.id !== studentId));
     } catch (err) {
       setActionMsg(err instanceof Error ? err.message : 'Không xóa được học sinh.');

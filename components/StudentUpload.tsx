@@ -49,7 +49,7 @@ function isHeaderRow(cells: string[]): boolean {
 }
 
 export function StudentUpload({ classId, classNameLabel, onImported }: StudentUploadProps) {
-  const { supabase } = useSupabase();
+  const { db } = useSupabase();
   const [mode, setMode] = useState<'paste' | 'file'>('paste');
   const [pastedText, setPastedText] = useState('');
   const [autoGenerateAccessCode, setAutoGenerateAccessCode] = useState(true);
@@ -226,7 +226,7 @@ export function StudentUpload({ classId, classNameLabel, onImported }: StudentUp
         access_code: row.access_code || null,
       }));
 
-      await upsertStudents(supabase, payload);
+      await upsertStudents(db, payload);
 
       setMessage({
         type: 'success',

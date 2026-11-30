@@ -50,6 +50,11 @@ interface GroupedOpenExam {
 }
 
 interface HealthStatus {
+  databaseConfigured?: boolean;
+  databaseConnected?: boolean;
+  databaseProvider?: 'neon' | 'supabase' | 'local';
+  tablesReady?: boolean;
+  blobConfigured?: boolean;
   supabaseConfigured: boolean;
   geminiConfigured: boolean;
   environment: 'vercel' | 'local';
@@ -57,7 +62,9 @@ interface HealthStatus {
 
 export default function HomePage() {
   const {
-    supabase,
+    db,
+    dbProvider,
+    blobConfigured,
     isConfigured,
     configSource,
     saveQuickCredentials,
@@ -109,7 +116,7 @@ export default function HomePage() {
     }
 
     try {
-      const data = await fetchDashboardData(supabase);
+      const data = await fetchDashboardData(db);
       setDbSchemaMissing(data.schemaError);
       if (data.schemaError) {
         setShowSetupWizard(true);
@@ -150,7 +157,7 @@ export default function HomePage() {
     } finally {
       setLoading(false);
     }
-  }, [supabase]);
+  }, [db]);
 
   useEffect(() => {
     loadDashboard();
@@ -166,7 +173,7 @@ export default function HomePage() {
     setSeedingDemo(true);
     setDemoFeedback(null);
     try {
-      await seedFullDemoWorkspace(supabase);
+      await seedFullDemoWorkspace(db);
       await loadDashboard();
       setDemoFeedback(
         'Đã khởi tạo xong Lớp 12A10 (5 HS), Đề minh họa Toán 12 (4 phần) và mở Phòng thi 45 phút!'
@@ -272,11 +279,13 @@ export default function HomePage() {
                 >
                   <Database className="h-3.5 w-3.5" />
                   {isConfigured && !dbSchemaMissing
-                    ? configSource === 'browser'
+                    ? dbProvider === 'neon'
+                      ? `Neon Postgres Cloud${blobConfigured ? ' + Vercel Blob' : ''} (Đã kết nối)`
+                      : configSource === 'browser'
                       ? 'Supabase Cloud (Kết nối trình duyệt)'
                       : 'Supabase Cloud (Đã kết nối)'
                     : dbSchemaMissing
-                    ? 'Supabase: Thiếu bảng schema.sql'
+                    ? 'Cơ sở dữ liệu: Thiếu bảng schema.sql'
                     : 'Chế độ Lưu cục bộ (Dùng ngay trên trình duyệt)'}
                 </span>
 

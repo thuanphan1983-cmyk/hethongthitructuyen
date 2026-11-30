@@ -11,7 +11,7 @@ interface ClassFormProps {
 }
 
 export function ClassForm({ onCreated }: ClassFormProps) {
-  const { supabase } = useSupabase();
+  const { db } = useSupabase();
   const [name, setName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,7 +28,7 @@ export function ClassForm({ onCreated }: ClassFormProps) {
     setError(null);
 
     try {
-      const created = await createClass(supabase, trimmed);
+      const created = await createClass(db, trimmed);
       onCreated(created);
       setName('');
     } catch (err) {

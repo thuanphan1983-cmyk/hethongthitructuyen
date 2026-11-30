@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { DatabaseHandle } from './db';
 import {
   saveExamWithQuestions,
   upsertAssignments,
@@ -119,11 +119,11 @@ export const SAMPLE_CLASS_12A10_STUDENTS = [
 ];
 
 export async function seedSampleClassAndStudents(
-  supabase: SupabaseClient | null
+  db: DatabaseHandle
 ): Promise<string> {
-  const cls = await upsertClassByName(supabase, '12A10');
+  const cls = await upsertClassByName(db, '12A10');
   await upsertStudents(
-    supabase,
+    db,
     SAMPLE_CLASS_12A10_STUDENTS.map((s) => ({
       ...s,
       class_id: cls.id,
@@ -133,10 +133,10 @@ export async function seedSampleClassAndStudents(
 }
 
 export async function seedFullDemoWorkspace(
-  supabase: SupabaseClient | null
+  db: DatabaseHandle
 ): Promise<{ classId: string; examId: string }> {
-  const classId = await seedSampleClassAndStudents(supabase);
-  const { examId } = await saveExamWithQuestions(supabase, {
+  const classId = await seedSampleClassAndStudents(db);
+  const { examId } = await saveExamWithQuestions(db, {
     editingExamId: null,
     examData: SAMPLE_MATH_12_EXAM,
     sourceFilename: 'de-mau-toan-12.json',
@@ -144,7 +144,7 @@ export async function seedFullDemoWorkspace(
 
   const now = new Date();
   const end = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
-  await upsertAssignments(supabase, [
+  await upsertAssignments(db, [
     {
       exam_id: examId,
       class_id: classId,

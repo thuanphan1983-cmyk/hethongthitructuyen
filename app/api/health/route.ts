@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { checkNeonHealth } from '@/lib/neon';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -19,9 +20,30 @@ export async function GET() {
     geminiApiKey && !geminiApiKey.includes('your-gemini-api-key')
   );
 
+  const blobConfigured = Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+  const neonHealth = await checkNeonHealth();
+
+  const databaseConfigured = neonHealth.configured || supabaseConfigured;
+  const databaseConnected =
+    (neonHealth.configured && neonHealth.connected && neonHealth.tablesReady) ||
+    supabaseConfigured;
+  const databaseProvider = neonHealth.configured
+    ? 'neon'
+    : supabaseConfigured
+    ? 'supabase'
+    : 'local';
+
   return NextResponse.json({
+    databaseConfigured,
+    databaseConnected,
+    databaseProvider,
+    neonConfigured: neonHealth.configured,
+    neonConnected: neonHealth.connected,
+    tablesReady: neonHealth.tablesReady,
+    blobConfigured,
     supabaseConfigured,
     geminiConfigured,
     environment: process.env.VERCEL ? 'vercel' : 'local',
+    ...(neonHealth.error ? { databaseError: neonHealth.error } : {}),
   });
 }

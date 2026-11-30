@@ -88,7 +88,7 @@ async function postGradeEssayWithRetry<T>(
 }
 
 export function ResultsTable({ examId }: ResultsTableProps) {
-  const { supabase } = useSupabase();
+  const { db, dbProvider } = useSupabase();
   const [loading, setLoading] = useState(true);
   const [exam, setExam] = useState<ExamRecord | null>(null);
   const [questions, setQuestions] = useState<ExamQuestionRecord[]>([]);
@@ -121,7 +121,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const loadResults = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await listExamResultsData(supabase, examId);
+      const data = await listExamResultsData(db, examId);
       setExam(data.exam);
       setQuestions(data.questions);
       setClasses(data.classes);
@@ -131,7 +131,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     } finally {
       setLoading(false);
     }
-  }, [supabase, examId]);
+  }, [db, examId]);
 
   useEffect(() => {
     loadResults();
@@ -243,7 +243,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
       const nextFinal = computeFinalScore(nextAutoScore);
 
-      const updatedSub = await updateSubmissionScore(supabase, activeSubmission.id, {
+      const updatedSub = await updateSubmissionScore(db, activeSubmission.id, {
         auto_score: nextAutoScore,
         final_score: nextFinal,
         status: 'graded',
@@ -353,8 +353,9 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         );
       };
 
-      if (supabase) {
-        const browserCreds = getBrowserSavedSupabaseCredentials();
+      if (db) {
+        const browserCreds =
+          dbProvider === 'supabase' ? getBrowserSavedSupabaseCredentials() : null;
         const payload = await postGradeEssayWithRetry<{
           submission?: SubmissionRecord;
           error?: string;
@@ -437,7 +438,8 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     if (pendingSubmissions.length === 0 || batchGradingProgress) return;
     const queue = [...pendingSubmissions];
     const geminiApiKey = getSavedGeminiKey();
-    const browserCreds = supabase ? getBrowserSavedSupabaseCredentials() : null;
+    const browserCreds =
+      dbProvider === 'supabase' ? getBrowserSavedSupabaseCredentials() : null;
 
     setTableNotice(null);
     let successCount = 0;
@@ -453,7 +455,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       };
 
       try {
-        if (supabase) {
+        if (db) {
           const payload = await postGradeEssayWithRetry<{
             submission?: SubmissionRecord;
             error?: string;
@@ -487,7 +489,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       }
     }
 
-    if (supabase) {
+    if (db) {
       await loadResults();
     }
 

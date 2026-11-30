@@ -40,7 +40,7 @@ const EMPTY_EXAM: ParsedExamData = {
 };
 
 export default function CreateExamPage() {
-  const { supabase, isConfigured } = useSupabase();
+  const { db, isConfigured } = useSupabase();
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [parsing, setParsing] = useState(false);
@@ -63,12 +63,12 @@ export default function CreateExamPage() {
 
   const loadExistingExams = useCallback(async () => {
     try {
-      const list = await listExams(supabase);
+      const list = await listExams(db);
       setExistingExams(list);
     } catch (err) {
       console.error('Lỗi tải ngân hàng đề:', err);
     }
-  }, [supabase]);
+  }, [db]);
 
   useEffect(() => {
     loadExistingExams();
@@ -143,7 +143,7 @@ export default function CreateExamPage() {
     setSaveMessage(null);
     setSavedExamId(null);
     try {
-      const rows = await listExamQuestions(supabase, examRecord.id);
+      const rows = await listExamQuestions(db, examRecord.id);
 
       const loaded: ParsedExamData = {
         title: examRecord.title,
@@ -229,7 +229,7 @@ export default function CreateExamPage() {
     setSaveMessage(null);
 
     try {
-      const { examId, questionCount } = await saveExamWithQuestions(supabase, {
+      const { examId, questionCount } = await saveExamWithQuestions(db, {
         editingExamId,
         examData,
         sourceFilename: selectedFile?.name || null,
@@ -257,7 +257,7 @@ export default function CreateExamPage() {
       return;
     }
     try {
-      await deleteExam(supabase, id);
+      await deleteExam(db, id);
       setExistingExams((prev) => prev.filter((item) => item.id !== id));
       if (editingExamId === id) {
         setEditingExamId(null);

@@ -10,6 +10,32 @@ import type {
   SubmissionRecord,
 } from './types';
 
+export type DatabaseHandle = SupabaseClient | 'neon' | null;
+
+async function callNeonDbApi<T>(
+  action: string,
+  payload?: Record<string, unknown>
+): Promise<T> {
+  const response = await fetch('/api/db', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, payload }),
+  });
+
+  const result = (await response.json().catch(() => ({}))) as {
+    data?: T;
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(
+      result.error || `Lỗi kết nối cơ sở dữ liệu Neon Postgres (HTTP ${response.status}).`
+    );
+  }
+
+  return result.data as T;
+}
+
 const LOCAL_DB_KEY = 'thuanphan_local_db_v1';
 
 interface LocalDatabaseState {
@@ -81,7 +107,7 @@ function fileToDataUrl(file: File): Promise<string> {
 // ============================================================================
 // Dashboard
 // ============================================================================
-export async function fetchDashboardData(supabase: SupabaseClient | null): Promise<{
+export async function fetchDashboardData(supabase: DatabaseHandle): Promise<{
   classesCount: number;
   studentsCount: number;
   examsCount: number;
@@ -89,6 +115,9 @@ export async function fetchDashboardData(supabase: SupabaseClient | null): Promi
   openAssignments: ExamAssignmentRecord[];
   schemaError: boolean;
 }> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('fetchDashboardData');
+  }
   if (!supabase) {
     const db = readLocalDb();
     const nowIso = new Date().toISOString();
@@ -150,8 +179,11 @@ export async function fetchDashboardData(supabase: SupabaseClient | null): Promi
 // Classes & Students
 // ============================================================================
 export async function listClasses(
-  supabase: SupabaseClient | null
+  supabase: DatabaseHandle
 ): Promise<ClassRecord[]> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('listClasses');
+  }
   if (!supabase) {
     return [...readLocalDb().classes].sort((a, b) =>
       a.name.localeCompare(b.name, 'vi')
@@ -166,10 +198,13 @@ export async function listClasses(
 }
 
 export async function createClass(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   name: string
 ): Promise<ClassRecord> {
   const trimmed = name.trim();
+  if (supabase === 'neon') {
+    return callNeonDbApi('createClass', { name: trimmed });
+  }
   if (!supabase) {
     const db = readLocalDb();
     if (db.classes.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())) {
@@ -200,10 +235,13 @@ export async function createClass(
 }
 
 export async function upsertClassByName(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   name: string
 ): Promise<ClassRecord> {
   const trimmed = name.trim();
+  if (supabase === 'neon') {
+    return callNeonDbApi('upsertClassByName', { name: trimmed });
+  }
   if (!supabase) {
     const db = readLocalDb();
     const existing = db.classes.find(
@@ -222,9 +260,12 @@ export async function upsertClassByName(
 }
 
 export async function deleteClass(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   classId: string
 ): Promise<void> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('deleteClass', { classId });
+  }
   if (!supabase) {
     const db = readLocalDb();
     const deletedAssignIds = new Set(
@@ -244,9 +285,12 @@ export async function deleteClass(
 }
 
 export async function listStudentsByClass(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   classId: string
 ): Promise<StudentRecord[]> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('listStudentsByClass', { classId });
+  }
   if (!supabase) {
     return readLocalDb()
       .students.filter((s) => s.class_id === classId)
@@ -267,7 +311,7 @@ export async function listStudentsByClass(
 }
 
 export async function upsertStudents(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   rows: Array<{
     id?: string;
     class_id: string;
@@ -277,6 +321,9 @@ export async function upsertStudents(
     access_code: string | null;
   }>
 ): Promise<void> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('upsertStudents', { rows });
+  }
   if (!supabase) {
     const db = readLocalDb();
     const now = new Date().toISOString();
@@ -317,9 +364,12 @@ export async function upsertStudents(
 }
 
 export async function deleteStudent(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   studentId: string
 ): Promise<void> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('deleteStudent', { studentId });
+  }
   if (!supabase) {
     const db = readLocalDb();
     db.students = db.students.filter((s) => s.id !== studentId);
@@ -335,8 +385,11 @@ export async function deleteStudent(
 // Exams & Questions
 // ============================================================================
 export async function listExams(
-  supabase: SupabaseClient | null
+  supabase: DatabaseHandle
 ): Promise<ExamRecord[]> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('listExams');
+  }
   if (!supabase) {
     return [...readLocalDb().exams].sort((a, b) =>
       b.created_at.localeCompare(a.created_at)
@@ -351,9 +404,12 @@ export async function listExams(
 }
 
 export async function listExamQuestions(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   examId: string
 ): Promise<ExamQuestionRecord[]> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('listExamQuestions', { examId });
+  }
   if (!supabase) {
     return readLocalDb()
       .exam_questions.filter((q) => q.exam_id === examId)
@@ -369,13 +425,16 @@ export async function listExamQuestions(
 }
 
 export async function saveExamWithQuestions(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   params: {
     editingExamId: string | null;
     examData: ParsedExamData;
     sourceFilename: string | null;
   }
 ): Promise<{ examId: string; questionCount: number }> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('saveExamWithQuestions', params);
+  }
   const { editingExamId, examData, sourceFilename } = params;
   const totalPoints =
     Math.round(
@@ -543,9 +602,12 @@ export async function saveExamWithQuestions(
 }
 
 export async function deleteExam(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   examId: string
 ): Promise<void> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('deleteExam', { examId });
+  }
   if (!supabase) {
     const db = readLocalDb();
     const removedAssignIds = new Set(
@@ -568,8 +630,11 @@ export async function deleteExam(
 // Exam Assignments
 // ============================================================================
 export async function listAssignmentsWithDetails(
-  supabase: SupabaseClient | null
+  supabase: DatabaseHandle
 ): Promise<ExamAssignmentRecord[]> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('listAssignmentsWithDetails');
+  }
   if (!supabase) {
     const db = readLocalDb();
     return [...db.exam_assignments]
@@ -590,7 +655,7 @@ export async function listAssignmentsWithDetails(
 }
 
 export async function upsertAssignments(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   rows: Array<{
     exam_id: string;
     class_id: string;
@@ -602,6 +667,9 @@ export async function upsertAssignments(
     require_access_code: boolean;
   }>
 ): Promise<void> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('upsertAssignments', { rows });
+  }
   if (!supabase) {
     const db = readLocalDb();
     const now = new Date().toISOString();
@@ -633,9 +701,12 @@ export async function upsertAssignments(
 }
 
 export async function deleteAssignment(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   id: string
 ): Promise<void> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('deleteAssignment', { id });
+  }
   if (!supabase) {
     const db = readLocalDb();
     db.exam_assignments = db.exam_assignments.filter((a) => a.id !== id);
@@ -651,13 +722,16 @@ export async function deleteAssignment(
 // Exam Room & Submissions
 // ============================================================================
 export async function loadExamRoomBundle(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   examIdOrAssignId: string
 ): Promise<{
   exam: ExamRecord;
   questions: ExamQuestionRecord[];
   assignments: ExamAssignmentRecord[];
 }> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('loadExamRoomBundle', { examIdOrAssignId });
+  }
   if (!supabase) {
     const db = readLocalDb();
     let exam = db.exams.find((e) => e.id === examIdOrAssignId);
@@ -736,10 +810,13 @@ export async function loadExamRoomBundle(
 }
 
 export async function getStudentSubmission(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   assignmentId: string,
   studentId: string
 ): Promise<SubmissionRecord | null> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('getStudentSubmission', { assignmentId, studentId });
+  }
   if (!supabase) {
     const db = readLocalDb();
     return (
@@ -758,7 +835,7 @@ export async function getStudentSubmission(
 }
 
 export async function uploadEssayImage(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   params: {
     examId: string;
     studentId: string;
@@ -767,6 +844,27 @@ export async function uploadEssayImage(
     file: File;
   }
 ): Promise<string> {
+  if (supabase === 'neon') {
+    const formData = new FormData();
+    formData.append('file', params.file);
+    formData.append('examId', params.examId);
+    formData.append('studentId', params.studentId);
+    formData.append('questionId', params.questionId);
+    formData.append('index', String(params.index));
+
+    const res = await fetch('/api/upload-essay-image', {
+      method: 'POST',
+      body: formData,
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      url?: string;
+      error?: string;
+    };
+    if (!res.ok || !json.url) {
+      throw new Error(json.error || 'Không thể tải ảnh bài làm lên máy chủ.');
+    }
+    return json.url;
+  }
   if (!supabase) {
     return fileToDataUrl(params.file);
   }
@@ -793,7 +891,7 @@ export async function uploadEssayImage(
 }
 
 export async function upsertSubmission(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   payload: {
     assignment_id: string;
     student_id: string;
@@ -808,6 +906,9 @@ export async function upsertSubmission(
     final_score: number;
   }
 ): Promise<SubmissionRecord> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('upsertSubmission', { payload });
+  }
   if (!supabase) {
     const db = readLocalDb();
     const idx = db.submissions.findIndex(
@@ -842,7 +943,7 @@ export async function upsertSubmission(
 }
 
 export async function updateSubmissionScore(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   submissionId: string,
   patch: {
     auto_score: AutoScoreBreakdown;
@@ -850,6 +951,9 @@ export async function updateSubmissionScore(
     status: SubmissionRecord['status'];
   }
 ): Promise<SubmissionRecord> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('updateSubmissionScore', { submissionId, patch });
+  }
   if (!supabase) {
     const db = readLocalDb();
     const idx = db.submissions.findIndex((s) => s.id === submissionId);
@@ -883,7 +987,7 @@ export async function updateSubmissionScore(
 }
 
 export async function listExamResultsData(
-  supabase: SupabaseClient | null,
+  supabase: DatabaseHandle,
   examId: string
 ): Promise<{
   exam: ExamRecord;
@@ -891,6 +995,9 @@ export async function listExamResultsData(
   classes: ClassRecord[];
   submissions: SubmissionRecord[];
 }> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('listExamResultsData', { examId });
+  }
   if (!supabase) {
     const db = readLocalDb();
     const exam = db.exams.find((e) => e.id === examId);

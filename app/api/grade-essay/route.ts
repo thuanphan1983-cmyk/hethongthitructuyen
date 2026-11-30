@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { Part } from '@google/genai';
 import { GeminiApiError, gradeEssayWithGemini } from '@/lib/gemini';
-import { getSupabaseClient } from '@/lib/supabase';
+import { getEnvSupabaseCredentials, getSupabaseClient } from '@/lib/supabase';
+import { isNeonConfigured } from '@/lib/neon';
+import {
+  getSubmissionWithDetailsNeon,
+  listExamQuestionsNeon,
+  updateSubmissionScoreNeon,
+} from '@/lib/neonDb';
 import {
   computeFinalScore,
   gradeObjectiveQuestions,
@@ -66,47 +72,78 @@ export async function POST(request: NextRequest) {
   try {
     const body = (await request.json()) as DirectGradeRequest;
 
-    // Trường hợp 1: Chấm toàn bộ (hoặc 1 câu) trong bản ghi submission trên Supabase
+    // Trường hợp 1: Chấm toàn bộ (hoặc 1 câu) trong bản ghi submission trên Cloud DB (Supabase hoặc Neon Postgres)
     if (body.submissionId) {
-      const supabase = getSupabaseClient(
-        body.supabaseUrl && body.supabaseAnonKey
-          ? { url: body.supabaseUrl, anonKey: body.supabaseAnonKey }
-          : undefined
-      );
+      const useSupabase =
+        Boolean(body.supabaseUrl && body.supabaseAnonKey) ||
+        Boolean(getEnvSupabaseCredentials());
 
-      const { data: submissionData, error: subError } = await supabase
-        .from('submissions')
-        .select('*, exam_assignments(*)')
-        .eq('id', body.submissionId)
-        .single();
+      const supabase = useSupabase
+        ? getSupabaseClient(
+            body.supabaseUrl && body.supabaseAnonKey
+              ? { url: body.supabaseUrl, anonKey: body.supabaseAnonKey }
+              : undefined
+          )
+        : null;
 
-      if (subError || !submissionData) {
+      let submission: SubmissionRecord | null = null;
+      let questions: ExamQuestionRecord[] = [];
+
+      if (supabase) {
+        const { data: submissionData, error: subError } = await supabase
+          .from('submissions')
+          .select('*, exam_assignments(*)')
+          .eq('id', body.submissionId)
+          .single();
+
+        if (subError || !submissionData) {
+          return NextResponse.json(
+            { error: subError?.message || 'Không tìm thấy bài nộp của học sinh.' },
+            { status: 404 }
+          );
+        }
+
+        submission = submissionData as SubmissionRecord;
+        const examId = submission.exam_assignments?.exam_id;
+        if (!examId) {
+          return NextResponse.json(
+            { error: 'Không xác định được đề thi của bài nộp này.' },
+            { status: 400 }
+          );
+        }
+
+        const { data: questionsData, error: qError } = await supabase
+          .from('exam_questions')
+          .select('*')
+          .eq('exam_id', examId)
+          .order('question_number', { ascending: true });
+
+        if (qError) {
+          return NextResponse.json({ error: qError.message }, { status: 500 });
+        }
+        questions = (questionsData || []) as ExamQuestionRecord[];
+      } else if (isNeonConfigured()) {
+        submission = await getSubmissionWithDetailsNeon(body.submissionId);
+        if (!submission) {
+          return NextResponse.json(
+            { error: 'Không tìm thấy bài nộp của học sinh.' },
+            { status: 404 }
+          );
+        }
+        const examId = submission.exam_assignments?.exam_id;
+        if (!examId) {
+          return NextResponse.json(
+            { error: 'Không xác định được đề thi của bài nộp này.' },
+            { status: 400 }
+          );
+        }
+        questions = await listExamQuestionsNeon(examId);
+      } else {
         return NextResponse.json(
-          { error: subError?.message || 'Không tìm thấy bài nộp của học sinh.' },
-          { status: 404 }
+          { error: 'Chưa cấu hình cơ sở dữ liệu Cloud để truy vấn bài nộp.' },
+          { status: 500 }
         );
       }
-
-      const submission = submissionData as SubmissionRecord;
-      const examId = submission.exam_assignments?.exam_id;
-      if (!examId) {
-        return NextResponse.json(
-          { error: 'Không xác định được đề thi của bài nộp này.' },
-          { status: 400 }
-        );
-      }
-
-      const { data: questionsData, error: qError } = await supabase
-        .from('exam_questions')
-        .select('*')
-        .eq('exam_id', examId)
-        .order('question_number', { ascending: true });
-
-      if (qError) {
-        return NextResponse.json({ error: qError.message }, { status: 500 });
-      }
-
-      const questions = (questionsData || []) as ExamQuestionRecord[];
       const essayQuestions = questions.filter((q) => q.part === 'essay');
       const targetEssayQuestions = body.questionId
         ? essayQuestions.filter((q) => q.id === body.questionId)
@@ -178,19 +215,32 @@ export async function POST(request: NextRequest) {
 
       const finalScore = computeFinalScore(recomputedAutoScore);
 
-      const { data: updatedSubmission, error: updateError } = await supabase
-        .from('submissions')
-        .update({
+      let updatedSubmission: SubmissionRecord;
+      if (supabase) {
+        const { data: updatedRow, error: updateError } = await supabase
+          .from('submissions')
+          .update({
+            auto_score: recomputedAutoScore,
+            final_score: finalScore,
+            status: 'graded',
+          })
+          .eq('id', submission.id)
+          .select('*')
+          .single();
+
+        if (updateError || !updatedRow) {
+          return NextResponse.json(
+            { error: updateError?.message || 'Không thể cập nhật điểm.' },
+            { status: 500 }
+          );
+        }
+        updatedSubmission = updatedRow as SubmissionRecord;
+      } else {
+        updatedSubmission = await updateSubmissionScoreNeon(submission.id, {
           auto_score: recomputedAutoScore,
           final_score: finalScore,
           status: 'graded',
-        })
-        .eq('id', submission.id)
-        .select('*')
-        .single();
-
-      if (updateError) {
-        return NextResponse.json({ error: updateError.message }, { status: 500 });
+        });
       }
 
       return NextResponse.json({

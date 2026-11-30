@@ -9,14 +9,14 @@ import { listExams } from '@/lib/db';
 import type { ExamRecord } from '@/lib/types';
 
 export default function ResultsIndexPage() {
-  const { supabase } = useSupabase();
+  const { db } = useSupabase();
   const [exams, setExams] = useState<ExamRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const load = async () => {
       try {
-        const list = await listExams(supabase);
+        const list = await listExams(db);
         setExams(list);
       } catch (err) {
         console.error('Lỗi tải danh sách đề thi:', err);
@@ -25,7 +25,7 @@ export default function ResultsIndexPage() {
       }
     };
     load();
-  }, [supabase]);
+  }, [db]);
 
   return (
     <div className="min-h-screen flex flex-col">

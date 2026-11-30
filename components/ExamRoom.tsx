@@ -101,7 +101,7 @@ interface ExamRoomProps {
 }
 
 export function ExamRoom({ examId }: ExamRoomProps) {
-  const { supabase } = useSupabase();
+  const { db, dbProvider } = useSupabase();
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -164,7 +164,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       setLoadError(null);
 
       try {
-        const bundle = await loadExamRoomBundle(supabase, examId);
+        const bundle = await loadExamRoomBundle(db, examId);
         setExam(bundle.exam);
         setQuestions(bundle.questions);
         setAssignments(bundle.assignments);
@@ -182,7 +182,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     };
 
     loadExamAndAssignments();
-  }, [supabase, examId]);
+  }, [db, examId]);
 
   useEffect(() => {
     const loadClassStudents = async () => {
@@ -193,7 +193,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       setLoadingStudents(true);
       setSelectedStudentId('');
       try {
-        const list = await listStudentsByClass(supabase, selectedClassId);
+        const list = await listStudentsByClass(db, selectedClassId);
         setStudents(list);
       } catch (err) {
         console.error('Lỗi tải danh sách học sinh:', err);
@@ -203,7 +203,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     };
 
     loadClassStudents();
-  }, [supabase, selectedClassId]);
+  }, [db, selectedClassId]);
 
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.class_id === selectedClassId) || null,
@@ -325,7 +325,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
     // Kiểm tra học sinh đã nộp bài trước đó chưa
     const existingSub = await getStudentSubmission(
-      supabase,
+      db,
       selectedAssignment.id,
       chosenStudent.id
     );
@@ -502,8 +502,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       try {
         const geminiApiKey = getSavedGeminiKey();
 
-        if (supabase) {
-          const browserCreds = getBrowserSavedSupabaseCredentials();
+        if (db) {
+          const browserCreds =
+            dbProvider === 'supabase' ? getBrowserSavedSupabaseCredentials() : null;
           const payload = await fetchGradeWithRetry<{
             submission?: SubmissionRecord;
             error?: string;
@@ -603,7 +604,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         );
       }
     },
-    [supabase, orderedParts.es, questions, fetchGradeWithRetry]
+    [db, dbProvider, orderedParts.es, questions, fetchGradeWithRetry]
   );
 
   const handleSubmitExam = useCallback(
@@ -632,7 +633,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
           const urls: string[] = [];
           for (let i = 0; i < queued.length; i += 1) {
-            const url = await uploadEssayImage(supabase, {
+            const url = await uploadEssayImage(db, {
               examId: exam.id,
               studentId: activeStudent.id,
               questionId: eq.id,
@@ -657,8 +658,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           (arr) => arr.length > 0
         );
 
-        // 1. Lưu NGAY bài làm + ảnh lên Supabase trước để học sinh nhận xác nhận tức thì
-        const savedSubmission = await upsertSubmission(supabase, {
+        // 1. Lưu NGAY bài làm + ảnh lên Cloud DB trước để học sinh nhận xác nhận tức thì
+        const savedSubmission = await upsertSubmission(db, {
           assignment_id: activeAssignment.id,
           student_id: activeStudent.id,
           started_at: startedAtIso || new Date().toISOString(),
@@ -695,7 +696,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       }
     },
     [
-      supabase,
+      db,
       exam,
       activeAssignment,
       activeStudent,

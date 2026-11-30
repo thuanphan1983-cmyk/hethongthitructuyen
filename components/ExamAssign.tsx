@@ -36,7 +36,7 @@ function toLocalDateTimeInput(date: Date): string {
 }
 
 export function ExamAssign() {
-  const { supabase } = useSupabase();
+  const { db } = useSupabase();
   const [exams, setExams] = useState<ExamRecord[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [assignments, setAssignments] = useState<ExamAssignmentRecord[]>([]);
@@ -64,9 +64,9 @@ export function ExamAssign() {
     setLoading(true);
     try {
       const [examList, classList, assignList] = await Promise.all([
-        listExams(supabase),
-        listClasses(supabase),
-        listAssignmentsWithDetails(supabase),
+        listExams(db),
+        listClasses(db),
+        listAssignmentsWithDetails(db),
       ]);
 
       setExams(examList);
@@ -81,7 +81,7 @@ export function ExamAssign() {
     } finally {
       setLoading(false);
     }
-  }, [supabase, selectedExamId]);
+  }, [db, selectedExamId]);
 
   useEffect(() => {
     loadData();
@@ -130,7 +130,7 @@ export function ExamAssign() {
         require_access_code: requireAccessCode,
       }));
 
-      await upsertAssignments(supabase, rows);
+      await upsertAssignments(db, rows);
 
       setFeedback({
         type: 'success',
@@ -151,7 +151,7 @@ export function ExamAssign() {
   const handleDeleteAssignment = async (id: string) => {
     if (!window.confirm('Hủy cấu hình phòng thi cho lớp này?')) return;
     try {
-      await deleteAssignment(supabase, id);
+      await deleteAssignment(db, id);
       setAssignments((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
       setFeedback({
