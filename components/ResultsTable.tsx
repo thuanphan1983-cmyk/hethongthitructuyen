@@ -34,6 +34,59 @@ interface ResultsTableProps {
   examId: string;
 }
 
+async function postGradeEssayWithRetry<T>(
+  body: Record<string, unknown>,
+  onRetry?: (attempt: number, maxRetries: number) => void,
+  maxRetries = 3,
+  retryDelayMs = 5000
+): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      const response = await fetch('/api/grade-essay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as T & {
+        error?: string;
+      };
+
+      const shouldRetry =
+        (response.status === 429 ||
+          response.status === 503 ||
+          response.status === 504) &&
+        attempt < maxRetries;
+
+      if (shouldRetry) {
+        attempt += 1;
+        onRetry?.(attempt, maxRetries);
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        continue;
+      }
+
+      if (!response.ok) {
+        throw new Error(payload.error || 'Lỗi chấm bài tự luận bằng AI.');
+      }
+
+      return payload;
+    } catch (err) {
+      const isNetworkError =
+        err instanceof TypeError ||
+        (err instanceof Error &&
+          /network|fetch|timeout/i.test(err.message));
+      if (isNetworkError && attempt < maxRetries) {
+        attempt += 1;
+        onRetry?.(attempt, maxRetries);
+        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 export function ResultsTable({ examId }: ResultsTableProps) {
   const { supabase } = useSupabase();
   const [loading, setLoading] = useState(true);
@@ -59,6 +112,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const [savingManual, setSavingManual] = useState(false);
   const [regradingId, setRegradingId] = useState<string | null>(null);
   const [modalNotice, setModalNotice] = useState<string | null>(null);
+  const [batchGradingProgress, setBatchGradingProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [tableNotice, setTableNotice] = useState<string | null>(null);
 
   const loadResults = useCallback(async () => {
     setLoading(true);
@@ -97,6 +155,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       return name.includes(q) || sbd.includes(q);
     });
   }, [submissions, selectedClassFilter, searchQuery]);
+
+  const pendingSubmissions = useMemo(() => {
+    if (essayQuestions.length === 0) return [];
+    return filteredSubmissions.filter((sub) => sub.status !== 'graded');
+  }, [essayQuestions.length, filteredSubmissions]);
 
   const stats = useMemo(() => {
     if (filteredSubmissions.length === 0) {
@@ -200,33 +263,114 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     }
   };
 
+  const gradeLocalSubmissionWithRetry = async (
+    targetSub: SubmissionRecord,
+    geminiApiKey: string | null,
+    questionId?: string,
+    onRetry?: (attempt: number, maxRetries: number) => void
+  ): Promise<SubmissionRecord> => {
+    const targetQuestions = questionId
+      ? essayQuestions.filter((q) => q.id === questionId)
+      : essayQuestions;
+
+    const updatedEssayGrading: Record<string, EssayQuestionGrade> = {
+      ...(targetSub.auto_score?.essay_grading || {}),
+    };
+
+    for (const eq of targetQuestions) {
+      const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+      const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
+      const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+      const imgs = targetSub.essay_images?.[eq.id] || [];
+
+      if (imgs.length === 0) {
+        updatedEssayGrading[eq.id] = {
+          question_id: eq.id,
+          question_number: eq.question_number,
+          score: 0,
+          max_score: maxScore,
+          overall_comment: 'Học sinh chưa tải ảnh bài làm cho câu này.',
+          steps: rubric.map((r, idx) => ({
+            step: r.step || `Bước ${idx + 1}`,
+            description: r.description,
+            max_points: r.points,
+            earned_points: 0,
+            status: 'missing',
+            feedback: 'Không có ảnh bài làm.',
+          })),
+          graded_at: new Date().toISOString(),
+        };
+        continue;
+      }
+
+      const data = await postGradeEssayWithRetry<{
+        grading?: EssayQuestionGrade;
+        error?: string;
+      }>(
+        {
+          questionId: eq.id,
+          questionNumber: eq.question_number,
+          questionPrompt: eq.content?.prompt || '',
+          solution: eq.answer?.solution || '',
+          rubric,
+          maxScore,
+          imageUrls: imgs,
+          ...(geminiApiKey ? { geminiApiKey } : {}),
+        },
+        onRetry
+      );
+
+      if (!data.grading) {
+        throw new Error(data.error || 'Lỗi chấm lại bằng AI.');
+      }
+      updatedEssayGrading[eq.id] = data.grading;
+    }
+
+    const recomputedAuto = gradeObjectiveQuestions(
+      questions,
+      targetSub.mc_answers || {},
+      targetSub.tf_answers || {},
+      targetSub.short_answers || {},
+      updatedEssayGrading
+    );
+    const recomputedFinal = computeFinalScore(recomputedAuto);
+
+    return updateSubmissionScore(null, targetSub.id, {
+      auto_score: recomputedAuto,
+      final_score: recomputedFinal,
+      status: 'graded',
+    });
+  };
+
   const handleRegradeWithAI = async (submissionId: string, questionId?: string) => {
     setRegradingId(questionId || submissionId);
     setModalNotice(null);
     try {
       const geminiApiKey = getSavedGeminiKey();
+      const onRetry = (attempt: number, maxRetries: number) => {
+        setModalNotice(
+          `Hệ thống AI đang bận (429), tự động thử lại sau 5 giây... (lần ${attempt}/${maxRetries})`
+        );
+      };
 
       if (supabase) {
         const browserCreds = getBrowserSavedSupabaseCredentials();
-        const response = await fetch('/api/grade-essay', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const payload = await postGradeEssayWithRetry<{
+          submission?: SubmissionRecord;
+          error?: string;
+        }>(
+          {
             submissionId,
             questionId,
             ...(geminiApiKey ? { geminiApiKey } : {}),
             ...(browserCreds
               ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
               : {}),
-          }),
-        });
+          },
+          onRetry
+        );
 
-        const payload = (await response.json()) as {
-          submission?: SubmissionRecord;
-          error?: string;
-        };
-
-        if (!response.ok || !payload.submission) {
+        if (!payload.submission) {
           throw new Error(payload.error || 'Lỗi chấm lại bằng AI.');
         }
 
@@ -260,78 +404,12 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           : submissions.find((s) => s.id === submissionId);
       if (!targetSub) throw new Error('Không tìm thấy bài nộp.');
 
-      const targetQuestions = questionId
-        ? essayQuestions.filter((q) => q.id === questionId)
-        : essayQuestions;
-
-      const updatedEssayGrading: Record<string, EssayQuestionGrade> = {
-        ...(targetSub.auto_score?.essay_grading || {}),
-      };
-
-      for (const eq of targetQuestions) {
-        const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
-        const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
-        const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
-        const imgs = targetSub.essay_images?.[eq.id] || [];
-
-        if (imgs.length === 0) {
-          updatedEssayGrading[eq.id] = {
-            question_id: eq.id,
-            question_number: eq.question_number,
-            score: 0,
-            max_score: maxScore,
-            overall_comment: 'Học sinh chưa tải ảnh bài làm cho câu này.',
-            steps: rubric.map((r, idx) => ({
-              step: r.step || `Bước ${idx + 1}`,
-              description: r.description,
-              max_points: r.points,
-              earned_points: 0,
-              status: 'missing',
-              feedback: 'Không có ảnh bài làm.',
-            })),
-            graded_at: new Date().toISOString(),
-          };
-          continue;
-        }
-
-        const res = await fetch('/api/grade-essay', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            questionId: eq.id,
-            questionNumber: eq.question_number,
-            questionPrompt: eq.content?.prompt || '',
-            solution: eq.answer?.solution || '',
-            rubric,
-            maxScore,
-            imageUrls: imgs,
-            ...(geminiApiKey ? { geminiApiKey } : {}),
-          }),
-        });
-        const data = (await res.json()) as {
-          grading?: EssayQuestionGrade;
-          error?: string;
-        };
-        if (!res.ok || !data.grading) {
-          throw new Error(data.error || 'Lỗi chấm lại bằng AI.');
-        }
-        updatedEssayGrading[eq.id] = data.grading;
-      }
-
-      const recomputedAuto = gradeObjectiveQuestions(
-        questions,
-        targetSub.mc_answers || {},
-        targetSub.tf_answers || {},
-        targetSub.short_answers || {},
-        updatedEssayGrading
+      const updatedSub = await gradeLocalSubmissionWithRetry(
+        targetSub,
+        geminiApiKey,
+        questionId,
+        onRetry
       );
-      const recomputedFinal = computeFinalScore(recomputedAuto);
-
-      const updatedSub = await updateSubmissionScore(null, targetSub.id, {
-        auto_score: recomputedAuto,
-        final_score: recomputedFinal,
-        status: 'graded',
-      });
 
       setSubmissions((prev) =>
         prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
@@ -352,6 +430,77 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       );
     } finally {
       setRegradingId(null);
+    }
+  };
+
+  const handleBatchGradePending = async () => {
+    if (pendingSubmissions.length === 0 || batchGradingProgress) return;
+    const queue = [...pendingSubmissions];
+    const geminiApiKey = getSavedGeminiKey();
+    const browserCreds = supabase ? getBrowserSavedSupabaseCredentials() : null;
+
+    setTableNotice(null);
+    let successCount = 0;
+    let lastError = '';
+
+    for (let i = 0; i < queue.length; i += 1) {
+      const sub = queue[i];
+      setBatchGradingProgress({ current: i + 1, total: queue.length });
+      const onRetry = (attempt: number, maxRetries: number) => {
+        setTableNotice(
+          `Đang chấm bài ${i + 1}/${queue.length} — AI đang bận, tự động thử lại sau 5 giây (lần ${attempt}/${maxRetries})...`
+        );
+      };
+
+      try {
+        if (supabase) {
+          const payload = await postGradeEssayWithRetry<{
+            submission?: SubmissionRecord;
+            error?: string;
+          }>(
+            {
+              submissionId: sub.id,
+              ...(geminiApiKey ? { geminiApiKey } : {}),
+              ...(browserCreds
+                ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
+                : {}),
+            },
+            onRetry
+          );
+          if (!payload.submission) {
+            throw new Error(payload.error || 'Lỗi chấm tự luận AI.');
+          }
+        } else {
+          const updatedSub = await gradeLocalSubmissionWithRetry(
+            sub,
+            geminiApiKey,
+            undefined,
+            onRetry
+          );
+          setSubmissions((prev) =>
+            prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
+          );
+        }
+        successCount += 1;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Lỗi không xác định.';
+      }
+    }
+
+    if (supabase) {
+      await loadResults();
+    }
+
+    setBatchGradingProgress(null);
+    const failedCount = queue.length - successCount;
+    if (failedCount === 0) {
+      setTableNotice(
+        `Đã chấm tự luận AI hoàn tất cho ${successCount}/${queue.length} bài chờ chấm.`
+      );
+    } else {
+      setTableNotice(
+        `Đã chấm ${successCount}/${queue.length} bài chờ chấm (${failedCount} bài lỗi: ${lastError}).`
+      );
     }
   };
 
@@ -457,11 +606,35 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {pendingSubmissions.length > 0 && (
+            <button
+              type="button"
+              onClick={handleBatchGradePending}
+              disabled={Boolean(batchGradingProgress)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 shadow-sm"
+            >
+              {batchGradingProgress ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>
+                    Đang chấm AI ({batchGradingProgress.current}/
+                    {batchGradingProgress.total})...
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="h-4 w-4" />
+                  <span>Chấm AI các bài chờ ({pendingSubmissions.length})</span>
+                </>
+              )}
+            </button>
+          )}
           <button
             type="button"
             onClick={loadResults}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            disabled={Boolean(batchGradingProgress)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
             <RefreshCw className="h-4 w-4" />
             <span>Làm mới</span>
@@ -477,6 +650,12 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           </button>
         </div>
       </div>
+
+      {tableNotice && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-800">
+          {tableNotice}
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

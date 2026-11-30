@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import mammoth from 'mammoth';
 import type { Part } from '@google/genai';
-import { parseExamWithGemini } from '@/lib/gemini';
+import { GeminiApiError, parseExamWithGemini } from '@/lib/gemini';
 
 export const runtime = 'nodejs';
 export const maxDuration = 120;
@@ -135,8 +135,9 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Lỗi /api/parse-exam:', error);
+    const status = error instanceof GeminiApiError ? error.status : 500;
     const message =
       error instanceof Error ? error.message : 'Lỗi không xác định khi phân tích đề thi.';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status });
   }
 }

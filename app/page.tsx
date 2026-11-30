@@ -288,7 +288,7 @@ export default function HomePage() {
                   }`}
                 >
                   <Cpu className="h-3.5 w-3.5" />
-                  Gemini 3.1 Pro AI:{' '}
+                  Gemini Free Tier (3.8 Flash):{' '}
                   {serverGeminiReady
                     ? 'Sẵn sàng (Server)'
                     : quickGeminiKey.trim()
@@ -478,7 +478,7 @@ export default function HomePage() {
           <div className="max-w-3xl space-y-4">
             <div className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold backdrop-blur">
               <Sparkles className="h-3.5 w-3.5" />
-              <span>Powered by Gemini 3.1 Pro &amp; KaTeX Math Engine</span>
+              <span>Powered by Gemini Free Tier (3.8 Flash) &amp; KaTeX Math Engine</span>
             </div>
             <h1 className="text-2xl sm:text-4xl font-bold tracking-tight">
               Hệ thống Kiểm tra &amp; Chấm tự luận AI - Thầy Thuấn Phan

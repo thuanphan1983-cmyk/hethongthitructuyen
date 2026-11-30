@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { Part } from '@google/genai';
-import { gradeEssayWithGemini } from '@/lib/gemini';
+import { GeminiApiError, gradeEssayWithGemini } from '@/lib/gemini';
 import { getSupabaseClient } from '@/lib/supabase';
 import {
   computeFinalScore,
@@ -247,8 +247,9 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Lỗi /api/grade-essay:', error);
+    const status = error instanceof GeminiApiError ? error.status : 500;
     const message =
       error instanceof Error ? error.message : 'Lỗi không xác định khi chấm bài tự luận.';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status });
   }
 }

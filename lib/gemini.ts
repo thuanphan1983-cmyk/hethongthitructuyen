@@ -1,44 +1,75 @@
-import { GoogleGenAI, Part, Schema, ThinkingLevel, Type } from '@google/genai';
+import { GoogleGenAI, Part, Schema, Type } from '@google/genai';
 import type {
   EssayQuestionGrade,
   EssayRubricStep,
   ParsedExamData,
 } from './types';
 
-export const GEMINI_MODEL = 'gemini-3.1-pro-preview';
-export const GEMINI_FALLBACK_MODEL = 'gemini-2.5-flash';
-const GEMINI_MODEL_CHAIN = [GEMINI_MODEL, GEMINI_FALLBACK_MODEL] as const;
+export const GEMINI_FREE_MODEL_CHAIN = [
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+] as const;
+
+export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
+
+export class GeminiApiError extends Error {
+  status: number;
+
+  constructor(message: string, status = 500) {
+    super(message);
+    this.name = 'GeminiApiError';
+    this.status = status;
+  }
+}
+
+function isAuthErrorMessage(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('permission_denied') ||
+    lower.includes('401')
+  );
+}
+
+function isRateLimitOrOverloadMessage(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('429') ||
+    lower.includes('503') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('overloaded') ||
+    lower.includes('high demand') ||
+    lower.includes('unavailable') ||
+    lower.includes('too many requests')
+  );
+}
 
 function shouldFallbackModel(error: unknown): boolean {
-  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
-  // Không fallback nếu lỗi rõ ràng do sai API Key
-  if (
-    msg.includes('api_key_invalid') ||
-    msg.includes('api key not valid') ||
-    msg.includes('invalid api key') ||
-    msg.includes('permission_denied') ||
-    msg.includes('401')
-  ) {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  if (isAuthErrorMessage(msg)) {
     return false;
   }
-
+  const lower = msg.toLowerCase();
   return (
-    msg.includes('429') ||
-    msg.includes('503') ||
-    msg.includes('500') ||
-    msg.includes('504') ||
-    msg.includes('404') ||
-    msg.includes('resource_exhausted') ||
-    msg.includes('unavailable') ||
-    msg.includes('overloaded') ||
-    msg.includes('high demand') ||
-    msg.includes('quota') ||
-    msg.includes('rate limit') ||
-    msg.includes('not_found') ||
-    msg.includes('no longer available') ||
-    msg.includes('not found') ||
-    msg.includes('timeout') ||
-    msg.includes('empty')
+    isRateLimitOrOverloadMessage(msg) ||
+    lower.includes('500') ||
+    lower.includes('504') ||
+    lower.includes('404') ||
+    lower.includes('400') ||
+    lower.includes('not_found') ||
+    lower.includes('not found') ||
+    lower.includes('not supported') ||
+    lower.includes('no longer available') ||
+    lower.includes('timeout') ||
+    lower.includes('empty') ||
+    lower.includes('syntaxerror') ||
+    lower.includes('json')
   );
 }
 
@@ -50,9 +81,9 @@ async function generateStructuredJsonWithFallback<T>(params: {
 }): Promise<{ data: T; modelUsed: string }> {
   let lastError: unknown = null;
 
-  for (let i = 0; i < GEMINI_MODEL_CHAIN.length; i += 1) {
-    const model = GEMINI_MODEL_CHAIN[i];
-    const isLastModel = i === GEMINI_MODEL_CHAIN.length - 1;
+  for (let i = 0; i < GEMINI_FREE_MODEL_CHAIN.length; i += 1) {
+    const model = GEMINI_FREE_MODEL_CHAIN[i];
+    const isLastModel = i === GEMINI_FREE_MODEL_CHAIN.length - 1;
 
     try {
       const response = await params.ai.models.generateContent({
@@ -68,9 +99,6 @@ async function generateStructuredJsonWithFallback<T>(params: {
           temperature: 0.1,
           responseMimeType: 'application/json',
           responseSchema: params.responseSchema,
-          ...(model.startsWith('gemini-3')
-            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM } }
-            : {}),
         },
       });
 
@@ -84,21 +112,33 @@ async function generateStructuredJsonWithFallback<T>(params: {
     } catch (error) {
       lastError = error;
       console.warn(
-        `[Gemini] Lỗi khi gọi model ${model}:`,
+        `[Gemini Free Tier] Lỗi model ${model}:`,
         error instanceof Error ? error.message : error
       );
       if (isLastModel || !shouldFallbackModel(error)) {
-        throw error;
+        break;
       }
       console.info(
-        `[Gemini] Tự động chuyển sang model dự phòng ${GEMINI_MODEL_CHAIN[i + 1]}...`
+        `[Gemini Free Tier] Chuyển sang model dự phòng ${GEMINI_FREE_MODEL_CHAIN[i + 1]}...`
       );
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error('Không thể nhận phản hồi từ Gemini API.');
+  const finalMsg =
+    lastError instanceof Error
+      ? lastError.message
+      : 'Không thể nhận phản hồi từ Gemini API.';
+
+  if (isAuthErrorMessage(finalMsg)) {
+    throw new GeminiApiError(finalMsg, 401);
+  }
+  if (isRateLimitOrOverloadMessage(finalMsg)) {
+    throw new GeminiApiError(
+      `Hệ thống AI đang quá tải (429/quota) trên toàn bộ ${GEMINI_FREE_MODEL_CHAIN.length} model miễn phí. Chi tiết: ${finalMsg}`,
+      429
+    );
+  }
+  throw new GeminiApiError(finalMsg, 500);
 }
 
 export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {

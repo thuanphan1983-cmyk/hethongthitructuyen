@@ -142,9 +142,21 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [completedSubmission, setCompletedSubmission] =
     useState<SubmissionRecord | null>(null);
+  const [essayGradingStatus, setEssayGradingStatus] = useState<
+    'idle' | 'grading' | 'retrying' | 'done' | 'error'
+  >('idle');
+  const [essayGradingNotice, setEssayGradingNotice] = useState<string | null>(null);
 
+  const isMountedRef = useRef(true);
   const hasAutoSubmittedRef = useRef(false);
   const submitLatestRef = useRef<(isAuto?: boolean) => Promise<void>>(async () => {});
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const loadExamAndAssignments = async () => {
@@ -416,6 +428,184 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     });
   };
 
+  const fetchGradeWithRetry = useCallback(
+    async <T,>(payloadBody: Record<string, unknown>, maxRetries = 3): Promise<T> => {
+      let attempt = 0;
+
+      while (true) {
+        try {
+          const response = await fetch('/api/grade-essay', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payloadBody),
+          });
+
+          const json = (await response.json()) as T & { error?: string };
+          if (response.ok) {
+            return json;
+          }
+
+          const isRetryable =
+            response.status === 429 ||
+            response.status === 503 ||
+            response.status === 504 ||
+            (json.error || '').toLowerCase().includes('429') ||
+            (json.error || '').toLowerCase().includes('quá tải');
+
+          if (!isRetryable || attempt >= maxRetries) {
+            throw new Error(json.error || `Lỗi chấm bài AI (HTTP ${response.status}).`);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err || '');
+          const isNetworkOrRateLimit =
+            msg.includes('429') ||
+            msg.includes('503') ||
+            msg.toLowerCase().includes('fetch') ||
+            msg.toLowerCase().includes('network') ||
+            msg.toLowerCase().includes('quá tải');
+
+          if (!isNetworkOrRateLimit || attempt >= maxRetries) {
+            throw err instanceof Error ? err : new Error(msg);
+          }
+        }
+
+        attempt += 1;
+        if (isMountedRef.current) {
+          setEssayGradingStatus('retrying');
+          setEssayGradingNotice(
+            `Hệ thống AI đang bận (lỗi 429/quá tải), tự động thử lại sau 5 giây... (lần ${attempt}/${maxRetries})`
+          );
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        if (!isMountedRef.current) {
+          throw new Error('Đã rời khỏi trang.');
+        }
+        setEssayGradingStatus('grading');
+        setEssayGradingNotice(
+          'Đang kết nối lại Gemini AI để chấm chi tiết bài tự luận...'
+        );
+      }
+    },
+    []
+  );
+
+  const runBackgroundEssayGrading = useCallback(
+    async (savedSub: SubmissionRecord) => {
+      if (orderedParts.es.length === 0) return;
+
+      setEssayGradingStatus('grading');
+      setEssayGradingNotice(
+        'Bài làm và ảnh viết tay đã lưu an toàn! AI đang chấm bài tự luận ở chế độ nền (bạn có thể giữ trang để xem điểm hoặc đóng trang bất kỳ lúc nào)...'
+      );
+
+      try {
+        const geminiApiKey = getSavedGeminiKey();
+
+        if (supabase) {
+          const browserCreds = getBrowserSavedSupabaseCredentials();
+          const payload = await fetchGradeWithRetry<{
+            submission?: SubmissionRecord;
+            error?: string;
+          }>({
+            submissionId: savedSub.id,
+            ...(geminiApiKey ? { geminiApiKey } : {}),
+            ...(browserCreds
+              ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
+              : {}),
+          });
+
+          if (!isMountedRef.current) return;
+          if (payload.submission) {
+            setCompletedSubmission(payload.submission);
+            setEssayGradingStatus('done');
+            setEssayGradingNotice(null);
+          } else {
+            throw new Error(payload.error || 'Không nhận được dữ liệu chấm bài.');
+          }
+        } else {
+          // Chế độ lưu cục bộ
+          const essayGradingMap: Record<string, EssayQuestionGrade> = {};
+          const uploadedMap = savedSub.essay_images || {};
+
+          for (const eq of orderedParts.es) {
+            const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+            const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
+            const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+            const imgs = uploadedMap[eq.id] || [];
+
+            if (imgs.length === 0) {
+              essayGradingMap[eq.id] = {
+                question_id: eq.id,
+                question_number: eq.question_number,
+                score: 0,
+                max_score: maxScore,
+                overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
+                steps: rubric.map((r, rIdx) => ({
+                  step: r.step || `Bước ${rIdx + 1}`,
+                  description: r.description,
+                  max_points: r.points,
+                  earned_points: 0,
+                  status: 'missing',
+                  feedback: 'Không có bài làm trong ảnh.',
+                })),
+                graded_at: new Date().toISOString(),
+              };
+              continue;
+            }
+
+            const gradeJson = await fetchGradeWithRetry<{
+              grading?: EssayQuestionGrade;
+              error?: string;
+            }>({
+              questionId: eq.id,
+              questionNumber: eq.question_number,
+              questionPrompt: eq.content?.prompt || '',
+              solution: eq.answer?.solution || '',
+              rubric,
+              maxScore,
+              imageUrls: imgs,
+              ...(geminiApiKey ? { geminiApiKey } : {}),
+            });
+
+            if (gradeJson.grading) {
+              essayGradingMap[eq.id] = gradeJson.grading;
+            }
+          }
+
+          const recomputedAuto = gradeObjectiveQuestions(
+            questions,
+            savedSub.mc_answers || {},
+            savedSub.tf_answers || {},
+            savedSub.short_answers || {},
+            essayGradingMap
+          );
+          const recomputedFinal = computeFinalScore(recomputedAuto);
+
+          const updatedSub = await updateSubmissionScore(null, savedSub.id, {
+            auto_score: recomputedAuto,
+            final_score: recomputedFinal,
+            status: 'graded',
+          });
+
+          if (!isMountedRef.current) return;
+          setCompletedSubmission(updatedSub);
+          setEssayGradingStatus('done');
+          setEssayGradingNotice(null);
+        }
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setEssayGradingStatus('error');
+        setEssayGradingNotice(
+          `Bài làm và ảnh viết tay đã được lưu an toàn lên hệ thống, nhưng AI chấm tự luận tạm bận: ${
+            err instanceof Error ? err.message : 'Lỗi kết nối.'
+          } Giáo viên hoặc bạn có thể bấm thử chấm lại.`
+        );
+      }
+    },
+    [supabase, orderedParts.es, questions, fetchGradeWithRetry]
+  );
+
   const handleSubmitExam = useCallback(
     async (isAutoSubmit = false) => {
       if (!exam || !activeAssignment || !activeStudent || submitting) {
@@ -431,7 +621,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
       setSubmitting(true);
       setSubmitError(null);
-      setSubmitStatusText('Đang xử lý ảnh bài làm tự luận...');
+      setSubmitStatusText('Đang tải ảnh bài làm và lưu bài lên hệ thống...');
 
       try {
         const uploadedEssayUrls: Record<string, string[]> = {};
@@ -455,7 +645,6 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           uploadedEssayUrls[eq.id] = urls;
         }
 
-        setSubmitStatusText('Đang chấm điểm Trắc nghiệm & Trả lời ngắn...');
         const objectiveBreakdown = gradeObjectiveQuestions(
           questions,
           mcAnswers,
@@ -468,7 +657,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           (arr) => arr.length > 0
         );
 
-        let finalSubmission = await upsertSubmission(supabase, {
+        // 1. Lưu NGAY bài làm + ảnh lên Supabase trước để học sinh nhận xác nhận tức thì
+        const savedSubmission = await upsertSubmission(supabase, {
           assignment_id: activeAssignment.id,
           student_id: activeStudent.id,
           started_at: startedAtIso || new Date().toISOString(),
@@ -482,130 +672,24 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           final_score: initialFinalScore,
         });
 
-        if (hasEssayQuestions) {
-          setSubmitStatusText(
-            'Gemini AI đang chấm bài tự luận viết tay theo Rubric từng bước...'
-          );
-          const geminiApiKey = getSavedGeminiKey();
-
-          if (supabase) {
-            const browserCreds = getBrowserSavedSupabaseCredentials();
-            const gradeResponse = await fetch('/api/grade-essay', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                submissionId: finalSubmission.id,
-                ...(geminiApiKey ? { geminiApiKey } : {}),
-                ...(browserCreds
-                  ? { supabaseUrl: browserCreds.url, supabaseAnonKey: browserCreds.anonKey }
-                  : {}),
-              }),
-            });
-
-            const gradePayload = (await gradeResponse.json()) as {
-              submission?: SubmissionRecord;
-              error?: string;
-            };
-
-            if (gradeResponse.ok && gradePayload.submission) {
-              finalSubmission = gradePayload.submission;
-            } else if (gradePayload.error) {
-              setSubmitError(
-                `Bài trắc nghiệm đã được lưu và chấm xong, nhưng AI chấm tự luận tạm thời gặp lỗi: ${gradePayload.error}`
-              );
-            }
-          } else {
-            // Chế độ cục bộ: chấm trực tiếp từng câu tự luận qua /api/grade-essay
-            const essayGradingMap: Record<string, EssayQuestionGrade> = {};
-            let aiWarning: string | null = null;
-
-            for (const eq of orderedParts.es) {
-              const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
-              const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
-              const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
-              const imgs = uploadedEssayUrls[eq.id] || [];
-
-              if (imgs.length === 0) {
-                essayGradingMap[eq.id] = {
-                  question_id: eq.id,
-                  question_number: eq.question_number,
-                  score: 0,
-                  max_score: maxScore,
-                  overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
-                  steps: rubric.map((r, rIdx) => ({
-                    step: r.step || `Bước ${rIdx + 1}`,
-                    description: r.description,
-                    max_points: r.points,
-                    earned_points: 0,
-                    status: 'missing',
-                    feedback: 'Không có bài làm trong ảnh.',
-                  })),
-                  graded_at: new Date().toISOString(),
-                };
-                continue;
-              }
-
-              const gradeRes = await fetch('/api/grade-essay', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  questionId: eq.id,
-                  questionNumber: eq.question_number,
-                  questionPrompt: eq.content?.prompt || '',
-                  solution: eq.answer?.solution || '',
-                  rubric,
-                  maxScore,
-                  imageUrls: imgs,
-                  ...(geminiApiKey ? { geminiApiKey } : {}),
-                }),
-              });
-
-              const gradeJson = (await gradeRes.json()) as {
-                grading?: EssayQuestionGrade;
-                error?: string;
-              };
-
-              if (gradeRes.ok && gradeJson.grading) {
-                essayGradingMap[eq.id] = gradeJson.grading;
-              } else {
-                aiWarning = gradeJson.error || 'Chưa cấu hình GEMINI_API_KEY.';
-              }
-            }
-
-            const recomputedAuto = gradeObjectiveQuestions(
-              questions,
-              mcAnswers,
-              tfAnswers,
-              shortAnswers,
-              essayGradingMap
-            );
-            const recomputedFinal = computeFinalScore(recomputedAuto);
-
-            finalSubmission = await updateSubmissionScore(null, finalSubmission.id, {
-              auto_score: recomputedAuto,
-              final_score: recomputedFinal,
-              status: aiWarning ? 'submitted' : 'graded',
-            });
-
-            if (aiWarning) {
-              setSubmitError(
-                `Bài trắc nghiệm đã được lưu và chấm xong, nhưng AI chấm tự luận chưa chạy: ${aiWarning}`
-              );
-            }
-          }
-        }
-
         if (sessionStorageKey) {
           localStorage.removeItem(sessionStorageKey);
         }
 
-        setCompletedSubmission(finalSubmission);
+        // 2. Hiển thị "Đã nộp bài thành công!" tức thì cho học sinh
+        setCompletedSubmission(savedSubmission);
         setPhase('submitted');
+        setSubmitting(false);
+        setSubmitStatusText('');
+
+        // 3. Chạy chấm tự luận AI ở chế độ nền (tự thử lại sau 5s nếu gặp 429)
+        if (hasEssayQuestions) {
+          void runBackgroundEssayGrading(savedSubmission);
+        }
       } catch (err) {
         setSubmitError(
           err instanceof Error ? err.message : 'Có lỗi xảy ra khi nộp bài.'
         );
-      } finally {
         setSubmitting(false);
         setSubmitStatusText('');
       }
@@ -624,6 +708,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       shortAnswers,
       startedAtIso,
       sessionStorageKey,
+      runBackgroundEssayGrading,
     ]
   );
 
@@ -849,6 +934,35 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           {submitError && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
               {submitError}
+            </div>
+          )}
+
+          {/* Trạng thái chấm tự luận nền */}
+          {(essayGradingStatus === 'grading' || essayGradingStatus === 'retrying') && (
+            <div className="flex items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm text-indigo-900">
+              <Loader2 className="h-5 w-5 animate-spin text-indigo-600 shrink-0" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">
+                  {essayGradingStatus === 'retrying'
+                    ? 'Đang tự động thử lại chấm tự luận...'
+                    : 'AI đang chấm bài tự luận viết tay ở chế độ nền'}
+                </p>
+                <p className="text-xs text-indigo-700">{essayGradingNotice}</p>
+              </div>
+            </div>
+          )}
+
+          {essayGradingStatus === 'error' && essayGradingNotice && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+              <span className="text-xs flex-1">{essayGradingNotice}</span>
+              <button
+                type="button"
+                onClick={() => runBackgroundEssayGrading(completedSubmission)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 shrink-0"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Thử chấm lại ngay</span>
+              </button>
             </div>
           )}
 
