@@ -23,3 +23,37 @@
 .math-prose p:last-child {
   margin-bottom: 0;
 }
+
+/* Bảng số liệu thống kê, bảng giá trị & bảng xét dấu trong đề thi */
+.math-prose .math-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0.75rem 0;
+  border-radius: 0.5rem;
+}
+
+.math-prose table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  background-color: #ffffff;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.math-prose th,
+.math-prose td {
+  border: 1px solid #cbd5e1;
+  padding: 0.55rem 0.85rem;
+  text-align: center;
+  vertical-align: middle;
+  min-width: 3.75rem;
+}
+
+.math-prose th {
+  background-color: #f8fafc;
+  font-weight: 600;
+  color: #0f172a;
+}

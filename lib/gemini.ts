@@ -954,7 +954,11 @@ Nhiệm vụ của bạn:
        * figure_page: số trang (1, 2, 3...) chứa hình minh họa đó.
        * figure_bbox: mảng [ymin, xmin, ymax, xmax] theo thang chuẩn hóa 0–1000 của đúng trang đó (0 là mép trên/trái, 1000 là mép dưới/phải).
      + BẮT BUỘC cộng thêm lề an toàn (padding) khoảng 15–20 đơn vị về cả 4 phía xung quanh hình minh họa để bao trọn 100% nhãn trục Ox, Oy, gốc O, mũi tên, giá trị −∞, +∞, f'(x) và tên các đỉnh (S, A, B, C, D, H...), đồng thời không lấn vào phần chữ đề bài của câu lân cận.
-     + Nếu câu hỏi thuần chữ không có hình minh họa: đặt figure_page = 0, figure_bbox = [] và source_image_ref = "".`;
+     + Nếu câu hỏi thuần chữ không có hình minh họa: đặt figure_page = 0, figure_bbox = [] và source_image_ref = "".
+6. BẢO TOÀN NGUYÊN VẸN 100% BẢNG SỐ LIỆU TRONG ĐỀ BÀI:
+   - Nếu câu hỏi chứa bảng số liệu (bảng tần số ghép nhóm, bảng thống kê, bảng giá trị, bảng phân bố xác suất, bảng dữ kiện thực tế...):
+     + File Word (.docx): HTML đầu vào giữ nguyên thẻ <table>, <tr>, <th>, <td> (kể cả colspan, rowspan). TUYỆT ĐỐI KHÔNG được bỏ qua, lược bớt hay tóm tắt nội dung nằm bên trong <table>! Phải đưa toàn bộ bảng vào đúng vị trí trong prompt (dưới dạng bảng Markdown chuẩn | Cột 1 | Cột 2 | hoặc HTML <table> nếu có ô gộp colspan/rowspan), bảo toàn chính xác từng hàng, từng cột và công thức Toán ($...$) trong từng ô.
+     + File PDF / Ảnh: Trích xuất đầy đủ bảng số liệu sang bảng Markdown chuẩn (| Cột 1 | Cột 2 |) hoặc HTML <table> chính xác từng ký tự/số liệu. Nếu bảng quá phức tạp, có ô gộp nhiều tầng hoặc chứa ký hiệu đồ họa/mũi tên đặc biệt (bảng biến thiên, bảng xét dấu), hãy trả về thêm figure_page và figure_bbox=[ymin, xmin, ymax, xmax] để hệ thống cắt nguyên khung ảnh bảng gốc sắc nét.`;
 
   const { data: parsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,

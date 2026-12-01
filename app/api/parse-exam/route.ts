@@ -337,7 +337,7 @@ export async function POST(request: NextRequest) {
 
     if (pageFiles.length > 0) {
       parts.push({
-        text: `Hãy đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Trước tiên hãy quét xem đề có Bảng đáp án cuối đề, chữ in đậm/gạch chân/tô đỏ/tô vàng hoặc lời giải sẵn không; nếu có phải giữ đúng 100% đáp án đề gốc. Với câu chưa có đáp án: bắt buộc giải nháp từng bước trong scratchpad_calculation trước khi chốt correct_answer/statements. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art; với mỗi câu có hình minh họa hãy trả về figure_page (1..${pageFiles.length}) và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 (có lề padding an toàn 15–20 đơn vị mọi phía).`,
+        text: `Hãy đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Trước tiên hãy quét xem đề có Bảng đáp án cuối đề, chữ in đậm/gạch chân/tô đỏ/tô vàng hoặc lời giải sẵn không; nếu có phải giữ đúng 100% đáp án đề gốc. Với câu chưa có đáp án: bắt buộc giải nháp từng bước trong scratchpad_calculation trước khi chốt correct_answer/statements. Nếu câu hỏi có BẢNG SỐ LIỆU (thống kê tần số ghép nhóm, bảng giá trị, bảng phân bố xác suất...), BẮT BUỘC trích xuất đầy đủ toàn bộ bảng sang bảng Markdown chuẩn (| Cột 1 | Cột 2 |) hoặc HTML <table> chính xác từng hàng, từng cột và từng con số/công thức; nếu bảng phức tạp có ô gộp/ký hiệu đồ họa đặc biệt hoặc là bảng biến thiên/xét dấu, hãy trả về thêm figure_page và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 (padding 15–20 đơn vị) để cắt nguyên ảnh bảng gốc. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art.`,
       });
 
       for (let i = 0; i < pageFiles.length; i += 1) {
@@ -415,18 +415,23 @@ export async function POST(request: NextRequest) {
             ].slice(0, 40);
 
       const htmlBody = (htmlResult.value || '').trim();
-      const docContent =
-        htmlBody || (await mammoth.extractRawText({ buffer })).value || '(Trống)';
+      const docContent = htmlBody || '(Trống)';
+      const tableCount = (htmlBody.match(/<table\b/gi) || []).length;
       const markerSection =
         wordAnswerMarkers.length > 0
           ? `--- DẤU HIỆU ĐÁP ÁN ĐƯỢC ĐÁNH DẤU SẴN TRONG FILE WORD (GẠCH CHÂN / TÔ ĐỎ / TÔ VÀNG / IN ĐẬM) ---\n${wordAnswerMarkers.join('\n')}`
+          : '';
+      const tableNotice =
+        tableCount > 0
+          ? `Lưu ý 3 (Bảo toàn 100% ${tableCount} bảng số liệu HTML): Tài liệu Word đang chứa ${tableCount} thẻ <table> (có thể có colspan/rowspan). TUYỆT ĐỐI KHÔNG bỏ qua hay tóm tắt nội dung trong <table>! Phải trích xuất đầy đủ mọi hàng <tr>, mọi cột <td>/<th> và mọi số liệu/công thức toán ($...$) trong từng ô vào đúng vị trí câu hỏi dưới dạng HTML <table> (giữ colspan/rowspan nếu có) hoặc bảng Markdown chuẩn (| ... | ... |).`
           : '';
       const combinedDocText = [
         `Hãy phân tích đề thi Toán từ tài liệu Word (.docx) "${fileName}" dưới đây.`,
         `Lưu ý 1 (Ưu tiên đáp án đề gốc): Quét kỹ cuối đề xem có Bảng đáp án / Lời giải không, đồng thời kiểm tra dấu gạch chân <u>, in đậm <strong> và mục dấu hiệu màu/tô nền bên dưới. Nếu đề đã đánh dấu hoặc cho sẵn đáp án, PHẢI lấy đúng 100%.`,
         `Lưu ý 2 (Ảnh gốc): Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức toán ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
+        tableNotice,
         markerSection,
-        `--- NỘI DUNG TÀI LIỆU WORD ---\n${docContent}`,
+        `--- NỘI DUNG HTML TÀI LIỆU WORD (từ mammoth.convertToHtml, giữ nguyên bảng <table>, chỉ số & vị trí ảnh) ---\n${docContent}`,
       ]
         .filter(Boolean)
         .join('\n\n');
