@@ -966,6 +966,9 @@ export async function upsertSubmission(
     essay_images: Record<string, string[]>;
     auto_score: AutoScoreBreakdown;
     final_score: number;
+    tab_switch_count?: number;
+    penalty_percent?: number;
+    violation_note?: string | null;
   }
 ): Promise<SubmissionRecord> {
   if (supabase === 'neon') {
@@ -993,9 +996,23 @@ export async function upsertSubmission(
     return record;
   }
 
+  const supabasePayload = {
+    assignment_id: payload.assignment_id,
+    student_id: payload.student_id,
+    started_at: payload.started_at,
+    submitted_at: payload.submitted_at,
+    status: payload.status,
+    mc_answers: payload.mc_answers,
+    tf_answers: payload.tf_answers,
+    short_answers: payload.short_answers,
+    essay_images: payload.essay_images,
+    auto_score: payload.auto_score,
+    final_score: payload.final_score,
+  };
+
   const { data, error } = await supabase
     .from('submissions')
-    .upsert(payload, { onConflict: 'assignment_id,student_id' })
+    .upsert(supabasePayload, { onConflict: 'assignment_id,student_id' })
     .select('*')
     .single();
   if (error || !data) {
@@ -1011,6 +1028,9 @@ export async function updateSubmissionScore(
     auto_score: AutoScoreBreakdown;
     final_score: number;
     status: SubmissionRecord['status'];
+    tab_switch_count?: number;
+    penalty_percent?: number;
+    violation_note?: string | null;
   }
 ): Promise<SubmissionRecord> {
   if (supabase === 'neon') {
@@ -1038,9 +1058,15 @@ export async function updateSubmissionScore(
     };
   }
 
+  const supabasePatch = {
+    auto_score: patch.auto_score,
+    final_score: patch.final_score,
+    status: patch.status,
+  };
+
   const { data, error } = await supabase
     .from('submissions')
-    .update(patch)
+    .update(supabasePatch)
     .eq('id', submissionId)
     .select('*, students(*, classes(*)), exam_assignments(*)')
     .single();

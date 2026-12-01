@@ -101,3 +101,21 @@
     max-height: 280px;
   }
 }
+
+/* Chống bôi đen, sao chép nội dung đề thi trên cả máy tính và điện thoại */
+.exam-no-copy {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.exam-no-copy input,
+.exam-no-copy textarea {
+  -webkit-user-select: text;
+  -moz-user-select: text;
+  -ms-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}

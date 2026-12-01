@@ -11,6 +11,7 @@ import {
 import {
   computeFinalScore,
   gradeObjectiveQuestions,
+  preserveSubmissionAntiCheat,
 } from '@/lib/scoring';
 import type {
   EssayQuestionGrade,
@@ -208,13 +209,14 @@ export async function POST(request: NextRequest) {
         updatedEssayGrading[eq.id] = graded;
       }
 
-      const recomputedAutoScore = gradeObjectiveQuestions(
+      const rawAutoScore = gradeObjectiveQuestions(
         questions,
         submission.mc_answers || {},
         submission.tf_answers || {},
         submission.short_answers || {},
         updatedEssayGrading
       );
+      const recomputedAutoScore = preserveSubmissionAntiCheat(rawAutoScore, submission);
 
       const finalScore = computeFinalScore(recomputedAutoScore);
 
@@ -243,6 +245,9 @@ export async function POST(request: NextRequest) {
           auto_score: recomputedAutoScore,
           final_score: finalScore,
           status: 'graded',
+          tab_switch_count: recomputedAutoScore.tab_switch_count ?? 0,
+          penalty_percent: recomputedAutoScore.penalty_percent ?? 0,
+          violation_note: recomputedAutoScore.violation_note || null,
         });
       }
 

@@ -86,6 +86,30 @@ function mapAssignmentRow(row: Record<string, unknown>): ExamAssignmentRecord {
   };
 }
 
+let ensureAntiCheatColumnsPromise: Promise<void> | null = null;
+
+async function ensureSubmissionsAntiCheatColumnsNeon(
+  sql: ReturnType<typeof getNeonSql>
+): Promise<void> {
+  if (!ensureAntiCheatColumnsPromise) {
+    ensureAntiCheatColumnsPromise = (async () => {
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS tab_switch_count integer DEFAULT 0`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS penalty_percent numeric DEFAULT 0`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_note text`
+      );
+    })().catch((err) => {
+      ensureAntiCheatColumnsPromise = null;
+      throw err;
+    });
+  }
+  await ensureAntiCheatColumnsPromise;
+}
+
 function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {
   const studentRaw =
     row.students && typeof row.students === 'object'
@@ -121,6 +145,22 @@ function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {
     essay_images: (row.essay_images || {}) as Record<string, string[]>,
     auto_score: (row.auto_score || {}) as AutoScoreBreakdown,
     final_score: Number(row.final_score ?? 0),
+    tab_switch_count: Number(
+      row.tab_switch_count ??
+        (row.auto_score as Record<string, unknown> | undefined)?.tab_switch_count ??
+        0
+    ),
+    penalty_percent: Number(
+      row.penalty_percent ??
+        (row.auto_score as Record<string, unknown> | undefined)?.penalty_percent ??
+        0
+    ),
+    violation_note:
+      typeof row.violation_note === 'string'
+        ? row.violation_note
+        : typeof (row.auto_score as Record<string, unknown> | undefined)?.violation_note === 'string'
+        ? String((row.auto_score as Record<string, unknown>).violation_note)
+        : null,
     created_at: toIso(row.created_at),
     ...(studentMapped ? { students: studentMapped } : {}),
     ...(assignRaw ? { exam_assignments: mapAssignmentRow(assignRaw) } : {}),
@@ -644,6 +684,7 @@ export async function getStudentSubmissionNeon(
   studentId: string
 ): Promise<SubmissionRecord | null> {
   const sql = getNeonSql();
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const rows = await sql.query(
     `SELECT * FROM submissions WHERE assignment_id = $1::uuid AND student_id = $2::uuid LIMIT 1`,
     [assignmentId, studentId]
@@ -664,8 +705,12 @@ export async function upsertSubmissionNeon(payload: {
   essay_images: Record<string, string[]>;
   auto_score: AutoScoreBreakdown;
   final_score: number;
+  tab_switch_count?: number;
+  penalty_percent?: number;
+  violation_note?: string | null;
 }): Promise<SubmissionRecord> {
   const sql = getNeonSql();
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const assignRows = await sql.query(
     `SELECT start_time, end_time FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
     [payload.assignment_id]
@@ -686,15 +731,28 @@ export async function upsertSubmissionNeon(payload: {
   }
 
   const serverSubmittedAt = new Date(nowMs).toISOString();
+  const tabSwitchCount = Math.max(
+    0,
+    Number(payload.tab_switch_count ?? payload.auto_score?.tab_switch_count ?? 0)
+  );
+  const penaltyPercent = Math.max(
+    0,
+    Number(payload.penalty_percent ?? payload.auto_score?.penalty_percent ?? 0)
+  );
+  const violationNote =
+    payload.violation_note ?? payload.auto_score?.violation_note ?? null;
+
   const rows = await sql.query(
     `
     INSERT INTO submissions (
       assignment_id, student_id, started_at, submitted_at, status,
-      mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score
+      mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
+      tab_switch_count, penalty_percent, violation_note
     )
     VALUES (
       $1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz, $5,
-      $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::numeric
+      $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::numeric,
+      $12::integer, $13::numeric, $14
     )
     ON CONFLICT (assignment_id, student_id)
     DO UPDATE SET
@@ -706,7 +764,10 @@ export async function upsertSubmissionNeon(payload: {
       short_answers = EXCLUDED.short_answers,
       essay_images = EXCLUDED.essay_images,
       auto_score = EXCLUDED.auto_score,
-      final_score = EXCLUDED.final_score
+      final_score = EXCLUDED.final_score,
+      tab_switch_count = GREATEST(COALESCE(submissions.tab_switch_count, 0), EXCLUDED.tab_switch_count),
+      penalty_percent = GREATEST(COALESCE(submissions.penalty_percent, 0), EXCLUDED.penalty_percent),
+      violation_note = COALESCE(EXCLUDED.violation_note, submissions.violation_note)
     RETURNING *
     `,
     [
@@ -721,6 +782,9 @@ export async function upsertSubmissionNeon(payload: {
       JSON.stringify(payload.essay_images || {}),
       JSON.stringify(payload.auto_score || {}),
       Number(payload.final_score) || 0,
+      tabSwitchCount,
+      penaltyPercent,
+      violationNote,
     ]
   );
 
@@ -734,6 +798,7 @@ export async function getSubmissionWithDetailsNeon(
   submissionId: string
 ): Promise<SubmissionRecord | null> {
   const sql = getNeonSql();
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const rows = await sql.query(
     `
     SELECT
@@ -772,20 +837,46 @@ export async function updateSubmissionScoreNeon(
     auto_score: AutoScoreBreakdown;
     final_score: number;
     status: SubmissionRecord['status'];
+    tab_switch_count?: number;
+    penalty_percent?: number;
+    violation_note?: string | null;
   }
 ): Promise<SubmissionRecord> {
   const sql = getNeonSql();
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
+  const tabSwitchCount = Math.max(
+    0,
+    Number(patch.tab_switch_count ?? patch.auto_score?.tab_switch_count ?? 0)
+  );
+  const penaltyPercent = Math.max(
+    0,
+    Number(patch.penalty_percent ?? patch.auto_score?.penalty_percent ?? 0)
+  );
+  const violationNote =
+    patch.violation_note !== undefined
+      ? patch.violation_note
+      : patch.auto_score?.violation_note ?? null;
+
   const updated = await sql.query(
     `
     UPDATE submissions
-    SET auto_score = $1::jsonb, final_score = $2::numeric, status = $3
-    WHERE id = $4::uuid
+    SET
+      auto_score = $1::jsonb,
+      final_score = $2::numeric,
+      status = $3,
+      tab_switch_count = GREATEST(COALESCE(tab_switch_count, 0), $4::integer),
+      penalty_percent = GREATEST(COALESCE(penalty_percent, 0), $5::numeric),
+      violation_note = COALESCE($6, violation_note)
+    WHERE id = $7::uuid
     RETURNING id
     `,
     [
       JSON.stringify(patch.auto_score || {}),
       Number(patch.final_score) || 0,
       patch.status,
+      tabSwitchCount,
+      penaltyPercent,
+      violationNote,
       submissionId,
     ]
   );
@@ -808,6 +899,7 @@ export async function listExamResultsDataNeon(examId: string): Promise<{
   submissions: SubmissionRecord[];
 }> {
   const sql = getNeonSql();
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const [examRows, questionRows, assignRows] = await Promise.all([
     sql.query(`SELECT * FROM exams WHERE id = $1::uuid LIMIT 1`, [examId]),
     sql.query(

@@ -15,6 +15,7 @@ import {
   FileWarning,
   Lock,
   RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer, getOptionsGridClass } from './MathRenderer';
@@ -23,7 +24,13 @@ import {
   compressHandwritingImage,
   formatFileSize,
 } from '@/lib/imageCompression';
-import { computeFinalScore, gradeObjectiveQuestions } from '@/lib/scoring';
+import {
+  applyAntiCheatPenalty,
+  computeFinalScore,
+  getSubmissionViolationSummary,
+  gradeObjectiveQuestions,
+  preserveSubmissionAntiCheat,
+} from '@/lib/scoring';
 import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
 import {
   getStudentSubmission,
@@ -57,6 +64,24 @@ interface ShuffledOptionItem {
   displayLabel: 'A' | 'B' | 'C' | 'D';
   originalLabel: 'A' | 'B' | 'C' | 'D';
   text: string;
+}
+
+interface AntiCheatOverride {
+  tabSwitchCount: number;
+  penaltyPercent: number;
+  violationStatus: 'valid' | 'warning_20_percent' | 'violated';
+  violationNote?: string;
+}
+
+const TAB_AWAY_GRACE_MS = 5000;
+
+function isEditableFormTarget(target: EventTarget | null): boolean {
+  if (!target || !(target instanceof HTMLElement)) return false;
+  return (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.isContentEditable
+  );
 }
 
 function hashStringToSeed(input: string): number {
@@ -163,9 +188,42 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   >('idle');
   const [essayGradingNotice, setEssayGradingNotice] = useState<string | null>(null);
 
+  // Anti-cheat tab-switch & blur detection state
+  const [tabSwitchCount, setTabSwitchCount] = useState(0);
+  const [penaltyPercent, setPenaltyPercent] = useState(0);
+  const [showStrike1Warning, setShowStrike1Warning] = useState(false);
+  const [examLockedByViolation, setExamLockedByViolation] = useState(false);
+
   const isMountedRef = useRef(true);
   const hasAutoSubmittedRef = useRef(false);
-  const submitLatestRef = useRef<(isAuto?: boolean) => Promise<void>>(async () => {});
+  const submitLatestRef = useRef<
+    (isAuto?: boolean, antiCheatOverride?: AntiCheatOverride) => Promise<void>
+  >(async () => {});
+  const saveAntiCheatCheckpointRef = useRef<(nextCount: number) => Promise<void>>(
+    async () => {}
+  );
+  const tabSwitchCountRef = useRef(0);
+  const penaltyPercentRef = useRef(0);
+  const awayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const awayStartedAtRef = useRef<number | null>(null);
+  const filePickerActiveUntilRef = useRef<number>(0);
+
+  const pauseAntiCheatForFilePicker = useCallback(() => {
+    // Tạm dừng giám sát khi học sinh mở bộ chọn ảnh / camera của hệ điều hành
+    filePickerActiveUntilRef.current = Date.now() + 90_000;
+    if (awayTimerRef.current) {
+      clearTimeout(awayTimerRef.current);
+      awayTimerRef.current = null;
+    }
+    awayStartedAtRef.current = null;
+  }, []);
+
+  const resumeAntiCheatAfterFilePicker = useCallback((delayMs = 1500) => {
+    filePickerActiveUntilRef.current = Math.min(
+      filePickerActiveUntilRef.current || Date.now() + delayMs,
+      Date.now() + delayMs
+    );
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -283,7 +341,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     return `thuanphan_exam_${activeAssignment.id}_${activeStudent.id}`;
   }, [activeAssignment, activeStudent]);
 
-  // Persist draft answers locally
+  // Persist draft answers & anti-cheat state locally
   useEffect(() => {
     if (phase !== 'taking' || !sessionStorageKey) return;
     try {
@@ -294,12 +352,23 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           mcAnswers,
           tfAnswers,
           shortAnswers,
+          tabSwitchCount,
+          penaltyPercent,
         })
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [phase, sessionStorageKey, startedAtIso, mcAnswers, tfAnswers, shortAnswers]);
+  }, [
+    phase,
+    sessionStorageKey,
+    startedAtIso,
+    mcAnswers,
+    tfAnswers,
+    shortAnswers,
+    tabSwitchCount,
+    penaltyPercent,
+  ]);
 
   const orderedParts = useMemo(() => {
     const mc = questions.filter((q) => q.part === 'multiple_choice');
@@ -390,7 +459,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       chosenStudent.id
     );
 
-    if (existingSub) {
+    if (existingSub && existingSub.status !== 'in_progress') {
       setActiveAssignment(selectedAssignment);
       setActiveStudent(chosenStudent);
       setCompletedSubmission(existingSub);
@@ -408,7 +477,26 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     }
 
     const storageKey = `thuanphan_exam_${selectedAssignment.id}_${chosenStudent.id}`;
-    let restoredStartedAt = new Date(nowMs).toISOString();
+    let restoredStartedAt = existingSub?.started_at || new Date(nowMs).toISOString();
+    let restoredMcAnswers = existingSub?.mc_answers || {};
+    let restoredTfAnswers = existingSub?.tf_answers || {};
+    let restoredShortAnswers = existingSub?.short_answers || {};
+    let restoredSwitches = Math.max(
+      0,
+      Number(
+        existingSub?.tab_switch_count ??
+          existingSub?.auto_score?.tab_switch_count ??
+          0
+      )
+    );
+    let restoredPenalty = Math.max(
+      0,
+      Number(
+        existingSub?.penalty_percent ??
+          existingSub?.auto_score?.penalty_percent ??
+          0
+      )
+    );
 
     try {
       const savedRaw = localStorage.getItem(storageKey);
@@ -418,15 +506,50 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           mcAnswers?: Record<string, string>;
           tfAnswers?: Record<string, Record<string, boolean | null>>;
           shortAnswers?: Record<string, string>;
+          tabSwitchCount?: number;
+          penaltyPercent?: number;
         };
-        if (saved.startedAtIso) restoredStartedAt = saved.startedAtIso;
-        if (saved.mcAnswers) setMcAnswers(saved.mcAnswers);
-        if (saved.tfAnswers) setTfAnswers(saved.tfAnswers);
-        if (saved.shortAnswers) setShortAnswers(saved.shortAnswers);
+        if (!existingSub?.started_at && saved.startedAtIso) {
+          restoredStartedAt = saved.startedAtIso;
+        }
+        if (saved.mcAnswers && Object.keys(saved.mcAnswers).length > 0) {
+          restoredMcAnswers = { ...restoredMcAnswers, ...saved.mcAnswers };
+        }
+        if (saved.tfAnswers && Object.keys(saved.tfAnswers).length > 0) {
+          restoredTfAnswers = { ...restoredTfAnswers, ...saved.tfAnswers };
+        }
+        if (saved.shortAnswers && Object.keys(saved.shortAnswers).length > 0) {
+          restoredShortAnswers = { ...restoredShortAnswers, ...saved.shortAnswers };
+        }
+        if (typeof saved.tabSwitchCount === 'number') {
+          restoredSwitches = Math.max(restoredSwitches, saved.tabSwitchCount);
+        }
+        if (typeof saved.penaltyPercent === 'number') {
+          restoredPenalty = Math.max(restoredPenalty, saved.penaltyPercent);
+        }
       }
     } catch {
       // Ignore parse error
     }
+
+    if (restoredSwitches >= 2) {
+      restoredPenalty = 100;
+    } else if (restoredSwitches === 1 && restoredPenalty < 20) {
+      restoredPenalty = 20;
+    }
+
+    if (Object.keys(restoredMcAnswers).length > 0) setMcAnswers(restoredMcAnswers);
+    if (Object.keys(restoredTfAnswers).length > 0) setTfAnswers(restoredTfAnswers);
+    if (Object.keys(restoredShortAnswers).length > 0) {
+      setShortAnswers(restoredShortAnswers);
+    }
+
+    tabSwitchCountRef.current = restoredSwitches;
+    penaltyPercentRef.current = restoredPenalty;
+    setTabSwitchCount(restoredSwitches);
+    setPenaltyPercent(restoredPenalty);
+    setShowStrike1Warning(restoredSwitches === 1);
+    setExamLockedByViolation(restoredSwitches >= 2);
 
     const startTimestamp = new Date(restoredStartedAt).getTime();
     const durationDeadline = startTimestamp + selectedAssignment.duration_minutes * 60_000;
@@ -648,19 +771,23 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             }
           }
 
-          const recomputedAuto = gradeObjectiveQuestions(
+          const rawRecomputed = gradeObjectiveQuestions(
             questions,
             savedSub.mc_answers || {},
             savedSub.tf_answers || {},
             savedSub.short_answers || {},
             essayGradingMap
           );
+          const recomputedAuto = preserveSubmissionAntiCheat(rawRecomputed, savedSub);
           const recomputedFinal = computeFinalScore(recomputedAuto);
 
           const updatedSub = await updateSubmissionScore(null, savedSub.id, {
             auto_score: recomputedAuto,
             final_score: recomputedFinal,
             status: 'graded',
+            tab_switch_count: recomputedAuto.tab_switch_count ?? 0,
+            penalty_percent: recomputedAuto.penalty_percent ?? 0,
+            violation_note: recomputedAuto.violation_note || null,
           });
 
           if (!isMountedRef.current) return;
@@ -682,7 +809,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   );
 
   const handleSubmitExam = useCallback(
-    async (isAutoSubmit = false) => {
+    async (isAutoSubmit = false, antiCheatOverride?: AntiCheatOverride) => {
       if (!exam || !activeAssignment || !activeStudent || submitting) {
         return;
       }
@@ -694,9 +821,40 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         return;
       }
 
+      const effectiveSwitches = Math.max(
+        tabSwitchCountRef.current,
+        antiCheatOverride?.tabSwitchCount ?? 0
+      );
+      const effectivePenalty =
+        antiCheatOverride?.penaltyPercent !== undefined
+          ? antiCheatOverride.penaltyPercent
+          : effectiveSwitches >= 2
+          ? 100
+          : effectiveSwitches === 1
+          ? Math.max(20, penaltyPercentRef.current)
+          : penaltyPercentRef.current;
+      const effectiveViolationStatus =
+        antiCheatOverride?.violationStatus ||
+        (effectiveSwitches >= 2 || effectivePenalty >= 100
+          ? 'violated'
+          : effectiveSwitches === 1 || effectivePenalty > 0
+          ? 'warning_20_percent'
+          : 'valid');
+      const effectiveViolationNote =
+        antiCheatOverride?.violationNote ||
+        (effectiveViolationStatus === 'violated'
+          ? 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)'
+          : effectiveViolationStatus === 'warning_20_percent'
+          ? 'Trừ 20% điểm (Chuyển tab lần 1)'
+          : undefined);
+
       setSubmitting(true);
       setSubmitError(null);
-      setSubmitStatusText('Đang tải ảnh bài làm và lưu bài lên hệ thống...');
+      setSubmitStatusText(
+        effectiveViolationStatus === 'violated'
+          ? 'Đang khóa bài và ghi nhận VI PHẠM QUY CHẾ (Chuyển tab lần 2)...'
+          : 'Đang tải ảnh bài làm và lưu bài lên hệ thống...'
+      );
 
       try {
         const uploadedEssayUrls: Record<string, string[]> = {};
@@ -720,12 +878,18 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           uploadedEssayUrls[eq.id] = urls;
         }
 
-        const objectiveBreakdown = gradeObjectiveQuestions(
+        const rawBreakdown = gradeObjectiveQuestions(
           questions,
           mcAnswers,
           tfAnswers,
           shortAnswers
         );
+        const objectiveBreakdown = applyAntiCheatPenalty(rawBreakdown, {
+          tabSwitchCount: effectiveSwitches,
+          penaltyPercent: effectivePenalty,
+          violationStatus: effectiveViolationStatus,
+          ...(effectiveViolationNote ? { violationNote: effectiveViolationNote } : {}),
+        });
         const initialFinalScore = computeFinalScore(objectiveBreakdown);
         const hasEssayQuestions = orderedParts.es.length > 0;
         const hasAnyEssayImages = Object.values(uploadedEssayUrls).some(
@@ -745,6 +909,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           essay_images: uploadedEssayUrls,
           auto_score: objectiveBreakdown,
           final_score: initialFinalScore,
+          tab_switch_count: objectiveBreakdown.tab_switch_count ?? effectiveSwitches,
+          penalty_percent: objectiveBreakdown.penalty_percent ?? effectivePenalty,
+          violation_note: objectiveBreakdown.violation_note || null,
         });
 
         if (sessionStorageKey) {
@@ -790,6 +957,226 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   useEffect(() => {
     submitLatestRef.current = handleSubmitExam;
   }, [handleSubmitExam]);
+
+  const saveAntiCheatCheckpoint = useCallback(
+    async (nextSwitches: number) => {
+      if (!activeAssignment || !activeStudent || nextSwitches <= 0) return;
+      try {
+        const rawObj = gradeObjectiveQuestions(
+          questions,
+          mcAnswers,
+          tfAnswers,
+          shortAnswers
+        );
+        const checkpointAuto = applyAntiCheatPenalty(rawObj, {
+          tabSwitchCount: nextSwitches,
+          penaltyPercent: nextSwitches >= 2 ? 100 : 20,
+          violationStatus: nextSwitches >= 2 ? 'violated' : 'warning_20_percent',
+          violationNote:
+            nextSwitches >= 2
+              ? 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)'
+              : 'Trừ 20% điểm (Chuyển tab lần 1)',
+        });
+        await upsertSubmission(db, {
+          assignment_id: activeAssignment.id,
+          student_id: activeStudent.id,
+          started_at: startedAtIso || new Date().toISOString(),
+          submitted_at: new Date().toISOString(),
+          status: 'in_progress',
+          mc_answers: mcAnswers,
+          tf_answers: tfAnswers,
+          short_answers: shortAnswers,
+          essay_images: {},
+          auto_score: checkpointAuto,
+          final_score: computeFinalScore(checkpointAuto),
+          tab_switch_count: checkpointAuto.tab_switch_count ?? nextSwitches,
+          penalty_percent: checkpointAuto.penalty_percent ?? (nextSwitches >= 2 ? 100 : 20),
+          violation_note: checkpointAuto.violation_note || null,
+        });
+      } catch {
+        // Giữ trạng thái localStorage nếu mạng tạm gián đoạn; điểm phạt vẫn áp dụng khi nộp bài
+      }
+    },
+    [db, activeAssignment, activeStudent, startedAtIso, questions, mcAnswers, tfAnswers, shortAnswers]
+  );
+
+  useEffect(() => {
+    saveAntiCheatCheckpointRef.current = saveAntiCheatCheckpoint;
+  }, [saveAntiCheatCheckpoint]);
+
+  // Nếu học sinh F5 lại bài in_progress đã từng vi phạm lần 2 từ DB -> khóa và thu bài ngay
+  useEffect(() => {
+    if (
+      phase === 'taking' &&
+      examLockedByViolation &&
+      !hasAutoSubmittedRef.current &&
+      !submitting
+    ) {
+      hasAutoSubmittedRef.current = true;
+      void submitLatestRef.current(true, {
+        tabSwitchCount: Math.max(2, tabSwitchCountRef.current),
+        penaltyPercent: 100,
+        violationStatus: 'violated',
+        violationNote: 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)',
+      });
+    }
+  }, [phase, examLockedByViolation, submitting]);
+
+  // Giám sát chuyển tab / rời màn hình với độ trễ an toàn 5 giây + chặn phím tắt copy
+  useEffect(() => {
+    if (phase !== 'taking') return;
+
+    const persistStrikeLocally = (nextSwitches: number, nextPenalty: number) => {
+      if (!sessionStorageKey) return;
+      try {
+        localStorage.setItem(
+          sessionStorageKey,
+          JSON.stringify({
+            startedAtIso,
+            mcAnswers,
+            tfAnswers,
+            shortAnswers,
+            tabSwitchCount: nextSwitches,
+            penaltyPercent: nextPenalty,
+          })
+        );
+      } catch {
+        // Ignore storage error
+      }
+    };
+
+    const handleViolationTriggered = () => {
+      if (examLockedByViolation || hasAutoSubmittedRef.current) return;
+
+      const nextCount = tabSwitchCountRef.current + 1;
+      if (nextCount === 1) {
+        tabSwitchCountRef.current = 1;
+        penaltyPercentRef.current = 20;
+        setTabSwitchCount(1);
+        setPenaltyPercent(20);
+        setShowStrike1Warning(true);
+        persistStrikeLocally(1, 20);
+        void saveAntiCheatCheckpointRef.current(1);
+        return;
+      }
+
+      // Lần 2: Khóa toàn bộ giao diện & tự động nộp bài ngay lập tức
+      tabSwitchCountRef.current = nextCount;
+      penaltyPercentRef.current = 100;
+      setTabSwitchCount(nextCount);
+      setPenaltyPercent(100);
+      setShowStrike1Warning(false);
+      setExamLockedByViolation(true);
+      hasAutoSubmittedRef.current = true;
+      persistStrikeLocally(nextCount, 100);
+      void submitLatestRef.current(true, {
+        tabSwitchCount: nextCount,
+        penaltyPercent: 100,
+        violationStatus: 'violated',
+        violationNote: 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)',
+      });
+    };
+
+    const startAwayGraceTimer = () => {
+      if (examLockedByViolation || hasAutoSubmittedRef.current) return;
+      if (Date.now() < filePickerActiveUntilRef.current) return;
+      if (awayTimerRef.current !== null || awayStartedAtRef.current !== null) return;
+
+      awayStartedAtRef.current = Date.now();
+      awayTimerRef.current = setTimeout(() => {
+        awayTimerRef.current = null;
+        if (Date.now() < filePickerActiveUntilRef.current) {
+          awayStartedAtRef.current = null;
+          return;
+        }
+        // Chỉ tính vi phạm nếu sau 5 giây vẫn đang ẩn tab hoặc mất focus cửa sổ
+        if (document.hidden || !document.hasFocus()) {
+          awayStartedAtRef.current = null;
+          handleViolationTriggered();
+        } else {
+          awayStartedAtRef.current = null;
+        }
+      }, TAB_AWAY_GRACE_MS);
+    };
+
+    const handleReturnFocus = () => {
+      if (filePickerActiveUntilRef.current > Date.now()) {
+        filePickerActiveUntilRef.current = Math.min(
+          filePickerActiveUntilRef.current,
+          Date.now() + 1500
+        );
+        if (awayTimerRef.current) {
+          clearTimeout(awayTimerRef.current);
+          awayTimerRef.current = null;
+        }
+        awayStartedAtRef.current = null;
+        return;
+      }
+
+      const startedAt = awayStartedAtRef.current;
+      if (awayTimerRef.current) {
+        clearTimeout(awayTimerRef.current);
+        awayTimerRef.current = null;
+      }
+      awayStartedAtRef.current = null;
+
+      // Dự phòng cho trình duyệt di động đóng băng timer khi chạy nền: kiểm tra thời gian thực đã rời đi
+      if (startedAt !== null && Date.now() - startedAt > TAB_AWAY_GRACE_MS) {
+        handleViolationTriggered();
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        startAwayGraceTimer();
+      } else if (document.hasFocus()) {
+        handleReturnFocus();
+      }
+    };
+
+    const onWindowBlur = () => {
+      startAwayGraceTimer();
+    };
+
+    const onWindowFocus = () => {
+      if (!document.hidden) {
+        handleReturnFocus();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableFormTarget(e.target)) return;
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && ['c', 'x', 'a', 'u', 's', 'p'].includes(key)) {
+        e.preventDefault();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
+    document.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('focus', onWindowFocus);
+      document.removeEventListener('keydown', onKeyDown);
+      if (awayTimerRef.current) {
+        clearTimeout(awayTimerRef.current);
+        awayTimerRef.current = null;
+      }
+      awayStartedAtRef.current = null;
+    };
+  }, [
+    phase,
+    examLockedByViolation,
+    sessionStorageKey,
+    startedAtIso,
+    mcAnswers,
+    tfAnswers,
+    shortAnswers,
+  ]);
 
   // Countdown tick
   useEffect(() => {
@@ -1058,17 +1445,42 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   if (phase === 'submitted' && completedSubmission) {
     const scoreData = completedSubmission.auto_score;
     const essayGrades = Object.values(scoreData?.essay_grading || {});
+    const violationSummary = getSubmissionViolationSummary(completedSubmission);
 
     return (
       <div className="mx-auto max-w-4xl px-4 py-8 space-y-6">
-        <div className="rounded-2xl border border-emerald-200 bg-white p-6 sm:p-8 shadow-sm space-y-5">
+        <div
+          className={`rounded-2xl border bg-white p-6 sm:p-8 shadow-sm space-y-5 ${
+            violationSummary.violationStatus === 'violated'
+              ? 'border-red-300'
+              : violationSummary.violationStatus === 'warning_20_percent'
+              ? 'border-amber-300'
+              : 'border-emerald-200'
+          }`}
+        >
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
             <div className="flex items-center gap-3">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
-                <CheckCircle2 className="h-7 w-7" />
+              <div
+                className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
+                  violationSummary.violationStatus === 'violated'
+                    ? 'bg-red-100 text-red-700'
+                    : violationSummary.violationStatus === 'warning_20_percent'
+                    ? 'bg-amber-100 text-amber-700'
+                    : 'bg-emerald-100 text-emerald-700'
+                }`}
+              >
+                {violationSummary.violationStatus === 'valid' ? (
+                  <CheckCircle2 className="h-7 w-7" />
+                ) : (
+                  <ShieldAlert className="h-7 w-7" />
+                )}
               </div>
               <div>
-                <h1 className="text-xl font-bold text-slate-900">Đã nộp bài thành công!</h1>
+                <h1 className="text-xl font-bold text-slate-900">
+                  {violationSummary.violationStatus === 'violated'
+                    ? 'Bài thi đã bị thu (VI PHẠM QUY CHẾ)'
+                    : 'Đã nộp bài thành công!'}
+                </h1>
                 <p className="text-sm text-slate-600">
                   Thí sinh: <span className="font-semibold">{activeStudent?.full_name}</span> (SBD:{' '}
                   <span className="font-mono font-semibold">{activeStudent?.student_code}</span>)
@@ -1076,13 +1488,53 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               </div>
             </div>
 
-            <div className="rounded-2xl bg-blue-600 px-5 py-3 text-white text-center shadow-sm">
-              <p className="text-[11px] uppercase tracking-wider text-blue-100 font-semibold">
-                Tổng điểm đạt được
+            <div
+              className={`rounded-2xl px-5 py-3 text-white text-center shadow-sm ${
+                violationSummary.violationStatus === 'violated'
+                  ? 'bg-red-600'
+                  : violationSummary.violationStatus === 'warning_20_percent'
+                  ? 'bg-amber-600'
+                  : 'bg-blue-600'
+              }`}
+            >
+              <p className="text-[11px] uppercase tracking-wider text-white/90 font-semibold">
+                {violationSummary.violationStatus === 'violated'
+                  ? 'Điểm chốt vi phạm'
+                  : violationSummary.violationStatus === 'warning_20_percent'
+                  ? 'Điểm sau trừ 20%'
+                  : 'Tổng điểm đạt được'}
               </p>
               <p className="text-3xl font-extrabold">{completedSubmission.final_score}</p>
             </div>
           </div>
+
+          {violationSummary.violationStatus === 'violated' && (
+            <div className="rounded-xl border-2 border-red-300 bg-red-50 p-4 text-sm text-red-900 space-y-1">
+              <p className="font-extrabold flex items-center gap-2 text-red-700">
+                <ShieldAlert className="h-5 w-5 shrink-0" />
+                <span>VI PHẠM QUY CHẾ (Chuyển tab / rời màn hình lần 2)</span>
+              </p>
+              <p className="text-xs text-red-800">
+                Hệ thống đã tự động khóa giao diện và thu bài khi phát hiện rời phòng thi lần 2 quá 5 giây. (Điểm bài làm gốc trước khi xử lý vi phạm:{' '}
+                <span className="font-bold">{violationSummary.rawScore} điểm</span> → Điểm chốt:{' '}
+                <span className="font-bold">{completedSubmission.final_score} điểm</span>).
+              </p>
+            </div>
+          )}
+
+          {violationSummary.violationStatus === 'warning_20_percent' && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 space-y-1">
+              <p className="font-bold flex items-center gap-2 text-amber-800">
+                <ShieldAlert className="h-5 w-5 shrink-0" />
+                <span>CẢNH BÁO VI PHẠM LẦN 1: Đã trừ 20% tổng số điểm</span>
+              </p>
+              <p className="text-xs text-amber-800">
+                Điểm bài làm gốc:{' '}
+                <span className="font-bold">{violationSummary.rawScore} điểm</span> → Điểm sau khi trừ 20%:{' '}
+                <span className="font-bold">{completedSubmission.final_score} điểm</span>.
+              </p>
+            </div>
+          )}
 
           {submitError && (
             <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
@@ -1221,8 +1673,18 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   const activeClassName =
     (activeAssignment?.classes as ClassRecord | undefined)?.name || '';
 
+  const blockNonInputCopy = (e: React.ClipboardEvent | React.MouseEvent) => {
+    if (isEditableFormTarget(e.target)) return;
+    e.preventDefault();
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 pb-16">
+    <div
+      onCopy={blockNonInputCopy}
+      onCut={blockNonInputCopy}
+      onContextMenu={blockNonInputCopy}
+      className="min-h-screen bg-slate-50 pb-16 exam-no-copy"
+    >
       {/* Sticky Exam Timer Header */}
       <div className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur shadow-sm">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -1243,7 +1705,19 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             </p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+            {tabSwitchCount >= 1 ? (
+              <div className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700">
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span>Vi phạm lần 1 (-20% điểm)</span>
+              </div>
+            ) : (
+              <div className="hidden md:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600">
+                <ShieldAlert className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                <span>Đang giám sát chuyển tab</span>
+              </div>
+            )}
+
             <div
               className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 font-mono text-sm font-bold border ${
                 isTimeCritical
@@ -1258,7 +1732,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             <button
               type="button"
               onClick={() => handleSubmitExam(false)}
-              disabled={submitting}
+              disabled={submitting || examLockedByViolation}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs sm:text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60 shadow-sm"
             >
               {submitting ? (
@@ -1271,6 +1745,58 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           </div>
         </div>
       </div>
+
+      {/* Hộp thoại cảnh báo vi phạm chuyển tab LẦN 1 */}
+      {showStrike1Warning && !examLockedByViolation && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-sm p-4">
+          <div className="max-w-lg w-full rounded-2xl border-2 border-red-500 bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-red-100 text-red-600">
+                <ShieldAlert className="h-6 w-6" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base sm:text-lg font-extrabold text-red-700">
+                  CẢNH BÁO VI PHẠM LẦN 1
+                </h3>
+                <p className="text-sm text-slate-800 leading-relaxed font-medium">
+                  Bạn vừa rời khỏi màn hình phòng thi quá 5 giây! Bài làm của bạn bị{' '}
+                  <span className="font-extrabold text-red-600">trừ 20% tổng số điểm</span>. Nếu tái phạm lần 2, hệ thống sẽ{' '}
+                  <span className="font-extrabold text-red-700">
+                    tự động thu bài ngay lập tức và tính vi phạm quy chế
+                  </span>
+                  !
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setShowStrike1Warning(false)}
+                className="w-full sm:w-auto rounded-xl bg-red-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-red-700 transition-colors"
+              >
+                Tôi đã hiểu, tiếp tục làm bài
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Khóa giao diện khi vi phạm chuyển tab LẦN 2 */}
+      {examLockedByViolation && !submitting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-red-950/80 backdrop-blur-sm p-4">
+          <div className="max-w-md w-full rounded-2xl border-2 border-red-400 bg-white p-6 text-center shadow-2xl space-y-3">
+            <ShieldAlert className="h-12 w-12 text-red-600 mx-auto" />
+            <h3 className="text-lg font-extrabold text-red-700">
+              VI PHẠM QUY CHẾ (Chuyển tab lần 2)
+            </h3>
+            <p className="text-sm text-slate-700">
+              Hệ thống đã khóa toàn bộ giao diện làm bài và đang tự động thu bài ngay lập tức.
+            </p>
+            <Loader2 className="h-6 w-6 animate-spin text-red-600 mx-auto" />
+          </div>
+        </div>
+      )}
 
       {submitting && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-sm p-4">
@@ -1611,7 +2137,11 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
                   <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 space-y-3">
                     <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white cursor-pointer hover:bg-blue-700 transition-colors">
+                      <label
+                        onPointerDown={pauseAntiCheatForFilePicker}
+                        onClick={pauseAntiCheatForFilePicker}
+                        className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white cursor-pointer hover:bg-blue-700 transition-colors"
+                      >
                         <ImagePlus className="h-4 w-4" />
                         <span>Tải ảnh bài làm viết tay</span>
                         <input
@@ -1619,6 +2149,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                           accept="image/*"
                           multiple
                           onChange={(e) => {
+                            resumeAntiCheatAfterFilePicker(1500);
                             handleEssayFilesSelected(q.id, e.target.files);
                             e.target.value = '';
                           }}
@@ -1626,7 +2157,11 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                         />
                       </label>
 
-                      <label className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 py-2.5 text-xs font-semibold text-blue-700 cursor-pointer hover:bg-blue-50 transition-colors">
+                      <label
+                        onPointerDown={pauseAntiCheatForFilePicker}
+                        onClick={pauseAntiCheatForFilePicker}
+                        className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 py-2.5 text-xs font-semibold text-blue-700 cursor-pointer hover:bg-blue-50 transition-colors"
+                      >
                         <Camera className="h-4 w-4" />
                         <span>Chụp ảnh bằng Camera</span>
                         <input
@@ -1634,6 +2169,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                           accept="image/*"
                           capture="environment"
                           onChange={(e) => {
+                            resumeAntiCheatAfterFilePicker(1500);
                             handleEssayFilesSelected(q.id, e.target.files);
                             e.target.value = '';
                           }}

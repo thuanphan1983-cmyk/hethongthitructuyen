@@ -200,7 +200,7 @@ export function computeEssayTotal(
   return round2(total);
 }
 
-export function computeFinalScore(autoScore: AutoScoreBreakdown): number {
+export function computeRawTotalScore(autoScore: AutoScoreBreakdown): number {
   const essayTotal = computeEssayTotal(autoScore.essay_grading);
   return round2(
     (Number(autoScore.mc_score) || 0) +
@@ -208,4 +208,200 @@ export function computeFinalScore(autoScore: AutoScoreBreakdown): number {
       (Number(autoScore.short_score) || 0) +
       essayTotal
   );
+}
+
+export function computeFinalScore(autoScore: AutoScoreBreakdown): number {
+  const rawTotal = computeRawTotalScore(autoScore);
+  const penaltyPercent = Number(autoScore.penalty_percent) || 0;
+  if (autoScore.violation_status === 'violated' || penaltyPercent >= 100) {
+    return 0;
+  }
+  if (penaltyPercent > 0) {
+    return round2(Math.max(0, rawTotal * (1 - penaltyPercent / 100)));
+  }
+  return rawTotal;
+}
+
+export interface AntiCheatPenaltyInput {
+  tabSwitchCount?: number;
+  penaltyPercent?: number;
+  violationStatus?: 'valid' | 'warning_20_percent' | 'violated';
+  violationNote?: string;
+}
+
+export function applyAntiCheatPenalty(
+  autoScore: AutoScoreBreakdown,
+  antiCheat?: AntiCheatPenaltyInput
+): AutoScoreBreakdown {
+  const rawTotal = computeRawTotalScore(autoScore);
+  const prevSwitches = Number(autoScore.tab_switch_count) || 0;
+  const tabSwitchCount = Math.max(
+    0,
+    Math.floor(antiCheat?.tabSwitchCount ?? prevSwitches)
+  );
+
+  let penaltyPercent =
+    antiCheat?.penaltyPercent !== undefined
+      ? Number(antiCheat.penaltyPercent) || 0
+      : Number(autoScore.penalty_percent) || 0;
+
+  if (tabSwitchCount >= 2 && penaltyPercent < 100) {
+    penaltyPercent = 100;
+  } else if (tabSwitchCount === 1 && penaltyPercent < 20) {
+    penaltyPercent = 20;
+  }
+
+  const violationStatus =
+    antiCheat?.violationStatus ||
+    (tabSwitchCount >= 2 || penaltyPercent >= 100
+      ? 'violated'
+      : tabSwitchCount === 1 || penaltyPercent > 0
+      ? 'warning_20_percent'
+      : autoScore.violation_status || 'valid');
+
+  const violationNote =
+    antiCheat?.violationNote !== undefined
+      ? antiCheat.violationNote
+      : autoScore.violation_note ||
+        (violationStatus === 'violated'
+          ? 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)'
+          : violationStatus === 'warning_20_percent'
+          ? 'Trừ 20% điểm (Chuyển tab lần 1)'
+          : undefined);
+
+  return {
+    ...autoScore,
+    raw_total_score: rawTotal,
+    tab_switch_count: tabSwitchCount,
+    penalty_percent: penaltyPercent,
+    violation_status: violationStatus,
+    ...(violationNote ? { violation_note: violationNote } : {}),
+  };
+}
+
+export function preserveSubmissionAntiCheat(
+  newAutoScore: AutoScoreBreakdown,
+  existingSubmission?: {
+    tab_switch_count?: number;
+    penalty_percent?: number;
+    violation_note?: string | null;
+    auto_score?: Partial<AutoScoreBreakdown> | null;
+  } | null
+): AutoScoreBreakdown {
+  const existingAuto = existingSubmission?.auto_score;
+  const tabSwitchCount = Math.max(
+    Number(existingSubmission?.tab_switch_count) || 0,
+    Number(existingAuto?.tab_switch_count) || 0,
+    Number(newAutoScore.tab_switch_count) || 0
+  );
+  const penaltyPercent = Math.max(
+    Number(existingSubmission?.penalty_percent) || 0,
+    Number(existingAuto?.penalty_percent) || 0,
+    Number(newAutoScore.penalty_percent) || 0
+  );
+  const violationStatus =
+    tabSwitchCount >= 2 || penaltyPercent >= 100 || existingAuto?.violation_status === 'violated'
+      ? 'violated'
+      : tabSwitchCount === 1 || penaltyPercent > 0 || existingAuto?.violation_status === 'warning_20_percent'
+      ? 'warning_20_percent'
+      : 'valid';
+  const violationNote =
+    existingSubmission?.violation_note ||
+    existingAuto?.violation_note ||
+    newAutoScore.violation_note;
+
+  return applyAntiCheatPenalty(newAutoScore, {
+    tabSwitchCount,
+    penaltyPercent,
+    violationStatus,
+    ...(violationNote ? { violationNote } : {}),
+  });
+}
+
+export interface SubmissionViolationSummary {
+  tabSwitchCount: number;
+  penaltyPercent: number;
+  violationStatus: 'valid' | 'warning_20_percent' | 'violated';
+  rawScore: number;
+  finalScore: number;
+  statusLabel: string;
+  violationNote: string;
+}
+
+export function getSubmissionViolationSummary(sub: {
+  final_score?: number;
+  tab_switch_count?: number;
+  penalty_percent?: number;
+  violation_note?: string | null;
+  auto_score?: Partial<AutoScoreBreakdown> | null;
+}): SubmissionViolationSummary {
+  const auto = sub.auto_score || {};
+  const tabSwitchCount = Math.max(
+    0,
+    Number(sub.tab_switch_count) || 0,
+    Number(auto.tab_switch_count) || 0
+  );
+  let penaltyPercent = Math.max(
+    0,
+    Number(sub.penalty_percent) || 0,
+    Number(auto.penalty_percent) || 0
+  );
+  const violationStatus: 'valid' | 'warning_20_percent' | 'violated' =
+    tabSwitchCount >= 2 || penaltyPercent >= 100 || auto.violation_status === 'violated'
+      ? 'violated'
+      : tabSwitchCount === 1 || penaltyPercent > 0 || auto.violation_status === 'warning_20_percent'
+      ? 'warning_20_percent'
+      : 'valid';
+
+  if (violationStatus === 'violated' && penaltyPercent < 100) {
+    penaltyPercent = 100;
+  } else if (violationStatus === 'warning_20_percent' && penaltyPercent === 0) {
+    penaltyPercent = 20;
+  }
+
+  const computedRaw = round2(
+    (Number(auto.mc_score) || 0) +
+      (Number(auto.tf_score) || 0) +
+      (Number(auto.short_score) || 0) +
+      computeEssayTotal(auto.essay_grading || {})
+  );
+  const rawScore =
+    typeof auto.raw_total_score === 'number' && Number.isFinite(auto.raw_total_score)
+      ? round2(auto.raw_total_score)
+      : computedRaw;
+
+  const finalScore =
+    typeof sub.final_score === 'number' && Number.isFinite(sub.final_score)
+      ? round2(sub.final_score)
+      : violationStatus === 'violated'
+      ? 0
+      : penaltyPercent > 0
+      ? round2(Math.max(0, rawScore * (1 - penaltyPercent / 100)))
+      : rawScore;
+
+  const statusLabel =
+    violationStatus === 'violated'
+      ? 'Vi phạm quy chế (Chuyển tab 2 lần)'
+      : violationStatus === 'warning_20_percent'
+      ? 'Trừ 20% (Chuyển tab 1 lần)'
+      : 'Hợp lệ';
+
+  const violationNote =
+    sub.violation_note ||
+    auto.violation_note ||
+    (violationStatus === 'violated'
+      ? 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)'
+      : violationStatus === 'warning_20_percent'
+      ? 'Trừ 20% tổng điểm do chuyển tab lần 1'
+      : '');
+
+  return {
+    tabSwitchCount,
+    penaltyPercent,
+    violationStatus,
+    rawScore,
+    finalScore,
+    statusLabel,
+    violationNote,
+  };
 }

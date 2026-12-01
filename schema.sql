@@ -75,9 +75,16 @@ CREATE TABLE IF NOT EXISTS submissions (
     essay_images jsonb NOT NULL DEFAULT '{}'::jsonb,
     auto_score jsonb NOT NULL DEFAULT '{}'::jsonb,
     final_score numeric DEFAULT 0,
+    tab_switch_count integer DEFAULT 0,
+    penalty_percent numeric DEFAULT 0,
+    violation_note text,
     created_at timestamp with time zone DEFAULT now(),
     UNIQUE (assignment_id, student_id)
 );
+
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS tab_switch_count integer DEFAULT 0;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS penalty_percent numeric DEFAULT 0;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_note text;
 
 -- =============================================================================
 -- Indexes tối ưu truy vấn

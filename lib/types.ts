@@ -178,6 +178,8 @@ export interface EssayQuestionGrade {
   graded_at?: string;
 }
 
+export type ViolationStatus = 'valid' | 'warning_20_percent' | 'violated';
+
 export interface AutoScoreBreakdown {
   mc_score: number;
   mc_max: number;
@@ -217,6 +219,11 @@ export interface AutoScoreBreakdown {
   essay_score: number;
   essay_max: number;
   essay_grading: Record<string, EssayQuestionGrade>;
+  raw_total_score?: number;
+  tab_switch_count?: number;
+  penalty_percent?: number;
+  violation_status?: ViolationStatus;
+  violation_note?: string;
 }
 
 export interface SubmissionRecord {
@@ -232,6 +239,9 @@ export interface SubmissionRecord {
   essay_images: Record<string, string[]>;
   auto_score: AutoScoreBreakdown;
   final_score: number;
+  tab_switch_count?: number;
+  penalty_percent?: number;
+  violation_note?: string | null;
   created_at: string;
   students?: StudentRecord & { classes?: ClassRecord };
   exam_assignments?: ExamAssignmentRecord;

@@ -15,11 +15,18 @@ import {
   Loader2,
   CheckCircle2,
   RefreshCw,
+  ShieldAlert,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
 import { QuestionFigure } from './QuestionFigure';
-import { computeEssayTotal, computeFinalScore, gradeObjectiveQuestions } from '@/lib/scoring';
+import {
+  computeEssayTotal,
+  computeFinalScore,
+  getSubmissionViolationSummary,
+  gradeObjectiveQuestions,
+  preserveSubmissionAntiCheat,
+} from '@/lib/scoring';
 import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
 import { listExamResultsData, updateSubmissionScore } from '@/lib/db';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
@@ -165,7 +172,9 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
   const pendingSubmissions = useMemo(() => {
     if (essayQuestions.length === 0) return [];
-    return filteredSubmissions.filter((sub) => sub.status !== 'graded');
+    return filteredSubmissions.filter(
+      (sub) => sub.status === 'submitted' || sub.status === 'grading_essay'
+    );
   }, [essayQuestions.length, filteredSubmissions]);
 
   const stats = useMemo(() => {
@@ -242,11 +251,15 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         };
       }
 
-      const nextAutoScore = {
+      const rawNextAutoScore = {
         ...activeSubmission.auto_score,
         essay_score: computeEssayTotal(updatedEssayGrading),
         essay_grading: updatedEssayGrading,
       };
+      const nextAutoScore = preserveSubmissionAntiCheat(
+        rawNextAutoScore,
+        activeSubmission
+      );
 
       const nextFinal = computeFinalScore(nextAutoScore);
 
@@ -254,6 +267,9 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         auto_score: nextAutoScore,
         final_score: nextFinal,
         status: 'graded',
+        tab_switch_count: nextAutoScore.tab_switch_count ?? 0,
+        penalty_percent: nextAutoScore.penalty_percent ?? 0,
+        violation_note: nextAutoScore.violation_note || null,
       });
 
       setActiveSubmission(updatedSub);
@@ -333,19 +349,23 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       updatedEssayGrading[eq.id] = data.grading;
     }
 
-    const recomputedAuto = gradeObjectiveQuestions(
+    const rawRecomputed = gradeObjectiveQuestions(
       questions,
       targetSub.mc_answers || {},
       targetSub.tf_answers || {},
       targetSub.short_answers || {},
       updatedEssayGrading
     );
+    const recomputedAuto = preserveSubmissionAntiCheat(rawRecomputed, targetSub);
     const recomputedFinal = computeFinalScore(recomputedAuto);
 
     return updateSubmissionScore(null, targetSub.id, {
       auto_score: recomputedAuto,
       final_score: recomputedFinal,
       status: 'graded',
+      tab_switch_count: recomputedAuto.tab_switch_count ?? 0,
+      penalty_percent: recomputedAuto.penalty_percent ?? 0,
+      violation_note: recomputedAuto.violation_note || null,
     });
   };
 
@@ -391,6 +411,12 @@ export function ResultsTable({ examId }: ResultsTableProps) {
             auto_score: refreshed.auto_score,
             final_score: refreshed.final_score,
             status: refreshed.status,
+            tab_switch_count:
+              refreshed.tab_switch_count ?? activeSubmission.tab_switch_count,
+            penalty_percent:
+              refreshed.penalty_percent ?? activeSubmission.penalty_percent,
+            violation_note:
+              refreshed.violation_note ?? activeSubmission.violation_note,
           };
           setActiveSubmission(merged);
 
@@ -518,6 +544,14 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
     const summaryRows = filteredSubmissions.map((sub, idx) => {
       const s = sub.auto_score;
+      const violation = getSubmissionViolationSummary(sub);
+      const violationCell =
+        violation.violationStatus === 'warning_20_percent'
+          ? `Trừ 20% (Chuyển tab 1 lần) — Điểm gốc: ${violation.rawScore} → Sau trừ 20%: ${violation.finalScore}`
+          : violation.violationStatus === 'violated'
+          ? `Vi phạm quy chế (Chuyển tab ${violation.tabSwitchCount} lần) — Điểm gốc: ${violation.rawScore}`
+          : 'Hợp lệ';
+
       const essayComments = Object.values(s?.essay_grading || {})
         .map(
           (g) =>
@@ -539,7 +573,9 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         'Phần II (Đúng/Sai)': s?.tf_score ?? 0,
         'Phần III (Trả lời ngắn)': s?.short_score ?? 0,
         'Phần IV (Tự luận)': s?.essay_score ?? 0,
-        'Tổng điểm': sub.final_score ?? 0,
+        'Điểm gốc': violation.rawScore,
+        'Tổng điểm': sub.final_score ?? violation.finalScore,
+        'Cảnh báo / Vi phạm': violationCell,
         'Nhận xét tự luận': essayComments,
       };
     });
@@ -751,6 +787,9 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                   <th className="px-3 py-3 text-right text-xs font-semibold text-slate-600">
                     Tổng điểm
                   </th>
+                  <th className="px-3 py-3 text-left text-xs font-semibold text-slate-600">
+                    Cảnh báo / Vi phạm
+                  </th>
                   <th className="px-3 py-3 text-center text-xs font-semibold text-slate-600">
                     Trạng thái
                   </th>
@@ -762,6 +801,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredSubmissions.map((sub, idx) => {
                   const s = sub.auto_score;
+                  const violation = getSubmissionViolationSummary(sub);
                   return (
                     <tr key={sub.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-3 text-slate-500">{idx + 1}</td>
@@ -787,17 +827,55 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                         {s?.essay_score ?? 0}
                       </td>
                       <td className="px-3 py-3 text-right font-mono text-sm font-bold text-slate-900">
-                        {sub.final_score}
+                        <div>{sub.final_score}</div>
+                        {violation.violationStatus !== 'valid' && (
+                          <div className="text-[10px] font-normal text-slate-500">
+                            Gốc: {violation.rawScore}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-3 py-3 text-left">
+                        {violation.violationStatus === 'valid' ? (
+                          <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                            Hợp lệ
+                          </span>
+                        ) : violation.violationStatus === 'warning_20_percent' ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                              <ShieldAlert className="h-3 w-3 shrink-0" />
+                              Trừ 20% (Chuyển tab 1 lần)
+                            </span>
+                            <p className="text-[11px] text-amber-800 font-mono">
+                              Gốc: {violation.rawScore}đ → Còn: {violation.finalScore}đ
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 text-[11px] font-bold text-red-700">
+                              <ShieldAlert className="h-3 w-3 shrink-0" />
+                              Vi phạm quy chế (Chuyển tab {violation.tabSwitchCount} lần)
+                            </span>
+                            <p className="text-[11px] text-red-700 font-mono">
+                              Điểm bài gốc: {violation.rawScore}đ
+                            </p>
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-center">
                         <span
                           className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
                             sub.status === 'graded'
                               ? 'bg-emerald-50 text-emerald-700'
+                              : sub.status === 'in_progress'
+                              ? 'bg-blue-50 text-blue-700'
                               : 'bg-amber-50 text-amber-700'
                           }`}
                         >
-                          {sub.status === 'graded' ? 'Đã chấm' : 'Chờ chấm AI'}
+                          {sub.status === 'graded'
+                            ? 'Đã chấm'
+                            : sub.status === 'in_progress'
+                            ? 'Đang làm bài'
+                            : 'Chờ chấm AI'}
                         </span>
                       </td>
                       <td className="px-3 py-3 text-right">
@@ -843,6 +921,24 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                   {activeSubmission.auto_score?.short_score ?? 0} | Tự luận:{' '}
                   {activeSubmission.auto_score?.essay_score ?? 0})
                 </p>
+                {(() => {
+                  const modalViolation = getSubmissionViolationSummary(activeSubmission);
+                  if (modalViolation.violationStatus === 'valid') return null;
+                  return (
+                    <p
+                      className={`mt-1 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                        modalViolation.violationStatus === 'violated'
+                          ? 'bg-red-100 text-red-700'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {modalViolation.statusLabel} • Điểm gốc: {modalViolation.rawScore}đ → Sau xử lý: {activeSubmission.final_score}đ
+                      </span>
+                    </p>
+                  );
+                })()}
               </div>
 
               <div className="flex items-center gap-2">
