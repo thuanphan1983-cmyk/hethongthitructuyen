@@ -975,49 +975,55 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           const essayGradingMap: Record<string, EssayQuestionGrade> = {};
           const uploadedMap = savedSub.essay_images || {};
 
-          for (const eq of orderedParts.es) {
-            const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
-            const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
-            const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
-            const imgs = uploadedMap[eq.id] || [];
+          const gradedPairs = await Promise.all(
+            orderedParts.es.map(async (eq): Promise<[string, EssayQuestionGrade | null]> => {
+              const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+              const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
+              const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+              const imgs = uploadedMap[eq.id] || [];
 
-            if (imgs.length === 0) {
-              essayGradingMap[eq.id] = {
-                question_id: eq.id,
-                question_number: eq.question_number,
-                score: 0,
-                max_score: maxScore,
-                overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
-                steps: rubric.map((r, rIdx) => ({
-                  step: r.step || `Bước ${rIdx + 1}`,
-                  description: r.description,
-                  max_points: r.points,
-                  earned_points: 0,
-                  status: 'missing',
-                  feedback: 'Không có bài làm trong ảnh.',
-                })),
-                graded_at: new Date().toISOString(),
-              };
-              continue;
-            }
+              if (imgs.length === 0) {
+                return [
+                  eq.id,
+                  {
+                    question_id: eq.id,
+                    question_number: eq.question_number,
+                    score: 0,
+                    max_score: maxScore,
+                    overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
+                    steps: rubric.map((r, rIdx) => ({
+                      step: r.step || `Bước ${rIdx + 1}`,
+                      description: r.description,
+                      max_points: r.points,
+                      earned_points: 0,
+                      status: 'missing',
+                      feedback: 'Không có bài làm trong ảnh.',
+                    })),
+                    graded_at: new Date().toISOString(),
+                  },
+                ];
+              }
 
-            const gradeJson = await fetchGradeWithRetry<{
-              grading?: EssayQuestionGrade;
-              error?: string;
-            }>({
-              questionId: eq.id,
-              questionNumber: eq.question_number,
-              questionPrompt: eq.content?.prompt || '',
-              solution: eq.answer?.solution || '',
-              rubric,
-              maxScore,
-              imageUrls: imgs,
-              ...(geminiApiKey ? { geminiApiKey } : {}),
-            });
+              const gradeJson = await fetchGradeWithRetry<{
+                grading?: EssayQuestionGrade;
+                error?: string;
+              }>({
+                questionId: eq.id,
+                questionNumber: eq.question_number,
+                questionPrompt: eq.content?.prompt || '',
+                solution: eq.answer?.solution || '',
+                rubric,
+                maxScore,
+                imageUrls: imgs,
+                ...(geminiApiKey ? { geminiApiKey } : {}),
+              });
 
-            if (gradeJson.grading) {
-              essayGradingMap[eq.id] = gradeJson.grading;
-            }
+              return [eq.id, gradeJson.grading || null];
+            })
+          );
+
+          for (const [eqId, grading] of gradedPairs) {
+            if (grading) essayGradingMap[eqId] = grading;
           }
 
           const rawRecomputed = gradeObjectiveQuestions(
@@ -1127,23 +1133,28 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         const uploadedEssayUrls: Record<string, string[]> = {};
 
         if (!isViolationAutoLock) {
-          for (const eq of orderedParts.es) {
-            const queued = essayImageQueue[eq.id] || [];
-            if (queued.length === 0) continue;
-
-            const urls: string[] = [];
-            for (let i = 0; i < queued.length; i += 1) {
-              const url = await uploadEssayImage(db, {
-                examId: exam.id,
-                studentId: activeStudent.id,
-                questionId: eq.id,
-                index: i,
-                file: queued[i].file,
-              });
-              urls.push(url);
+          const uploadedEntries = await Promise.all(
+            orderedParts.es.map(async (eq): Promise<[string, string[]]> => {
+              const queued = essayImageQueue[eq.id] || [];
+              if (queued.length === 0) return [eq.id, []];
+              const urls = await Promise.all(
+                queued.map((item, i) =>
+                  uploadEssayImage(db, {
+                    examId: exam.id,
+                    studentId: activeStudent.id,
+                    questionId: eq.id,
+                    index: i,
+                    file: item.file,
+                  })
+                )
+              );
+              return [eq.id, urls];
+            })
+          );
+          for (const [eqId, urls] of uploadedEntries) {
+            if (urls.length > 0) {
+              uploadedEssayUrls[eqId] = urls;
             }
-
-            uploadedEssayUrls[eq.id] = urls;
           }
         }
 

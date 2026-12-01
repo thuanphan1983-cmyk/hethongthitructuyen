@@ -39,12 +39,12 @@ function canvasToBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob>
 
 /**
  * Nén ảnh bài làm tự luận viết tay phía client:
- * - Giới hạn cạnh tối đa 1600px để giữ độ nét chữ viết tay và công thức Toán
- * - Xuất JPEG chất lượng 0.78 (giảm tiếp xuống 0.65 nếu vẫn > 900KB)
+ * - Thu nhỏ chiều rộng tối đa 1280px (giữ nguyên tỷ lệ) và giới hạn chiều cao 1920px
+ * - Nén JPEG chất lượng 0.78 (giảm nhẹ về 0.68 nếu vượt 350KB) để tải lên & chấm AI cực nhanh (~180KB)
  */
 export async function compressHandwritingImage(
   file: File,
-  maxDimension = 1600
+  maxWidth = 1280
 ): Promise<CompressedImageResult> {
   const originalSize = file.size;
 
@@ -56,14 +56,15 @@ export async function compressHandwritingImage(
   let targetWidth = img.naturalWidth || img.width;
   let targetHeight = img.naturalHeight || img.height;
 
-  if (targetWidth > maxDimension || targetHeight > maxDimension) {
-    if (targetWidth >= targetHeight) {
-      targetHeight = Math.round((targetHeight * maxDimension) / targetWidth);
-      targetWidth = maxDimension;
-    } else {
-      targetWidth = Math.round((targetWidth * maxDimension) / targetHeight);
-      targetHeight = maxDimension;
-    }
+  if (targetWidth > maxWidth) {
+    targetHeight = Math.round((targetHeight * maxWidth) / targetWidth);
+    targetWidth = maxWidth;
+  }
+
+  const maxPortraitHeight = 1920;
+  if (targetHeight > maxPortraitHeight) {
+    targetWidth = Math.round((targetWidth * maxPortraitHeight) / targetHeight);
+    targetHeight = maxPortraitHeight;
   }
 
   const canvas = document.createElement('canvas');
@@ -81,8 +82,8 @@ export async function compressHandwritingImage(
   ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
   let blob = await canvasToBlob(canvas, 0.78);
-  if (blob.size > 900 * 1024) {
-    blob = await canvasToBlob(canvas, 0.65);
+  if (blob.size > 350 * 1024) {
+    blob = await canvasToBlob(canvas, 0.68);
   }
 
   const baseName = file.name.replace(/\.[^.]+$/, '') || 'bai-lam';

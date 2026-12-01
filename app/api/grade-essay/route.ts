@@ -195,56 +195,64 @@ export async function POST(request: NextRequest) {
         ...(submission.auto_score?.essay_grading || {}),
       };
 
-      for (const eq of targetEssayQuestions) {
-        const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
-        const rubricSum = rubric.reduce((acc, step) => acc + (Number(step.points) || 0), 0);
-        const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
-        const imageUrls = Array.isArray(submission.essay_images?.[eq.id])
-          ? submission.essay_images[eq.id]
-          : [];
+      const gradedEntries = await Promise.all(
+        targetEssayQuestions.map(async (eq): Promise<[string, EssayQuestionGrade]> => {
+          const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+          const rubricSum = rubric.reduce((acc, step) => acc + (Number(step.points) || 0), 0);
+          const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+          const imageUrls = Array.isArray(submission!.essay_images?.[eq.id])
+            ? submission!.essay_images[eq.id]
+            : [];
 
-        if (imageUrls.length === 0) {
-          updatedEssayGrading[eq.id] = {
-            question_id: eq.id,
-            question_number: eq.question_number,
-            score: 0,
-            max_score: maxScore,
-            overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
-            steps: rubric.map((r, idx) => ({
-              step: r.step || `Bước ${idx + 1}`,
-              description: r.description,
-              max_points: r.points,
-              earned_points: 0,
-              status: 'missing',
-              feedback: 'Không có bài làm trong ảnh.',
-            })),
-            graded_at: new Date().toISOString(),
-          };
-          continue;
-        }
+          if (imageUrls.length === 0) {
+            return [
+              eq.id,
+              {
+                question_id: eq.id,
+                question_number: eq.question_number,
+                score: 0,
+                max_score: maxScore,
+                overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
+                steps: rubric.map((r, idx) => ({
+                  step: r.step || `Bước ${idx + 1}`,
+                  description: r.description,
+                  max_points: r.points,
+                  earned_points: 0,
+                  status: 'missing',
+                  feedback: 'Không có bài làm trong ảnh.',
+                })),
+                graded_at: new Date().toISOString(),
+              },
+            ];
+          }
 
-        const fetchedParts = await Promise.all(imageUrls.map((url) => fetchImageUrlAsPart(url)));
-        const validImageParts = fetchedParts.filter((p): p is Part => p !== null);
+          const fetchedParts = await Promise.all(imageUrls.map((url) => fetchImageUrlAsPart(url)));
+          const validImageParts = fetchedParts.filter((p): p is Part => p !== null);
 
-        if (validImageParts.length === 0) {
-          return NextResponse.json(
-            { error: `Không tải được ảnh bài làm từ Storage cho câu tự luận ${eq.question_number}.` },
-            { status: 500 }
-          );
-        }
+          if (validImageParts.length === 0) {
+            throw new GeminiApiError(
+              `Không tải được ảnh bài làm từ Storage cho câu tự luận ${eq.question_number}.`,
+              500
+            );
+          }
 
-        const graded = await gradeEssayWithGemini({
-          questionId: eq.id,
-          questionNumber: eq.question_number,
-          questionPrompt: eq.content?.prompt || '',
-          solution: eq.answer?.solution || '',
-          rubric,
-          maxScore,
-          imageParts: validImageParts,
-          apiKey: effectiveGeminiKey,
-        });
+          const graded = await gradeEssayWithGemini({
+            questionId: eq.id,
+            questionNumber: eq.question_number,
+            questionPrompt: eq.content?.prompt || '',
+            solution: eq.answer?.solution || '',
+            rubric,
+            maxScore,
+            imageParts: validImageParts,
+            apiKey: effectiveGeminiKey,
+          });
 
-        updatedEssayGrading[eq.id] = graded;
+          return [eq.id, graded];
+        })
+      );
+
+      for (const [eqId, graded] of gradedEntries) {
+        updatedEssayGrading[eqId] = graded;
       }
 
       const rawAutoScore = gradeObjectiveQuestions(

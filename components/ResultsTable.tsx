@@ -306,53 +306,61 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       ...(targetSub.auto_score?.essay_grading || {}),
     };
 
-    for (const eq of targetQuestions) {
-      const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
-      const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
-      const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
-      const imgs = targetSub.essay_images?.[eq.id] || [];
+    const localGradedEntries = await Promise.all(
+      targetQuestions.map(async (eq): Promise<[string, EssayQuestionGrade]> => {
+        const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+        const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
+        const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+        const imgs = targetSub.essay_images?.[eq.id] || [];
 
-      if (imgs.length === 0) {
-        updatedEssayGrading[eq.id] = {
-          question_id: eq.id,
-          question_number: eq.question_number,
-          score: 0,
-          max_score: maxScore,
-          overall_comment: 'Học sinh chưa tải ảnh bài làm cho câu này.',
-          steps: rubric.map((r, idx) => ({
-            step: r.step || `Bước ${idx + 1}`,
-            description: r.description,
-            max_points: r.points,
-            earned_points: 0,
-            status: 'missing',
-            feedback: 'Không có ảnh bài làm.',
-          })),
-          graded_at: new Date().toISOString(),
-        };
-        continue;
-      }
+        if (imgs.length === 0) {
+          return [
+            eq.id,
+            {
+              question_id: eq.id,
+              question_number: eq.question_number,
+              score: 0,
+              max_score: maxScore,
+              overall_comment: 'Học sinh chưa tải ảnh bài làm cho câu này.',
+              steps: rubric.map((r, idx) => ({
+                step: r.step || `Bước ${idx + 1}`,
+                description: r.description,
+                max_points: r.points,
+                earned_points: 0,
+                status: 'missing',
+                feedback: 'Không có ảnh bài làm.',
+              })),
+              graded_at: new Date().toISOString(),
+            },
+          ];
+        }
 
-      const data = await postGradeEssayWithRetry<{
-        grading?: EssayQuestionGrade;
-        error?: string;
-      }>(
-        {
-          questionId: eq.id,
-          questionNumber: eq.question_number,
-          questionPrompt: eq.content?.prompt || '',
-          solution: eq.answer?.solution || '',
-          rubric,
-          maxScore,
-          imageUrls: imgs,
-          ...(geminiApiKey ? { geminiApiKey } : {}),
-        },
-        onRetry
-      );
+        const data = await postGradeEssayWithRetry<{
+          grading?: EssayQuestionGrade;
+          error?: string;
+        }>(
+          {
+            questionId: eq.id,
+            questionNumber: eq.question_number,
+            questionPrompt: eq.content?.prompt || '',
+            solution: eq.answer?.solution || '',
+            rubric,
+            maxScore,
+            imageUrls: imgs,
+            ...(geminiApiKey ? { geminiApiKey } : {}),
+          },
+          onRetry
+        );
 
-      if (!data.grading) {
-        throw new Error(data.error || 'Lỗi chấm lại bằng AI.');
-      }
-      updatedEssayGrading[eq.id] = data.grading;
+        if (!data.grading) {
+          throw new Error(data.error || 'Lỗi chấm lại bằng AI.');
+        }
+        return [eq.id, data.grading];
+      })
+    );
+
+    for (const [eqId, grading] of localGradedEntries) {
+      updatedEssayGrading[eqId] = grading;
     }
 
     const rawRecomputed = gradeObjectiveQuestions(

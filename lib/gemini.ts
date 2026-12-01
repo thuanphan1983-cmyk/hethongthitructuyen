@@ -23,6 +23,11 @@ export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-3.5-flash-lite',
 ] as const;
 
+export const GEMINI_ESSAY_MODEL_CHAIN = [
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
+] as const;
+
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
 
 export class GeminiApiError extends Error {
@@ -1672,25 +1677,36 @@ export async function gradeEssayWithGemini(params: {
     )
     .join('\n');
 
-  const prompt = `Hãy chấm bài làm tự luận viết tay trong ảnh của học sinh cho câu hỏi Toán sau:
+  const prompt = `Chấm nhanh và chính xác bài làm tự luận viết tay trong ảnh cho câu hỏi sau:
 
 ĐỀ BÀI (Câu ${params.questionNumber} - tối đa ${params.maxScore} điểm):
 ${params.questionPrompt}
 
-${params.solution ? `LỜI GIẢI THAM KHẢO:\n${params.solution}\n` : ''}
-THANG ĐIỂM RUBRIC BẮT BUỘC:
+${params.solution ? `ĐÁP ÁN MẪU:\n${params.solution}\n` : ''}
+RUBRIC BẮT BUỘC:
 ${rubricText}
 
-YÊU CẦU CHẤM ĐIỂM:
-1. Đọc kỹ từng dòng chữ viết tay và phép biến đổi Toán học trong các ảnh bài làm.
-2. Đối chiếu chặt chẽ với từng bước trong Rubric. Cho điểm công tâm:
-   - "correct": làm đúng và đủ ý của bước (đạt tối đa điểm bước đó).
-   - "partial": hướng giải đúng nhưng tính toán nhầm dấu, thiếu điều kiện hoặc trình bày chưa trọn vẹn (cho điểm thành phần hợp lý, làm tròn bội số 0.05 hoặc 0.125/0.25).
-   - "incorrect": biến đổi sai bản chất Toán học.
-   - "missing": học sinh không làm hoặc bỏ qua bước này.
-3. Nếu học sinh giải theo cách khác đúng hoàn toàn về mặt Toán học, vẫn cho đủ điểm tương đương các bước Rubric.
-4. Trong overall_comment và feedback từng bước, chỉ rõ học sinh đúng ở đâu và sai cụ thể ở phép tính/dòng nào (dùng LaTeX $...$ khi trích công thức, nhớ escape backslash chuẩn JSON).
-5. Đảm bảo tổng "score" bằng đúng tổng "earned_points" của các bước và không vượt quá ${params.maxScore}.`;
+YÊU CẦU:
+1. Đọc kỹ phép biến đổi Toán học trong ảnh bài làm và chấm công tâm theo đúng từng bước Rubric ("correct": đúng đủ; "partial": đúng hướng nhưng nhầm dấu/thiếu bước; "incorrect": sai bản chất; "missing": không làm). Chấp nhận cách giải khác nếu đúng Toán học.
+2. Đảm bảo "score" bằng đúng tổng "earned_points" của các bước (<= ${params.maxScore}).
+3. VIẾT CỰC KỲ NGẮN GỌN ĐỂ TĂNG TỐC ĐỘ:
+   - "overall_comment": TỐI ĐA 2–3 câu ngắn gọn đi thẳng vào ý đúng và lỗi sai cốt lõi (dùng LaTeX $...$ khi trích công thức).
+   - "feedback" của mỗi bước: chỉ 1–2 câu súc tích theo đúng Rubric, không viết dài dòng.
+4. TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC (escape backslash chuẩn JSON như \\\\frac, \\\\sqrt):
+{
+  "score": 0.75,
+  "overall_comment": "2-3 câu ngắn gọn nhận xét tổng quan.",
+  "steps": [
+    {
+      "step": "Bước 1",
+      "description": "Nội dung bước 1",
+      "max_points": 0.25,
+      "earned_points": 0.25,
+      "status": "correct",
+      "feedback": "1 câu ngắn chỉ rõ ý đúng/sai."
+    }
+  ]
+}`;
 
   const { data: parsed } = await generateStructuredJsonWithFallback<{
     score: number;
@@ -1700,22 +1716,36 @@ YÊU CẦU CHẤM ĐIỂM:
     ai,
     parts: [{ text: prompt }, ...params.imageParts],
     systemInstruction:
-      'Bạn là giáo viên Toán THPT giàu kinh nghiệm đang chấm thi tự luận viết tay trên giấy. Luôn trả về JSON hợp lệ theo schema và escape chuẩn ký tự LaTeX (\\\\frac, \\\\sqrt...).',
-    responseSchema: ESSAY_GRADING_SCHEMA,
+      'Bạn là giáo viên Toán THPT chấm tự luận nhanh, chính xác theo Rubric. Luôn trả về JSON hợp lệ với temperature thấp và feedback cực kỳ ngắn gọn (tối đa 2-3 câu).',
+    modelChain: GEMINI_ESSAY_MODEL_CHAIN,
+    temperature: 0.1,
+    firstChunkTimeoutMs: 12_000,
+    totalBudgetMs: 30_000,
   });
 
-  const clampedSteps = (parsed.steps || []).map((st, idx) => {
+  const rawSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
+  const clampedSteps = (rawSteps.length > 0 ? rawSteps : params.rubric).map((st, idx) => {
+    const rawStep = (rawSteps[idx] || {}) as Partial<EssayQuestionGrade['steps'][number]>;
     const fallbackRubric = params.rubric[idx];
-    const stepMax = Number(st.max_points) || fallbackRubric?.points || 0;
-    const rawEarned = Number(st.earned_points) || 0;
+    const stepMax = Number(rawStep.max_points) || fallbackRubric?.points || 0;
+    const rawEarned = Number(rawStep.earned_points) || 0;
     const earned = Math.max(0, Math.min(stepMax, Math.round(rawEarned * 100) / 100));
+    const status = (['correct', 'partial', 'incorrect', 'missing'].includes(
+      String(rawStep.status)
+    )
+      ? rawStep.status
+      : earned >= stepMax && stepMax > 0
+      ? 'correct'
+      : earned > 0
+      ? 'partial'
+      : 'missing') as EssayQuestionGrade['steps'][number]['status'];
     return {
-      step: st.step || fallbackRubric?.step || `Bước ${idx + 1}`,
-      description: st.description || fallbackRubric?.description || '',
+      step: rawStep.step || fallbackRubric?.step || `Bước ${idx + 1}`,
+      description: rawStep.description || fallbackRubric?.description || '',
       max_points: stepMax,
       earned_points: earned,
-      status: st.status || 'partial',
-      feedback: st.feedback || '',
+      status,
+      feedback: rawStep.feedback || '',
     };
   });
 
