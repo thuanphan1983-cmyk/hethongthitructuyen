@@ -1047,6 +1047,7 @@ export default function CreateExamPage() {
             saving={saving}
             saveLabel={editingExamId ? 'Cập nhật đề trong kho' : 'Lưu đề vào kho'}
             sourcePages={sourcePages}
+            matrixContext={matrixPrompt.trim() || examData.description}
           />
         )}
 

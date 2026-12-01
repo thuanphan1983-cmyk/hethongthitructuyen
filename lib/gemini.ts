@@ -1164,6 +1164,62 @@ export interface ExamMatrixPlan {
   sections: MatrixSectionPlan[];
 }
 
+const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHIÊM NGẶT (BẮT BUỘC TUÂN THỦ 100%):
+1. KHÔNG RA CÂU HỎI PHỤ THUỘC HÌNH VẼ THIẾU DỮ LIỆU:
+   - Tuyệt đối KHÔNG ra các câu dạng "Cho đồ thị hàm số như hình vẽ bên dưới...", "Cho bảng biến thiên như hình vẽ...", "Quan sát hình bên..." khi không có ảnh.
+   - BẮT BUỘC cung cấp đầy đủ hàm số cụ thể (VD: $y = x^3 - 3x + 1$), tọa độ điểm, hoặc giả thiết hình học bằng lời văn rõ ràng, đầy đủ (hoặc bảng số liệu/bảng giá trị dạng Markdown chuẩn) để học sinh tự giải được 100%.
+2. ĐIỀU KIỆN XÁC ĐỊNH & TÍNH DUY NHẤT CỦA ĐÁP ÁN:
+   - Mọi phương trình, bất phương trình, hàm số, bài toán thực tế đều phải có điều kiện xác định chặt chẽ.
+   - Với Trắc nghiệm 4 lựa chọn (A, B, C, D): chỉ được phép có DUY NHẤT 1 phương án đúng; 3 phương án nhiễu phải sai rõ ràng về bản chất toán học (không mập mờ, không làm tròn gây trùng hoặc gần trùng đáp án).
+3. SỐ LIỆU CHUẨN ĐẸP & CHƯƠNG TRÌNH GDPT 2018 (KẾT NỐI TRI THỨC VỚI CUỘC SỐNG):
+   - Ưu tiên chọn tham số sao cho nghiệm/kết quả là số nguyên hoặc phân số tối giản đẹp.
+   - Nếu là bài toán thực tế có làm tròn số ở Phần III (Trả lời ngắn), PHẢI ghi rõ quy tắc làm tròn ngay cuối đề bài (VD: "làm tròn kết quả đến hàng phần mười" hoặc "đến hàng phần trăm").
+4. BÁM SÁT ĐÚNG PHÂN PHỐI CHƯƠNG TRÌNH HỌC KỲ 1 / HỌC KỲ 2:
+   - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).`;
+
+function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unknown>> {
+  return (list || []).map((item) => {
+    const obj = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    const promptText =
+      typeof obj.question_text === 'string' && obj.question_text.trim()
+        ? obj.question_text
+        : typeof obj.prompt === 'string'
+        ? obj.prompt
+        : '';
+    const stepSolution =
+      typeof obj.step_by_step_solution === 'string'
+        ? obj.step_by_step_solution.trim()
+        : '';
+    const verificationCheck =
+      typeof obj.verification_check === 'string'
+        ? obj.verification_check.trim()
+        : '';
+    const combinedScratchpad = [
+      stepSolution,
+      verificationCheck ? `[Kiểm chứng] ${verificationCheck}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const explanation =
+      typeof obj.explanation === 'string' && obj.explanation.trim()
+        ? obj.explanation
+        : stepSolution;
+    const solution =
+      typeof obj.solution === 'string' && obj.solution.trim()
+        ? obj.solution
+        : stepSolution;
+
+    return {
+      ...obj,
+      prompt: promptText,
+      ...(combinedScratchpad ? { scratchpad_calculation: combinedScratchpad } : {}),
+      ...(explanation ? { explanation } : {}),
+      ...(solution ? { solution } : {}),
+    };
+  });
+}
+
 export async function planExamMatrixWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
@@ -1176,13 +1232,13 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
 {
   "title": "Tên đề thi phù hợp",
   "description": "Mô tả ngắn gọn (lớp, bộ sách Kết nối tri thức, thời gian, tổng điểm)",
-  "matrix_summary": "Tóm tắt phạm vi chương/bài học và tỷ lệ Nhận biết - Thông hiểu - Vận dụng - Vận dụng cao",
+  "matrix_summary": "Tóm tắt phạm vi chương/bài học đúng học kỳ và tỷ lệ Nhận biết - Thông hiểu - Vận dụng - Vận dụng cao",
   "sections": [
     {
       "part": "multiple_choice",
       "count": 12,
       "points_per_question": 0.25,
-      "section_instruction": "Chi tiết chủ đề & mức độ từng câu cho phần này"
+      "section_instruction": "Chi tiết chủ đề & mức độ từng câu cho phần này (đảm bảo câu hỏi tự giải bằng văn bản/công thức/bảng, đúng học kỳ)"
     },
     {
       "part": "true_false",
@@ -1207,14 +1263,15 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
 QUY TẮC:
 - Trường "part" chỉ nhận 1 trong 4 giá trị: "multiple_choice", "true_false", "short_answer", "essay".
 - Nếu đề KHÔNG có phần nào (VD: Đề thi Tốt nghiệp THPT không có Tự luận), đặt count = 0 cho phần đó.
-- Nếu người dùng không nêu số câu cụ thể, tự phân bổ cấu trúc chuẩn 10 điểm theo thời lượng (45p: 8 TN + 2 Đ/S + 2 TLN + 2 Tự luận; 90p: 12 TN + 2 Đ/S + 4 TLN + 3 Tự luận).`;
+- Nếu người dùng không nêu số câu cụ thể, tự phân bổ cấu trúc chuẩn 10 điểm theo thời lượng (45p: 8 TN + 2 Đ/S + 2 TLN + 2 Tự luận; 90p: 12 TN + 2 Đ/S + 4 TLN + 3 Tự luận).
+- Đảm bảo đúng phạm vi Học kỳ 1 / Học kỳ 2 theo yêu cầu, không đưa kiến thức vượt cấp hoặc kỳ sau vào ma trận.`;
 
   const { data: rawPlan, modelUsed } = await generateStructuredJsonWithFallback<ExamMatrixPlan>({
     ai,
     parts: params.parts,
     systemInstruction,
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
-    temperature: 0.2,
+    temperature: 0.1,
     firstChunkTimeoutMs: 15_000,
     totalBudgetMs: 30_000,
   });
@@ -1273,7 +1330,9 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
     {
       "question_number": 1,
       "points": 0.25,
-      "prompt": "Nội dung câu hỏi bọc công thức bằng $...$ (không ghi Câu 1:)",
+      "question_text": "Nội dung đề bài chặt chẽ, đầy đủ dữ kiện, bọc công thức trong $...$ (không ghi Câu 1:)",
+      "step_by_step_solution": "Giải chi tiết từng bước từ đầu đến cuối, kiểm tra ĐKXĐ, đối chiếu đảm bảo chỉ có duy nhất 1 đáp án đúng (súc tích 2-4 dòng).",
+      "verification_check": "Xác nhận câu hỏi không phụ thuộc hình vẽ bị thiếu, đúng học kỳ và số liệu khớp 100% đáp án chốt.",
       "options": [
         { "label": "A", "text": "..." },
         { "label": "B", "text": "..." },
@@ -1281,7 +1340,7 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
         { "label": "D", "text": "..." }
       ],
       "correct_answer": "A",
-      "explanation": "Giải thích súc tích 2-3 dòng, đi thẳng vào công thức cốt lõi và đáp án."
+      "explanation": "Lời giải súc tích 2-3 dòng nêu công thức cốt lõi và đáp án."
     }
   ]
 }`;
@@ -1292,14 +1351,16 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
     {
       "question_number": 1,
       "points": 1.0,
-      "prompt": "Nội dung dẫn chung của câu hỏi Đúng/Sai...",
+      "question_text": "Nội dung dẫn chung chặt chẽ, đầy đủ hàm số/giả thiết (không tham chiếu hình vẽ thiếu)...",
+      "step_by_step_solution": "Kiểm chứng tính toán lần lượt từng ý a, b, c, d rõ ràng không mơ hồ (súc tích mỗi ý 1 dòng).",
+      "verification_check": "Xác nhận không phụ thuộc hình vẽ thiếu, đúng học kỳ, mỗi ý Đúng/Sai chuẩn xác 100%.",
       "statements": [
         { "label": "a", "text": "Mệnh đề a...", "is_true": true },
         { "label": "b", "text": "Mệnh đề b...", "is_true": false },
         { "label": "c", "text": "Mệnh đề c...", "is_true": true },
         { "label": "d", "text": "Mệnh đề d...", "is_true": false }
       ],
-      "explanation": "Giải thích ngắn gọn mỗi ý 1 dòng (tối đa 4 dòng)."
+      "explanation": "Giải thích súc tích mỗi ý 1 dòng."
     }
   ]
 }`;
@@ -1310,10 +1371,12 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
     {
       "question_number": 1,
       "points": 0.5,
-      "prompt": "Nội dung câu hỏi (không chèn Đáp số: ....)",
+      "question_text": "Nội dung câu hỏi (ghi rõ quy tắc làm tròn nếu kết quả thập phân, không chèn Đáp số: ....)",
+      "step_by_step_solution": "Giải chi tiết từng bước, kiểm tra ĐKXĐ và kiểm tra làm tròn đúng chuẩn (2-4 dòng súc tích).",
+      "verification_check": "Xác nhận số liệu đẹp/chính xác, đáp án số học duy nhất khớp 100%.",
       "correct_answer": "12.5",
       "accepted_variants": ["12,5", "25/2"],
-      "explanation": "Giải thích súc tích 2-3 dòng ra kết quả cuối."
+      "explanation": "Lời giải súc tích 2-3 dòng ra đáp số."
     }
   ]
 }`;
@@ -1323,8 +1386,10 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
     {
       "question_number": 1,
       "points": 1.0,
-      "prompt": "Nội dung câu hỏi tự luận...",
-      "solution": "Lời giải chuẩn mực súc tích theo từng bước.",
+      "question_text": "Nội dung câu tự luận chặt chẽ, đầy đủ giả thiết...",
+      "step_by_step_solution": "Giải chi tiết từng bước từ đầu đến cuối, kiểm tra ĐKXĐ và đối chiếu nghiệm.",
+      "verification_check": "Xác nhận câu hỏi rõ ràng, đúng học kỳ, tổng điểm Rubric bằng đúng points.",
+      "solution": "Lời giải mẫu sư phạm súc tích, chuẩn xác từng bước.",
       "rubric": [
         { "step": "Bước 1", "description": "Đặt điều kiện / thiết lập phương trình", "points": 0.5 },
         { "step": "Bước 2", "description": "Giải ra kết quả và kết luận", "points": 0.5 }
@@ -1363,17 +1428,24 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
 
   const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT.
 
-NHIỆM VỤ: Chỉ biên soạn ĐÚNG ${params.count} câu hỏi cho ${partNameMap[params.part]} (đánh số từ ${startNum} đến ${startNum + params.count - 1}), mỗi câu khoảng ${params.pointsPerQuestion} điểm.
+NHIỆM VỤ: Biên soạn ĐÚNG ${params.count} câu hỏi cho ${partNameMap[params.part]} (đánh số từ ${startNum} đến ${startNum + params.count - 1}), mỗi câu khoảng ${params.pointsPerQuestion} điểm.
 
-QUY TẮC BẮT BUỘC:
-1. ĐỘ CHÍNH XÁC TOÁN HỌC 100%: Kiểm chứng cẩn thận điều kiện xác định, phép tính, nghiệm và đáp án; Phần I có duy nhất 1 phương án đúng; Phần II phân bổ cả ý Đúng và Sai hợp lý; Phần III có đáp án số học duy nhất và accepted_variants; Phần IV có tổng điểm các bước rubric bằng đúng điểm của câu.
-2. VIẾT SÚC TÍCH ĐỂ TĂNG TỐC ĐỘ: Trường "explanation" (hoặc "solution") đi thẳng vào công thức cốt lõi, phép tính chính và đáp số (tối đa 2–4 dòng/câu).
-3. ĐỊNH DẠNG CHUẨN KATEX & WEB:
-   - Mọi công thức Toán bọc bằng $...$ hoặc $$...$$ (escape backslash đúng chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}...).
-   - Không ghi "Câu X:" ở đầu prompt; không chèn dòng "Đáp số: ..." vào câu trả lời ngắn.
-   - Bảng số liệu viết chuẩn Markdown | Cột 1 | Cột 2 | với hàng | --- | --- | và \\n giữa mỗi hàng.
-   - Tuyệt đối KHÔNG sinh <svg>, ASCII art, <br> hay <img>.
-4. TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU:
+${STRICT_MATH_QUALITY_RULES}
+
+CƠ CHẾ TỰ GIẢI NGƯỢC & KIỂM CHỨNG CHÉO TRƯỚC KHI CHỐT ĐÁP ÁN:
+- Với MỖI câu hỏi, bắt buộc viết JSON theo ĐÚNG trình tự 4 bước:
+  1) "question_text": Đề bài đầy đủ, chặt chẽ.
+  2) "step_by_step_solution": Giải chi tiết từng bước từ đầu đến cuối, kiểm tra ĐKXĐ và kiểm tra xem có khả năng xảy ra 2 đáp án đúng hay lỗ hổng logic không (viết súc tích 2–4 dòng cốt lõi để tối ưu tốc độ).
+  3) "verification_check": Xác nhận ngắn gọn rằng câu hỏi không phụ thuộc hình vẽ thiếu dữ liệu, đúng học kỳ, số liệu khớp 100% đáp án.
+  4) "correct_answer" / "statements" / "rubric": CHỈ CHỐT sau khi đã giải và kiểm chứng xong ở bước 2–3.
+
+ĐỊNH DẠNG CHUẨN KATEX & WEB:
+- Mọi công thức Toán bọc bằng $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).
+- Không ghi tiền tố "Câu X:" ở đầu "question_text"; không chèn dòng "Đáp số: ..." vào câu trả lời ngắn.
+- Bảng số liệu viết chuẩn Markdown | Cột 1 | Cột 2 | với hàng phân cách | --- | --- | và \\n giữa mỗi hàng.
+- Tuyệt đối KHÔNG sinh <svg>, ASCII art, <br> hay <img>.
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU:
 ${getSectionJsonTemplate(params.part)}`;
 
   const userPromptSections = [
@@ -1399,7 +1471,7 @@ ${getSectionJsonTemplate(params.part)}`;
     parts: requestParts,
     systemInstruction,
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
-    temperature: 0.2,
+    temperature: 0.1,
     firstChunkTimeoutMs: 18_000,
     totalBudgetMs: 48_000,
   });
@@ -1412,13 +1484,15 @@ ${getSectionJsonTemplate(params.part)}`;
     ? ((rawSection as Record<string, unknown>)[params.part] as unknown[])
     : [];
 
+  const mappedRaw = mapSelfVerifiedRawQuestions(extractedQuestions);
+
   const partialRaw: ParsedExamData = {
     title: params.examTitle,
     description: params.examDescription,
-    multiple_choice: params.part === 'multiple_choice' ? (extractedQuestions as ParsedExamData['multiple_choice']) : [],
-    true_false: params.part === 'true_false' ? (extractedQuestions as ParsedExamData['true_false']) : [],
-    short_answer: params.part === 'short_answer' ? (extractedQuestions as ParsedExamData['short_answer']) : [],
-    essay: params.part === 'essay' ? (extractedQuestions as ParsedExamData['essay']) : [],
+    multiple_choice: params.part === 'multiple_choice' ? (mappedRaw as unknown as ParsedExamData['multiple_choice']) : [],
+    true_false: params.part === 'true_false' ? (mappedRaw as unknown as ParsedExamData['true_false']) : [],
+    short_answer: params.part === 'short_answer' ? (mappedRaw as unknown as ParsedExamData['short_answer']) : [],
+    essay: params.part === 'essay' ? (mappedRaw as unknown as ParsedExamData['essay']) : [],
   };
 
   const normalized = normalizeParsedExam(partialRaw, params.examTitle);
@@ -1443,6 +1517,56 @@ ${getSectionJsonTemplate(params.part)}`;
   };
 }
 
+export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
+  part: ExamMatrixPartKey;
+  questionNumber: number;
+  points: number;
+  examTitle: string;
+  examDescription: string;
+  currentQuestionPrompt: string;
+  matrixContext?: string;
+  avoidTopics?: string[];
+  apiKey?: string;
+}): Promise<{
+  part: ExamMatrixPartKey;
+  question: ParsedExamData[ExamMatrixPartKey][number];
+  modelUsed: string;
+}> {
+  const replaceGuidance = [
+    params.matrixContext ? `Bối cảnh ma trận/yêu cầu gốc: ${params.matrixContext}` : '',
+    `CÂU HỎI HIỆN TẠI CẦN ĐỔI SANG MỘT CÂU MỚI TƯƠNG ĐƯƠNG CÙNG CHỦ ĐỀ & MỨC ĐỘ (tuyệt đối tạo bài toán mới hoàn toàn, KHÔNG lặp lại số liệu hoặc lời văn cũ):\n"${params.currentQuestionPrompt}"`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const res = await generateExamSectionFromMatrixWithGemini({
+    part: params.part,
+    count: 1,
+    startQuestionNumber: params.questionNumber,
+    pointsPerQuestion: params.points > 0 ? params.points : 0.25,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    matrixSummary: params.matrixContext || '',
+    sectionInstruction: replaceGuidance,
+    promptText: '',
+    avoidTopics: [
+      ...(params.currentQuestionPrompt ? [params.currentQuestionPrompt.slice(0, 140)] : []),
+      ...(params.avoidTopics || []),
+    ],
+    apiKey: params.apiKey,
+  });
+
+  if (!res.questions || res.questions.length === 0) {
+    throw new GeminiApiError('AI chưa trả về câu hỏi thay thế hợp lệ. Vui lòng bấm thử lại.', 500);
+  }
+
+  return {
+    part: params.part,
+    question: res.questions[0],
+    modelUsed: res.modelUsed,
+  };
+}
+
 export async function generateExamFromMatrixWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
@@ -1454,28 +1578,20 @@ export async function generateExamFromMatrixWithGemini(params: {
 
 NHIỆM VỤ: Dựa vào mô tả yêu cầu hoặc bảng Ma trận / Bản đặc tả đính kèm, hãy BIÊN SOẠN MỚI HOÀN TOÀN một đề thi hoàn chỉnh, chất lượng cao, chính xác 100% về mặt Toán học.
 
-CÁC QUY CHUẨN BẮT BUỘC:
-1. KHỚP CHUẨN MA TRẬN & CẤU TRÚC 4 PHẦN BỘ GD&ĐT:
-- Tuân thủ chính xác số lượng câu hỏi, phân bố chủ đề/chương, mức độ tư duy (Nhận biết, Thông hiểu, Vận dụng, Vận dụng cao), thang điểm từng câu và thời gian làm bài.
-- Phần II (Đúng/Sai): mỗi câu gồm 4 mệnh đề a, b, c, d rành mạch.
-- Phần III (Trả lời ngắn): đáp án số học duy nhất kèm accepted_variants, TUYỆT ĐỐI KHÔNG chèn dòng "Đáp số: ...." vào prompt.
-- Phần IV (Tự luận): kèm "solution" súc tích và "rubric" cộng lại bằng đúng "points".
+${STRICT_MATH_QUALITY_RULES}
 
-2. ĐỊNH DẠNG LATEX & BẢNG SỐ LIỆU CHUẨN KATEX:
-- Toàn bộ công thức toán PHẢI đặt trong \`$...$\` hoặc \`$$...$$\` với escape backslash đúng chuẩn JSON (\`\\\\frac\`, \`\\\\sqrt\`, ...).
-- KHÔNG bao gồm tiền tố "Câu 1:", "Câu 2:" trong "prompt".
-- Trường "explanation" (hoặc "solution") viết SÚC TÍCH (tối đa 2–4 dòng/câu).
-- Các bảng số liệu thống kê xuất chuẩn Markdown \`| Cột 1 | Cột 2 |\` với dòng \`| --- | --- |\` và \`\\n\` giữa mỗi hàng.
-- TUYỆT ĐỐI KHÔNG tự vẽ hình bằng \`<svg>\`, ASCII art, thẻ \`<br>\`, \`<br/>\` hay \`<img ...>\`.
+CƠ CHẾ TỰ GIẢI NGƯỢC & KIỂM CHỨNG CHÉO:
+- Mọi câu hỏi phải đi theo đúng thứ tự: "question_text" -> "step_by_step_solution" -> "verification_check" -> mới chốt "correct_answer" / "statements" / "rubric".
+- ĐỊNH DẠNG: Bọc công thức toán bằng \`$...$\` hoặc \`$$...$$\` (escape chuẩn JSON \`\\\\frac\`, \`\\\\sqrt\`...), KHÔNG ghi "Câu 1:", bảng số liệu viết Markdown \`| Cột 1 | Cột 2 |\` với \`| --- | --- |\` và \`\\n\`, TUYỆT ĐỐI không sinh \`<svg>\`, ASCII art, \`<br>\` hay \`<img>\`.
 
-3. TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
 {
   "title": "...",
   "description": "...",
-  "multiple_choice": [{ "question_number": 1, "points": 0.25, "prompt": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
-  "true_false": [{ "question_number": 1, "points": 1.0, "prompt": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
-  "short_answer": [{ "question_number": 1, "points": 0.5, "prompt": "...", "correct_answer": "...", "accepted_variants": ["..."], "explanation": "..." }],
-  "essay": [{ "question_number": 1, "points": 1.0, "prompt": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }]
+  "multiple_choice": [{ "question_number": 1, "points": 0.25, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
+  "true_false": [{ "question_number": 1, "points": 1.0, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
+  "short_answer": [{ "question_number": 1, "points": 0.5, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "...", "accepted_variants": ["..."], "explanation": "..." }],
+  "essay": [{ "question_number": 1, "points": 1.0, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }]
 }`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
@@ -1483,12 +1599,20 @@ CÁC QUY CHUẨN BẮT BUỘC:
     parts: params.parts,
     systemInstruction,
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
-    temperature: 0.2,
+    temperature: 0.1,
     firstChunkTimeoutMs: 18_000,
     totalBudgetMs: 54_000,
   });
 
-  const normalized = normalizeParsedExam(parsed, params.fallbackTitle);
+  const preMapped: ParsedExamData = {
+    ...parsed,
+    multiple_choice: mapSelfVerifiedRawQuestions(parsed?.multiple_choice || []) as unknown as ParsedExamData['multiple_choice'],
+    true_false: mapSelfVerifiedRawQuestions(parsed?.true_false || []) as unknown as ParsedExamData['true_false'],
+    short_answer: mapSelfVerifiedRawQuestions(parsed?.short_answer || []) as unknown as ParsedExamData['short_answer'],
+    essay: mapSelfVerifiedRawQuestions(parsed?.essay || []) as unknown as ParsedExamData['essay'],
+  };
+
+  const normalized = normalizeParsedExam(preMapped, params.fallbackTitle);
 
   // Bảo đảm đánh số tuần tự 1..N ở từng phần và loại bỏ hoàn toàn metadata ảnh không áp dụng
   const stripFigureMeta = <T extends { question_number: number }>(

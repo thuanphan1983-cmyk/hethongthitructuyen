@@ -8,6 +8,7 @@ import {
   generateExamFromMatrixWithGemini,
   generateExamSectionFromMatrixWithGemini,
   planExamMatrixWithGemini,
+  regenerateSingleQuestionFromMatrixWithGemini,
 } from '@/lib/gemini';
 
 export const maxDuration = 60;
@@ -201,6 +202,10 @@ export async function POST(request: NextRequest) {
     let sectionInstruction = '';
     let extractedMatrixText = '';
     let avoidTopics: string[] = [];
+    let currentQuestionPrompt = '';
+    let matrixContext = '';
+    let questionNumber = 1;
+    let singlePoints = 0.25;
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
@@ -234,11 +239,15 @@ export async function POST(request: NextRequest) {
         count?: number;
         startQuestionNumber?: number;
         pointsPerQuestion?: number;
+        questionNumber?: number;
+        points?: number;
         examTitle?: string;
         examDescription?: string;
         matrixSummary?: string;
         sectionInstruction?: string;
         extractedMatrixText?: string;
+        currentQuestionPrompt?: string;
+        matrixContext?: string;
         avoidTopics?: string[];
       };
       mode = typeof body.mode === 'string' ? body.mode.trim() : '';
@@ -253,6 +262,8 @@ export async function POST(request: NextRequest) {
       startQuestionNumber = Math.max(1, Math.round(Number(body.startQuestionNumber) || 1));
       pointsPerQuestion =
         Number(body.pointsPerQuestion) > 0 ? Number(body.pointsPerQuestion) : 0.25;
+      questionNumber = Math.max(1, Math.round(Number(body.questionNumber) || 1));
+      singlePoints = Number(body.points) > 0 ? Number(body.points) : pointsPerQuestion;
       examTitle = typeof body.examTitle === 'string' ? body.examTitle.trim() : '';
       examDescription =
         typeof body.examDescription === 'string' ? body.examDescription.trim() : '';
@@ -262,6 +273,10 @@ export async function POST(request: NextRequest) {
         typeof body.sectionInstruction === 'string' ? body.sectionInstruction.trim() : '';
       extractedMatrixText =
         typeof body.extractedMatrixText === 'string' ? body.extractedMatrixText.trim() : '';
+      currentQuestionPrompt =
+        typeof body.currentQuestionPrompt === 'string' ? body.currentQuestionPrompt.trim() : '';
+      matrixContext =
+        typeof body.matrixContext === 'string' ? body.matrixContext.trim() : '';
       avoidTopics = Array.isArray(body.avoidTopics)
         ? body.avoidTopics.map((t) => String(t).trim()).filter(Boolean).slice(0, 30)
         : [];
@@ -270,6 +285,36 @@ export async function POST(request: NextRequest) {
     const auth = await authenticateTeacherAiRequest(request, bodyApiKey);
     if (!auth.ok) {
       return auth.response;
+    }
+
+    // ==================== MODE 3: ĐỔI 1 CÂU HỎI KHÁC TƯƠNG ĐƯƠNG (~2 GIÂY) ====================
+    if (mode === 'regenerate_question') {
+      if (!currentQuestionPrompt) {
+        return NextResponse.json(
+          { error: 'Thiếu nội dung câu hỏi hiện tại cần tạo lại.' },
+          { status: 400 }
+        );
+      }
+
+      const result = await regenerateSingleQuestionFromMatrixWithGemini({
+        part: sectionPart,
+        questionNumber,
+        points: singlePoints,
+        examTitle: examTitle || customTitle || 'Đề kiểm tra Toán',
+        examDescription,
+        currentQuestionPrompt,
+        matrixContext: matrixContext || matrixSummary || promptText,
+        avoidTopics,
+        apiKey: auth.clientApiKey,
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: 'regenerate_question',
+        part: result.part,
+        question: result.question,
+        modelUsed: result.modelUsed,
+      });
     }
 
     // ==================== MODE 2: SINH 1 PHẦN CỤ THỂ (NHANH 3-5 GIÂY) ====================
