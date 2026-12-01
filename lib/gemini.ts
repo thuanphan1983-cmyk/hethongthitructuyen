@@ -12,17 +12,15 @@ import type {
 
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.0-flash',
-  'gemini-3.6-flash',
   'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
   'gemini-3.8-flash',
   'gemini-3.1-flash-lite',
 ] as const;
 
 export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
+  'gemini-3.5-flash-lite',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -84,20 +82,45 @@ function isTimeoutErrorMessage(msg: string): boolean {
   );
 }
 
+function isModelNotFoundOrDeprecatedError(msg: string, errorObj?: unknown): boolean {
+  const status =
+    errorObj && typeof errorObj === 'object' && 'status' in errorObj
+      ? Number((errorObj as { status?: unknown }).status)
+      : NaN;
+  if (status === 404) {
+    return true;
+  }
+  const lower = msg.toLowerCase();
+  return (
+    /\b404\b/.test(msg) ||
+    lower.includes('not_found') ||
+    lower.includes('not found') ||
+    lower.includes('no longer available') ||
+    lower.includes('deprecated') ||
+    lower.includes('is not supported for generatecontent')
+  );
+}
+
 function shouldFallbackModel(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error || '');
   if (isAuthErrorMessage(msg, error)) {
     return false;
   }
+  const status =
+    error && typeof error === 'object' && 'status' in error
+      ? Number((error as { status?: unknown }).status)
+      : NaN;
   const lower = msg.toLowerCase();
   return (
     isRateLimitOrOverloadMessage(msg) ||
     isTimeoutErrorMessage(msg) ||
-    /\b(?:500|404|400)\b/.test(msg) ||
-    lower.includes('not_found') ||
-    lower.includes('not found') ||
+    isModelNotFoundOrDeprecatedError(msg, error) ||
+    status === 429 ||
+    status === 503 ||
+    status === 500 ||
+    status === 400 ||
+    /\b(?:500|400)\b/.test(msg) ||
     lower.includes('not supported') ||
-    lower.includes('no longer available') ||
     lower.includes('empty') ||
     lower.includes('syntaxerror') ||
     lower.includes('json')
@@ -263,6 +286,9 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       `Hệ thống AI đang quá tải (${is503 ? '503' : '429'}). Đã thử qua tất cả các model dự phòng nhưng chưa thành công. Vui lòng thử lại sau ít giây hoặc nhập Gemini API Key cá nhân. Chi tiết: ${finalMsg}`,
       is503 ? 503 : 429
     );
+  }
+  if (isModelNotFoundOrDeprecatedError(finalMsg, lastError)) {
+    throw new GeminiApiError(finalMsg, 404);
   }
   throw new GeminiApiError(finalMsg, 500);
 }

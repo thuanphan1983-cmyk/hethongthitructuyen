@@ -467,7 +467,7 @@ export default function CreateExamPage() {
                 geminiApiKey: savedKey || undefined,
               }),
             }),
-          `Đang thử lại ${stepTitle} bằng model dự phòng (gemini-2.5-flash-lite)...`
+          `Đang thử lại ${stepTitle} bằng model dự phòng (gemini-3.5-flash-lite)...`
         );
 
         const rawQs = Array.isArray(sectionPayload.questions)
