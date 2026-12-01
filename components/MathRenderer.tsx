@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import katex from 'katex';
+import { ZoomIn } from 'lucide-react';
+import { FigureLightboxModal } from './QuestionFigure';
 
 type MathToken =
   | { type: 'text'; content: string }
@@ -340,6 +342,46 @@ function tokenizeMathText(input: string): MathToken[] {
   return tokens;
 }
 
+function InlineZoomableImage({ src, alt }: { src: string; alt: string }) {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <span
+        role="button"
+        tabIndex={0}
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          setOpen(true);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(true);
+          }
+        }}
+        title="Bấm vào hình để phóng to"
+        className="question-figure-frame group relative cursor-zoom-in transition-shadow hover:border-blue-300 hover:shadow-md"
+      >
+        <img src={src} alt={alt} className="question-figure-img rounded" />
+        <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+          <ZoomIn className="h-3 w-3" />
+          <span>Phóng to</span>
+        </span>
+      </span>
+      {open && (
+        <FigureLightboxModal
+          imageUrl={src}
+          alt={alt}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
 function renderTextWithFormatting(text: string, keyPrefix: string): React.ReactNode[] {
   const unescaped = text.replace(/\\\$/g, '$');
   const lines = unescaped.split('\n');
@@ -357,17 +399,11 @@ function renderTextWithFormatting(text: string, keyPrefix: string): React.ReactN
             ? altMatch[1] || altMatch[2] || 'Hình minh họa'
             : 'Hình minh họa';
           nodes.push(
-            <span
+            <InlineZoomableImage
               key={`${keyPrefix}-img-${lineIdx}-${partIdx}`}
-              className="my-2 flex w-full justify-center rounded-lg bg-white p-2"
-            >
-              <img
-                src={rawSrc}
-                alt={altText}
-                style={{ maxWidth: '100%', height: 'auto', objectFit: 'contain' }}
-                className="mx-auto block max-h-72 rounded bg-white"
-              />
-            </span>
+              src={rawSrc}
+              alt={altText}
+            />
           );
           return;
         }

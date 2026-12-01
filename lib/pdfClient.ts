@@ -8,11 +8,12 @@ export interface RenderedExamPage {
 
 /**
  * Chuẩn hóa và kẹp tọa độ khung bao [ymin, xmin, ymax, xmax] trong thang 0..1000,
- * cộng thêm lề an toàn nhẹ (mặc định 4 đơn vị) để tránh cắt mất nhãn trục/mũi tên.
+ * mặc định tự động cộng thêm lề an toàn ít nhất 25 đơn vị (2.5% kích thước trang)
+ * về cả 4 phía để không cắt mất nhãn trục Ox/Oy, mũi tên, tên đỉnh hay chú thích.
  */
 export function normalizeFigureBbox(
   rawBbox?: number[] | null,
-  safetyPad = 4
+  safetyPad = 25
 ): [number, number, number, number] | null {
   if (!Array.isArray(rawBbox) || rawBbox.length !== 4) return null;
   const nums = rawBbox.map((v) => Number(v));
@@ -299,7 +300,7 @@ export async function attachCroppedFiguresFromPages(
 
   const cropOne = async <T extends CropTarget>(q: T, prefix: string): Promise<T> => {
     if (q.figure_url) return q;
-    const normalized = normalizeFigureBbox(q.figure_bbox, 5);
+    const normalized = normalizeFigureBbox(q.figure_bbox, 25);
     if (!normalized) return q;
 
     const pageObj =
