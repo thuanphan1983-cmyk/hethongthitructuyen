@@ -65,6 +65,7 @@ async function buildMatrixFileParts(params: {
     });
     for (let i = 0; i < matrixPages.length; i += 1) {
       const pageBuf = Buffer.from(await matrixPages[i].arrayBuffer());
+      if (pageBuf.length === 0) continue;
       parts.push({ text: `[Trang Ma trận ${i + 1}]` });
       parts.push({
         inlineData: {
@@ -125,6 +126,7 @@ async function buildMatrixFileParts(params: {
       text: `--- NỘI DUNG FILE MA TRẬN WORD (${matrixFile.name}) — giữ nguyên thẻ <table>, colspan, rowspan ---\n${htmlContent}`,
     });
     for (const img of embeddedMatrixImages) {
+      if (!img.base64 || !img.base64.trim()) continue;
       parts.push({ text: `[Ảnh đính kèm trong file Ma trận #${img.index}]` });
       parts.push({
         inlineData: {
@@ -272,7 +274,7 @@ export async function POST(request: NextRequest) {
 
     // ==================== MODE 2: SINH 1 PHẦN CỤ THỂ (NHANH 3-5 GIÂY) ====================
     if (mode === 'section') {
-      const extraParts: Part[] = extractedMatrixText
+      const extraParts: Part[] = extractedMatrixText.trim()
         ? [{ text: `CHI TIẾT TỆP MA TRẬN GỐC:\n${extractedMatrixText}` }]
         : [];
       const result = await generateExamSectionFromMatrixWithGemini({
