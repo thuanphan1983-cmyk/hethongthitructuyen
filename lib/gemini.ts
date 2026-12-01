@@ -27,22 +27,10 @@ export class GeminiApiError extends Error {
   }
 }
 
-function isAuthErrorMessage(msg: string): boolean {
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('api_key_invalid') ||
-    lower.includes('api key not valid') ||
-    lower.includes('invalid api key') ||
-    lower.includes('permission_denied') ||
-    lower.includes('401')
-  );
-}
-
 function isRateLimitOrOverloadMessage(msg: string): boolean {
   const lower = msg.toLowerCase();
   return (
-    lower.includes('429') ||
-    lower.includes('503') ||
+    /(?:\b(?:429|503)\b|"code"\s*:\s*(?:429|503)\b)/i.test(msg) ||
     lower.includes('resource_exhausted') ||
     lower.includes('rate limit') ||
     lower.includes('quota') ||
@@ -53,6 +41,28 @@ function isRateLimitOrOverloadMessage(msg: string): boolean {
   );
 }
 
+function isAuthErrorMessage(msg: string, errorObj?: unknown): boolean {
+  if (isRateLimitOrOverloadMessage(msg)) {
+    return false;
+  }
+  const status =
+    errorObj && typeof errorObj === 'object' && 'status' in errorObj
+      ? Number((errorObj as { status?: unknown }).status)
+      : NaN;
+  if (status === 401 || status === 403) {
+    return true;
+  }
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid') ||
+    lower.includes('invalid api key') ||
+    lower.includes('permission_denied') ||
+    lower.includes('unauthenticated') ||
+    /(?:"code"\s*:\s*401\b|\bstatus\s*[:=]\s*401\b|\bhttp\s*401\b)/i.test(msg)
+  );
+}
+
 function isTimeoutErrorMessage(msg: string): boolean {
   const lower = msg.toLowerCase();
   return (
@@ -60,22 +70,20 @@ function isTimeoutErrorMessage(msg: string): boolean {
     lower.includes('timed out') ||
     lower.includes('aborterror') ||
     lower.includes('abort') ||
-    lower.includes('504')
+    /\b504\b/.test(msg)
   );
 }
 
 function shouldFallbackModel(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error || '');
-  if (isAuthErrorMessage(msg)) {
+  if (isAuthErrorMessage(msg, error)) {
     return false;
   }
   const lower = msg.toLowerCase();
   return (
     isRateLimitOrOverloadMessage(msg) ||
     isTimeoutErrorMessage(msg) ||
-    lower.includes('500') ||
-    lower.includes('404') ||
-    lower.includes('400') ||
+    /\b(?:500|404|400)\b/.test(msg) ||
     lower.includes('not_found') ||
     lower.includes('not found') ||
     lower.includes('not supported') ||
@@ -220,7 +228,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   if (lastError instanceof GeminiApiError) {
     throw lastError;
   }
-  if (isAuthErrorMessage(finalMsg)) {
+  if (isAuthErrorMessage(finalMsg, lastError)) {
     throw new GeminiApiError(finalMsg, 401);
   }
   if (isTimeoutErrorMessage(finalMsg)) {
