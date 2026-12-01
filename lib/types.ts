@@ -28,6 +28,7 @@ export interface MultipleChoiceQuestionInput {
   figure_page?: number;
   figure_bbox?: number[];
   options: MultipleChoiceOption[];
+  scratchpad_calculation?: string;
   correct_answer: 'A' | 'B' | 'C' | 'D';
   explanation: string;
 }
@@ -42,6 +43,7 @@ export interface TrueFalseQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  scratchpad_calculation?: string;
   statements: TrueFalseStatement[];
   explanation: string;
 }
@@ -56,6 +58,7 @@ export interface ShortAnswerQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  scratchpad_calculation?: string;
   correct_answer: string;
   accepted_variants: string[];
   explanation: string;
@@ -71,6 +74,7 @@ export interface EssayQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  scratchpad_calculation?: string;
   solution: string;
   rubric: EssayRubricStep[];
 }

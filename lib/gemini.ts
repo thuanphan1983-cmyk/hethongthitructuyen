@@ -132,7 +132,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     let firstChunkTimer: ReturnType<typeof setTimeout> | null = !isLastModel
       ? setTimeout(
           () => controller.abort(new Error(`First chunk timeout on ${model}`)),
-          Math.min(overallMs, 16_000)
+          Math.min(overallMs, 22_000)
         )
       : null;
 
@@ -150,9 +150,6 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         temperature: 0.1,
         responseMimeType: 'application/json' as const,
         responseSchema: params.responseSchema,
-        ...(model === 'gemini-2.5-flash'
-          ? { thinkingConfig: { thinkingBudget: 512 } }
-          : {}),
         abortSignal: controller.signal,
         httpOptions: {
           timeout: overallMs,
@@ -317,6 +314,19 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
           'points',
           'prompt',
           'options',
+          'scratchpad_calculation',
+          'correct_answer',
+          'explanation',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'options',
+          'scratchpad_calculation',
           'correct_answer',
           'explanation',
         ],
@@ -343,10 +353,15 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
               },
             },
           },
+          scratchpad_calculation: {
+            type: Type.STRING,
+            description:
+              'BẮT BUỘC viết trước correct_answer. Nếu tài liệu gốc có sẵn đáp án (bảng đáp án cuối đề, chữ gạch chân/in đậm/tô đỏ/tô vàng, lời giải sẵn) ghi rõ "Theo đáp án gốc: ..." và giữ nguyên đáp án đó. Nếu chưa có đáp án: giải nháp từng bước (đặt điều kiện xác định, biến đổi đại số/đạo hàm/tích phân, đối chiếu lại với 4 phương án A, B, C, D) rồi mới chốt.',
+          },
           correct_answer: {
             type: Type.STRING,
             enum: ['A', 'B', 'C', 'D'],
-            description: 'Đáp án đúng do AI tự giải kiểm chứng chính xác 100%.',
+            description: 'Đáp án đúng chốt sau bước scratchpad_calculation hoặc lấy chính xác 100% từ đáp án đề gốc.',
           },
           explanation: {
             type: Type.STRING,
@@ -360,7 +375,25 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
       description: 'Phần II: Danh sách câu hỏi trắc nghiệm Đúng/Sai gồm 4 ý a, b, c, d.',
       items: {
         type: Type.OBJECT,
-        required: ['question_number', 'points', 'prompt', 'statements', 'explanation'],
+        required: [
+          'question_number',
+          'points',
+          'prompt',
+          'scratchpad_calculation',
+          'statements',
+          'explanation',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'scratchpad_calculation',
+          'statements',
+          'explanation',
+        ],
         properties: {
           question_number: { type: Type.INTEGER },
           points: {
@@ -369,6 +402,11 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
           },
           prompt: { type: Type.STRING },
           ...FIGURE_SCHEMA_FIELDS,
+          scratchpad_calculation: {
+            type: Type.STRING,
+            description:
+              'BẮT BUỘC viết trước statements. Nếu đề gốc có sẵn đáp án Đ/S cho a,b,c,d thì ghi rõ theo đáp án gốc. Nếu chưa có: phân tích tính toán từng ý a, b, c, d, kiểm tra kỹ điều kiện biên, dấu bất đẳng thức và làm tròn số trước khi gán is_true.',
+          },
           statements: {
             type: Type.ARRAY,
             items: {
@@ -394,6 +432,19 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
           'question_number',
           'points',
           'prompt',
+          'scratchpad_calculation',
+          'correct_answer',
+          'accepted_variants',
+          'explanation',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'scratchpad_calculation',
           'correct_answer',
           'accepted_variants',
           'explanation',
@@ -410,9 +461,14 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
               'Nội dung câu hỏi. Không chèn dòng Đáp số: .... vào đề bài.',
           },
           ...FIGURE_SCHEMA_FIELDS,
+          scratchpad_calculation: {
+            type: Type.STRING,
+            description:
+              'BẮT BUỘC viết trước correct_answer. Giải nháp chi tiết từng bước, kiểm tra điều kiện biên và quy tắc làm tròn số theo đúng yêu cầu đề bài (hoặc trích đáp án có sẵn trong đề gốc nếu có).',
+          },
           correct_answer: {
             type: Type.STRING,
-            description: 'Giá trị đáp án số học duy nhất, gọn gàng (ví dụ: 12.5 hoặc -3).',
+            description: 'Giá trị đáp án số học duy nhất, gọn gàng sau khi kiểm chứng và làm tròn đúng chuẩn (ví dụ: 12.5 hoặc -3).',
           },
           accepted_variants: {
             type: Type.ARRAY,
@@ -428,7 +484,18 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
       description: 'Phần IV: Danh sách câu hỏi Tự luận kèm lời giải chi tiết và Rubric chấm từng bước.',
       items: {
         type: Type.OBJECT,
-        required: ['question_number', 'points', 'prompt', 'solution', 'rubric'],
+        required: ['question_number', 'points', 'prompt', 'scratchpad_calculation', 'solution', 'rubric'],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'scratchpad_calculation',
+          'solution',
+          'rubric',
+        ],
         properties: {
           question_number: { type: Type.INTEGER },
           points: {
@@ -437,6 +504,10 @@ export const EXAM_EXTRACTION_SCHEMA: Schema = {
           },
           prompt: { type: Type.STRING },
           ...FIGURE_SCHEMA_FIELDS,
+          scratchpad_calculation: {
+            type: Type.STRING,
+            description: 'Nháp kiểm chứng phép tính và đáp số trước khi viết lời giải chuẩn.',
+          },
           solution: {
             type: Type.STRING,
             description: 'Lời giải tự luận mẫu chuẩn sư phạm từng bước.',
@@ -747,56 +818,68 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     };
   };
 
-  const multiple_choice = (raw.multiple_choice || []).map((q, idx) => ({
-    question_number: Number(q.question_number) || idx + 1,
-    points: Number(q.points) > 0 ? Number(q.points) : 0.25,
-    prompt: cleanPromptPrefix(q.prompt),
-    ...buildFigureFields(q),
-    options: (['A', 'B', 'C', 'D'] as const).map((label, optIdx) => {
-      const found =
-        q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[optIdx];
-      const rawOptText = (found?.text || '').replace(/^\s*[A-D]\s*[.:)]\s*/i, '').trim();
-      return {
-        label,
-        text: rawOptText,
-      };
-    }),
-    correct_answer: (['A', 'B', 'C', 'D'].includes(String(q.correct_answer).toUpperCase())
-      ? String(q.correct_answer).toUpperCase()
-      : 'A') as 'A' | 'B' | 'C' | 'D',
-    explanation: (q.explanation || '').trim(),
-  }));
+  const multiple_choice = (raw.multiple_choice || []).map((q, idx) => {
+    const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
+    return {
+      question_number: Number(q.question_number) || idx + 1,
+      points: Number(q.points) > 0 ? Number(q.points) : 0.25,
+      prompt: cleanPromptPrefix(q.prompt),
+      ...buildFigureFields(q),
+      ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
+      options: (['A', 'B', 'C', 'D'] as const).map((label, optIdx) => {
+        const found =
+          q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[optIdx];
+        const rawOptText = (found?.text || '').replace(/^\s*[A-D]\s*[.:)]\s*/i, '').trim();
+        return {
+          label,
+          text: rawOptText,
+        };
+      }),
+      correct_answer: (['A', 'B', 'C', 'D'].includes(String(q.correct_answer).toUpperCase())
+        ? String(q.correct_answer).toUpperCase()
+        : 'A') as 'A' | 'B' | 'C' | 'D',
+      explanation: (q.explanation || '').trim(),
+    };
+  });
 
-  const true_false = (raw.true_false || []).map((q, idx) => ({
-    question_number: Number(q.question_number) || idx + 1,
-    points: Number(q.points) > 0 ? Number(q.points) : 1.0,
-    prompt: cleanPromptPrefix(q.prompt),
-    ...buildFigureFields(q),
-    statements: (['a', 'b', 'c', 'd'] as const).map((label, sIdx) => {
-      const found =
-        q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
-        q.statements?.[sIdx];
-      const rawText = (found?.text || '').replace(/^\s*[a-d]\s*[.:)]\s*/i, '').trim();
-      return {
-        label,
-        text: rawText,
-        is_true: Boolean(found?.is_true),
-      };
-    }),
-    explanation: (q.explanation || '').trim(),
-  }));
+  const true_false = (raw.true_false || []).map((q, idx) => {
+    const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
+    return {
+      question_number: Number(q.question_number) || idx + 1,
+      points: Number(q.points) > 0 ? Number(q.points) : 1.0,
+      prompt: cleanPromptPrefix(q.prompt),
+      ...buildFigureFields(q),
+      ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
+      statements: (['a', 'b', 'c', 'd'] as const).map((label, sIdx) => {
+        const found =
+          q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
+          q.statements?.[sIdx];
+        const rawText = (found?.text || '').replace(/^\s*[a-d]\s*[.:)]\s*/i, '').trim();
+        return {
+          label,
+          text: rawText,
+          is_true: Boolean(found?.is_true),
+        };
+      }),
+      explanation: (q.explanation || '').trim(),
+    };
+  });
 
-  const short_answer = (raw.short_answer || []).map((q, idx) => ({
-    question_number: Number(q.question_number) || idx + 1,
-    points: Number(q.points) > 0 ? Number(q.points) : 0.5,
-    prompt: cleanPromptPrefix(q.prompt),
-    ...buildFigureFields(q),
-    correct_answer: String(q.correct_answer ?? '').trim(),
-    accepted_variants: Array.isArray(q.accepted_variants)
-      ? q.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
-      : [],
-    explanation: (q.explanation || '').trim(),
-  }));
+  const short_answer = (raw.short_answer || []).map((q, idx) => {
+    const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
+    return {
+      question_number: Number(q.question_number) || idx + 1,
+      points: Number(q.points) > 0 ? Number(q.points) : 0.5,
+      prompt: cleanPromptPrefix(q.prompt),
+      ...buildFigureFields(q),
+      ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
+      correct_answer: String(q.correct_answer ?? '').trim(),
+      accepted_variants: Array.isArray(q.accepted_variants)
+        ? q.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
+        : [],
+      explanation: (q.explanation || '').trim(),
+    };
+  });
 
   const essay = (raw.essay || []).map((q, idx) => {
     const rubric = (q.rubric || []).map((r, rIdx) => ({
@@ -806,12 +889,14 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     }));
     const sumRubric = rubric.reduce((sum, item) => sum + item.points, 0);
     const points = sumRubric > 0 ? Math.round(sumRubric * 100) / 100 : Number(q.points) || 1.0;
+    const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
 
     return {
       question_number: Number(q.question_number) || idx + 1,
       points,
       prompt: cleanPromptPrefix(q.prompt),
       ...buildFigureFields(q),
+      ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
       solution: (q.solution || '').trim(),
       rubric:
         rubric.length > 0
@@ -845,9 +930,16 @@ Nhiệm vụ của bạn:
    - Phần III (short_answer): Trả lời ngắn (kết quả số học gọn; tuyệt đối KHÔNG thêm dòng "Đáp số: ...." vào prompt).
    - Phần IV (essay): Tự luận.
 2. Nếu một phần nào đó không xuất hiện trong đề gốc, hãy trả về mảng rỗng [] cho phần đó.
-3. Giải toán chính xác tuyệt đối 100%:
-   - Tự giải và kiểm tra lại đáp án đúng cho toàn bộ câu Trắc nghiệm, Đúng/Sai và Trả lời ngắn.
-   - Với Tự luận: viết lời giải chi tiết chuẩn sư phạm và chia thang điểm Rubric từng bước cụ thể (Bước 1: ..., Bước 2: ..., sao cho tổng điểm các bước bằng điểm của câu).
+3. ƯU TIÊN TUYỆT ĐỐI ĐÁP ÁN CÓ SẴN & SUY LUẬN TOÁN TỪNG BƯỚC (CHAIN-OF-THOUGHT):
+   - Bước A (Quét đáp án sẵn trong đề gốc): Kiểm tra toàn bộ tài liệu từ đầu đến cuối xem đề thi có kèm:
+     + Bảng đáp án / Đáp án ở cuối đề (VD: 1.A, 2.C, bảng P.I/P.II/P.III...) hoặc phần Hướng dẫn giải chi tiết;
+     + Đánh dấu phương án đúng ngay trong đề (chữ gạch chân <u>A.</u>, chữ in đậm <strong>A.</strong>, tô chữ màu đỏ/xanh hoặc tô nền vàng highlight trong đề Word/PDF/Ảnh).
+     -> NẾU ĐỀ ĐÃ CÓ SẴN ĐÁP ÁN: Bắt buộc lấy đúng 100% theo đáp án của đề gốc, tuyệt đối KHÔNG tự ý đổi đáp án khác! Ghi rõ "Theo đáp án gốc: ..." trong scratchpad_calculation.
+   - Bước B (Giải nháp Chain-of-Thought cho các câu CHƯA có sẵn đáp án):
+     + Với mỗi câu hỏi, BẮT BUỘC hoàn thành giải nháp từng bước trong trường "scratchpad_calculation" TRƯỚC KHI chốt "correct_answer" hoặc "statements": đặt điều kiện xác định, tính đạo hàm/nguyên hàm/tích phân, giải phương trình/bất phương trình, kiểm chứng thử lại nghiệm và đối chiếu khớp với đúng phương án A, B, C, D.
+     + Với Phần II (Đúng/Sai 4 ý a, b, c, d): giải và kiểm tra từng mệnh đề một cách độc lập, soi kỹ dấu >, >=, <, <=, điều kiện biên, tính liên tục/khả vi.
+     + Với Phần III (Trả lời ngắn): tính toán chính xác, đối chiếu đơn vị đo và quy tắc làm tròn số (hàng phần trăm, hàng phần chục, số nguyên...) theo đúng yêu cầu đề bài.
+   - Với Phần IV (Tự luận): viết lời giải chi tiết chuẩn sư phạm và chia thang điểm Rubric từng bước cụ thể (sao cho tổng điểm các bước bằng điểm của câu).
 4. Định dạng LaTeX & JSON cực kỳ cẩn thận:
    - Bọc mọi biểu thức Toán bằng $...$ (nội tuyến) hoặc $$...$$ (hiển thị riêng dòng).
    - Trong chuỗi JSON trả về, MỌI dấu gạch chéo ngược của LaTeX PHẢI được escape thành hai dấu (ví dụ: "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge") để JSON hợp lệ tuyệt đối.

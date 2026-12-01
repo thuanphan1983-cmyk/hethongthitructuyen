@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import mammoth from 'mammoth';
+import JSZip from 'jszip';
 import { put } from '@vercel/blob';
 import type { Part } from '@google/genai';
 import { GeminiApiError, parseExamWithGemini } from '@/lib/gemini';
@@ -57,6 +58,93 @@ function getRasterDimensions(
     // Ignore dimension parse failures cleanly
   }
   return null;
+}
+
+function decodeXmlEntities(str: string): string {
+  return str
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+/**
+ * Quét trực tiếp word/document.xml trong file .docx để tìm các đoạn chữ được đánh dấu đáp án
+ * bằng gạch chân, chữ màu (đỏ/xanh...), tô nền vàng (highlight/shading) hoặc in đậm ở nhãn phương án.
+ */
+async function extractWordAnswerMarkers(buffer: Buffer): Promise<string[]> {
+  try {
+    const zip = await JSZip.loadAsync(buffer);
+    const docEntry = zip.file('word/document.xml');
+    if (!docEntry) return [];
+    const xml = await docEntry.async('string');
+
+    const markers: string[] = [];
+    const paraMatches = xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
+
+    for (const paraXml of paraMatches) {
+      const runMatches = paraXml.match(/<w:r\b[\s\S]*?<\/w:r>/g) || [];
+      let fullParaText = '';
+      const markedRuns: string[] = [];
+
+      for (const runXml of runMatches) {
+        const textMatches = Array.from(runXml.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g));
+        const runText = decodeXmlEntities(textMatches.map((m) => m[1]).join(''));
+        if (!runText) continue;
+        fullParaText += runText;
+
+        const rPrMatch = runXml.match(/<w:rPr\b[^>]*>[\s\S]*?<\/w:rPr>/);
+        if (!rPrMatch) continue;
+        const rPr = rPrMatch[0];
+
+        const tags: string[] = [];
+        if (/<w:u\b(?![^>]*w:val=["']none["'])/i.test(rPr)) {
+          tags.push('gạch chân');
+        }
+        const colorMatch = rPr.match(/<w:color\b[^>]*w:val=["']([0-9A-Fa-f]{6})["']/i);
+        if (colorMatch) {
+          const hex = colorMatch[1].toUpperCase();
+          if (hex !== '000000' && hex !== 'FFFFFF') {
+            tags.push(`màu chữ #${hex}`);
+          }
+        }
+        const hlMatch = rPr.match(/<w:highlight\b[^>]*w:val=["']([^"']+)["']/i);
+        if (hlMatch && hlMatch[1].toLowerCase() !== 'none') {
+          tags.push(`tô nền ${hlMatch[1]}`);
+        }
+        const shdMatch = rPr.match(/<w:shd\b[^>]*w:fill=["']([0-9A-Fa-f]{6})["']/i);
+        if (shdMatch) {
+          const fill = shdMatch[1].toUpperCase();
+          if (fill !== 'FFFFFF' && fill !== '000000') {
+            tags.push(`bôi nền #${fill}`);
+          }
+        }
+
+        const isShortOptionBold =
+          /<w:b\b(?![^>]*w:val=["'](?:0|false)["'])/i.test(rPr) &&
+          /^\s*(?:[A-D]\s*[.:]|[a-d]\s*\)|Đúng|Sai)\s*$/i.test(runText);
+        if (isShortOptionBold && tags.length === 0) {
+          tags.push('in đậm nhãn đáp án');
+        }
+
+        if (tags.length > 0 && runText.trim()) {
+          markedRuns.push(`[${tags.join(' + ')}: "${runText.trim()}"]`);
+        }
+      }
+
+      if (markedRuns.length > 0 && fullParaText.trim()) {
+        const preview = fullParaText.trim().replace(/\s+/g, ' ').slice(0, 140);
+        markers.push(`- Dòng "${preview}": ${markedRuns.join('; ')}`);
+        if (markers.length >= 100) break;
+      }
+    }
+
+    return markers;
+  } catch (err) {
+    console.warn('Không đọc được đánh dấu màu/gạch chân từ word/document.xml:', err);
+    return [];
+  }
 }
 
 async function resolveDocxImageUrl(
@@ -249,7 +337,7 @@ export async function POST(request: NextRequest) {
 
     if (pageFiles.length > 0) {
       parts.push({
-        text: `Hãy đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bóc tách chính xác 4 phần, tự giải đáp án và Rubric tự luận. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art; với mỗi câu có hình minh họa (bảng biến thiên, đồ thị, hình học, biểu đồ), hãy trả về chính xác figure_page (1..${pageFiles.length}) và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 (có lề padding an toàn 15–20 đơn vị mọi phía để không cắt mất nhãn trục hay tên đỉnh).`,
+        text: `Hãy đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Trước tiên hãy quét xem đề có Bảng đáp án cuối đề, chữ in đậm/gạch chân/tô đỏ/tô vàng hoặc lời giải sẵn không; nếu có phải giữ đúng 100% đáp án đề gốc. Với câu chưa có đáp án: bắt buộc giải nháp từng bước trong scratchpad_calculation trước khi chốt correct_answer/statements. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art; với mỗi câu có hình minh họa hãy trả về figure_page (1..${pageFiles.length}) và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 (có lề padding an toàn 15–20 đơn vị mọi phía).`,
       });
 
       for (let i = 0; i < pageFiles.length; i += 1) {
@@ -275,9 +363,11 @@ export async function POST(request: NextRequest) {
       const candidateImages: Array<DocxExtractedImage & { isTinyFormulaIcon: boolean }> = [];
       let nonRasterSeq = 0;
 
+      const wordAnswerMarkers = await extractWordAnswerMarkers(buffer);
       const htmlResult = await mammoth.convertToHtml(
         { buffer },
         {
+          styleMap: ['u => u'],
           convertImage: mammoth.images.imgElement(async (image) => {
             const rawMime = (image.contentType || '').toLowerCase().trim();
 
@@ -327,11 +417,19 @@ export async function POST(request: NextRequest) {
       const htmlBody = (htmlResult.value || '').trim();
       const docContent =
         htmlBody || (await mammoth.extractRawText({ buffer })).value || '(Trống)';
+      const markerSection =
+        wordAnswerMarkers.length > 0
+          ? `--- DẤU HIỆU ĐÁP ÁN ĐƯỢC ĐÁNH DẤU SẴN TRONG FILE WORD (GẠCH CHÂN / TÔ ĐỎ / TÔ VÀNG / IN ĐẬM) ---\n${wordAnswerMarkers.join('\n')}`
+          : '';
       const combinedDocText = [
         `Hãy phân tích đề thi Toán từ tài liệu Word (.docx) "${fileName}" dưới đây.`,
-        `Lưu ý QUAN TRỌNG về ảnh gốc: Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức toán ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
+        `Lưu ý 1 (Ưu tiên đáp án đề gốc): Quét kỹ cuối đề xem có Bảng đáp án / Lời giải không, đồng thời kiểm tra dấu gạch chân <u>, in đậm <strong> và mục dấu hiệu màu/tô nền bên dưới. Nếu đề đã đánh dấu hoặc cho sẵn đáp án, PHẢI lấy đúng 100%.`,
+        `Lưu ý 2 (Ảnh gốc): Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức toán ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
+        markerSection,
         `--- NỘI DUNG TÀI LIỆU WORD ---\n${docContent}`,
-      ].join('\n\n');
+      ]
+        .filter(Boolean)
+        .join('\n\n');
 
       parts.push({ text: combinedDocText });
       if (imagesForVision.length > 0) {

@@ -298,25 +298,36 @@ export function ExamEditor({
               alt={`Hình minh họa Câu ${idx + 1} Phần I`}
             />
 
-            {/* Options rendered with automatic grid layout */}
+            {/* Options rendered with automatic grid layout - click directly to set correct answer */}
             <div className={getOptionsGridClass(q.options)}>
               {q.options.map((opt) => {
                 const isCorrect = q.correct_answer === opt.label;
                 return (
-                  <div
+                  <button
                     key={opt.label}
-                    className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-sm ${
+                    type="button"
+                    onClick={() => updateMc(idx, { correct_answer: opt.label })}
+                    title={`Bấm để chọn ${opt.label} làm đáp án đúng`}
+                    className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors cursor-pointer ${
                       isCorrect
-                        ? 'border-emerald-300 bg-emerald-50/70 text-emerald-950'
-                        : 'border-slate-200 bg-slate-50/50 text-slate-800'
+                        ? 'border-emerald-400 bg-emerald-50/80 text-emerald-950 ring-1 ring-emerald-300'
+                        : 'border-slate-200 bg-slate-50/50 text-slate-800 hover:border-blue-300 hover:bg-blue-50/40'
                     }`}
                   >
-                    <span className="font-bold shrink-0">{opt.label}.</span>
-                    <div className="flex-1">
+                    <span
+                      className={`font-bold shrink-0 rounded px-1.5 py-0.5 text-xs ${
+                        isCorrect
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-slate-200/80 text-slate-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </span>
+                    <div className="flex-1 pt-0.5">
                       <MathRenderer content={opt.text} inline />
                     </div>
                     {isCorrect && <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />}
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -473,50 +484,38 @@ export function ExamEditor({
                     <span className="font-bold text-slate-800">{st.label})</span>
                     <MathRenderer content={st.text} inline />
                   </div>
-                  {previewOnly ? (
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextSt = [...q.statements];
+                        nextSt[sIdx] = { ...st, is_true: true };
+                        updateTf(idx, { statements: nextSt });
+                      }}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
                         st.is_true
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-rose-100 text-rose-800'
+                          ? 'bg-emerald-600 text-white shadow-xs'
+                          : 'bg-white border border-slate-300 text-slate-600 hover:bg-emerald-50'
                       }`}
                     >
-                      {st.is_true ? 'Đúng' : 'Sai'}
-                    </span>
-                  ) : (
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextSt = [...q.statements];
-                          nextSt[sIdx] = { ...st, is_true: true };
-                          updateTf(idx, { statements: nextSt });
-                        }}
-                        className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
-                          st.is_true
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-white border border-slate-300 text-slate-600'
-                        }`}
-                      >
-                        Đúng
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextSt = [...q.statements];
-                          nextSt[sIdx] = { ...st, is_true: false };
-                          updateTf(idx, { statements: nextSt });
-                        }}
-                        className={`rounded-md px-2.5 py-1 text-xs font-semibold ${
-                          !st.is_true
-                            ? 'bg-rose-600 text-white'
-                            : 'bg-white border border-slate-300 text-slate-600'
-                        }`}
-                      >
-                        Sai
-                      </button>
-                    </div>
-                  )}
+                      Đúng
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextSt = [...q.statements];
+                        nextSt[sIdx] = { ...st, is_true: false };
+                        updateTf(idx, { statements: nextSt });
+                      }}
+                      className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        !st.is_true
+                          ? 'bg-rose-600 text-white shadow-xs'
+                          : 'bg-white border border-slate-300 text-slate-600 hover:bg-rose-50'
+                      }`}
+                    >
+                      Sai
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -642,9 +641,23 @@ export function ExamEditor({
               alt={`Hình minh họa Câu ${idx + 1} Phần III`}
             />
 
-            <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
-              <span>Đáp án chuẩn:</span>
-              <span className="font-mono text-sm">{q.correct_answer || '—'}</span>
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-900">
+              <label htmlFor={`sa-quick-${idx}`} className="shrink-0">
+                Đáp án chuẩn:
+              </label>
+              <input
+                id={`sa-quick-${idx}`}
+                type="text"
+                value={q.correct_answer}
+                onChange={(e) => updateSa(idx, { correct_answer: e.target.value })}
+                placeholder="Nhập số/giá trị..."
+                className="w-36 rounded-md border border-emerald-300 bg-white px-2.5 py-1 text-sm font-mono font-bold text-emerald-900 focus:border-emerald-600 focus:outline-none"
+              />
+              {q.accepted_variants.length > 0 && (
+                <span className="text-[11px] font-normal text-emerald-700">
+                  (Biến thể: {q.accepted_variants.join('; ')})
+                </span>
+              )}
             </div>
 
             {!previewOnly && (
