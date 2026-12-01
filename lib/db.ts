@@ -1033,8 +1033,8 @@ export async function upsertSubmission(
   payload: {
     assignment_id: string;
     student_id: string;
-    started_at: string;
-    submitted_at: string;
+    started_at?: string | null;
+    submitted_at?: string | null;
     status: SubmissionRecord['status'];
     mc_answers: Record<string, string>;
     tf_answers: Record<string, Record<string, boolean | null>>;
@@ -1045,6 +1045,9 @@ export async function upsertSubmission(
     tab_switch_count?: number;
     penalty_percent?: number;
     violation_note?: string | null;
+    disqualified_at?: string | null;
+    violation_history_count?: number;
+    has_previous_violation?: boolean;
   }
 ): Promise<SubmissionRecord> {
   if (supabase === 'neon') {
@@ -1057,11 +1060,37 @@ export async function upsertSubmission(
         s.assignment_id === payload.assignment_id &&
         s.student_id === payload.student_id
     );
+    const prev = idx >= 0 ? db.submissions[idx] : undefined;
+    const nowIso = new Date().toISOString();
+    const isDisqualified =
+      payload.status === 'disqualified_cooldown' ||
+      payload.status === 'permanently_disqualified';
+    const nextHistoryCount = isDisqualified
+      ? Math.max(1, (prev?.violation_history_count || 0) + 1)
+      : prev?.violation_history_count ?? payload.violation_history_count ?? 0;
+    const nextPrevFlag = Boolean(prev?.has_previous_violation);
+    const effectiveStatus = isDisqualified
+      ? nextPrevFlag || (prev?.violation_history_count || 0) >= 1
+        ? 'permanently_disqualified'
+        : 'disqualified_cooldown'
+      : payload.status;
+
     const record: SubmissionRecord = {
-      id: idx >= 0 ? db.submissions[idx].id : makeUuid(),
+      id: prev ? prev.id : makeUuid(),
       ...payload,
-      created_at:
-        idx >= 0 ? db.submissions[idx].created_at : new Date().toISOString(),
+      started_at: payload.started_at || prev?.started_at || nowIso,
+      submitted_at: payload.submitted_at || nowIso,
+      status: effectiveStatus,
+      final_score: isDisqualified ? 0 : payload.final_score,
+      disqualified_at: isDisqualified ? nowIso : null,
+      violation_history_count: nextHistoryCount,
+      has_previous_violation: isDisqualified
+        ? effectiveStatus === 'permanently_disqualified'
+        : nextPrevFlag,
+      attempt_number: prev?.attempt_number ?? 1,
+      shuffle_nonce: prev?.shuffle_nonce ?? null,
+      server_now: nowIso,
+      created_at: prev ? prev.created_at : nowIso,
     };
     if (idx >= 0) {
       db.submissions[idx] = record;
@@ -1075,8 +1104,8 @@ export async function upsertSubmission(
   const supabasePayload = {
     assignment_id: payload.assignment_id,
     student_id: payload.student_id,
-    started_at: payload.started_at,
-    submitted_at: payload.submitted_at,
+    started_at: payload.started_at || new Date().toISOString(),
+    submitted_at: payload.submitted_at || new Date().toISOString(),
     status: payload.status,
     mc_answers: payload.mc_answers,
     tf_answers: payload.tf_answers,
@@ -1084,6 +1113,13 @@ export async function upsertSubmission(
     essay_images: payload.essay_images,
     auto_score: payload.auto_score,
     final_score: payload.final_score,
+    ...(payload.disqualified_at !== undefined ? { disqualified_at: payload.disqualified_at } : {}),
+    ...(payload.violation_history_count !== undefined
+      ? { violation_history_count: payload.violation_history_count }
+      : {}),
+    ...(payload.has_previous_violation !== undefined
+      ? { has_previous_violation: payload.has_previous_violation }
+      : {}),
   };
 
   const { data, error } = await supabase
@@ -1094,6 +1130,152 @@ export async function upsertSubmission(
   if (error || !data) {
     throw new Error(error?.message || 'Không thể lưu bài làm vào Supabase.');
   }
+  return data as SubmissionRecord;
+}
+
+export async function startRetakeSubmission(
+  supabase: DatabaseHandle,
+  assignmentId: string,
+  studentId: string
+): Promise<SubmissionRecord> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('startRetakeSubmission', { assignmentId, studentId });
+  }
+  if (!supabase) {
+    const db = readLocalDb();
+    const idx = db.submissions.findIndex(
+      (s) => s.assignment_id === assignmentId && s.student_id === studentId
+    );
+    if (idx < 0) throw new Error('Không tìm thấy bài thi bị khóa.');
+    const cur = db.submissions[idx];
+    if (cur.status !== 'disqualified_cooldown') {
+      throw new Error('Bài thi không ở trạng thái tạm khóa.');
+    }
+    const disqMs = cur.disqualified_at ? new Date(cur.disqualified_at).getTime() : 0;
+    const elapsed = Math.floor((Date.now() - disqMs) / 1000);
+    if (elapsed < 600) {
+      throw new Error('Chưa đủ 10 phút khóa phòng thi.');
+    }
+    const nowIso = new Date().toISOString();
+    const updated: SubmissionRecord = {
+      ...cur,
+      status: 'in_progress',
+      started_at: nowIso,
+      submitted_at: nowIso,
+      disqualified_at: null,
+      mc_answers: {},
+      tf_answers: {},
+      short_answers: {},
+      essay_images: {},
+      auto_score: {
+        has_previous_violation: true,
+        violation_history_count: Math.max(1, cur.violation_history_count || 1),
+      } as AutoScoreBreakdown,
+      final_score: 0,
+      tab_switch_count: 0,
+      penalty_percent: 0,
+      has_previous_violation: true,
+      violation_history_count: Math.max(1, cur.violation_history_count || 1),
+      attempt_number: (cur.attempt_number || 1) + 1,
+      shuffle_nonce: makeUuid(),
+      violation_note: 'Đang làm lại sau khi vi phạm quy chế lần 1',
+      server_now: nowIso,
+    };
+    db.submissions[idx] = updated;
+    writeLocalDb(db);
+    return updated;
+  }
+
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('submissions')
+    .update({
+      status: 'in_progress',
+      started_at: nowIso,
+      submitted_at: nowIso,
+      disqualified_at: null,
+      mc_answers: {},
+      tf_answers: {},
+      short_answers: {},
+      essay_images: {},
+      auto_score: { has_previous_violation: true },
+      final_score: 0,
+      tab_switch_count: 0,
+      penalty_percent: 0,
+      has_previous_violation: true,
+      shuffle_nonce: makeUuid(),
+      violation_note: 'Đang làm lại sau khi vi phạm quy chế lần 1',
+    })
+    .eq('assignment_id', assignmentId)
+    .eq('student_id', studentId)
+    .select('*')
+    .single();
+  if (error || !data) throw new Error(error?.message || 'Không thể mở lại bài thi.');
+  return data as SubmissionRecord;
+}
+
+export async function unlockSubmissionForRetake(
+  supabase: DatabaseHandle,
+  submissionId: string
+): Promise<SubmissionRecord> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('unlockSubmissionForRetake', { submissionId });
+  }
+  if (!supabase) {
+    const db = readLocalDb();
+    const idx = db.submissions.findIndex((s) => s.id === submissionId);
+    if (idx < 0) throw new Error('Không tìm thấy bài nộp.');
+    const cur = db.submissions[idx];
+    const nowIso = new Date().toISOString();
+    const updated: SubmissionRecord = {
+      ...cur,
+      status: 'in_progress',
+      started_at: null,
+      submitted_at: nowIso,
+      disqualified_at: null,
+      mc_answers: {},
+      tf_answers: {},
+      short_answers: {},
+      essay_images: {},
+      auto_score: { has_previous_violation: true } as AutoScoreBreakdown,
+      final_score: 0,
+      tab_switch_count: 0,
+      penalty_percent: 0,
+      has_previous_violation: true,
+      violation_history_count: Math.max(1, cur.violation_history_count || 1),
+      attempt_number: (cur.attempt_number || 1) + 1,
+      shuffle_nonce: makeUuid(),
+      violation_note: 'Giáo viên đã mở khóa thủ công cho làm lại',
+      server_now: nowIso,
+    };
+    db.submissions[idx] = updated;
+    writeLocalDb(db);
+    return updated;
+  }
+  const nowIso = new Date().toISOString();
+  const { data, error } = await supabase
+    .from('submissions')
+    .update({
+      status: 'in_progress',
+      started_at: null,
+      submitted_at: nowIso,
+      disqualified_at: null,
+      mc_answers: {},
+      tf_answers: {},
+      short_answers: {},
+      essay_images: {},
+      auto_score: { has_previous_violation: true },
+      final_score: 0,
+      tab_switch_count: 0,
+      penalty_percent: 0,
+      has_previous_violation: true,
+      shuffle_nonce: makeUuid(),
+      violation_note: 'Giáo viên đã mở khóa thủ công cho làm lại',
+    })
+    .eq('id', submissionId)
+    .select('*, students(*, classes(*)), exam_assignments(*)')
+    .single();
+  if (error || !data) throw new Error(error?.message || 'Không thể mở khóa bài thi.');
   return data as SubmissionRecord;
 }
 

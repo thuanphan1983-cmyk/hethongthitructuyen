@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   RefreshCw,
   ShieldAlert,
+  Unlock,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
@@ -28,7 +29,11 @@ import {
   preserveSubmissionAntiCheat,
 } from '@/lib/scoring';
 import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
-import { listExamResultsData, updateSubmissionScore } from '@/lib/db';
+import {
+  listExamResultsData,
+  unlockSubmissionForRetake,
+  updateSubmissionScore,
+} from '@/lib/db';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import type {
   ClassRecord,
@@ -131,6 +136,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     total: number;
   } | null>(null);
   const [tableNotice, setTableNotice] = useState<string | null>(null);
+  const [unlockingId, setUnlockingId] = useState<string | null>(null);
 
   const loadResults = useCallback(async () => {
     setLoading(true);
@@ -539,18 +545,43 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     }
   };
 
+  const handleUnlockSubmission = async (sub: SubmissionRecord) => {
+    const studentName = sub.students?.full_name || 'học sinh này';
+    if (
+      !window.confirm(
+        `Mở khóa bài thi cho "${studentName}" làm lại từ đầu?\nBài làm cũ (đang bị khóa) sẽ được reset, giữ nguyên ghi nhận lịch sử vi phạm.`
+      )
+    ) {
+      return;
+    }
+
+    setUnlockingId(sub.id);
+    setTableNotice(null);
+    try {
+      const updated = await unlockSubmissionForRetake(db, sub.id);
+      setSubmissions((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      if (activeSubmission?.id === updated.id) {
+        setActiveSubmission(updated);
+      }
+      setTableNotice(`Đã mở khóa thủ công cho thí sinh "${studentName}" làm lại bài thi.`);
+    } catch (err) {
+      setTableNotice(
+        err instanceof Error ? err.message : 'Không thể mở khóa bài thi.'
+      );
+    } finally {
+      setUnlockingId(null);
+    }
+  };
+
   const handleExportExcel = () => {
     if (!exam || filteredSubmissions.length === 0) return;
 
     const summaryRows = filteredSubmissions.map((sub, idx) => {
       const s = sub.auto_score;
       const violation = getSubmissionViolationSummary(sub);
-      const violationCell =
-        violation.violationStatus === 'warning_20_percent'
-          ? `Trừ 20% (Chuyển tab 1 lần) — Điểm gốc: ${violation.rawScore} → Sau trừ 20%: ${violation.finalScore}`
-          : violation.violationStatus === 'violated'
-          ? `Vi phạm quy chế (Chuyển tab ${violation.tabSwitchCount} lần) — Điểm gốc: ${violation.rawScore}`
-          : 'Hợp lệ';
+      const statusCell = violation.statusLabel;
 
       const essayComments = Object.values(s?.essay_grading || {})
         .map(
@@ -575,7 +606,8 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         'Phần IV (Tự luận)': s?.essay_score ?? 0,
         'Điểm gốc': violation.rawScore,
         'Tổng điểm': sub.final_score ?? violation.finalScore,
-        'Cảnh báo / Vi phạm': violationCell,
+        'Trạng thái / Vi phạm': statusCell,
+        'Số lần vi phạm quy chế': violation.violationHistoryCount,
         'Nhận xét tự luận': essayComments,
       };
     });
@@ -788,10 +820,10 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                     Tổng điểm
                   </th>
                   <th className="px-3 py-3 text-left text-xs font-semibold text-slate-600">
-                    Cảnh báo / Vi phạm
+                    Trạng thái / Vi phạm
                   </th>
                   <th className="px-3 py-3 text-center text-xs font-semibold text-slate-600">
-                    Trạng thái
+                    Trạng thái bài
                   </th>
                   <th className="px-3 py-3 text-right text-xs font-semibold text-slate-600">
                     Chi tiết
@@ -802,6 +834,9 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                 {filteredSubmissions.map((sub, idx) => {
                   const s = sub.auto_score;
                   const violation = getSubmissionViolationSummary(sub);
+                  const isLockedState =
+                    sub.status === 'disqualified_cooldown' ||
+                    sub.status === 'permanently_disqualified';
                   return (
                     <tr key={sub.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-3 text-slate-500">{idx + 1}</td>
@@ -835,25 +870,52 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                         )}
                       </td>
                       <td className="px-3 py-3 text-left">
-                        {violation.violationStatus === 'valid' ? (
+                        {violation.displayCategory === 'valid' ? (
                           <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                            Hợp lệ
+                            {violation.statusLabel}
                           </span>
-                        ) : violation.violationStatus === 'warning_20_percent' ? (
+                        ) : violation.displayCategory === 'retake_valid' ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800">
+                            <ShieldAlert className="h-3 w-3 shrink-0" />
+                            <span>{violation.statusLabel}</span>
+                          </span>
+                        ) : violation.displayCategory === 'warning_20' ? (
                           <div className="space-y-0.5">
                             <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
                               <ShieldAlert className="h-3 w-3 shrink-0" />
-                              Trừ 20% (Chuyển tab 1 lần)
+                              <span>{violation.statusLabel}</span>
                             </span>
                             <p className="text-[11px] text-amber-800 font-mono">
                               Gốc: {violation.rawScore}đ → Còn: {violation.finalScore}đ
+                            </p>
+                          </div>
+                        ) : violation.displayCategory === 'cooldown_locked' ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 text-[11px] font-bold text-red-700">
+                              <ShieldAlert className="h-3 w-3 shrink-0" />
+                              <span>{violation.statusLabel}</span>
+                            </span>
+                            <p className="text-[11px] text-red-700 font-mono">
+                              {violation.cooldownRemainingSeconds > 0
+                                ? `Còn ${String(Math.floor(violation.cooldownRemainingSeconds / 60)).padStart(2, '0')}:${String(violation.cooldownRemainingSeconds % 60).padStart(2, '0')} • Gốc: ${violation.rawScore}đ`
+                                : `Đã hết 10p chờ • Gốc: ${violation.rawScore}đ`}
+                            </p>
+                          </div>
+                        ) : violation.displayCategory === 'permanently_locked' ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
+                              <ShieldAlert className="h-3 w-3 shrink-0" />
+                              <span>{violation.statusLabel}</span>
+                            </span>
+                            <p className="text-[11px] text-red-700 font-mono">
+                              Điểm gốc: {violation.rawScore}đ → Khóa 0đ
                             </p>
                           </div>
                         ) : (
                           <div className="space-y-0.5">
                             <span className="inline-flex items-center gap-1 rounded-full bg-red-100 px-2.5 py-0.5 text-[11px] font-bold text-red-700">
                               <ShieldAlert className="h-3 w-3 shrink-0" />
-                              Vi phạm quy chế (Chuyển tab {violation.tabSwitchCount} lần)
+                              <span>{violation.statusLabel}</span>
                             </span>
                             <p className="text-[11px] text-red-700 font-mono">
                               Điểm bài gốc: {violation.rawScore}đ
@@ -868,6 +930,8 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                               ? 'bg-emerald-50 text-emerald-700'
                               : sub.status === 'in_progress'
                               ? 'bg-blue-50 text-blue-700'
+                              : isLockedState
+                              ? 'bg-red-100 text-red-700'
                               : 'bg-amber-50 text-amber-700'
                           }`}
                         >
@@ -875,18 +939,40 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                             ? 'Đã chấm'
                             : sub.status === 'in_progress'
                             ? 'Đang làm bài'
+                            : sub.status === 'disqualified_cooldown'
+                            ? 'Đang khóa 10p'
+                            : sub.status === 'permanently_disqualified'
+                            ? 'Khóa vĩnh viễn'
                             : 'Chờ chấm AI'}
                         </span>
                       </td>
                       <td className="px-3 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openDetailModal(sub)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>Xem bài &amp; Sửa điểm</span>
-                        </button>
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          {isLockedState && (
+                            <button
+                              type="button"
+                              onClick={() => handleUnlockSubmission(sub)}
+                              disabled={unlockingId === sub.id}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-100 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-200 disabled:opacity-60"
+                              title="Cho phép học sinh vào làm lại ngay"
+                            >
+                              {unlockingId === sub.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Unlock className="h-3.5 w-3.5" />
+                              )}
+                              <span>Mở khóa</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openDetailModal(sub)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>Xem bài &amp; Sửa điểm</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -923,12 +1009,14 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                 </p>
                 {(() => {
                   const modalViolation = getSubmissionViolationSummary(activeSubmission);
-                  if (modalViolation.violationStatus === 'valid') return null;
+                  if (modalViolation.displayCategory === 'valid') return null;
                   return (
                     <p
                       className={`mt-1 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${
                         modalViolation.violationStatus === 'violated'
                           ? 'bg-red-100 text-red-700'
+                          : modalViolation.displayCategory === 'retake_valid'
+                          ? 'bg-blue-100 text-blue-800'
                           : 'bg-amber-100 text-amber-800'
                       }`}
                     >
@@ -942,6 +1030,23 @@ export function ResultsTable({ examId }: ResultsTableProps) {
               </div>
 
               <div className="flex items-center gap-2">
+                {(activeSubmission.status === 'disqualified_cooldown' ||
+                  activeSubmission.status === 'permanently_disqualified') && (
+                  <button
+                    type="button"
+                    onClick={() => handleUnlockSubmission(activeSubmission)}
+                    disabled={unlockingId === activeSubmission.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-200 disabled:opacity-60"
+                  >
+                    {unlockingId === activeSubmission.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Unlock className="h-3.5 w-3.5" />
+                    )}
+                    <span>Mở khóa làm lại</span>
+                  </button>
+                )}
+
                 {essayQuestions.length > 0 && (
                   <button
                     type="button"

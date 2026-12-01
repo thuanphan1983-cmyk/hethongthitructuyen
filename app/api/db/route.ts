@@ -22,6 +22,8 @@ import {
   listStudentsByClassNeon,
   loadExamRoomBundleNeon,
   saveExamWithQuestionsNeon,
+  startRetakeSubmissionNeon,
+  unlockSubmissionForRetakeNeon,
   updateSubmissionScoreNeon,
   upsertAssignmentsNeon,
   upsertClassByNameNeon,
@@ -67,6 +69,10 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
   getStudentSubmission: (p) =>
     getStudentSubmissionNeon(String(p?.assignmentId || ''), String(p?.studentId || '')),
   upsertSubmission: (p) => upsertSubmissionNeon(p?.payload),
+  startRetakeSubmission: (p) =>
+    startRetakeSubmissionNeon(String(p?.assignmentId || ''), String(p?.studentId || '')),
+  unlockSubmissionForRetake: (p, session) =>
+    unlockSubmissionForRetakeNeon(String(p?.submissionId || ''), session!.teacherId),
   updateSubmissionScore: (p, session) =>
     updateSubmissionScoreNeon(String(p?.submissionId || ''), p?.patch, session!.teacherId),
   listExamResultsData: (p, session) =>
@@ -77,6 +83,7 @@ const PUBLIC_STUDENT_ACTIONS = new Set([
   'loadExamRoomBundle',
   'getStudentSubmission',
   'upsertSubmission',
+  'startRetakeSubmission',
 ]);
 
 async function resolveActiveSession(request: NextRequest): Promise<TeacherSession | null> {

@@ -202,6 +202,14 @@ export interface EssayQuestionGrade {
   graded_at?: string;
 }
 
+export type SubmissionStatus =
+  | 'in_progress'
+  | 'submitted'
+  | 'grading_essay'
+  | 'graded'
+  | 'disqualified_cooldown'
+  | 'permanently_disqualified';
+
 export type ViolationStatus = 'valid' | 'warning_20_percent' | 'violated';
 
 export interface AutoScoreBreakdown {
@@ -248,6 +256,8 @@ export interface AutoScoreBreakdown {
   penalty_percent?: number;
   violation_status?: ViolationStatus;
   violation_note?: string;
+  has_previous_violation?: boolean;
+  violation_history_count?: number;
 }
 
 export interface SubmissionRecord {
@@ -257,7 +267,7 @@ export interface SubmissionRecord {
   teacher_id?: string;
   started_at: string | null;
   submitted_at: string | null;
-  status: 'in_progress' | 'submitted' | 'grading_essay' | 'graded';
+  status: SubmissionStatus;
   mc_answers: Record<string, string>;
   tf_answers: Record<string, Record<string, boolean | null>>;
   short_answers: Record<string, string>;
@@ -267,6 +277,12 @@ export interface SubmissionRecord {
   tab_switch_count?: number;
   penalty_percent?: number;
   violation_note?: string | null;
+  disqualified_at?: string | null;
+  violation_history_count?: number;
+  has_previous_violation?: boolean;
+  attempt_number?: number;
+  shuffle_nonce?: string | null;
+  server_now?: string;
   created_at: string;
   students?: StudentRecord & { classes?: ClassRecord };
   exam_assignments?: ExamAssignmentRecord;

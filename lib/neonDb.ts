@@ -1,4 +1,6 @@
+import { randomUUID } from 'crypto';
 import { getNeonSql } from './neon';
+import { VIOLATION_COOLDOWN_SECONDS } from './scoring';
 import {
   ROOT_TEACHER_FULLNAME,
   ROOT_TEACHER_ID,
@@ -130,6 +132,41 @@ async function ensureSubmissionsAntiCheatColumnsNeon(
       await sql.query(
         `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_note text`
       );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS disqualified_at timestamp with time zone`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_history_count integer NOT NULL DEFAULT 0`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS has_previous_violation boolean NOT NULL DEFAULT false`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS attempt_number integer NOT NULL DEFAULT 1`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS shuffle_nonce text`
+      );
+      await sql.query(`
+        DO $$
+        DECLARE
+          c_name text;
+        BEGIN
+          FOR c_name IN
+            SELECT con.conname
+            FROM pg_constraint con
+            JOIN pg_class rel ON rel.oid = con.conrelid
+            WHERE rel.relname = 'submissions'
+              AND con.contype = 'c'
+              AND pg_get_constraintdef(con.oid) ILIKE '%status%'
+          LOOP
+            EXECUTE format('ALTER TABLE submissions DROP CONSTRAINT IF EXISTS %I', c_name);
+          END LOOP;
+          ALTER TABLE submissions ADD CONSTRAINT submissions_status_check
+            CHECK (status IN ('in_progress', 'submitted', 'grading_essay', 'graded', 'disqualified_cooldown', 'permanently_disqualified'));
+        EXCEPTION WHEN duplicate_object THEN NULL;
+        END $$;
+      `);
     })().catch((err) => {
       ensureAntiCheatColumnsPromise = null;
       throw err;
@@ -376,8 +413,8 @@ function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {
     id: String(row.id),
     assignment_id: String(row.assignment_id),
     student_id: String(row.student_id),
-    started_at: toIso(row.started_at),
-    submitted_at: toIso(row.submitted_at),
+    started_at: row.started_at ? toIso(row.started_at) : null,
+    submitted_at: row.submitted_at ? toIso(row.submitted_at) : null,
     status: row.status as SubmissionRecord['status'],
     mc_answers: (row.mc_answers || {}) as Record<string, string>,
     tf_answers: (row.tf_answers || {}) as Record<string, Record<string, boolean | null>>,
@@ -401,6 +438,19 @@ function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {
         : typeof (row.auto_score as Record<string, unknown> | undefined)?.violation_note === 'string'
         ? String((row.auto_score as Record<string, unknown>).violation_note)
         : null,
+    disqualified_at: row.disqualified_at ? toIso(row.disqualified_at) : null,
+    violation_history_count: Number(
+      row.violation_history_count ??
+        (row.auto_score as Record<string, unknown> | undefined)?.violation_history_count ??
+        0
+    ),
+    has_previous_violation: Boolean(
+      row.has_previous_violation ||
+        (row.auto_score as Record<string, unknown> | undefined)?.has_previous_violation
+    ),
+    attempt_number: Math.max(1, Number(row.attempt_number ?? 1)),
+    shuffle_nonce: typeof row.shuffle_nonce === 'string' ? row.shuffle_nonce : null,
+    ...(row.server_now ? { server_now: toIso(row.server_now) } : {}),
     created_at: toIso(row.created_at),
     ...(studentMapped ? { students: studentMapped } : {}),
     ...(assignRaw ? { exam_assignments: mapAssignmentRow(assignRaw) } : {}),
@@ -1091,7 +1141,7 @@ export async function getStudentSubmissionNeon(
   const sql = getNeonSql();
   await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const rows = await sql.query(
-    `SELECT * FROM submissions WHERE assignment_id = $1::uuid AND student_id = $2::uuid LIMIT 1`,
+    `SELECT *, NOW() AS server_now FROM submissions WHERE assignment_id = $1::uuid AND student_id = $2::uuid LIMIT 1`,
     [assignmentId, studentId]
   );
   if (rows.length === 0) return null;
@@ -1101,8 +1151,8 @@ export async function getStudentSubmissionNeon(
 export async function upsertSubmissionNeon(payload: {
   assignment_id: string;
   student_id: string;
-  started_at: string;
-  submitted_at: string;
+  started_at?: string | null;
+  submitted_at?: string | null;
   status: SubmissionRecord['status'];
   mc_answers: Record<string, string>;
   tf_answers: Record<string, Record<string, boolean | null>>;
@@ -1113,6 +1163,9 @@ export async function upsertSubmissionNeon(payload: {
   tab_switch_count?: number;
   penalty_percent?: number;
   violation_note?: string | null;
+  disqualified_at?: string | null;
+  violation_history_count?: number;
+  has_previous_violation?: boolean;
 }): Promise<SubmissionRecord> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
@@ -1146,34 +1199,107 @@ export async function upsertSubmissionNeon(payload: {
     throw new Error('Phòng thi đã đóng, không thể nộp bài sau giờ kết thúc.');
   }
 
-  const serverSubmittedAt = new Date(nowMs).toISOString();
-  const tabSwitchCount = Math.max(
+  // Kiểm tra trạng thái hiện tại trên DB để chống lách khóa từ phía client
+  const existingRows = await sql.query(
+    `SELECT id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
+     FROM submissions
+     WHERE assignment_id = $1::uuid AND student_id = $2::uuid
+     LIMIT 1`,
+    [payload.assignment_id, payload.student_id]
+  );
+  const existing = existingRows[0] as Record<string, unknown> | undefined;
+
+  if (existing?.status === 'permanently_disqualified') {
+    throw new Error(
+      'Bài thi đã bị khóa vĩnh viễn do tái phạm quy chế. Liên hệ giáo viên để được xem xét mở khóa thủ công.'
+    );
+  }
+  if (existing?.status === 'disqualified_cooldown') {
+    throw new Error(
+      'Bài thi đang bị tạm khóa 10 phút do vi phạm quy chế. Vui lòng đợi hết thời gian đếm ngược để bấm làm lại.'
+    );
+  }
+
+  const serverNowIso = new Date(nowMs).toISOString();
+  const effectiveStartedAt = payload.started_at || serverNowIso;
+  let tabSwitchCount = Math.max(
     0,
     Number(payload.tab_switch_count ?? payload.auto_score?.tab_switch_count ?? 0)
   );
-  const penaltyPercent = Math.max(
+  let penaltyPercent = Math.max(
     0,
     Number(payload.penalty_percent ?? payload.auto_score?.penalty_percent ?? 0)
   );
-  const violationNote =
+  let finalScore = Number(payload.final_score) || 0;
+  let effectiveStatus = payload.status;
+  let violationNote =
     payload.violation_note ?? payload.auto_score?.violation_note ?? null;
+  const existingHasPrevViolation = Boolean(existing?.has_previous_violation);
+  const existingViolationHistoryCount = Number(existing?.violation_history_count ?? 0);
+
+  let nextDisqualifiedAt: string | null = null;
+  let nextViolationHistoryCount = Math.max(
+    existingViolationHistoryCount,
+    Number(payload.violation_history_count ?? 0)
+  );
+  let nextHasPreviousViolation = existingHasPrevViolation;
+
+  const isDisqualificationSubmit =
+    payload.status === 'disqualified_cooldown' ||
+    payload.status === 'permanently_disqualified';
+
+  if (isDisqualificationSubmit) {
+    nextDisqualifiedAt = serverNowIso;
+    tabSwitchCount = Math.max(2, tabSwitchCount);
+    penaltyPercent = 100;
+    finalScore = 0;
+
+    if (existingHasPrevViolation || existingViolationHistoryCount >= 1) {
+      effectiveStatus = 'permanently_disqualified';
+      nextHasPreviousViolation = true;
+      nextViolationHistoryCount = Math.max(2, existingViolationHistoryCount + 1);
+      violationNote = 'Khóa vĩnh viễn (Vi phạm lần 2)';
+    } else {
+      effectiveStatus = 'disqualified_cooldown';
+      nextHasPreviousViolation = false;
+      nextViolationHistoryCount = Math.max(1, existingViolationHistoryCount + 1);
+      violationNote = 'Đang bị khóa 10p (Vi phạm quy chế)';
+    }
+  }
+
+  const enrichedAutoScore: AutoScoreBreakdown = {
+    ...(payload.auto_score || ({} as AutoScoreBreakdown)),
+    tab_switch_count: tabSwitchCount,
+    penalty_percent: penaltyPercent,
+    ...(effectiveStatus === 'disqualified_cooldown' ||
+    effectiveStatus === 'permanently_disqualified'
+      ? { violation_status: 'violated' as const }
+      : {}),
+    ...(nextHasPreviousViolation ? { has_previous_violation: true } : {}),
+    ...(nextViolationHistoryCount > 0
+      ? { violation_history_count: nextViolationHistoryCount }
+      : {}),
+    ...(violationNote ? { violation_note: violationNote } : {}),
+  };
 
   const rows = await sql.query(
     `
     INSERT INTO submissions (
       assignment_id, student_id, teacher_id, started_at, submitted_at, status,
       mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
-      tab_switch_count, penalty_percent, violation_note
+      tab_switch_count, penalty_percent, violation_note,
+      disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
     )
     VALUES (
       $1::uuid, $2::uuid, $3, $4::timestamptz, $5::timestamptz, $6,
       $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::numeric,
-      $13::integer, $14::numeric, $15
+      $13::integer, $14::numeric, $15,
+      $16::timestamptz, $17::integer, $18::boolean, 1, NULL
     )
     ON CONFLICT (assignment_id, student_id)
     DO UPDATE SET
       teacher_id = EXCLUDED.teacher_id,
-      started_at = EXCLUDED.started_at,
+      started_at = COALESCE(submissions.started_at, EXCLUDED.started_at),
       submitted_at = EXCLUDED.submitted_at,
       status = EXCLUDED.status,
       mc_answers = EXCLUDED.mc_answers,
@@ -1184,25 +1310,31 @@ export async function upsertSubmissionNeon(payload: {
       final_score = EXCLUDED.final_score,
       tab_switch_count = GREATEST(COALESCE(submissions.tab_switch_count, 0), EXCLUDED.tab_switch_count),
       penalty_percent = GREATEST(COALESCE(submissions.penalty_percent, 0), EXCLUDED.penalty_percent),
-      violation_note = COALESCE(EXCLUDED.violation_note, submissions.violation_note)
-    RETURNING *
+      violation_note = COALESCE(EXCLUDED.violation_note, submissions.violation_note),
+      disqualified_at = COALESCE(EXCLUDED.disqualified_at, submissions.disqualified_at),
+      violation_history_count = GREATEST(COALESCE(submissions.violation_history_count, 0), EXCLUDED.violation_history_count),
+      has_previous_violation = (COALESCE(submissions.has_previous_violation, false) OR EXCLUDED.has_previous_violation)
+    RETURNING *, NOW() AS server_now
     `,
     [
       payload.assignment_id,
       payload.student_id,
       ownerTeacherId,
-      payload.started_at,
-      serverSubmittedAt,
-      payload.status,
+      effectiveStartedAt,
+      serverNowIso,
+      effectiveStatus,
       JSON.stringify(payload.mc_answers || {}),
       JSON.stringify(payload.tf_answers || {}),
       JSON.stringify(payload.short_answers || {}),
       JSON.stringify(payload.essay_images || {}),
-      JSON.stringify(payload.auto_score || {}),
-      Number(payload.final_score) || 0,
+      JSON.stringify(enrichedAutoScore),
+      finalScore,
       tabSwitchCount,
       penaltyPercent,
       violationNote,
+      nextDisqualifiedAt,
+      nextViolationHistoryCount,
+      nextHasPreviousViolation,
     ]
   );
 
@@ -1210,6 +1342,184 @@ export async function upsertSubmissionNeon(payload: {
     throw new Error('Không thể lưu bài làm vào Neon Postgres.');
   }
   return mapSubmissionRow(rows[0] as Record<string, unknown>);
+}
+
+export async function startRetakeSubmissionNeon(
+  assignmentId: string,
+  studentId: string
+): Promise<SubmissionRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
+
+  const assignRows = await sql.query(
+    `SELECT end_time FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
+    [assignmentId]
+  );
+  if (assignRows.length === 0) {
+    throw new Error('Phòng thi không tồn tại hoặc đã bị hủy.');
+  }
+  const endMs = new Date(toIso((assignRows[0] as Record<string, unknown>).end_time)).getTime();
+  if (Date.now() > endMs) {
+    throw new Error('Phòng thi đã đóng theo lịch quy định, vui lòng liên hệ giáo viên để được gia hạn.');
+  }
+
+  const subRows = await sql.query(
+    `
+    SELECT *,
+      NOW() AS server_now,
+      EXTRACT(EPOCH FROM (NOW() - disqualified_at)) AS elapsed_seconds
+    FROM submissions
+    WHERE assignment_id = $1::uuid AND student_id = $2::uuid
+    LIMIT 1
+    `,
+    [assignmentId, studentId]
+  );
+
+  if (subRows.length === 0) {
+    throw new Error('Không tìm thấy hồ sơ bài thi bị khóa của thí sinh.');
+  }
+  const sub = subRows[0] as Record<string, unknown>;
+
+  if (sub.status === 'permanently_disqualified') {
+    throw new Error(
+      'Bài thi đã bị khóa vĩnh viễn do tái phạm quy chế, chỉ giáo viên mới có thể mở khóa thủ công.'
+    );
+  }
+  if (sub.status !== 'disqualified_cooldown') {
+    throw new Error('Trạng thái bài thi hiện tại không ở chế độ tạm khóa chờ làm lại.');
+  }
+
+  const elapsedSec = Math.max(0, Math.floor(Number(sub.elapsed_seconds ?? 0)));
+  if (elapsedSec < VIOLATION_COOLDOWN_SECONDS) {
+    const remaining = VIOLATION_COOLDOWN_SECONDS - elapsedSec;
+    const mm = String(Math.floor(remaining / 60)).padStart(2, '0');
+    const ss = String(remaining % 60).padStart(2, '0');
+    throw new Error(
+      `Chưa đủ 10 phút khóa phòng thi theo giờ máy chủ. Vui lòng chờ thêm ${mm}:${ss}.`
+    );
+  }
+
+  const nextShuffleNonce = randomUUID();
+  const nextHistoryCount = Math.max(1, Number(sub.violation_history_count ?? 1));
+  const resetAutoScore = {
+    has_previous_violation: true,
+    violation_history_count: nextHistoryCount,
+  };
+
+  const updated = await sql.query(
+    `
+    UPDATE submissions
+    SET
+      status = 'in_progress',
+      started_at = NOW(),
+      submitted_at = NOW(),
+      disqualified_at = NULL,
+      mc_answers = '{}'::jsonb,
+      tf_answers = '{}'::jsonb,
+      short_answers = '{}'::jsonb,
+      essay_images = '{}'::jsonb,
+      auto_score = $3::jsonb,
+      final_score = 0,
+      tab_switch_count = 0,
+      penalty_percent = 0,
+      has_previous_violation = true,
+      violation_history_count = $4::integer,
+      attempt_number = COALESCE(attempt_number, 1) + 1,
+      shuffle_nonce = $5,
+      violation_note = 'Đang làm lại sau khi vi phạm quy chế lần 1'
+    WHERE assignment_id = $1::uuid AND student_id = $2::uuid
+    RETURNING *, NOW() AS server_now
+    `,
+    [assignmentId, studentId, JSON.stringify(resetAutoScore), nextHistoryCount, nextShuffleNonce]
+  );
+
+  if (!updated[0]) {
+    throw new Error('Không thể khởi tạo lượt làm lại bài thi.');
+  }
+  return mapSubmissionRow(updated[0] as Record<string, unknown>);
+}
+
+export async function unlockSubmissionForRetakeNeon(
+  submissionId: string,
+  teacherId?: string
+): Promise<SubmissionRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
+
+  const nextShuffleNonce = randomUUID();
+  const resetAutoScore = {
+    has_previous_violation: true,
+  };
+
+  const updated = teacherId
+    ? await sql.query(
+        `
+        UPDATE submissions
+        SET
+          status = 'in_progress',
+          started_at = NULL,
+          submitted_at = NOW(),
+          disqualified_at = NULL,
+          mc_answers = '{}'::jsonb,
+          tf_answers = '{}'::jsonb,
+          short_answers = '{}'::jsonb,
+          essay_images = '{}'::jsonb,
+          auto_score = $1::jsonb,
+          final_score = 0,
+          tab_switch_count = 0,
+          penalty_percent = 0,
+          has_previous_violation = true,
+          violation_history_count = GREATEST(1, COALESCE(violation_history_count, 1)),
+          attempt_number = COALESCE(attempt_number, 1) + 1,
+          shuffle_nonce = $2,
+          violation_note = 'Giáo viên đã mở khóa thủ công cho làm lại'
+        WHERE id = $3::uuid
+          AND EXISTS (
+            SELECT 1 FROM exam_assignments ea
+            WHERE ea.id = submissions.assignment_id AND ea.teacher_id = $4
+          )
+        RETURNING id
+        `,
+        [JSON.stringify(resetAutoScore), nextShuffleNonce, submissionId, teacherId]
+      )
+    : await sql.query(
+        `
+        UPDATE submissions
+        SET
+          status = 'in_progress',
+          started_at = NULL,
+          submitted_at = NOW(),
+          disqualified_at = NULL,
+          mc_answers = '{}'::jsonb,
+          tf_answers = '{}'::jsonb,
+          short_answers = '{}'::jsonb,
+          essay_images = '{}'::jsonb,
+          auto_score = $1::jsonb,
+          final_score = 0,
+          tab_switch_count = 0,
+          penalty_percent = 0,
+          has_previous_violation = true,
+          violation_history_count = GREATEST(1, COALESCE(violation_history_count, 1)),
+          attempt_number = COALESCE(attempt_number, 1) + 1,
+          shuffle_nonce = $2,
+          violation_note = 'Giáo viên đã mở khóa thủ công cho làm lại'
+        WHERE id = $3::uuid
+        RETURNING id
+        `,
+        [JSON.stringify(resetAutoScore), nextShuffleNonce, submissionId]
+      );
+
+  if (updated.length === 0) {
+    throw new Error('Không tìm thấy bài nộp hoặc bạn không có quyền mở khóa bài thi này.');
+  }
+
+  const full = await getSubmissionWithDetailsNeon(submissionId);
+  if (!full) {
+    throw new Error('Không tải lại được hồ sơ bài nộp sau khi mở khóa.');
+  }
+  return full;
 }
 
 export async function getSubmissionWithDetailsNeon(
@@ -1221,6 +1531,7 @@ export async function getSubmissionWithDetailsNeon(
     `
     SELECT
       s.*,
+      NOW() AS server_now,
       row_to_json(ea.*) AS exam_assignments,
       (
         SELECT json_build_object(
@@ -1395,6 +1706,7 @@ export async function listExamResultsDataNeon(
       `
       SELECT
         s.*,
+        NOW() AS server_now,
         row_to_json(ea.*) AS exam_assignments,
         (
           SELECT json_build_object(

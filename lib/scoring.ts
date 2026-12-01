@@ -222,11 +222,26 @@ export function computeFinalScore(autoScore: AutoScoreBreakdown): number {
   return rawTotal;
 }
 
+export const VIOLATION_COOLDOWN_SECONDS = 10 * 60;
+
+export function getCooldownRemainingSeconds(
+  disqualifiedAt?: string | null,
+  referenceNowMs = Date.now()
+): number {
+  if (!disqualifiedAt) return 0;
+  const disqualifiedMs = new Date(disqualifiedAt).getTime();
+  if (Number.isNaN(disqualifiedMs)) return 0;
+  const elapsedSec = Math.max(0, Math.floor((referenceNowMs - disqualifiedMs) / 1000));
+  return Math.max(0, VIOLATION_COOLDOWN_SECONDS - elapsedSec);
+}
+
 export interface AntiCheatPenaltyInput {
   tabSwitchCount?: number;
   penaltyPercent?: number;
   violationStatus?: 'valid' | 'warning_20_percent' | 'violated';
   violationNote?: string;
+  hasPreviousViolation?: boolean;
+  violationHistoryCount?: number;
 }
 
 export function applyAntiCheatPenalty(
@@ -259,6 +274,13 @@ export function applyAntiCheatPenalty(
       ? 'warning_20_percent'
       : autoScore.violation_status || 'valid');
 
+  const hasPreviousViolation =
+    antiCheat?.hasPreviousViolation ?? Boolean(autoScore.has_previous_violation);
+  const violationHistoryCount = Math.max(
+    0,
+    Number(antiCheat?.violationHistoryCount ?? autoScore.violation_history_count ?? 0)
+  );
+
   const violationNote =
     antiCheat?.violationNote !== undefined
       ? antiCheat.violationNote
@@ -266,7 +288,9 @@ export function applyAntiCheatPenalty(
         (violationStatus === 'violated'
           ? 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)'
           : violationStatus === 'warning_20_percent'
-          ? 'Trừ 20% điểm (Chuyển tab lần 1)'
+          ? hasPreviousViolation
+            ? 'Trừ 20% điểm (Chuyển tab 1 lần - Từng vi phạm quy chế lần 1)'
+            : 'Trừ 20% điểm (Chuyển tab lần 1)'
           : undefined);
 
   return {
@@ -275,6 +299,8 @@ export function applyAntiCheatPenalty(
     tab_switch_count: tabSwitchCount,
     penalty_percent: penaltyPercent,
     violation_status: violationStatus,
+    ...(hasPreviousViolation ? { has_previous_violation: true } : {}),
+    ...(violationHistoryCount > 0 ? { violation_history_count: violationHistoryCount } : {}),
     ...(violationNote ? { violation_note: violationNote } : {}),
   };
 }
@@ -282,9 +308,12 @@ export function applyAntiCheatPenalty(
 export function preserveSubmissionAntiCheat(
   newAutoScore: AutoScoreBreakdown,
   existingSubmission?: {
+    status?: string;
     tab_switch_count?: number;
     penalty_percent?: number;
     violation_note?: string | null;
+    has_previous_violation?: boolean;
+    violation_history_count?: number;
     auto_score?: Partial<AutoScoreBreakdown> | null;
   } | null
 ): AutoScoreBreakdown {
@@ -299,10 +328,27 @@ export function preserveSubmissionAntiCheat(
     Number(existingAuto?.penalty_percent) || 0,
     Number(newAutoScore.penalty_percent) || 0
   );
+  const hasPreviousViolation = Boolean(
+    existingSubmission?.has_previous_violation ||
+      existingAuto?.has_previous_violation ||
+      newAutoScore.has_previous_violation
+  );
+  const violationHistoryCount = Math.max(
+    0,
+    Number(existingSubmission?.violation_history_count) || 0,
+    Number(existingAuto?.violation_history_count) || 0,
+    Number(newAutoScore.violation_history_count) || 0
+  );
   const violationStatus =
-    tabSwitchCount >= 2 || penaltyPercent >= 100 || existingAuto?.violation_status === 'violated'
+    tabSwitchCount >= 2 ||
+    penaltyPercent >= 100 ||
+    existingAuto?.violation_status === 'violated' ||
+    existingSubmission?.status === 'disqualified_cooldown' ||
+    existingSubmission?.status === 'permanently_disqualified'
       ? 'violated'
-      : tabSwitchCount === 1 || penaltyPercent > 0 || existingAuto?.violation_status === 'warning_20_percent'
+      : tabSwitchCount === 1 ||
+        penaltyPercent > 0 ||
+        existingAuto?.violation_status === 'warning_20_percent'
       ? 'warning_20_percent'
       : 'valid';
   const violationNote =
@@ -314,40 +360,85 @@ export function preserveSubmissionAntiCheat(
     tabSwitchCount,
     penaltyPercent,
     violationStatus,
+    hasPreviousViolation,
+    violationHistoryCount,
     ...(violationNote ? { violationNote } : {}),
   });
 }
+
+export type ViolationDisplayCategory =
+  | 'valid'
+  | 'retake_valid'
+  | 'warning_20'
+  | 'cooldown_locked'
+  | 'permanently_locked'
+  | 'violated';
 
 export interface SubmissionViolationSummary {
   tabSwitchCount: number;
   penaltyPercent: number;
   violationStatus: 'valid' | 'warning_20_percent' | 'violated';
+  displayCategory: ViolationDisplayCategory;
+  hasPreviousViolation: boolean;
+  violationHistoryCount: number;
+  cooldownRemainingSeconds: number;
   rawScore: number;
   finalScore: number;
   statusLabel: string;
   violationNote: string;
 }
 
-export function getSubmissionViolationSummary(sub: {
-  final_score?: number;
-  tab_switch_count?: number;
-  penalty_percent?: number;
-  violation_note?: string | null;
-  auto_score?: Partial<AutoScoreBreakdown> | null;
-}): SubmissionViolationSummary {
+export function getSubmissionViolationSummary(
+  sub: {
+    status?: string;
+    final_score?: number;
+    tab_switch_count?: number;
+    penalty_percent?: number;
+    violation_note?: string | null;
+    disqualified_at?: string | null;
+    violation_history_count?: number;
+    has_previous_violation?: boolean;
+    server_now?: string;
+    auto_score?: Partial<AutoScoreBreakdown> | null;
+  },
+  referenceNowMs?: number
+): SubmissionViolationSummary {
   const auto = sub.auto_score || {};
+  const serverNowMs =
+    referenceNowMs ??
+    (sub.server_now && !Number.isNaN(new Date(sub.server_now).getTime())
+      ? new Date(sub.server_now).getTime()
+      : Date.now());
   const tabSwitchCount = Math.max(
     0,
     Number(sub.tab_switch_count) || 0,
     Number(auto.tab_switch_count) || 0
   );
+  const hasPreviousViolation = Boolean(
+    sub.has_previous_violation || auto.has_previous_violation
+  );
+  const violationHistoryCount = Math.max(
+    0,
+    Number(sub.violation_history_count) || 0,
+    Number(auto.violation_history_count) || 0
+  );
+  const isCooldownLocked = sub.status === 'disqualified_cooldown';
+  const isPermanentlyLocked = sub.status === 'permanently_disqualified';
+  const cooldownRemainingSeconds = isCooldownLocked
+    ? getCooldownRemainingSeconds(sub.disqualified_at, serverNowMs)
+    : 0;
+
   let penaltyPercent = Math.max(
     0,
     Number(sub.penalty_percent) || 0,
     Number(auto.penalty_percent) || 0
   );
   const violationStatus: 'valid' | 'warning_20_percent' | 'violated' =
-    tabSwitchCount >= 2 || penaltyPercent >= 100 || auto.violation_status === 'violated'
+    isCooldownLocked ||
+    isPermanentlyLocked ||
+    tabSwitchCount >= 2 ||
+    penaltyPercent >= 100 ||
+    auto.violation_status === 'violated'
       ? 'violated'
       : tabSwitchCount === 1 || penaltyPercent > 0 || auto.violation_status === 'warning_20_percent'
       ? 'warning_20_percent'
@@ -371,7 +462,9 @@ export function getSubmissionViolationSummary(sub: {
       : computedRaw;
 
   const finalScore =
-    typeof sub.final_score === 'number' && Number.isFinite(sub.final_score)
+    isCooldownLocked || isPermanentlyLocked
+      ? 0
+      : typeof sub.final_score === 'number' && Number.isFinite(sub.final_score)
       ? round2(sub.final_score)
       : violationStatus === 'violated'
       ? 0
@@ -379,26 +472,47 @@ export function getSubmissionViolationSummary(sub: {
       ? round2(Math.max(0, rawScore * (1 - penaltyPercent / 100)))
       : rawScore;
 
-  const statusLabel =
-    violationStatus === 'violated'
-      ? 'Vi phạm quy chế (Chuyển tab 2 lần)'
-      : violationStatus === 'warning_20_percent'
-      ? 'Trừ 20% (Chuyển tab 1 lần)'
-      : 'Hợp lệ';
+  let displayCategory: ViolationDisplayCategory = 'valid';
+  let statusLabel = 'Hợp lệ';
+
+  if (isPermanentlyLocked) {
+    displayCategory = 'permanently_locked';
+    statusLabel = 'Khóa vĩnh viễn (Vi phạm lần 2)';
+  } else if (isCooldownLocked) {
+    displayCategory = 'cooldown_locked';
+    statusLabel = 'Đang bị khóa 10p (Vi phạm quy chế)';
+  } else if (violationStatus === 'violated') {
+    displayCategory = 'violated';
+    statusLabel =
+      violationHistoryCount >= 2
+        ? 'Khóa vĩnh viễn (Vi phạm lần 2)'
+        : 'Vi phạm quy chế (Chuyển tab 2 lần)';
+  } else if (violationStatus === 'warning_20_percent') {
+    displayCategory = 'warning_20';
+    statusLabel =
+      hasPreviousViolation || violationHistoryCount >= 1
+        ? 'Trừ 20% điểm (Chuyển tab 1 lần - Từng vi phạm quy chế lần 1)'
+        : 'Trừ 20% (Chuyển tab 1 lần)';
+  } else if (hasPreviousViolation || violationHistoryCount >= 1) {
+    displayCategory = 'retake_valid';
+    statusLabel = 'Hợp lệ (Làm lại sau khi vi phạm quy chế lần 1)';
+  }
 
   const violationNote =
     sub.violation_note ||
     auto.violation_note ||
-    (violationStatus === 'violated'
-      ? 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)'
-      : violationStatus === 'warning_20_percent'
-      ? 'Trừ 20% tổng điểm do chuyển tab lần 1'
+    (isPermanentlyLocked || isCooldownLocked || violationStatus === 'violated' || violationStatus === 'warning_20_percent'
+      ? statusLabel
       : '');
 
   return {
     tabSwitchCount,
     penaltyPercent,
     violationStatus,
+    displayCategory,
+    hasPreviousViolation: hasPreviousViolation || violationHistoryCount >= 1,
+    violationHistoryCount,
+    cooldownRemainingSeconds,
     rawScore,
     finalScore,
     statusLabel,

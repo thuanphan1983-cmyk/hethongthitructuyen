@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS submissions (
     teacher_id text NOT NULL DEFAULT 'admin_thuan',
     started_at timestamp with time zone DEFAULT now(),
     submitted_at timestamp with time zone DEFAULT now(),
-    status text NOT NULL DEFAULT 'submitted' CHECK (status IN ('in_progress', 'submitted', 'grading_essay', 'graded')),
+    status text NOT NULL DEFAULT 'submitted' CHECK (status IN ('in_progress', 'submitted', 'grading_essay', 'graded', 'disqualified_cooldown', 'permanently_disqualified')),
     mc_answers jsonb NOT NULL DEFAULT '{}'::jsonb,
     tf_answers jsonb NOT NULL DEFAULT '{}'::jsonb,
     short_answers jsonb NOT NULL DEFAULT '{}'::jsonb,
@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS submissions (
     tab_switch_count integer DEFAULT 0,
     penalty_percent numeric DEFAULT 0,
     violation_note text,
+    disqualified_at timestamp with time zone,
+    violation_history_count integer NOT NULL DEFAULT 0,
+    has_previous_violation boolean NOT NULL DEFAULT false,
+    attempt_number integer NOT NULL DEFAULT 1,
+    shuffle_nonce text,
     created_at timestamp with time zone DEFAULT now(),
     UNIQUE (assignment_id, student_id)
 );
@@ -112,6 +117,14 @@ ALTER TABLE submissions ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAUL
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS tab_switch_count integer DEFAULT 0;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS penalty_percent numeric DEFAULT 0;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_note text;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS disqualified_at timestamp with time zone;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_history_count integer NOT NULL DEFAULT 0;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS has_previous_violation boolean NOT NULL DEFAULT false;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS attempt_number integer NOT NULL DEFAULT 1;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS shuffle_nonce text;
+ALTER TABLE submissions DROP CONSTRAINT IF EXISTS submissions_status_check;
+ALTER TABLE submissions ADD CONSTRAINT submissions_status_check
+    CHECK (status IN ('in_progress', 'submitted', 'grading_essay', 'graded', 'disqualified_cooldown', 'permanently_disqualified'));
 
 ALTER TABLE classes DROP CONSTRAINT IF EXISTS classes_name_key;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_teacher_name ON classes(teacher_id, name);
