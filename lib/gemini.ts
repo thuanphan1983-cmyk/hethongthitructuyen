@@ -106,6 +106,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   parts: Part[];
   systemInstruction: string;
   responseSchema: Schema;
+  temperature?: number;
   totalBudgetMs?: number;
   overloadRetryDelayMs?: number;
 }): Promise<{ data: T; modelUsed: string }> {
@@ -152,7 +153,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     try {
       const requestConfig = {
         systemInstruction: params.systemInstruction,
-        temperature: 0.1,
+        temperature: params.temperature ?? 0.1,
         responseMimeType: 'application/json' as const,
         responseSchema: params.responseSchema,
         abortSignal: controller.signal,
@@ -287,254 +288,236 @@ const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
   },
 };
 
+function buildExamSchema(includeFigures: boolean): Schema {
+  const withFigures = <T extends Record<string, Schema>>(props: T) =>
+    includeFigures ? { ...props, ...FIGURE_SCHEMA_FIELDS } : props;
+  const orderWithFigures = (before: string[], after: string[]) =>
+    includeFigures
+      ? [...before, 'source_image_ref', 'figure_page', 'figure_bbox', ...after]
+      : [...before, ...after];
+
+  return {
+    type: Type.OBJECT,
+    required: [
+      'title',
+      'description',
+      'multiple_choice',
+      'true_false',
+      'short_answer',
+      'essay',
+    ],
+    properties: {
+      title: {
+        type: Type.STRING,
+        description: 'Tiêu đề đề thi trích xuất hoặc đặt chuẩn theo đề/ma trận.',
+      },
+      description: {
+        type: Type.STRING,
+        description: 'Mô tả ngắn gọn về đề thi (môn học, khối lớp, bộ sách, thời gian làm bài).',
+      },
+      multiple_choice: {
+        type: Type.ARRAY,
+        description: 'Phần I: Danh sách câu hỏi trắc nghiệm 4 lựa chọn A, B, C, D.',
+        items: {
+          type: Type.OBJECT,
+          required: [
+            'question_number',
+            'points',
+            'prompt',
+            'options',
+            'scratchpad_calculation',
+            'correct_answer',
+            'explanation',
+          ],
+          propertyOrdering: orderWithFigures(
+            ['question_number', 'points', 'prompt'],
+            ['options', 'scratchpad_calculation', 'correct_answer', 'explanation']
+          ),
+          properties: withFigures({
+            question_number: { type: Type.INTEGER },
+            points: {
+              type: Type.NUMBER,
+              description: 'Điểm của câu hỏi (mặc định 0.25 nếu đề không ghi khác).',
+            },
+            prompt: {
+              type: Type.STRING,
+              description:
+                'Nội dung câu hỏi (không kèm tiền tố Câu X:). Mọi công thức Toán bọc trong $...$ hoặc $$...$$, escape backslash chuẩn JSON.',
+            },
+            options: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: ['label', 'text'],
+                properties: {
+                  label: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+                  text: { type: Type.STRING },
+                },
+              },
+            },
+            scratchpad_calculation: {
+              type: Type.STRING,
+              description:
+                'BẮT BUỘC viết trước correct_answer. Nếu tài liệu gốc có sẵn đáp án (bảng đáp án cuối đề, chữ gạch chân/in đậm/tô đỏ/tô vàng, lời giải sẵn) ghi rõ "Theo đáp án gốc: ..." và giữ nguyên đáp án đó. Khi tự giải hoặc tự sinh câu hỏi: giải nháp từng bước (đặt điều kiện xác định, biến đổi đại số/đạo hàm/tích phân, đối chiếu lại với 4 phương án A, B, C, D) rồi mới chốt.',
+            },
+            correct_answer: {
+              type: Type.STRING,
+              enum: ['A', 'B', 'C', 'D'],
+              description: 'Đáp án đúng chốt sau bước scratchpad_calculation hoặc lấy chính xác 100% từ đáp án đề gốc.',
+            },
+            explanation: {
+              type: Type.STRING,
+              description: 'Lời giải ngắn gọn giải thích vì sao chọn đáp án đó.',
+            },
+          }),
+        },
+      },
+      true_false: {
+        type: Type.ARRAY,
+        description: 'Phần II: Danh sách câu hỏi trắc nghiệm Đúng/Sai gồm 4 ý a, b, c, d.',
+        items: {
+          type: Type.OBJECT,
+          required: [
+            'question_number',
+            'points',
+            'prompt',
+            'scratchpad_calculation',
+            'statements',
+            'explanation',
+          ],
+          propertyOrdering: orderWithFigures(
+            ['question_number', 'points', 'prompt'],
+            ['scratchpad_calculation', 'statements', 'explanation']
+          ),
+          properties: withFigures({
+            question_number: { type: Type.INTEGER },
+            points: {
+              type: Type.NUMBER,
+              description: 'Điểm tối đa của cả câu Đúng/Sai (mặc định 1.0).',
+            },
+            prompt: { type: Type.STRING },
+            scratchpad_calculation: {
+              type: Type.STRING,
+              description:
+                'BẮT BUỘC viết trước statements. Phân tích tính toán từng ý a, b, c, d, kiểm tra kỹ điều kiện biên, dấu bất đẳng thức và làm tròn số trước khi gán is_true.',
+            },
+            statements: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: ['label', 'text', 'is_true'],
+                properties: {
+                  label: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
+                  text: { type: Type.STRING },
+                  is_true: { type: Type.BOOLEAN },
+                },
+              },
+            },
+            explanation: { type: Type.STRING },
+          }),
+        },
+      },
+      short_answer: {
+        type: Type.ARRAY,
+        description: 'Phần III: Danh sách câu hỏi trả lời ngắn.',
+        items: {
+          type: Type.OBJECT,
+          required: [
+            'question_number',
+            'points',
+            'prompt',
+            'scratchpad_calculation',
+            'correct_answer',
+            'accepted_variants',
+            'explanation',
+          ],
+          propertyOrdering: orderWithFigures(
+            ['question_number', 'points', 'prompt'],
+            ['scratchpad_calculation', 'correct_answer', 'accepted_variants', 'explanation']
+          ),
+          properties: withFigures({
+            question_number: { type: Type.INTEGER },
+            points: {
+              type: Type.NUMBER,
+              description: 'Điểm của câu trả lời ngắn (mặc định 0.5).',
+            },
+            prompt: {
+              type: Type.STRING,
+              description:
+                'Nội dung câu hỏi. Không chèn dòng Đáp số: .... vào đề bài.',
+            },
+            scratchpad_calculation: {
+              type: Type.STRING,
+              description:
+                'BẮT BUỘC viết trước correct_answer. Giải nháp chi tiết từng bước, kiểm tra điều kiện biên và quy tắc làm tròn số theo đúng yêu cầu đề bài.',
+            },
+            correct_answer: {
+              type: Type.STRING,
+              description: 'Giá trị đáp án số học duy nhất, gọn gàng sau khi kiểm chứng và làm tròn đúng chuẩn (ví dụ: 12.5 hoặc -3).',
+            },
+            accepted_variants: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Các cách viết tương đương chấp nhận được (ví dụ: ["12,5", "25/2"]).',
+            },
+            explanation: { type: Type.STRING },
+          }),
+        },
+      },
+      essay: {
+        type: Type.ARRAY,
+        description: 'Phần IV: Danh sách câu hỏi Tự luận kèm lời giải chi tiết và Rubric chấm từng bước.',
+        items: {
+          type: Type.OBJECT,
+          required: ['question_number', 'points', 'prompt', 'scratchpad_calculation', 'solution', 'rubric'],
+          propertyOrdering: orderWithFigures(
+            ['question_number', 'points', 'prompt'],
+            ['scratchpad_calculation', 'solution', 'rubric']
+          ),
+          properties: withFigures({
+            question_number: { type: Type.INTEGER },
+            points: {
+              type: Type.NUMBER,
+              description: 'Tổng điểm câu tự luận (phải bằng tổng điểm các bước trong rubric).',
+            },
+            prompt: { type: Type.STRING },
+            scratchpad_calculation: {
+              type: Type.STRING,
+              description: 'Nháp kiểm chứng phép tính và đáp số trước khi viết lời giải chuẩn.',
+            },
+            solution: {
+              type: Type.STRING,
+              description: 'Lời giải tự luận mẫu chuẩn sư phạm từng bước.',
+            },
+            rubric: {
+              type: Type.ARRAY,
+              description: 'Thang điểm chấm từng bước chi tiết (VD: Bước 1: 0.25đ, Bước 2: 0.5đ).',
+              items: {
+                type: Type.OBJECT,
+                required: ['step', 'description', 'points'],
+                properties: {
+                  step: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                  points: { type: Type.NUMBER },
+                },
+              },
+            },
+          }),
+        },
+      },
+    },
+  };
+}
+
 /**
  * Schema JSON chuẩn để Gemini bóc tách đề thi Toán 4 phần theo cấu trúc Bộ GD&ĐT
  */
-export const EXAM_EXTRACTION_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  required: [
-    'title',
-    'description',
-    'multiple_choice',
-    'true_false',
-    'short_answer',
-    'essay',
-  ],
-  properties: {
-    title: {
-      type: Type.STRING,
-      description: 'Tiêu đề đề thi trích xuất từ tài liệu (hoặc đặt tên phù hợp).',
-    },
-    description: {
-      type: Type.STRING,
-      description: 'Mô tả ngắn gọn về đề thi (môn học, khối lớp, thời gian làm bài nếu có).',
-    },
-    multiple_choice: {
-      type: Type.ARRAY,
-      description: 'Phần I: Danh sách câu hỏi trắc nghiệm 4 lựa chọn A, B, C, D.',
-      items: {
-        type: Type.OBJECT,
-        required: [
-          'question_number',
-          'points',
-          'prompt',
-          'options',
-          'scratchpad_calculation',
-          'correct_answer',
-          'explanation',
-        ],
-        propertyOrdering: [
-          'question_number',
-          'points',
-          'prompt',
-          'source_image_ref',
-          'figure_page',
-          'figure_bbox',
-          'options',
-          'scratchpad_calculation',
-          'correct_answer',
-          'explanation',
-        ],
-        properties: {
-          question_number: { type: Type.INTEGER },
-          points: {
-            type: Type.NUMBER,
-            description: 'Điểm của câu hỏi (mặc định 0.25 nếu đề không ghi khác).',
-          },
-          prompt: {
-            type: Type.STRING,
-            description:
-              'Nội dung câu hỏi (không kèm tiền tố Câu X:). Mọi công thức Toán bọc trong $...$ hoặc $$...$$, escape backslash chuẩn JSON.',
-          },
-          ...FIGURE_SCHEMA_FIELDS,
-          options: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              required: ['label', 'text'],
-              properties: {
-                label: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
-                text: { type: Type.STRING },
-              },
-            },
-          },
-          scratchpad_calculation: {
-            type: Type.STRING,
-            description:
-              'BẮT BUỘC viết trước correct_answer. Nếu tài liệu gốc có sẵn đáp án (bảng đáp án cuối đề, chữ gạch chân/in đậm/tô đỏ/tô vàng, lời giải sẵn) ghi rõ "Theo đáp án gốc: ..." và giữ nguyên đáp án đó. Nếu chưa có đáp án: giải nháp từng bước (đặt điều kiện xác định, biến đổi đại số/đạo hàm/tích phân, đối chiếu lại với 4 phương án A, B, C, D) rồi mới chốt.',
-          },
-          correct_answer: {
-            type: Type.STRING,
-            enum: ['A', 'B', 'C', 'D'],
-            description: 'Đáp án đúng chốt sau bước scratchpad_calculation hoặc lấy chính xác 100% từ đáp án đề gốc.',
-          },
-          explanation: {
-            type: Type.STRING,
-            description: 'Lời giải ngắn gọn giải thích vì sao chọn đáp án đó.',
-          },
-        },
-      },
-    },
-    true_false: {
-      type: Type.ARRAY,
-      description: 'Phần II: Danh sách câu hỏi trắc nghiệm Đúng/Sai gồm 4 ý a, b, c, d.',
-      items: {
-        type: Type.OBJECT,
-        required: [
-          'question_number',
-          'points',
-          'prompt',
-          'scratchpad_calculation',
-          'statements',
-          'explanation',
-        ],
-        propertyOrdering: [
-          'question_number',
-          'points',
-          'prompt',
-          'source_image_ref',
-          'figure_page',
-          'figure_bbox',
-          'scratchpad_calculation',
-          'statements',
-          'explanation',
-        ],
-        properties: {
-          question_number: { type: Type.INTEGER },
-          points: {
-            type: Type.NUMBER,
-            description: 'Điểm tối đa của cả câu Đúng/Sai (mặc định 1.0).',
-          },
-          prompt: { type: Type.STRING },
-          ...FIGURE_SCHEMA_FIELDS,
-          scratchpad_calculation: {
-            type: Type.STRING,
-            description:
-              'BẮT BUỘC viết trước statements. Nếu đề gốc có sẵn đáp án Đ/S cho a,b,c,d thì ghi rõ theo đáp án gốc. Nếu chưa có: phân tích tính toán từng ý a, b, c, d, kiểm tra kỹ điều kiện biên, dấu bất đẳng thức và làm tròn số trước khi gán is_true.',
-          },
-          statements: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              required: ['label', 'text', 'is_true'],
-              properties: {
-                label: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
-                text: { type: Type.STRING },
-                is_true: { type: Type.BOOLEAN },
-              },
-            },
-          },
-          explanation: { type: Type.STRING },
-        },
-      },
-    },
-    short_answer: {
-      type: Type.ARRAY,
-      description: 'Phần III: Danh sách câu hỏi trả lời ngắn.',
-      items: {
-        type: Type.OBJECT,
-        required: [
-          'question_number',
-          'points',
-          'prompt',
-          'scratchpad_calculation',
-          'correct_answer',
-          'accepted_variants',
-          'explanation',
-        ],
-        propertyOrdering: [
-          'question_number',
-          'points',
-          'prompt',
-          'source_image_ref',
-          'figure_page',
-          'figure_bbox',
-          'scratchpad_calculation',
-          'correct_answer',
-          'accepted_variants',
-          'explanation',
-        ],
-        properties: {
-          question_number: { type: Type.INTEGER },
-          points: {
-            type: Type.NUMBER,
-            description: 'Điểm của câu trả lời ngắn (mặc định 0.5).',
-          },
-          prompt: {
-            type: Type.STRING,
-            description:
-              'Nội dung câu hỏi. Không chèn dòng Đáp số: .... vào đề bài.',
-          },
-          ...FIGURE_SCHEMA_FIELDS,
-          scratchpad_calculation: {
-            type: Type.STRING,
-            description:
-              'BẮT BUỘC viết trước correct_answer. Giải nháp chi tiết từng bước, kiểm tra điều kiện biên và quy tắc làm tròn số theo đúng yêu cầu đề bài (hoặc trích đáp án có sẵn trong đề gốc nếu có).',
-          },
-          correct_answer: {
-            type: Type.STRING,
-            description: 'Giá trị đáp án số học duy nhất, gọn gàng sau khi kiểm chứng và làm tròn đúng chuẩn (ví dụ: 12.5 hoặc -3).',
-          },
-          accepted_variants: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: 'Các cách viết tương đương chấp nhận được (ví dụ: ["12,5", "25/2"]).',
-          },
-          explanation: { type: Type.STRING },
-        },
-      },
-    },
-    essay: {
-      type: Type.ARRAY,
-      description: 'Phần IV: Danh sách câu hỏi Tự luận kèm lời giải chi tiết và Rubric chấm từng bước.',
-      items: {
-        type: Type.OBJECT,
-        required: ['question_number', 'points', 'prompt', 'scratchpad_calculation', 'solution', 'rubric'],
-        propertyOrdering: [
-          'question_number',
-          'points',
-          'prompt',
-          'source_image_ref',
-          'figure_page',
-          'figure_bbox',
-          'scratchpad_calculation',
-          'solution',
-          'rubric',
-        ],
-        properties: {
-          question_number: { type: Type.INTEGER },
-          points: {
-            type: Type.NUMBER,
-            description: 'Tổng điểm câu tự luận (phải bằng tổng điểm các bước trong rubric).',
-          },
-          prompt: { type: Type.STRING },
-          ...FIGURE_SCHEMA_FIELDS,
-          scratchpad_calculation: {
-            type: Type.STRING,
-            description: 'Nháp kiểm chứng phép tính và đáp số trước khi viết lời giải chuẩn.',
-          },
-          solution: {
-            type: Type.STRING,
-            description: 'Lời giải tự luận mẫu chuẩn sư phạm từng bước.',
-          },
-          rubric: {
-            type: Type.ARRAY,
-            description: 'Thang điểm chấm từng bước chi tiết (VD: Bước 1: 0.25đ, Bước 2: 0.5đ).',
-            items: {
-              type: Type.OBJECT,
-              required: ['step', 'description', 'points'],
-              properties: {
-                step: { type: Type.STRING },
-                description: { type: Type.STRING },
-                points: { type: Type.NUMBER },
-              },
-            },
-          },
-        },
-      },
-    },
-  },
-};
+export const EXAM_EXTRACTION_SCHEMA: Schema = buildExamSchema(true);
+
+/**
+ * Schema JSON chuẩn để Gemini sinh đề thi mới từ Mô tả / Ma trận (không chứa tọa độ cắt ảnh)
+ */
+export const EXAM_GENERATION_SCHEMA: Schema = buildExamSchema(false);
 
 /**
  * Schema JSON để Gemini Vision chấm bài tự luận viết tay theo Rubric từng bước
@@ -1088,6 +1071,85 @@ Nhiệm vụ của bạn:
         text: restoreDocxTokens(st.text),
       })),
     })),
+  };
+}
+
+export async function generateExamFromMatrixWithGemini(params: {
+  parts: Part[];
+  fallbackTitle?: string;
+  apiKey?: string;
+}): Promise<{ exam: ParsedExamData; modelUsed: string }> {
+  const ai = getGeminiClient(params.apiKey);
+
+  const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán cấp THPT tại Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và chuẩn cấu trúc mới nhất của Bộ GD&ĐT.
+
+NHIỆM VỤ: Dựa vào mô tả yêu cầu hoặc bảng Ma trận / Bản đặc tả đính kèm, hãy BIÊN SOẠN MỚI HOÀN TOÀN một đề thi hoàn chỉnh, chất lượng cao, chính xác 100% về mặt Toán học.
+
+CÁC QUY CHUẨN BẮT BUỘC:
+1. KHỚP CHUẨN MA TRẬN & CẤU TRÚC 4 PHẦN BỘ GD&ĐT:
+- Tuân thủ chính xác số lượng câu hỏi, phân bố chủ đề/chương, mức độ tư duy (Nhận biết, Thông hiểu, Vận dụng, Vận dụng cao), thang điểm từng câu và thời gian làm bài được nêu trong mô tả hoặc file Ma trận.
+- Nếu người dùng không nêu tỷ lệ điểm cụ thể, mặc định chuẩn 10.0 điểm: Phần I (0.25đ/câu), Phần II (1.0đ/câu gồm 4 ý a, b, c, d), Phần III (0.5đ/câu), Phần IV (Tự luận với tổng điểm phần còn lại, điểm mỗi bước Rubric cộng lại bằng đúng điểm câu đó).
+- Phần II (Đúng/Sai): phân bổ rõ cả mệnh đề Đúng và mệnh đề Sai theo tỷ lệ hợp lý (khớp bản đặc tả nếu có), tuyệt đối không cho 4 ý toàn Đúng hoặc toàn Sai nếu không được yêu cầu; mỗi mệnh đề khẳng định rành mạch không mơ hồ.
+- Phần III (Trả lời ngắn): đáp án số học duy nhất, chỉ rõ quy tắc làm tròn trong đề bài nếu số không nguyên, ghi đầy đủ các cách viết tương đương trong accepted_variants (dấu chấm '.' / dấu phẩy ',' / phân số) và TUYỆT ĐỐI KHÔNG chèn dòng "Đáp số: ...." vào prompt.
+
+2. ĐỘ CHÍNH XÁC TOÁN HỌC TUYỆT ĐỐI (ZERO ERROR):
+- Với MỌI câu hỏi ở cả 4 phần, BẮT BUỘC viết quá trình giải nháp từng bước vào trường "scratchpad_calculation" TRƯỚC KHI chốt "correct_answer", "statements", hoặc "solution".
+- Tự kiểm chứng lại nghiệm, điều kiện xác định, tập giá trị, dấu đạo hàm, độ dài hình học không gian, xác suất... đảm bảo Phần I có DUY NHẤT 1 phương án đúng và 3 phương án nhiễu hợp lý; các số liệu đẹp/chuẩn sư phạm.
+- Biên soạn đầy đủ "explanation" (cho Phần I, II, III) và "solution" + "rubric" chia bước điểm rõ ràng (cho Phần IV Tự luận).
+
+3. ĐỊNH DẠNG LATEX & BẢNG SỐ LIỆU CHUẨN KATEX:
+- Toàn bộ công thức toán, biểu thức, ký hiệu tập hợp, vectơ, phân số, tích phân, giới hạn PHẢI đặt trong \`$...$\` (inline) hoặc \`$$...$$\` (display block). Nhớ escape backslash đúng chuẩn JSON (\`\\\\frac\`, \`\\\\sqrt\`, \`\\\\mathbb{R}\`, \`\\\\in\`, \`\\\\rightleftharpoons\`, ...).
+- KHÔNG bao gồm tiền tố "Câu 1:", "Câu 2:" trong trường "prompt" (hệ thống tự hiển thị **Câu [Số]:** ).
+- Các bảng số liệu thống kê (bảng tần số ghép nhóm, bảng xác suất, bảng giá trị...) PHẢI xuất dưới dạng bảng Markdown chuẩn \`| Cột 1 | Cột 2 |\` với dòng phân cách \`| --- | --- |\` và ký tự xuống dòng thật \`\\n\` giữa mỗi hàng.
+- TUYỆT ĐỐI KHÔNG tự vẽ hình bằng \`<svg>\`, ký tự ASCII art, KHÔNG chèn thẻ \`<br>\`, \`<br/>\` hay \`<img ...>\`. Các câu hỏi phải hoàn chỉnh và tự giải được 100% từ dữ kiện văn bản/công thức/bảng số liệu đã cho (với câu hình học/hàm số, cho đầy đủ phương trình, tham số hoặc giả thiết hình học rõ ràng thay vì tham chiếu "như hình vẽ bên").`;
+
+  const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
+    ai,
+    parts: params.parts,
+    systemInstruction,
+    responseSchema: EXAM_GENERATION_SCHEMA,
+    temperature: 0.25,
+    totalBudgetMs: 54_000,
+  });
+
+  const normalized = normalizeParsedExam(parsed, params.fallbackTitle);
+
+  // Bảo đảm đánh số tuần tự 1..N ở từng phần và loại bỏ hoàn toàn metadata ảnh không áp dụng
+  const stripFigureMeta = <T extends { question_number: number }>(
+    list: T[],
+    defaultPts?: number
+  ): T[] =>
+    list.map((q, idx) => {
+      const rest = { ...(q as Record<string, unknown>) };
+      delete rest.source_image_ref;
+      delete rest.figure_page;
+      delete rest.figure_bbox;
+      return {
+        ...(rest as T),
+        question_number: idx + 1,
+        ...(defaultPts !== undefined && (!Number(rest.points) || Number(rest.points) <= 0)
+          ? { points: defaultPts }
+          : {}),
+      };
+    });
+
+  return {
+    exam: {
+      ...normalized,
+      multiple_choice: stripFigureMeta(normalized.multiple_choice, 0.25),
+      true_false: stripFigureMeta(normalized.true_false, 1.0),
+      short_answer: stripFigureMeta(normalized.short_answer, 0.5),
+      essay: stripFigureMeta(normalized.essay).map((eq) => {
+        const rubricSum = Array.isArray(eq.rubric)
+          ? Math.round(eq.rubric.reduce((s, r) => s + (Number(r.points) || 0), 0) * 100) / 100
+          : 0;
+        return {
+          ...eq,
+          points: rubricSum > 0 ? rubricSum : Number(eq.points) || 1.0,
+        };
+      }),
+    },
+    modelUsed,
   };
 }
 

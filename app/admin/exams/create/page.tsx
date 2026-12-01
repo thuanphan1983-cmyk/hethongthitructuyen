@@ -16,6 +16,9 @@ import {
   Edit3,
   KeyRound,
   FolderKanban,
+  Wand2,
+  FileSpreadsheet,
+  X,
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
@@ -46,14 +49,49 @@ const EMPTY_EXAM: ParsedExamData = {
   essay: [],
 };
 
+const MATRIX_PRESET_PROMPTS = [
+  {
+    id: 'k10-ck1',
+    badge: 'Toán 10 • Cuối kỳ 1',
+    label: 'Cuối kỳ 1 Toán 10 (KNTT - 4 phần BGD)',
+    prompt:
+      'Đề kiểm tra cuối kỳ 1 Toán 10 (Chương trình Kết nối tri thức) theo cấu trúc chuẩn mới của Bộ GD&ĐT (4 phần: 12 câu TNKQ + 2 câu Đúng/Sai + 4 câu Trả lời ngắn + 3 Tự luận). Thời gian 90 phút, thang điểm 10 (tỷ lệ 40% Nhận biết - 30% Thông hiểu - 20% Vận dụng - 10% Vận dụng cao).',
+  },
+  {
+    id: 'k11-gk1',
+    badge: 'Toán 11 • Giữa kỳ 1',
+    label: 'Giữa kỳ 1 Toán 11 (Lượng giác & Dãy số) - 45 phút',
+    prompt:
+      'Đề kiểm tra giữa kỳ 1 Toán 11 (Lượng giác & Dãy số) - 45 phút, bám sát sách Kết nối tri thức với cuộc sống (Hàm số lượng giác, Phương trình lượng giác, Dãy số - Cấp số cộng - Cấp số nhân), cấu trúc 4 phần chuẩn BGD (8 câu TNKQ + 2 câu Đúng/Sai + 2 câu Trả lời ngắn + 2 Tự luận), tổng 10 điểm.',
+  },
+  {
+    id: 'k12-thpt',
+    badge: 'Toán 12 • THPT',
+    label: 'Ôn thi Tốt nghiệp THPT Toán 12 (Chuẩn BGD)',
+    prompt:
+      'Đề ôn thi Tốt nghiệp THPT môn Toán 12 theo cấu trúc mới BGD (Chương trình Kết nối tri thức): gồm 12 câu Trắc nghiệm nhiều lựa chọn (3.0 điểm) + 4 câu Đúng/Sai (4.0 điểm) + 6 câu Trả lời ngắn (3.0 điểm), tổng 10 điểm, thời gian 90 phút, phân hóa đầy đủ Nhận biết – Thông hiểu – Vận dụng – Vận dụng cao.',
+  },
+] as const;
+
 export default function CreateExamPage() {
   const { db, isConfigured, teacherSession } = useSupabase();
+
+  const [createMode, setCreateMode] = useState<'upload' | 'matrix'>('upload');
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [sourcePages, setSourcePages] = useState<RenderedExamPage[]>([]);
   const [parsing, setParsing] = useState(false);
   const [parsingStatus, setParsingStatus] = useState<string>('');
   const [parseError, setParseError] = useState<string | null>(null);
+
+  // Matrix / Prompt AI Exam Generation state
+  const [matrixTitle, setMatrixTitle] = useState('');
+  const [matrixPrompt, setMatrixPrompt] = useState('');
+  const [matrixFile, setMatrixFile] = useState<File | null>(null);
+  const [generatingMatrix, setGeneratingMatrix] = useState(false);
+  const [matrixStatus, setMatrixStatus] = useState('');
+  const [matrixError, setMatrixError] = useState<string | null>(null);
+  const [generatedModelInfo, setGeneratedModelInfo] = useState<string | null>(null);
 
   const [serverGeminiReady, setServerGeminiReady] = useState<boolean | null>(null);
   const [clientGeminiKey, setClientGeminiKey] = useState('');
@@ -198,6 +236,7 @@ export default function CreateExamPage() {
       }
 
       setExamData(finalExam);
+      setGeneratedModelInfo(null);
     } catch (err) {
       setParseError(
         err instanceof Error ? err.message : 'Lỗi kết nối tới Gemini API.'
@@ -205,6 +244,111 @@ export default function CreateExamPage() {
     } finally {
       setParsing(false);
       setParsingStatus('');
+    }
+  };
+
+  const handleGenerateFromMatrix = async () => {
+    const trimmedPrompt = matrixPrompt.trim();
+    if (!trimmedPrompt && !matrixFile) {
+      setMatrixError(
+        'Vui lòng nhập mô tả đề thi / dán bảng ma trận hoặc tải lên tệp Ma trận (.docx, .pdf).'
+      );
+      return;
+    }
+
+    setGeneratingMatrix(true);
+    setMatrixStatus('Đang chuẩn bị yêu cầu & ma trận kiến thức...');
+    setMatrixError(null);
+    setGeneratedModelInfo(null);
+    setSavedExamId(null);
+    setSaveMessage(null);
+    setEditingExamId(null);
+    setSelectedFile(null);
+
+    try {
+      let matrixPages: RenderedExamPage[] = [];
+      if (matrixFile) {
+        const ext = (matrixFile.name.split('.').pop() || '').toLowerCase();
+        const isPdf = ext === 'pdf' || matrixFile.type === 'application/pdf';
+        if (isPdf && matrixFile.size > 4.0 * 1024 * 1024) {
+          matrixPages = await renderPdfToPages(matrixFile, (msg) => setMatrixStatus(msg));
+        } else if (!isPdf && matrixFile.size > 4.4 * 1024 * 1024) {
+          throw new Error(
+            'Dung lượng tệp ma trận vượt quá 4.4 MB (giới hạn serverless Vercel). Vui lòng nén nhẹ tệp hoặc dán nội dung ma trận trực tiếp vào ô văn bản.'
+          );
+        }
+      }
+
+      setMatrixStatus(
+        'Gemini AI đang biên soạn đề thi chuẩn KNTT / BGD, giải nháp kiểm chứng & lập Rubric tự luận...'
+      );
+
+      const sendGenerateRequest = async () => {
+        const formData = new FormData();
+        if (trimmedPrompt) formData.append('promptText', trimmedPrompt);
+        if (matrixTitle.trim()) formData.append('title', matrixTitle.trim());
+        if (matrixPages.length > 0) {
+          matrixPages.forEach((p) => formData.append('matrixPages', p.uploadFile));
+        } else if (matrixFile) {
+          formData.append('matrixFile', matrixFile);
+        }
+
+        const savedKey =
+          getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
+        if (savedKey) {
+          formData.append('geminiApiKey', savedKey);
+        }
+
+        const response = await fetch('/api/exams/generate-from-matrix', {
+          method: 'POST',
+          headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
+          body: formData,
+        });
+
+        const rawText = await response.text();
+        let payload: { exam?: ParsedExamData; modelUsed?: string; error?: string } = {};
+        try {
+          payload = rawText
+            ? (JSON.parse(rawText) as {
+                exam?: ParsedExamData;
+                modelUsed?: string;
+                error?: string;
+              })
+            : {};
+        } catch {
+          throw new Error(
+            response.status === 504 || /timeout|an error occurred/i.test(rawText)
+              ? 'AI xử lý quá thời gian cho phép (timeout). Vui lòng rút gọn bớt số câu mỗi lần sinh hoặc thử lại.'
+              : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng thử lại.`
+          );
+        }
+
+        return { response, payload };
+      };
+
+      let { response, payload } = await sendGenerateRequest();
+      if ((response.status === 503 || response.status === 429) && !payload.exam) {
+        setMatrixStatus('Model chính đang quá tải, tự động chuyển sang model dự phòng (gemini-2.5-flash-lite)...');
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        ({ response, payload } = await sendGenerateRequest());
+      }
+
+      if (!response.ok || !payload.exam) {
+        throw new Error(
+          payload.error || `Không thể sinh đề thi từ ma trận (HTTP ${response.status}).`
+        );
+      }
+
+      setSourcePages([]);
+      setExamData(payload.exam);
+      setGeneratedModelInfo(payload.modelUsed || 'gemini-2.5-flash');
+    } catch (err) {
+      setMatrixError(
+        err instanceof Error ? err.message : 'Lỗi kết nối tới Gemini API.'
+      );
+    } finally {
+      setGeneratingMatrix(false);
+      setMatrixStatus('');
     }
   };
 
@@ -251,7 +395,10 @@ export default function CreateExamPage() {
       const { examId, questionCount } = await saveExamWithQuestions(db, {
         editingExamId,
         examData,
-        sourceFilename: selectedFile?.name || null,
+        sourceFilename:
+          selectedFile?.name ||
+          matrixFile?.name ||
+          (generatedModelInfo ? 'AI-Matrix-Generated' : null),
       });
 
       setSavedExamId(examId);
@@ -300,7 +447,7 @@ export default function CreateExamPage() {
               Tạo Đề thi Tự động bằng Gemini AI
             </h1>
             <p className="text-sm text-slate-600">
-              Tải lên đề thi PDF, Ảnh (.jpg, .png) hoặc Word (.docx). AI tự bóc tách 4 phần, giải đáp án và chia thang điểm Rubric tự luận.
+              Tải lên đề thi có sẵn (.pdf, .docx, ảnh) để bóc tách, hoặc sinh đề mới hoàn toàn từ Mô tả / Ma trận chuẩn Bộ GD&amp;ĐT.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -381,73 +528,265 @@ export default function CreateExamPage() {
           </div>
         )}
 
-        {/* Upload Zone */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
-          <label
-            className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center cursor-pointer transition-colors ${
-              parsing
-                ? 'border-blue-400 bg-blue-50/40'
-                : 'border-slate-300 bg-slate-50 hover:border-blue-400 hover:bg-blue-50/30'
+        {/* 2 Tabs chuyển đổi chế độ tạo đề */}
+        <div className="inline-flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5">
+          <button
+            type="button"
+            onClick={() => setCreateMode('upload')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition-all ${
+              createMode === 'upload'
+                ? 'bg-white text-blue-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            {parsing ? (
-              <>
-                <Loader2 className="h-10 w-10 animate-spin text-blue-600 mb-3" />
-                <p className="text-sm font-bold text-blue-800">
-                  {parsingStatus || 'Gemini AI đang đọc tài liệu & bóc tách đề Toán...'}
-                </p>
-                <p className="text-xs text-slate-600 mt-1">
-                  Hình minh họa sẽ được giữ nguyên bản từ file Word hoặc cắt sắc nét từ trang PDF gốc.
-                </p>
-              </>
-            ) : (
-              <>
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-blue-600 mb-3">
-                  <FileUp className="h-6 w-6" />
-                </div>
-                <p className="text-sm font-bold text-slate-800">
-                  Nhấn để chọn hoặc kéo thả file đề thi (.pdf, .docx, .jpg, .png)
-                </p>
-                <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
-                  <Sparkles className="h-3.5 w-3.5 text-blue-600" />
-                  <span>
-                    File Word (.docx) được trích xuất nội dung + ảnh công thức bằng Mammoth trước khi gửi AI
-                  </span>
-                </p>
-              </>
+            <FileUp className="h-4 w-4" />
+            <span>Tải file đề có sẵn (.pdf, .docx, ảnh)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateMode('matrix')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition-all ${
+              createMode === 'matrix'
+                ? 'bg-white text-indigo-700 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Wand2 className="h-4 w-4" />
+            <span>Sinh đề theo Mô tả / Ma trận chuẩn BGD</span>
+          </button>
+        </div>
+
+        {/* Tab 1: Upload Zone */}
+        {createMode === 'upload' && (
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+            <label
+              className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center cursor-pointer transition-colors ${
+                parsing
+                  ? 'border-blue-400 bg-blue-50/40'
+                  : 'border-slate-300 bg-slate-50 hover:border-blue-400 hover:bg-blue-50/30'
+              }`}
+            >
+              {parsing ? (
+                <>
+                  <Loader2 className="h-10 w-10 animate-spin text-blue-600 mb-3" />
+                  <p className="text-sm font-bold text-blue-800">
+                    {parsingStatus || 'Gemini AI đang đọc tài liệu & bóc tách đề Toán...'}
+                  </p>
+                  <p className="text-xs text-slate-600 mt-1">
+                    Hình minh họa sẽ được giữ nguyên bản từ file Word hoặc cắt sắc nét từ trang PDF gốc.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-blue-600 mb-3">
+                    <FileUp className="h-6 w-6" />
+                  </div>
+                  <p className="text-sm font-bold text-slate-800">
+                    Nhấn để chọn hoặc kéo thả file đề thi (.pdf, .docx, .jpg, .png)
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
+                    <Sparkles className="h-3.5 w-3.5 text-blue-600" />
+                    <span>
+                      File Word (.docx) được trích xuất nội dung + ảnh công thức bằng Mammoth trước khi gửi AI
+                    </span>
+                  </p>
+                </>
+              )}
+
+              <input
+                type="file"
+                accept=".pdf,.docx,.jpg,.jpeg,.png,.webp"
+                disabled={parsing}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    handleParseFile(file);
+                  }
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+            </label>
+
+            {selectedFile && !parsing && !parseError && (
+              <p className="text-xs text-slate-600">
+                File vừa xử lý: <span className="font-semibold text-slate-900">{selectedFile.name}</span>
+              </p>
             )}
 
-            <input
-              type="file"
-              accept=".pdf,.docx,.jpg,.jpeg,.png,.webp"
-              disabled={parsing}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  handleParseFile(file);
-                }
-                e.target.value = '';
-              }}
-              className="hidden"
-            />
-          </label>
+            {parseError && (
+              <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Không thể phân tích file đề thi</p>
+                  <p className="text-xs mt-0.5">{parseError}</p>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
-          {selectedFile && !parsing && !parseError && (
-            <p className="text-xs text-slate-600">
-              File vừa xử lý: <span className="font-semibold text-slate-900">{selectedFile.name}</span>
-            </p>
-          )}
-
-          {parseError && (
-            <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-              <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+        {/* Tab 2: Sinh đề theo Mô tả / Ma trận chuẩn BGD */}
+        {createMode === 'matrix' && (
+          <div className="rounded-2xl border border-indigo-200 bg-white p-6 shadow-sm space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <p className="font-semibold">Không thể phân tích file đề thi</p>
-                <p className="text-xs mt-0.5">{parseError}</p>
+                <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <Wand2 className="h-5 w-5 text-indigo-600" />
+                  <span>Biên soạn đề thi mới bằng AI theo Mô tả / Ma trận chuẩn BGD</span>
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Bám sát chương trình GDPT 2018 (Kết nối tri thức), tự giải nháp kiểm chứng 100% đáp án &amp; xuất chuẩn công thức KaTeX.
+                </p>
               </div>
             </div>
-          )}
-        </div>
+
+            {/* Preset Prompts */}
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-700">
+                Gợi ý nhanh (bấm để nạp mẫu cấu trúc chuẩn trong 1 giây):
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {MATRIX_PRESET_PROMPTS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={generatingMatrix}
+                    onClick={() => {
+                      setMatrixPrompt(preset.prompt);
+                      setMatrixError(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-left text-xs font-medium text-indigo-900 hover:bg-indigo-100 transition-colors disabled:opacity-60"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                    <span>{preset.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Tên đề tùy chọn */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Tiêu đề đề thi (tùy chọn — bỏ trống để AI tự đặt theo yêu cầu)
+              </label>
+              <input
+                type="text"
+                value={matrixTitle}
+                onChange={(e) => setMatrixTitle(e.target.value)}
+                disabled={generatingMatrix}
+                placeholder="VD: Đề kiểm tra cuối kỳ 1 Toán 10 - KNTT"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none disabled:bg-slate-50"
+              />
+            </div>
+
+            {/* Khung nhập mô tả tự do / dán bảng Ma trận */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Mô tả chi tiết yêu cầu hoặc dán trực tiếp bảng Ma trận / Bản đặc tả
+              </label>
+              <textarea
+                rows={7}
+                value={matrixPrompt}
+                onChange={(e) => setMatrixPrompt(e.target.value)}
+                disabled={generatingMatrix}
+                placeholder={
+                  'Ví dụ:\n- Môn & lớp: Toán 11 (Kết nối tri thức), phạm vi Chương Hàm số lượng giác & Dãy số.\n- Cấu trúc 4 phần: 12 câu TNKQ (3đ) + 2 câu Đúng/Sai (2đ) + 4 câu Trả lời ngắn (2đ) + 2 câu Tự luận (3đ).\n- Tỷ lệ mức độ: 40% Nhận biết, 30% Thông hiểu, 20% Vận dụng, 10% Vận dụng cao.\nHoặc dán trực tiếp bảng Ma trận kiến thức từ Word / Excel vào đây...'
+                }
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-3 text-sm text-slate-900 leading-relaxed focus:border-indigo-500 focus:outline-none disabled:bg-slate-50"
+              />
+            </div>
+
+            {/* Tùy chọn đính kèm file Ma trận (.docx / .pdf) + Nút Sinh đề */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <label className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">
+                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                  <span>Tải file Ma trận (.docx / .pdf) để AI đọc</span>
+                  <input
+                    type="file"
+                    accept=".docx,.pdf,.jpg,.jpeg,.png,.webp,.txt,.csv"
+                    disabled={generatingMatrix}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        setMatrixFile(f);
+                        setMatrixError(null);
+                      }
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </label>
+
+                {matrixFile && (
+                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800">
+                    <span>
+                      {matrixFile.name} ({Math.max(1, Math.round(matrixFile.size / 1024))} KB)
+                    </span>
+                    <button
+                      type="button"
+                      disabled={generatingMatrix}
+                      onClick={() => setMatrixFile(null)}
+                      className="rounded p-0.5 text-emerald-700 hover:bg-emerald-200/70"
+                      title="Gỡ file ma trận"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleGenerateFromMatrix}
+                disabled={generatingMatrix || (!matrixPrompt.trim() && !matrixFile)}
+                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60 transition-colors"
+              >
+                {generatingMatrix ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Wand2 className="h-4 w-4" />
+                )}
+                <span>{generatingMatrix ? 'AI đang biên soạn đề...' : 'Sinh đề thi bằng Gemini AI'}</span>
+              </button>
+            </div>
+
+            {generatingMatrix && (
+              <div className="flex items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs sm:text-sm text-indigo-900">
+                <Loader2 className="h-5 w-5 animate-spin text-indigo-600 shrink-0" />
+                <div>
+                  <p className="font-semibold">
+                    {matrixStatus || 'Gemini AI đang biên soạn đề thi theo cấu trúc BGD...'}
+                  </p>
+                  <p className="text-xs text-indigo-700 mt-0.5">
+                    Quá trình giải nháp kiểm chứng đáp án từng câu và tạo Rubric tự luận thường mất khoảng 15–40 giây.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {generatedModelInfo && !generatingMatrix && !matrixError && (
+              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                <span>
+                  Đã biên soạn xong đề thi bằng model{' '}
+                  <code className="font-mono font-semibold">{generatedModelInfo}</code>. Bạn có thể kiểm tra, chỉnh sửa trực tiếp bên dưới và bấm <strong>Lưu đề vào kho</strong>.
+                </span>
+              </div>
+            )}
+
+            {matrixError && (
+              <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Không thể sinh đề thi theo ma trận</p>
+                  <p className="text-xs mt-0.5">{matrixError}</p>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
         {saveMessage && (
           <div
