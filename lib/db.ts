@@ -37,6 +37,24 @@ async function callNeonDbApi<T>(
 }
 
 const LOCAL_DB_KEY = 'thuanphan_local_db_v1';
+const ROOT_TEACHER_ID = 'admin_thuan';
+
+let activeTeacherId = ROOT_TEACHER_ID;
+
+export function setActiveTeacherId(teacherId?: string | null): void {
+  const cleaned = (teacherId || '').trim();
+  activeTeacherId = cleaned || ROOT_TEACHER_ID;
+}
+
+export function getActiveTeacherId(): string {
+  return activeTeacherId;
+}
+
+function getScopedLocalDbKey(): string {
+  return activeTeacherId === ROOT_TEACHER_ID
+    ? LOCAL_DB_KEY
+    : `${LOCAL_DB_KEY}::${activeTeacherId}`;
+}
 
 interface LocalDatabaseState {
   classes: ClassRecord[];
@@ -61,7 +79,7 @@ function emptyLocalDb(): LocalDatabaseState {
 function readLocalDb(): LocalDatabaseState {
   if (typeof window === 'undefined') return emptyLocalDb();
   try {
-    const raw = localStorage.getItem(LOCAL_DB_KEY);
+    const raw = localStorage.getItem(getScopedLocalDbKey());
     if (!raw) return emptyLocalDb();
     const parsed = JSON.parse(raw) as Partial<LocalDatabaseState>;
     return {
@@ -81,7 +99,7 @@ function readLocalDb(): LocalDatabaseState {
 
 function writeLocalDb(db: LocalDatabaseState): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(LOCAL_DB_KEY, JSON.stringify(db));
+  localStorage.setItem(getScopedLocalDbKey(), JSON.stringify(db));
 }
 
 function makeUuid(): string {
@@ -140,15 +158,17 @@ export async function fetchDashboardData(supabase: DatabaseHandle): Promise<{
     };
   }
 
+  const tid = getActiveTeacherId();
   const [classesRes, studentsRes, examsRes, submissionsRes, assignmentsRes] =
     await Promise.all([
-      supabase.from('classes').select('id', { count: 'exact', head: true }),
-      supabase.from('students').select('id', { count: 'exact', head: true }),
-      supabase.from('exams').select('id', { count: 'exact', head: true }),
-      supabase.from('submissions').select('id', { count: 'exact', head: true }),
+      supabase.from('classes').select('id', { count: 'exact', head: true }).eq('teacher_id', tid),
+      supabase.from('students').select('id', { count: 'exact', head: true }).eq('teacher_id', tid),
+      supabase.from('exams').select('id', { count: 'exact', head: true }).eq('teacher_id', tid),
+      supabase.from('submissions').select('id', { count: 'exact', head: true }).eq('teacher_id', tid),
       supabase
         .from('exam_assignments')
         .select('*, exams(*), classes(*)')
+        .eq('teacher_id', tid)
         .gte('end_time', new Date().toISOString())
         .order('start_time', { ascending: true }),
     ]);
@@ -192,6 +212,7 @@ export async function listClasses(
   const { data, error } = await supabase
     .from('classes')
     .select('*')
+    .eq('teacher_id', getActiveTeacherId())
     .order('name', { ascending: true });
   if (error) throw new Error(error.message);
   return (data || []) as ClassRecord[];
@@ -213,6 +234,7 @@ export async function createClass(
     const created: ClassRecord = {
       id: makeUuid(),
       name: trimmed,
+      teacher_id: getActiveTeacherId(),
       created_at: new Date().toISOString(),
     };
     db.classes.push(created);
@@ -222,7 +244,7 @@ export async function createClass(
 
   const { data, error } = await supabase
     .from('classes')
-    .insert({ name: trimmed })
+    .insert({ name: trimmed, teacher_id: getActiveTeacherId() })
     .select('*')
     .single();
   if (error) {
@@ -252,7 +274,10 @@ export async function upsertClassByName(
   }
   const { data, error } = await supabase
     .from('classes')
-    .upsert({ name: trimmed }, { onConflict: 'name' })
+    .upsert(
+      { name: trimmed, teacher_id: getActiveTeacherId() },
+      { onConflict: 'teacher_id,name' }
+    )
     .select('*')
     .single();
   if (error || !data) throw new Error(error?.message || 'Không thể tạo lớp.');
@@ -280,16 +305,24 @@ export async function deleteClass(
     writeLocalDb(db);
     return;
   }
-  const { error } = await supabase.from('classes').delete().eq('id', classId);
+  const { error } = await supabase
+    .from('classes')
+    .delete()
+    .eq('id', classId)
+    .eq('teacher_id', getActiveTeacherId());
   if (error) throw new Error(error.message);
 }
 
 export async function listStudentsByClass(
   supabase: DatabaseHandle,
-  classId: string
+  classId: string,
+  assignmentId?: string
 ): Promise<StudentRecord[]> {
   if (supabase === 'neon') {
-    return callNeonDbApi('listStudentsByClass', { classId });
+    return callNeonDbApi('listStudentsByClass', {
+      classId,
+      ...(assignmentId ? { assignmentId } : {}),
+    });
   }
   if (!supabase) {
     return readLocalDb()
@@ -372,9 +405,11 @@ export async function upsertStudents(
     return;
   }
 
+  const tid = getActiveTeacherId();
+  const rowsWithTeacher = uniqueRows.map((r) => ({ ...r, teacher_id: tid }));
   const { error } = await supabase
     .from('students')
-    .upsert(uniqueRows, { onConflict: 'class_id,student_code' });
+    .upsert(rowsWithTeacher, { onConflict: 'class_id,student_code' });
   if (error) throw new Error(error.message);
 }
 
@@ -392,7 +427,11 @@ export async function deleteStudent(
     writeLocalDb(db);
     return;
   }
-  const { error } = await supabase.from('students').delete().eq('id', studentId);
+  const { error } = await supabase
+    .from('students')
+    .delete()
+    .eq('id', studentId)
+    .eq('teacher_id', getActiveTeacherId());
   if (error) throw new Error(error.message);
 }
 
@@ -421,6 +460,7 @@ export async function listExams(
   const { data, error } = await supabase
     .from('exams')
     .select('*, exam_questions(count)')
+    .eq('teacher_id', getActiveTeacherId())
     .order('created_at', { ascending: false });
   if (error) throw new Error(error.message);
   return ((data || []) as Array<ExamRecord & { exam_questions?: Array<{ count?: number }> }>).map(
@@ -601,6 +641,7 @@ export async function saveExamWithQuestions(
   }
 
   let targetExamId = editingExamId;
+  const tid = getActiveTeacherId();
   if (targetExamId) {
     const { error: updateErr } = await supabase
       .from('exams')
@@ -609,7 +650,8 @@ export async function saveExamWithQuestions(
         description: examData.description.trim() || null,
         total_points: totalPoints,
       })
-      .eq('id', targetExamId);
+      .eq('id', targetExamId)
+      .eq('teacher_id', tid);
     if (updateErr) throw new Error(updateErr.message);
 
     await supabase.from('exam_questions').delete().eq('exam_id', targetExamId);
@@ -621,6 +663,7 @@ export async function saveExamWithQuestions(
         description: examData.description.trim() || null,
         total_points: totalPoints,
         source_filename: sourceFilename,
+        teacher_id: tid,
       })
       .select('*')
       .single();
@@ -664,7 +707,11 @@ export async function deleteExam(
     writeLocalDb(db);
     return;
   }
-  const { error } = await supabase.from('exams').delete().eq('id', examId);
+  const { error } = await supabase
+    .from('exams')
+    .delete()
+    .eq('id', examId)
+    .eq('teacher_id', getActiveTeacherId());
   if (error) throw new Error(error.message);
 }
 
@@ -691,6 +738,7 @@ export async function listAssignmentsWithDetails(
   const { data, error } = await supabase
     .from('exam_assignments')
     .select('*, exams(*), classes(*)')
+    .eq('teacher_id', getActiveTeacherId())
     .order('created_at', { ascending: false });
   if (error) throw new Error(error.message);
   return (data || []) as ExamAssignmentRecord[];
@@ -753,9 +801,11 @@ export async function upsertAssignments(
     return saved;
   }
 
+  const tid = getActiveTeacherId();
+  const rowsWithTeacher = uniqueRows.map((r) => ({ ...r, teacher_id: tid }));
   const { data, error } = await supabase
     .from('exam_assignments')
-    .upsert(uniqueRows, { onConflict: 'exam_id,class_id' })
+    .upsert(rowsWithTeacher, { onConflict: 'exam_id,class_id' })
     .select('*, exams(*), classes(*)');
   if (error) throw new Error(error.message);
   return (data || []) as ExamAssignmentRecord[];
@@ -775,7 +825,11 @@ export async function deleteAssignment(
     writeLocalDb(db);
     return;
   }
-  const { error } = await supabase.from('exam_assignments').delete().eq('id', id);
+  const { error } = await supabase
+    .from('exam_assignments')
+    .delete()
+    .eq('id', id)
+    .eq('teacher_id', getActiveTeacherId());
   if (error) throw new Error(error.message);
 }
 
@@ -1144,8 +1198,9 @@ export async function listExamResultsData(
     return { exam, questions, classes, submissions };
   }
 
+  const tid = getActiveTeacherId();
   const [examRes, questionsRes, assignRes] = await Promise.all([
-    supabase.from('exams').select('*').eq('id', examId).single(),
+    supabase.from('exams').select('*').eq('id', examId).eq('teacher_id', tid).single(),
     supabase
       .from('exam_questions')
       .select('*')
@@ -1154,7 +1209,8 @@ export async function listExamResultsData(
     supabase
       .from('exam_assignments')
       .select('*, classes(*)')
-      .eq('exam_id', examId),
+      .eq('exam_id', examId)
+      .eq('teacher_id', tid),
   ]);
 
   if (examRes.error || !examRes.data) {

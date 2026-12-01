@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ADMIN_COOKIE_NAME, verifyAdminSessionToken } from '@/lib/adminAuth';
+import { ADMIN_COOKIE_NAME, getAdminSessionFromToken } from '@/lib/adminAuth';
 
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
   const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
-  const isAuthed = await verifyAdminSessionToken(token);
+  const session = await getAdminSessionFromToken(token);
+  const isAuthed = session !== null;
 
   if (pathname === '/login') {
     if (isAuthed) {
@@ -26,6 +27,16 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
+  if (pathname.startsWith('/api/admin/teachers')) {
+    if (!session || session.role !== 'super_admin') {
+      return NextResponse.json(
+        { error: 'Chỉ quản trị gốc (Super Admin) mới có quyền quản lý giáo viên.' },
+        { status: session ? 403 : 401 }
+      );
+    }
+    return NextResponse.next();
+  }
+
   if (pathname === '/' || pathname.startsWith('/admin')) {
     if (!isAuthed) {
       const loginUrl = new URL('/login', request.url);
@@ -35,11 +46,14 @@ export async function middleware(request: NextRequest) {
       }
       return NextResponse.redirect(loginUrl);
     }
+    if (pathname.startsWith('/admin/teachers') && session.role !== 'super_admin') {
+      return NextResponse.redirect(new URL('/', request.url));
+    }
   }
 
   return NextResponse.next();
 }
 
 export const config = {
-  matcher: ['/', '/login', '/admin/:path*', '/api/parse-exam'],
+  matcher: ['/', '/login', '/admin/:path*', '/api/parse-exam', '/api/admin/teachers/:path*'],
 };

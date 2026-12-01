@@ -1,3 +1,9 @@
+import type { TeacherRole, TeacherSession } from './types';
+
+export const ROOT_TEACHER_ID = 'admin_thuan';
+export const ROOT_TEACHER_USERNAME = 'thuanphan';
+export const ROOT_TEACHER_FULLNAME = 'Thầy Thuấn Phan';
+
 export const ADMIN_COOKIE_NAME = 'thuanphan_admin_session';
 const DEFAULT_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
 
@@ -12,7 +18,7 @@ export function getAdminPassword(): string {
 function getSigningSecret(): string {
   const pwd = getAdminPassword();
   const projectSalt = process.env.VERCEL_PROJECT_ID || 'exam_system_local';
-  return `thuanphan_admin_hmac_v1::${pwd}::${projectSalt}`;
+  return `thuanphan_admin_hmac_v2::${pwd}::${projectSalt}`;
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {
@@ -65,12 +71,21 @@ export function verifyAdminPassword(input: string): boolean {
   return constantTimeEqualBytes(a, b);
 }
 
-export async function createAdminSessionToken(
+export async function createTeacherSessionToken(
+  session: {
+    teacherId: string;
+    username: string;
+    fullName: string;
+    role: TeacherRole;
+  },
   ttlSeconds = DEFAULT_SESSION_TTL_SECONDS
 ): Promise<string> {
   const encoder = new TextEncoder();
-  const payload = {
-    role: 'admin',
+  const payload: TeacherSession = {
+    teacherId: session.teacherId,
+    username: session.username,
+    fullName: session.fullName,
+    role: session.role,
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
   const payloadB64 = bytesToBase64Url(encoder.encode(JSON.stringify(payload)));
@@ -80,18 +95,32 @@ export async function createAdminSessionToken(
   return `${payloadB64}.${sigB64}`;
 }
 
-export async function verifyAdminSessionToken(
+export async function createAdminSessionToken(
+  ttlSeconds = DEFAULT_SESSION_TTL_SECONDS
+): Promise<string> {
+  return createTeacherSessionToken(
+    {
+      teacherId: ROOT_TEACHER_ID,
+      username: ROOT_TEACHER_USERNAME,
+      fullName: ROOT_TEACHER_FULLNAME,
+      role: 'super_admin',
+    },
+    ttlSeconds
+  );
+}
+
+export async function getAdminSessionFromToken(
   token: string | undefined | null
-): Promise<boolean> {
-  if (!token || typeof token !== 'string') return false;
+): Promise<TeacherSession | null> {
+  if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return null;
 
   const [payloadB64, sigB64] = parts;
-  if (!payloadB64 || !sigB64) return false;
+  if (!payloadB64 || !sigB64) return null;
 
   const sigBytes = base64UrlToBytes(sigB64);
-  if (!sigBytes) return false;
+  if (!sigBytes) return null;
 
   try {
     const encoder = new TextEncoder();
@@ -100,21 +129,37 @@ export async function verifyAdminSessionToken(
       await crypto.subtle.sign('HMAC', key, encoder.encode(payloadB64))
     );
     if (!constantTimeEqualBytes(sigBytes, expectedSig)) {
-      return false;
+      return null;
     }
 
     const payloadBytes = base64UrlToBytes(payloadB64);
-    if (!payloadBytes) return false;
-    const payload = JSON.parse(new TextDecoder().decode(payloadBytes)) as {
-      role?: string;
-      exp?: number;
+    if (!payloadBytes) return null;
+    const payload = JSON.parse(new TextDecoder().decode(payloadBytes)) as Partial<TeacherSession>;
+    if (
+      typeof payload.teacherId !== 'string' ||
+      !payload.teacherId.trim() ||
+      (payload.role !== 'super_admin' && payload.role !== 'teacher') ||
+      typeof payload.exp !== 'number' ||
+      payload.exp <= Math.floor(Date.now() / 1000)
+    ) {
+      return null;
+    }
+
+    return {
+      teacherId: payload.teacherId.trim(),
+      username: typeof payload.username === 'string' ? payload.username : payload.teacherId,
+      fullName: typeof payload.fullName === 'string' ? payload.fullName : 'Giáo viên',
+      role: payload.role,
+      exp: payload.exp,
     };
-    return (
-      payload.role === 'admin' &&
-      typeof payload.exp === 'number' &&
-      payload.exp > Math.floor(Date.now() / 1000)
-    );
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function verifyAdminSessionToken(
+  token: string | undefined | null
+): Promise<boolean> {
+  const session = await getAdminSessionFromToken(token);
+  return session !== null;
 }

@@ -88,15 +88,36 @@ export interface ParsedExamData {
   essay: EssayQuestionInput[];
 }
 
+export type TeacherRole = 'super_admin' | 'teacher';
+
+export interface TeacherRecord {
+  id: string;
+  username: string;
+  full_name: string;
+  role: TeacherRole;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface TeacherSession {
+  teacherId: string;
+  username: string;
+  fullName: string;
+  role: TeacherRole;
+  exp: number;
+}
+
 export interface ClassRecord {
   id: string;
   name: string;
+  teacher_id?: string;
   created_at: string;
 }
 
 export interface StudentRecord {
   id: string;
   class_id: string;
+  teacher_id?: string;
   order_index: number;
   full_name: string;
   student_code: string;
@@ -110,6 +131,7 @@ export interface ExamRecord {
   description: string | null;
   total_points: number;
   source_filename: string | null;
+  teacher_id?: string;
   created_by?: string | null;
   created_at: string;
   question_count?: number;
@@ -147,6 +169,7 @@ export interface ExamAssignmentRecord {
   id: string;
   exam_id: string;
   class_id: string;
+  teacher_id?: string;
   start_time: string;
   end_time: string;
   duration_minutes: number;
@@ -231,6 +254,7 @@ export interface SubmissionRecord {
   id: string;
   assignment_id: string;
   student_id: string;
+  teacher_id?: string;
   started_at: string | null;
   submitted_at: string | null;
   status: 'in_progress' | 'submitted' | 'grading_essay' | 'graded';

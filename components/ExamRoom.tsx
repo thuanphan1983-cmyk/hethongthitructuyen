@@ -304,6 +304,11 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     return () => clearInterval(timer);
   }, [phase, serverOffsetMs]);
 
+  const selectedAssignment = useMemo(
+    () => assignments.find((a) => a.class_id === selectedClassId) || null,
+    [assignments, selectedClassId]
+  );
+
   useEffect(() => {
     const loadClassStudents = async () => {
       if (!selectedClassId) {
@@ -313,7 +318,11 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       setLoadingStudents(true);
       setSelectedStudentId('');
       try {
-        const list = await listStudentsByClass(db, selectedClassId);
+        const list = await listStudentsByClass(
+          db,
+          selectedClassId,
+          selectedAssignment?.id
+        );
         setStudents(list);
       } catch (err) {
         console.error('Lỗi tải danh sách học sinh:', err);
@@ -323,12 +332,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     };
 
     loadClassStudents();
-  }, [db, selectedClassId]);
-
-  const selectedAssignment = useMemo(
-    () => assignments.find((a) => a.class_id === selectedClassId) || null,
-    [assignments, selectedClassId]
-  );
+  }, [db, selectedClassId, selectedAssignment?.id]);
 
   const filteredStudents = useMemo(() => {
     const q = studentFilter.trim().toLowerCase();

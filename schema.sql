@@ -4,17 +4,35 @@
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 1. Lớp học
+-- 0. Tài khoản Giáo viên & Phân quyền
+CREATE TABLE IF NOT EXISTS teachers (
+    id text PRIMARY KEY DEFAULT ('teacher_' || replace(gen_random_uuid()::text, '-', '')),
+    username text NOT NULL UNIQUE,
+    password text NOT NULL,
+    full_name text NOT NULL,
+    role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
+    is_active boolean NOT NULL DEFAULT true,
+    created_at timestamp with time zone DEFAULT now()
+);
+
+INSERT INTO teachers (id, username, password, full_name, role, is_active)
+VALUES ('admin_thuan', 'thuanphan', 'thuanphan1983', 'Thầy Thuấn Phan', 'super_admin', true)
+ON CONFLICT (id) DO NOTHING;
+
+-- 1. Lớp học (mỗi giáo viên sở hữu danh sách lớp riêng)
 CREATE TABLE IF NOT EXISTS classes (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    name text NOT NULL UNIQUE,
-    created_at timestamp with time zone DEFAULT now()
+    name text NOT NULL,
+    teacher_id text NOT NULL DEFAULT 'admin_thuan',
+    created_at timestamp with time zone DEFAULT now(),
+    UNIQUE (teacher_id, name)
 );
 
 -- 2. Học sinh
 CREATE TABLE IF NOT EXISTS students (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     class_id uuid NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+    teacher_id text NOT NULL DEFAULT 'admin_thuan',
     order_index integer DEFAULT 0,
     full_name text NOT NULL,
     student_code text NOT NULL,
@@ -30,6 +48,7 @@ CREATE TABLE IF NOT EXISTS exams (
     description text,
     total_points numeric DEFAULT 10,
     source_filename text,
+    teacher_id text NOT NULL DEFAULT 'admin_thuan',
     created_by uuid,
     created_at timestamp with time zone DEFAULT now()
 );
@@ -51,6 +70,7 @@ CREATE TABLE IF NOT EXISTS exam_assignments (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     exam_id uuid NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
     class_id uuid NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+    teacher_id text NOT NULL DEFAULT 'admin_thuan',
     start_time timestamp with time zone NOT NULL,
     end_time timestamp with time zone NOT NULL,
     duration_minutes integer NOT NULL CHECK (duration_minutes > 0),
@@ -66,6 +86,7 @@ CREATE TABLE IF NOT EXISTS submissions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     assignment_id uuid NOT NULL REFERENCES exam_assignments(id) ON DELETE CASCADE,
     student_id uuid NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    teacher_id text NOT NULL DEFAULT 'admin_thuan',
     started_at timestamp with time zone DEFAULT now(),
     submitted_at timestamp with time zone DEFAULT now(),
     status text NOT NULL DEFAULT 'submitted' CHECK (status IN ('in_progress', 'submitted', 'grading_essay', 'graded')),
@@ -82,13 +103,27 @@ CREATE TABLE IF NOT EXISTS submissions (
     UNIQUE (assignment_id, student_id)
 );
 
+-- Migration an toàn cho database đã có dữ liệu sẵn
+ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
+ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
+ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
+ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS tab_switch_count integer DEFAULT 0;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS penalty_percent numeric DEFAULT 0;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_note text;
 
+ALTER TABLE classes DROP CONSTRAINT IF EXISTS classes_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_teacher_name ON classes(teacher_id, name);
+
 -- =============================================================================
 -- Indexes tối ưu truy vấn
 -- =============================================================================
+CREATE INDEX IF NOT EXISTS idx_classes_teacher ON classes(teacher_id);
+CREATE INDEX IF NOT EXISTS idx_students_teacher ON students(teacher_id);
+CREATE INDEX IF NOT EXISTS idx_exams_teacher ON exams(teacher_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_exam_assignments_teacher ON exam_assignments(teacher_id);
+CREATE INDEX IF NOT EXISTS idx_submissions_teacher ON submissions(teacher_id);
 CREATE INDEX IF NOT EXISTS idx_students_class ON students(class_id, order_index);
 CREATE INDEX IF NOT EXISTS idx_exam_questions_exam ON exam_questions(exam_id, part, question_number);
 CREATE INDEX IF NOT EXISTS idx_exam_assignments_exam ON exam_assignments(exam_id);

@@ -1,10 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import type { Part } from '@google/genai';
+import {
+  ADMIN_COOKIE_NAME,
+  ROOT_TEACHER_ID,
+  getAdminSessionFromToken,
+} from '@/lib/adminAuth';
 import { GeminiApiError, gradeEssayWithGemini } from '@/lib/gemini';
 import { getEnvSupabaseCredentials, getSupabaseClient } from '@/lib/supabase';
 import { isNeonConfigured } from '@/lib/neon';
 import {
   getSubmissionWithDetailsNeon,
+  getTeacherByIdNeon,
   listExamQuestionsNeon,
   updateSubmissionScoreNeon,
 } from '@/lib/neonDb';
@@ -72,9 +78,31 @@ interface DirectGradeRequest {
 
 export async function POST(request: NextRequest) {
   try {
+    const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
+    const session = await getAdminSessionFromToken(token);
+    if (session && session.teacherId !== ROOT_TEACHER_ID && isNeonConfigured()) {
+      const dbTeacher = await getTeacherByIdNeon(session.teacherId).catch(() => null);
+      if (!dbTeacher || !dbTeacher.is_active) {
+        return NextResponse.json(
+          { error: 'Tài khoản giáo viên này đã bị khóa.' },
+          { status: 401 }
+        );
+      }
+    }
+
     const body = (await request.json()) as DirectGradeRequest;
     const headerApiKey = request.headers.get('x-gemini-api-key')?.trim() || '';
     const effectiveGeminiKey = headerApiKey || body.geminiApiKey;
+
+    if (session?.role === 'teacher' && !effectiveGeminiKey) {
+      return NextResponse.json(
+        {
+          error:
+            'Vui lòng dán khóa Gemini API Key cá nhân (tại Trang chủ hoặc Tạo đề AI) để sử dụng hạn mức AI riêng khi chấm bài.',
+        },
+        { status: 400 }
+      );
+    }
 
     // Trường hợp 1: Chấm toàn bộ (hoặc 1 câu) trong bản ghi submission trên Cloud DB (Supabase hoặc Neon Postgres)
     if (body.submissionId) {
@@ -132,6 +160,16 @@ export async function POST(request: NextRequest) {
           return NextResponse.json(
             { error: 'Không tìm thấy bài nộp của học sinh.' },
             { status: 404 }
+          );
+        }
+        if (
+          session &&
+          submission.exam_assignments?.teacher_id &&
+          submission.exam_assignments.teacher_id !== session.teacherId
+        ) {
+          return NextResponse.json(
+            { error: 'Bạn không có quyền chấm bài nộp thuộc phòng thi của giáo viên khác.' },
+            { status: 403 }
           );
         }
         const examId = submission.exam_assignments?.exam_id;
@@ -241,14 +279,18 @@ export async function POST(request: NextRequest) {
         }
         updatedSubmission = updatedRow as SubmissionRecord;
       } else {
-        updatedSubmission = await updateSubmissionScoreNeon(submission.id, {
-          auto_score: recomputedAutoScore,
-          final_score: finalScore,
-          status: 'graded',
-          tab_switch_count: recomputedAutoScore.tab_switch_count ?? 0,
-          penalty_percent: recomputedAutoScore.penalty_percent ?? 0,
-          violation_note: recomputedAutoScore.violation_note || null,
-        });
+        updatedSubmission = await updateSubmissionScoreNeon(
+          submission.id,
+          {
+            auto_score: recomputedAutoScore,
+            final_score: finalScore,
+            status: 'graded',
+            tab_switch_count: recomputedAutoScore.tab_switch_count ?? 0,
+            penalty_percent: recomputedAutoScore.penalty_percent ?? 0,
+            violation_note: recomputedAutoScore.violation_note || null,
+          },
+          session?.teacherId
+        );
       }
 
       return NextResponse.json({

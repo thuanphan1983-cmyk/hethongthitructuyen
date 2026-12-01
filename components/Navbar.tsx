@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname } from 'next/navigation';
 import {
   Calculator,
   Users,
@@ -12,9 +12,11 @@ import {
   BarChart3,
   Home,
   LogOut,
+  UserCog,
 } from 'lucide-react';
+import { useSupabase } from './SupabaseProvider';
 
-const NAV_ITEMS = [
+const BASE_NAV_ITEMS = [
   { href: '/', label: 'Trang chủ', icon: Home, exact: true },
   { href: '/admin/classes', label: 'Lớp & Học sinh', icon: Users, exact: false },
   { href: '/admin/exams/create', label: 'Tạo đề AI', icon: FilePlus2, exact: false },
@@ -25,16 +27,25 @@ const NAV_ITEMS = [
 
 export function Navbar() {
   const pathname = usePathname();
-  const router = useRouter();
+  const { teacherSession } = useSupabase();
   const [loggingOut, setLoggingOut] = useState(false);
+
+  const navItems = useMemo(() => {
+    if (teacherSession?.role === 'super_admin') {
+      return [
+        ...BASE_NAV_ITEMS,
+        { href: '/admin/teachers', label: 'Quản lý Giáo viên', icon: UserCog, exact: false },
+      ];
+    }
+    return BASE_NAV_ITEMS;
+  }, [teacherSession?.role]);
 
   const handleLogout = async () => {
     setLoggingOut(true);
     try {
       await fetch('/api/admin/auth', { method: 'DELETE' });
     } finally {
-      router.replace('/login');
-      router.refresh();
+      window.location.assign('/login');
     }
   };
 
@@ -49,12 +60,25 @@ export function Navbar() {
             <p className="text-sm font-bold text-slate-900 leading-tight">
               Kiểm tra &amp; Chấm tự luận AI
             </p>
-            <p className="text-xs font-medium text-blue-600">Thầy Thuấn Phan</p>
+            <p className="text-xs font-medium text-blue-600 flex items-center gap-1.5">
+              <span>{teacherSession?.fullName || 'Thầy Thuấn Phan'}</span>
+              {teacherSession && (
+                <span
+                  className={`rounded px-1.5 py-0.2 text-[10px] font-bold ${
+                    teacherSession.role === 'super_admin'
+                      ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                  }`}
+                >
+                  {teacherSession.role === 'super_admin' ? 'Super Admin' : 'Giáo viên'}
+                </span>
+              )}
+            </p>
           </div>
         </Link>
 
         <nav className="flex flex-wrap items-center gap-1.5">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = item.exact
               ? pathname === item.href
@@ -80,7 +104,7 @@ export function Navbar() {
             onClick={handleLogout}
             disabled={loggingOut}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-red-50 hover:border-red-200 hover:text-red-700 transition-colors ml-1"
-            title="Khóa khu vực Giáo viên"
+            title="Đăng xuất khỏi tài khoản hiện tại"
           >
             <LogOut className="h-3.5 w-3.5" />
             <span>Đăng xuất</span>

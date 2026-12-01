@@ -47,7 +47,7 @@ const EMPTY_EXAM: ParsedExamData = {
 };
 
 export default function CreateExamPage() {
-  const { db, isConfigured } = useSupabase();
+  const { db, isConfigured, teacherSession } = useSupabase();
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [sourcePages, setSourcePages] = useState<RenderedExamPage[]>([]);
@@ -81,7 +81,6 @@ export default function CreateExamPage() {
 
   useEffect(() => {
     loadExistingExams();
-    setClientGeminiKey(getSavedGeminiKey());
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { geminiConfigured?: boolean } | null) => {
@@ -90,9 +89,13 @@ export default function CreateExamPage() {
       .catch(() => {});
   }, [loadExistingExams]);
 
+  useEffect(() => {
+    setClientGeminiKey(getSavedGeminiKey(teacherSession?.teacherId));
+  }, [teacherSession?.teacherId]);
+
   const handleSaveClientGeminiKey = (e: React.FormEvent) => {
     e.preventDefault();
-    saveGeminiKey(clientGeminiKey);
+    saveGeminiKey(clientGeminiKey, teacherSession?.teacherId);
     setGeminiSavedToast(true);
     setTimeout(() => setGeminiSavedToast(false), 2500);
   };
@@ -142,7 +145,8 @@ export default function CreateExamPage() {
           formData.append('file', rawFile);
         }
 
-        const savedKey = getSavedGeminiKey() || clientGeminiKey.trim();
+        const savedKey =
+          getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
         if (savedKey) {
           formData.append('geminiApiKey', savedKey);
         }
@@ -331,16 +335,26 @@ export default function CreateExamPage() {
           </div>
         </div>
 
-        {/* Nếu server chưa có GEMINI_API_KEY, cho phép giáo viên nhập nhanh khóa Google AI Studio ngay tại đây */}
-        {serverGeminiReady === false && (
+        {/* Cấu hình Gemini API Key cá nhân (bắt buộc cho tài khoản đồng nghiệp hoặc khi server chưa có key) */}
+        {(serverGeminiReady === false || teacherSession?.role === 'teacher') && (
           <form
             onSubmit={handleSaveClientGeminiKey}
             className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 flex flex-wrap items-center justify-between gap-3"
           >
-            <div className="flex items-center gap-2 text-xs text-indigo-950">
-              <KeyRound className="h-4 w-4 text-indigo-600 shrink-0" />
+            <div className="flex items-start gap-2 text-xs text-indigo-950 flex-1 min-w-[240px]">
+              <KeyRound className="h-4 w-4 text-indigo-600 shrink-0 mt-0.5" />
               <span>
-                Máy chủ chưa cấu hình <code className="font-mono font-semibold">GEMINI_API_KEY</code>. Dán nhanh khóa Google AI Studio tại đây để bóc tách đề AI ngay:
+                {teacherSession?.role === 'teacher' ? (
+                  <>
+                    <strong>Khóa Gemini AI cá nhân (@{teacherSession.username}):</strong>{' '}
+                    Dán khóa Google AI Studio của riêng bạn để bóc tách đề &amp; chấm bài bằng hạn mức riêng (lưu riêng trên trình duyệt này).
+                  </>
+                ) : (
+                  <>
+                    Máy chủ chưa cấu hình{' '}
+                    <code className="font-mono font-semibold">GEMINI_API_KEY</code>. Dán nhanh khóa Google AI Studio tại đây để bóc tách đề AI ngay:
+                  </>
+                )}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-2 flex-1 max-w-md">

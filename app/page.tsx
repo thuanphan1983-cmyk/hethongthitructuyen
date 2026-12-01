@@ -67,9 +67,11 @@ export default function HomePage() {
     blobConfigured,
     isConfigured,
     configSource,
+    teacherSession,
     saveQuickCredentials,
     clearQuickCredentials,
   } = useSupabase();
+  const isSuperAdmin = teacherSession?.role === 'super_admin';
 
   const [stats, setStats] = useState<DashboardStats>({
     classesCount: 0,
@@ -103,7 +105,6 @@ export default function HomePage() {
   const loadDashboard = useCallback(async () => {
     setLoading(true);
     setDbSchemaMissing(false);
-    setQuickGeminiKey(getSavedGeminiKey());
 
     try {
       const healthRes = await fetch('/api/health');
@@ -242,15 +243,21 @@ export default function HomePage() {
     }
   };
 
+  useEffect(() => {
+    setQuickGeminiKey(getSavedGeminiKey(teacherSession?.teacherId));
+  }, [teacherSession?.teacherId]);
+
   const handleSaveQuickGemini = (e: React.FormEvent) => {
     e.preventDefault();
-    saveGeminiKey(quickGeminiKey);
+    saveGeminiKey(quickGeminiKey, teacherSession?.teacherId);
     setGeminiSaved(true);
     setTimeout(() => setGeminiSaved(false), 2500);
   };
 
   const serverGeminiReady = health?.geminiConfigured ?? false;
-  const anyGeminiReady = serverGeminiReady || Boolean(quickGeminiKey.trim());
+  const anyGeminiReady = isSuperAdmin
+    ? serverGeminiReady || Boolean(quickGeminiKey.trim())
+    : Boolean(quickGeminiKey.trim());
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -297,12 +304,16 @@ export default function HomePage() {
                   }`}
                 >
                   <Cpu className="h-3.5 w-3.5" />
-                  Gemini Free Tier (3.8 Flash):{' '}
-                  {serverGeminiReady
-                    ? 'Sẵn sàng (Server)'
+                  Gemini AI:{' '}
+                  {isSuperAdmin
+                    ? serverGeminiReady
+                      ? 'Sẵn sàng (Server)'
+                      : quickGeminiKey.trim()
+                      ? 'Sẵn sàng (Key cá nhân)'
+                      : 'Chưa nhập Key'
                     : quickGeminiKey.trim()
                     ? 'Sẵn sàng (Key cá nhân)'
-                    : 'Chưa nhập Key'}
+                    : 'Chưa nhập Key cá nhân'}
                 </span>
               </div>
 
@@ -335,7 +346,13 @@ export default function HomePage() {
                 onClick={() => setShowSetupWizard((prev) => !prev)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <span>{showSetupWizard ? 'Ẩn cấu hình Cloud / AI' : 'Cấu hình Supabase & AI'}</span>
+                <span>
+                  {showSetupWizard
+                    ? 'Ẩn cấu hình'
+                    : isSuperAdmin
+                    ? 'Cấu hình Cloud & Gemini Key'
+                    : 'Cấu hình Gemini API Key cá nhân'}
+                </span>
                 {showSetupWizard ? (
                   <ChevronUp className="h-4 w-4" />
                 ) : (
@@ -351,8 +368,10 @@ export default function HomePage() {
             </div>
           )}
 
-          {showSetupWizard && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 border-t border-slate-200 pt-4">
+          {(showSetupWizard || (!isSuperAdmin && teacherSession && !quickGeminiKey.trim())) && (
+            <div className={`grid grid-cols-1 ${isSuperAdmin ? 'lg:grid-cols-3' : ''} gap-4 border-t border-slate-200 pt-4`}>
+              {isSuperAdmin && (
+                <>
               {/* Cột 1: Vercel + Copy SQL */}
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3 text-xs text-slate-700">
                 <p className="text-sm font-bold text-slate-900">
@@ -449,6 +468,8 @@ export default function HomePage() {
                   <span>Kiểm tra &amp; Kết nối</span>
                 </button>
               </form>
+                </>
+              )}
 
               {/* Cột 3: Quick Gemini API Key */}
               <form
@@ -457,12 +478,12 @@ export default function HomePage() {
               >
                 <p className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
                   <KeyRound className="h-4 w-4 text-indigo-600" />
-                  <span>3. Khóa Gemini AI (Bóc tách &amp; Chấm bài)</span>
+                  <span>Khóa Gemini AI cá nhân (Bóc tách &amp; Chấm bài)</span>
                 </p>
                 <p className="text-slate-600">
-                  {serverGeminiReady
-                    ? 'Máy chủ đã cấu hình sẵn GEMINI_API_KEY.'
-                    : 'Dán khóa Google AI Studio tại đây nếu chưa cấu hình trên Vercel.'}
+                  {isSuperAdmin && serverGeminiReady
+                    ? 'Máy chủ đã cấu hình sẵn GEMINI_API_KEY (có thể nhập khóa riêng nếu muốn ghi đè).'
+                    : 'Dán khóa Google AI Studio cá nhân tại đây (lưu riêng cho tài khoản của bạn trên trình duyệt, không dùng chung hạn mức key khác).'}
                 </p>
                 <input
                   type="password"
@@ -475,7 +496,7 @@ export default function HomePage() {
                   type="submit"
                   className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
                 >
-                  <span>{geminiSaved ? 'Đã lưu khóa Gemini!' : 'Lưu khóa Gemini'}</span>
+                  <span>{geminiSaved ? 'Đã lưu khóa Gemini!' : 'Lưu khóa Gemini cá nhân'}</span>
                 </button>
               </form>
             </div>

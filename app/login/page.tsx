@@ -1,16 +1,24 @@
 'use client';
 
 import React, { Suspense, useState } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
-import { Calculator, Eye, EyeOff, Loader2, LockKeyhole, ShieldCheck } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import {
+  Calculator,
+  Eye,
+  EyeOff,
+  Loader2,
+  LockKeyhole,
+  ShieldCheck,
+  User,
+} from 'lucide-react';
 
 function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
   const nextParam = searchParams.get('next') || '/';
   const safeNext =
     nextParam.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/';
 
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -30,18 +38,18 @@ function LoginForm() {
       const res = await fetch('/api/admin/auth', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ username: username.trim(), password }),
       });
 
       const payload = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        setError(payload.error || 'Mật khẩu chưa chính xác.');
+        setError(payload.error || 'Tên đăng nhập hoặc mật khẩu chưa chính xác.');
         setSubmitting(false);
         return;
       }
 
-      router.replace(safeNext);
-      router.refresh();
+      // Reload toàn trang để cách ly sạch sẽ state bộ nhớ và khóa Gemini theo tài khoản vừa đăng nhập
+      window.location.assign(safeNext);
     } catch {
       setError('Không thể kết nối máy chủ xác thực.');
       setSubmitting(false);
@@ -60,10 +68,10 @@ function LoginForm() {
               Hệ thống Kiểm tra &amp; Chấm tự luận AI
             </p>
             <h1 className="text-xl font-extrabold text-slate-900 mt-1">
-              Khu vực Giáo viên - Thầy Thuấn Phan
+              Đăng nhập Khu vực Giáo viên
             </h1>
             <p className="text-xs text-slate-500 mt-1">
-              Vui lòng nhập mật khẩu quản trị viên để truy cập bảng điều khiển, ngân hàng đề và điểm số.
+              Mỗi giáo viên có kho đề, danh sách lớp và bảng điểm tách biệt hoàn toàn.
             </p>
           </div>
         </div>
@@ -71,10 +79,35 @@ function LoginForm() {
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
             <label
+              htmlFor="admin-username"
+              className="block text-sm font-semibold text-slate-800"
+            >
+              Tên đăng nhập
+            </label>
+            <div className="relative">
+              <User className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <input
+                id="admin-username"
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoFocus
+                autoComplete="username"
+                placeholder="VD: thuanphan hoặc tên đăng nhập đồng nghiệp..."
+                className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+              />
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Quản trị gốc có thể nhập <code className="font-mono font-semibold">thuanphan</code> hoặc để trống khi nhập mật khẩu quản trị.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
               htmlFor="admin-password"
               className="block text-sm font-semibold text-slate-800"
             >
-              Mật khẩu Giáo viên
+              Mật khẩu
             </label>
             <div className="relative">
               <LockKeyhole className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -83,9 +116,8 @@ function LoginForm() {
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                autoFocus
                 autoComplete="current-password"
-                placeholder="Nhập mật khẩu quản trị..."
+                placeholder="Nhập mật khẩu..."
                 className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-10 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               />
               <button

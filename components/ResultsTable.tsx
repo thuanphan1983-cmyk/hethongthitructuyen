@@ -102,7 +102,7 @@ async function postGradeEssayWithRetry<T>(
 }
 
 export function ResultsTable({ examId }: ResultsTableProps) {
-  const { db, dbProvider } = useSupabase();
+  const { db, dbProvider, teacherSession } = useSupabase();
   const [loading, setLoading] = useState(true);
   const [exam, setExam] = useState<ExamRecord | null>(null);
   const [questions, setQuestions] = useState<ExamQuestionRecord[]>([]);
@@ -373,7 +373,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     setRegradingId(questionId || submissionId);
     setModalNotice(null);
     try {
-      const geminiApiKey = getSavedGeminiKey();
+      const geminiApiKey = getSavedGeminiKey(teacherSession?.teacherId);
       const onRetry = (attempt: number, maxRetries: number) => {
         setModalNotice(
           `Hệ thống AI đang bận (429), tự động thử lại sau 5 giây... (lần ${attempt}/${maxRetries})`
@@ -470,7 +470,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const handleBatchGradePending = async () => {
     if (pendingSubmissions.length === 0 || batchGradingProgress) return;
     const queue = [...pendingSubmissions];
-    const geminiApiKey = getSavedGeminiKey();
+    const geminiApiKey = getSavedGeminiKey(teacherSession?.teacherId);
     const browserCreds =
       dbProvider === 'supabase' ? getBrowserSavedSupabaseCredentials() : null;
 

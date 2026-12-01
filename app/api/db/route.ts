@@ -1,5 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ADMIN_COOKIE_NAME, verifyAdminSessionToken } from '@/lib/adminAuth';
+import {
+  ADMIN_COOKIE_NAME,
+  ROOT_TEACHER_ID,
+  getAdminSessionFromToken,
+} from '@/lib/adminAuth';
 import { isNeonConfigured } from '@/lib/neon';
 import {
   createClassNeon,
@@ -9,6 +13,7 @@ import {
   deleteStudentNeon,
   fetchDashboardDataNeon,
   getStudentSubmissionNeon,
+  getTeacherByIdNeon,
   listAssignmentsWithDetailsNeon,
   listClassesNeon,
   listExamQuestionsNeon,
@@ -23,43 +28,70 @@ import {
   upsertStudentsNeon,
   upsertSubmissionNeon,
 } from '@/lib/neonDb';
+import type { TeacherSession } from '@/lib/types';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-type ActionHandler = (payload: any) => Promise<unknown>;
+type ActionHandler = (payload: any, session: TeacherSession | null) => Promise<unknown>;
 
 const ACTION_HANDLERS: Record<string, ActionHandler> = {
-  fetchDashboardData: () => fetchDashboardDataNeon(),
-  listClasses: () => listClassesNeon(),
-  createClass: (p) => createClassNeon(String(p?.name || '')),
-  upsertClassByName: (p) => upsertClassByNameNeon(String(p?.name || '')),
-  deleteClass: (p) => deleteClassNeon(String(p?.classId || '')),
-  listStudentsByClass: (p) => listStudentsByClassNeon(String(p?.classId || '')),
-  upsertStudents: (p) => upsertStudentsNeon(Array.isArray(p?.rows) ? p.rows : []),
-  deleteStudent: (p) => deleteStudentNeon(String(p?.studentId || '')),
-  listExams: () => listExamsNeon(),
-  listExamQuestions: (p) => listExamQuestionsNeon(String(p?.examId || '')),
-  saveExamWithQuestions: (p) => saveExamWithQuestionsNeon(p),
-  deleteExam: (p) => deleteExamNeon(String(p?.examId || '')),
-  listAssignmentsWithDetails: () => listAssignmentsWithDetailsNeon(),
-  upsertAssignments: (p) => upsertAssignmentsNeon(Array.isArray(p?.rows) ? p.rows : []),
-  deleteAssignment: (p) => deleteAssignmentNeon(String(p?.id || '')),
+  fetchDashboardData: (_p, session) => fetchDashboardDataNeon(session!.teacherId),
+  listClasses: (_p, session) => listClassesNeon(session!.teacherId),
+  createClass: (p, session) => createClassNeon(String(p?.name || ''), session!.teacherId),
+  upsertClassByName: (p, session) =>
+    upsertClassByNameNeon(String(p?.name || ''), session!.teacherId),
+  deleteClass: (p, session) => deleteClassNeon(String(p?.classId || ''), session!.teacherId),
+  listStudentsByClass: (p, session) =>
+    listStudentsByClassNeon(String(p?.classId || ''), {
+      ...(p?.assignmentId ? { assignmentId: String(p.assignmentId) } : {}),
+      ...(session ? { teacherId: session.teacherId } : {}),
+    }),
+  upsertStudents: (p, session) =>
+    upsertStudentsNeon(Array.isArray(p?.rows) ? p.rows : [], session!.teacherId),
+  deleteStudent: (p, session) =>
+    deleteStudentNeon(String(p?.studentId || ''), session!.teacherId),
+  listExams: (_p, session) => listExamsNeon(session!.teacherId),
+  listExamQuestions: (p, session) =>
+    listExamQuestionsNeon(String(p?.examId || ''), session!.teacherId),
+  saveExamWithQuestions: (p, session) =>
+    saveExamWithQuestionsNeon(p, session!.teacherId),
+  deleteExam: (p, session) => deleteExamNeon(String(p?.examId || ''), session!.teacherId),
+  listAssignmentsWithDetails: (_p, session) =>
+    listAssignmentsWithDetailsNeon(session!.teacherId),
+  upsertAssignments: (p, session) =>
+    upsertAssignmentsNeon(Array.isArray(p?.rows) ? p.rows : [], session!.teacherId),
+  deleteAssignment: (p, session) =>
+    deleteAssignmentNeon(String(p?.id || ''), session!.teacherId),
   loadExamRoomBundle: (p) => loadExamRoomBundleNeon(String(p?.examIdOrAssignId || '')),
   getStudentSubmission: (p) =>
     getStudentSubmissionNeon(String(p?.assignmentId || ''), String(p?.studentId || '')),
   upsertSubmission: (p) => upsertSubmissionNeon(p?.payload),
-  updateSubmissionScore: (p) =>
-    updateSubmissionScoreNeon(String(p?.submissionId || ''), p?.patch),
-  listExamResultsData: (p) => listExamResultsDataNeon(String(p?.examId || '')),
+  updateSubmissionScore: (p, session) =>
+    updateSubmissionScoreNeon(String(p?.submissionId || ''), p?.patch, session!.teacherId),
+  listExamResultsData: (p, session) =>
+    listExamResultsDataNeon(String(p?.examId || ''), session!.teacherId),
 };
 
-const STUDENT_ALLOWED_ACTIONS = new Set([
+const PUBLIC_STUDENT_ACTIONS = new Set([
   'loadExamRoomBundle',
-  'listStudentsByClass',
   'getStudentSubmission',
   'upsertSubmission',
 ]);
+
+async function resolveActiveSession(request: NextRequest): Promise<TeacherSession | null> {
+  const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
+  const session = await getAdminSessionFromToken(token);
+  if (!session) return null;
+
+  if (session.teacherId !== ROOT_TEACHER_ID) {
+    const dbTeacher = await getTeacherByIdNeon(session.teacherId);
+    if (!dbTeacher || !dbTeacher.is_active) {
+      return null;
+    }
+  }
+  return session;
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -70,7 +102,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = (await request.json()) as { action?: string; payload?: unknown };
+    const body = (await request.json()) as {
+      action?: string;
+      payload?: Record<string, unknown>;
+    };
     const action = body?.action || '';
     const handler = ACTION_HANDLERS[action];
 
@@ -81,18 +116,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (!STUDENT_ALLOWED_ACTIONS.has(action)) {
-      const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
-      const isAuthed = await verifyAdminSessionToken(token);
-      if (!isAuthed) {
+    let session: TeacherSession | null = null;
+    const isPublicListStudentsWithAssign =
+      action === 'listStudentsByClass' &&
+      typeof body?.payload?.assignmentId === 'string' &&
+      body.payload.assignmentId.trim().length > 0;
+
+    if (!PUBLIC_STUDENT_ACTIONS.has(action) && !isPublicListStudentsWithAssign) {
+      session = await resolveActiveSession(request);
+      if (!session) {
         return NextResponse.json(
-          { error: 'Yêu cầu đăng nhập Giáo viên để thực hiện thao tác này.' },
+          { error: 'Yêu cầu đăng nhập Giáo viên hợp lệ để thực hiện thao tác này.' },
           { status: 401 }
         );
       }
     }
 
-    const data = await handler(body.payload);
+    const data = await handler(body.payload, session);
     return NextResponse.json({ data });
   } catch (err) {
     console.error('Lỗi /api/db:', err);

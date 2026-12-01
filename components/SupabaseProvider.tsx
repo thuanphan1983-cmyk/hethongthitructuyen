@@ -1,14 +1,16 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import type { DatabaseHandle } from '@/lib/db';
+import { setActiveTeacherId, type DatabaseHandle } from '@/lib/db';
 import {
   clearBrowserSupabaseCredentials,
   getSupabaseClient,
   resolveSupabaseCredentials,
   saveBrowserSupabaseCredentials,
 } from '@/lib/supabase';
+import type { TeacherSession } from '@/lib/types';
 
 export type DbProviderKind = 'supabase' | 'neon' | 'local';
 
@@ -20,6 +22,9 @@ interface SupabaseContextValue {
   isConfigured: boolean;
   configSource: 'env' | 'browser' | null;
   configError: string | null;
+  teacherSession: TeacherSession | null;
+  authLoading: boolean;
+  refreshTeacherSession: () => Promise<TeacherSession | null>;
   saveQuickCredentials: (url: string, anonKey: string) => void;
   clearQuickCredentials: () => void;
 }
@@ -32,6 +37,9 @@ const SupabaseContext = createContext<SupabaseContextValue>({
   isConfigured: false,
   configSource: null,
   configError: null,
+  teacherSession: null,
+  authLoading: true,
+  refreshTeacherSession: async () => null,
   saveQuickCredentials: () => {},
   clearQuickCredentials: () => {},
 });
@@ -45,7 +53,14 @@ interface ProviderProps {
 function buildInitialState(
   neonActive: boolean,
   blobActive: boolean
-): Omit<SupabaseContextValue, 'saveQuickCredentials' | 'clearQuickCredentials'> {
+): Omit<
+  SupabaseContextValue,
+  | 'teacherSession'
+  | 'authLoading'
+  | 'refreshTeacherSession'
+  | 'saveQuickCredentials'
+  | 'clearQuickCredentials'
+> {
   const creds = resolveSupabaseCredentials();
   if (creds) {
     try {
@@ -101,11 +116,14 @@ export function Provider({
   initialNeonConfigured = false,
   initialBlobConfigured = false,
 }: ProviderProps) {
+  const pathname = usePathname();
   const [neonConfigured, setNeonConfigured] = useState(initialNeonConfigured);
   const [blobConfigured, setBlobConfigured] = useState(initialBlobConfigured);
-  const [state, setState] = useState<
-    Omit<SupabaseContextValue, 'saveQuickCredentials' | 'clearQuickCredentials'>
-  >(() => buildInitialState(initialNeonConfigured, initialBlobConfigured));
+  const [teacherSession, setTeacherSession] = useState<TeacherSession | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [state, setState] = useState(() =>
+    buildInitialState(initialNeonConfigured, initialBlobConfigured)
+  );
 
   const refreshClient = useCallback(
     (neonOverride?: boolean, blobOverride?: boolean) => {
@@ -116,9 +134,40 @@ export function Provider({
     [neonConfigured, blobConfigured]
   );
 
+  const refreshTeacherSession = useCallback(async (): Promise<TeacherSession | null> => {
+    try {
+      const res = await fetch('/api/admin/auth', { cache: 'no-store' });
+      if (!res.ok) {
+        setTeacherSession(null);
+        setActiveTeacherId(null);
+        return null;
+      }
+      const data = (await res.json()) as {
+        authenticated?: boolean;
+        session?: TeacherSession | null;
+      };
+      const sess = data.authenticated && data.session ? data.session : null;
+      setTeacherSession(sess);
+      setActiveTeacherId(sess?.teacherId || null);
+      return sess;
+    } catch {
+      return null;
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     refreshClient();
   }, [refreshClient]);
+
+  useEffect(() => {
+    if (pathname?.startsWith('/exam/')) {
+      setAuthLoading(false);
+      return;
+    }
+    void refreshTeacherSession();
+  }, [pathname, refreshTeacherSession]);
 
   useEffect(() => {
     let cancelled = false;
@@ -166,6 +215,9 @@ export function Provider({
     <SupabaseContext.Provider
       value={{
         ...state,
+        teacherSession,
+        authLoading,
+        refreshTeacherSession,
         saveQuickCredentials,
         clearQuickCredentials,
       }}

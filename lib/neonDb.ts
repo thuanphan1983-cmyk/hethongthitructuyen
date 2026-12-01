@@ -1,4 +1,11 @@
 import { getNeonSql } from './neon';
+import {
+  ROOT_TEACHER_FULLNAME,
+  ROOT_TEACHER_ID,
+  ROOT_TEACHER_USERNAME,
+  getAdminPassword,
+} from './adminAuth';
+import { hashTeacherPassword } from './passwordHash';
 import type {
   AutoScoreBreakdown,
   ClassRecord,
@@ -8,6 +15,8 @@ import type {
   ParsedExamData,
   StudentRecord,
   SubmissionRecord,
+  TeacherRecord,
+  TeacherRole,
 } from './types';
 
 function toIso(value: unknown): string {
@@ -16,10 +25,22 @@ function toIso(value: unknown): string {
   return new Date().toISOString();
 }
 
+function mapTeacherRow(row: Record<string, unknown>): TeacherRecord {
+  return {
+    id: String(row.id),
+    username: String(row.username),
+    full_name: String(row.full_name || row.username),
+    role: row.role === 'super_admin' ? 'super_admin' : 'teacher',
+    is_active: row.is_active !== false,
+    created_at: toIso(row.created_at),
+  };
+}
+
 function mapClassRow(row: Record<string, unknown>): ClassRecord {
   return {
     id: String(row.id),
     name: String(row.name),
+    ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
     created_at: toIso(row.created_at),
   };
 }
@@ -28,6 +49,7 @@ function mapStudentRow(row: Record<string, unknown>): StudentRecord {
   return {
     id: String(row.id),
     class_id: String(row.class_id),
+    ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
     order_index: Number(row.order_index ?? 0),
     full_name: String(row.full_name),
     student_code: String(row.student_code),
@@ -43,6 +65,7 @@ function mapExamRow(row: Record<string, unknown>): ExamRecord {
     description: row.description ? String(row.description) : null,
     total_points: Number(row.total_points ?? 10),
     source_filename: row.source_filename ? String(row.source_filename) : null,
+    ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
     created_at: toIso(row.created_at),
     ...(row.question_count !== undefined && row.question_count !== null
       ? { question_count: Number(row.question_count) }
@@ -77,6 +100,7 @@ function mapAssignmentRow(row: Record<string, unknown>): ExamAssignmentRecord {
     id: String(row.id),
     exam_id: String(row.exam_id),
     class_id: String(row.class_id),
+    ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
     start_time: toIso(row.start_time),
     end_time: toIso(row.end_time),
     duration_minutes: Number(row.duration_minutes ?? 45),
@@ -90,6 +114,7 @@ function mapAssignmentRow(row: Record<string, unknown>): ExamAssignmentRecord {
 }
 
 let ensureAntiCheatColumnsPromise: Promise<void> | null = null;
+let ensureTeacherSchemaPromise: Promise<void> | null = null;
 
 async function ensureSubmissionsAntiCheatColumnsNeon(
   sql: ReturnType<typeof getNeonSql>
@@ -111,6 +136,218 @@ async function ensureSubmissionsAntiCheatColumnsNeon(
     });
   }
   await ensureAntiCheatColumnsPromise;
+}
+
+export async function ensureTeacherIsolationSchemaNeon(
+  sqlOverride?: ReturnType<typeof getNeonSql>
+): Promise<void> {
+  const sql = sqlOverride || getNeonSql();
+  if (!ensureTeacherSchemaPromise) {
+    ensureTeacherSchemaPromise = (async () => {
+      await sql.query(`
+        CREATE TABLE IF NOT EXISTS teachers (
+          id text PRIMARY KEY DEFAULT ('teacher_' || replace(gen_random_uuid()::text, '-', '')),
+          username text NOT NULL UNIQUE,
+          password text NOT NULL,
+          full_name text NOT NULL,
+          role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
+          is_active boolean NOT NULL DEFAULT true,
+          created_at timestamp with time zone DEFAULT now()
+        )
+      `);
+      await sql.query(
+        `ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
+      );
+      await sql.query(
+        `ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
+      );
+      await sql.query(
+        `ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
+      );
+      await sql.query(
+        `ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
+      );
+
+      // Cho phép mỗi giáo viên có cùng tên lớp (VD: 12A10) mà không xung đột toàn cục
+      await sql.query(`ALTER TABLE classes DROP CONSTRAINT IF EXISTS classes_name_key`);
+      await sql.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_teacher_name ON classes(teacher_id, name)`
+      );
+      await sql.query(`CREATE INDEX IF NOT EXISTS idx_classes_teacher ON classes(teacher_id)`);
+      await sql.query(`CREATE INDEX IF NOT EXISTS idx_students_teacher ON students(teacher_id)`);
+      await sql.query(`CREATE INDEX IF NOT EXISTS idx_exams_teacher ON exams(teacher_id, created_at DESC)`);
+      await sql.query(`CREATE INDEX IF NOT EXISTS idx_exam_assignments_teacher ON exam_assignments(teacher_id)`);
+      await sql.query(`CREATE INDEX IF NOT EXISTS idx_submissions_teacher ON submissions(teacher_id)`);
+
+      // Đồng bộ teacher_id cho dữ liệu con nếu tồn tại trước khi phân quyền
+      await sql.query(`
+        UPDATE students s
+        SET teacher_id = c.teacher_id
+        FROM classes c
+        WHERE s.class_id = c.id AND s.teacher_id IS DISTINCT FROM c.teacher_id
+      `);
+      await sql.query(`
+        UPDATE exam_assignments ea
+        SET teacher_id = e.teacher_id
+        FROM exams e
+        WHERE ea.exam_id = e.id AND ea.teacher_id IS DISTINCT FROM e.teacher_id
+      `);
+      await sql.query(`
+        UPDATE submissions s
+        SET teacher_id = ea.teacher_id
+        FROM exam_assignments ea
+        WHERE s.assignment_id = ea.id AND s.teacher_id IS DISTINCT FROM ea.teacher_id
+      `);
+
+      const rootPasswordHash = await hashTeacherPassword(getAdminPassword());
+      await sql.query(
+        `
+        INSERT INTO teachers (id, username, password, full_name, role, is_active)
+        VALUES ($1, $2, $3, $4, 'super_admin', true)
+        ON CONFLICT (id) DO NOTHING
+        `,
+        [ROOT_TEACHER_ID, ROOT_TEACHER_USERNAME, rootPasswordHash, ROOT_TEACHER_FULLNAME]
+      );
+    })().catch((err) => {
+      ensureTeacherSchemaPromise = null;
+      throw err;
+    });
+  }
+  await ensureTeacherSchemaPromise;
+}
+
+export async function getTeacherByUsernameNeon(
+  username: string
+): Promise<(TeacherRecord & { password: string }) | null> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `SELECT * FROM teachers WHERE lower(username) = lower($1) LIMIT 1`,
+    [username.trim()]
+  );
+  if (rows.length === 0) return null;
+  const row = rows[0] as Record<string, unknown>;
+  return {
+    ...mapTeacherRow(row),
+    password: String(row.password || ''),
+  };
+}
+
+export async function getTeacherByIdNeon(teacherId: string): Promise<TeacherRecord | null> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(`SELECT * FROM teachers WHERE id = $1 LIMIT 1`, [teacherId]);
+  if (rows.length === 0) return null;
+  return mapTeacherRow(rows[0] as Record<string, unknown>);
+}
+
+export async function listTeachersNeon(): Promise<TeacherRecord[]> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(`
+    SELECT id, username, full_name, role, is_active, created_at
+    FROM teachers
+    ORDER BY (role = 'super_admin') DESC, created_at ASC
+  `);
+  return (rows as Record<string, unknown>[]).map(mapTeacherRow);
+}
+
+export async function createTeacherNeon(params: {
+  username: string;
+  password: string;
+  full_name: string;
+  role?: TeacherRole;
+}): Promise<TeacherRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const username = params.username.trim().toLowerCase();
+  const fullName = params.full_name.trim();
+  const rawPassword = params.password;
+  if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+    throw new Error(
+      'Tên đăng nhập dài 3–32 ký tự, chỉ gồm chữ cái thường, số hoặc dấu . _ -'
+    );
+  }
+  if (!fullName) {
+    throw new Error('Vui lòng nhập họ tên giáo viên.');
+  }
+  if (!rawPassword || rawPassword.length < 4) {
+    throw new Error('Mật khẩu phải có ít nhất 4 ký tự.');
+  }
+
+  const passwordHash = await hashTeacherPassword(rawPassword);
+  const role: TeacherRole = params.role === 'super_admin' ? 'super_admin' : 'teacher';
+
+  try {
+    const rows = await sql.query(
+      `
+      INSERT INTO teachers (username, password, full_name, role, is_active)
+      VALUES ($1, $2, $3, $4, true)
+      RETURNING id, username, full_name, role, is_active, created_at
+      `,
+      [username, passwordHash, fullName, role]
+    );
+    return mapTeacherRow(rows[0] as Record<string, unknown>);
+  } catch (err) {
+    const pgCode = (err as { code?: string })?.code;
+    if (pgCode === '23505') {
+      throw new Error(`Tên đăng nhập "${username}" đã tồn tại.`);
+    }
+    throw err;
+  }
+}
+
+export async function updateTeacherNeon(
+  teacherId: string,
+  patch: { full_name?: string; password?: string; is_active?: boolean }
+): Promise<TeacherRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  if (teacherId === ROOT_TEACHER_ID && patch.is_active === false) {
+    throw new Error('Không thể khóa tài khoản quản trị gốc.');
+  }
+
+  const existingRows = await sql.query(`SELECT * FROM teachers WHERE id = $1 LIMIT 1`, [
+    teacherId,
+  ]);
+  if (existingRows.length === 0) {
+    throw new Error('Không tìm thấy tài khoản giáo viên.');
+  }
+  const existing = existingRows[0] as Record<string, unknown>;
+
+  const nextFullName =
+    typeof patch.full_name === 'string' && patch.full_name.trim()
+      ? patch.full_name.trim()
+      : String(existing.full_name);
+  const nextActive =
+    typeof patch.is_active === 'boolean' ? patch.is_active : Boolean(existing.is_active);
+  const nextPasswordHash =
+    typeof patch.password === 'string' && patch.password.trim().length > 0
+      ? await hashTeacherPassword(patch.password.trim())
+      : String(existing.password);
+
+  const rows = await sql.query(
+    `
+    UPDATE teachers
+    SET full_name = $1, password = $2, is_active = $3
+    WHERE id = $4
+    RETURNING id, username, full_name, role, is_active, created_at
+    `,
+    [nextFullName, nextPasswordHash, nextActive, teacherId]
+  );
+  return mapTeacherRow(rows[0] as Record<string, unknown>);
+}
+
+export async function deleteTeacherNeon(teacherId: string): Promise<void> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  if (teacherId === ROOT_TEACHER_ID) {
+    throw new Error('Không thể xóa tài khoản quản trị gốc.');
+  }
+  await sql.query(`DELETE FROM teachers WHERE id = $1`, [teacherId]);
 }
 
 function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {
@@ -170,7 +407,7 @@ function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {
   };
 }
 
-export async function fetchDashboardDataNeon(): Promise<{
+export async function fetchDashboardDataNeon(teacherId = ROOT_TEACHER_ID): Promise<{
   classesCount: number;
   studentsCount: number;
   examsCount: number;
@@ -180,14 +417,23 @@ export async function fetchDashboardDataNeon(): Promise<{
 }> {
   const sql = getNeonSql();
   try {
+    await ensureTeacherIsolationSchemaNeon(sql);
     const [countsRows, assignRows] = await Promise.all([
-      sql.query(`
+      sql.query(
+        `
         SELECT
-          (SELECT COUNT(*)::int FROM classes) AS classes_count,
-          (SELECT COUNT(*)::int FROM students) AS students_count,
-          (SELECT COUNT(*)::int FROM exams) AS exams_count,
-          (SELECT COUNT(*)::int FROM submissions) AS submissions_count
-      `),
+          (SELECT COUNT(*)::int FROM classes WHERE teacher_id = $1) AS classes_count,
+          (SELECT COUNT(*)::int FROM students WHERE teacher_id = $1) AS students_count,
+          (SELECT COUNT(*)::int FROM exams WHERE teacher_id = $1) AS exams_count,
+          (
+            SELECT COUNT(*)::int
+            FROM submissions s
+            JOIN exam_assignments ea ON ea.id = s.assignment_id
+            WHERE ea.teacher_id = $1
+          ) AS submissions_count
+        `,
+        [teacherId]
+      ),
       sql.query(
         `
         SELECT
@@ -197,10 +443,10 @@ export async function fetchDashboardDataNeon(): Promise<{
         FROM exam_assignments a
         LEFT JOIN exams e ON e.id = a.exam_id
         LEFT JOIN classes c ON c.id = a.class_id
-        WHERE a.end_time >= $1::timestamptz
+        WHERE a.teacher_id = $1 AND a.end_time >= $2::timestamptz
         ORDER BY a.start_time ASC
         `,
-        [new Date().toISOString()]
+        [teacherId, new Date().toISOString()]
       ),
     ]);
 
@@ -229,19 +475,27 @@ export async function fetchDashboardDataNeon(): Promise<{
   }
 }
 
-export async function listClassesNeon(): Promise<ClassRecord[]> {
+export async function listClassesNeon(teacherId = ROOT_TEACHER_ID): Promise<ClassRecord[]> {
   const sql = getNeonSql();
-  const rows = await sql.query(`SELECT * FROM classes ORDER BY name ASC`);
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `SELECT * FROM classes WHERE teacher_id = $1 ORDER BY name ASC`,
+    [teacherId]
+  );
   return (rows as Record<string, unknown>[]).map(mapClassRow);
 }
 
-export async function createClassNeon(name: string): Promise<ClassRecord> {
+export async function createClassNeon(
+  name: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<ClassRecord> {
   const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
   const trimmed = name.trim();
   try {
     const rows = await sql.query(
-      `INSERT INTO classes (name) VALUES ($1) RETURNING *`,
-      [trimmed]
+      `INSERT INTO classes (name, teacher_id) VALUES ($1, $2) RETURNING *`,
+      [trimmed, teacherId]
     );
     return mapClassRow(rows[0] as Record<string, unknown>);
   } catch (err) {
@@ -253,28 +507,73 @@ export async function createClassNeon(name: string): Promise<ClassRecord> {
   }
 }
 
-export async function upsertClassByNameNeon(name: string): Promise<ClassRecord> {
+export async function upsertClassByNameNeon(
+  name: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<ClassRecord> {
   const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
   const trimmed = name.trim();
   const rows = await sql.query(
-    `INSERT INTO classes (name) VALUES ($1) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING *`,
-    [trimmed]
+    `
+    INSERT INTO classes (name, teacher_id)
+    VALUES ($1, $2)
+    ON CONFLICT (teacher_id, name) DO UPDATE SET name = EXCLUDED.name
+    RETURNING *
+    `,
+    [trimmed, teacherId]
   );
   return mapClassRow(rows[0] as Record<string, unknown>);
 }
 
-export async function deleteClassNeon(classId: string): Promise<void> {
+export async function deleteClassNeon(
+  classId: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<void> {
   const sql = getNeonSql();
-  await sql.query(`DELETE FROM classes WHERE id = $1::uuid`, [classId]);
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(`DELETE FROM classes WHERE id = $1::uuid AND teacher_id = $2`, [
+    classId,
+    teacherId,
+  ]);
 }
 
-export async function listStudentsByClassNeon(classId: string): Promise<StudentRecord[]> {
+export async function listStudentsByClassNeon(
+  classId: string,
+  options?: { teacherId?: string; assignmentId?: string }
+): Promise<StudentRecord[]> {
   const sql = getNeonSql();
-  const rows = await sql.query(
-    `SELECT * FROM students WHERE class_id = $1::uuid ORDER BY order_index ASC, full_name ASC`,
-    [classId]
-  );
-  return (rows as Record<string, unknown>[]).map(mapStudentRow);
+  await ensureTeacherIsolationSchemaNeon(sql);
+
+  if (options?.assignmentId) {
+    const rows = await sql.query(
+      `
+      SELECT st.*
+      FROM students st
+      INNER JOIN exam_assignments ea ON ea.class_id = st.class_id
+      WHERE st.class_id = $1::uuid AND ea.id = $2::uuid
+      ORDER BY st.order_index ASC, st.full_name ASC
+      `,
+      [classId, options.assignmentId]
+    );
+    return (rows as Record<string, unknown>[]).map(mapStudentRow);
+  }
+
+  if (options?.teacherId) {
+    const rows = await sql.query(
+      `
+      SELECT st.*
+      FROM students st
+      INNER JOIN classes c ON c.id = st.class_id
+      WHERE st.class_id = $1::uuid AND c.teacher_id = $2
+      ORDER BY st.order_index ASC, st.full_name ASC
+      `,
+      [classId, options.teacherId]
+    );
+    return (rows as Record<string, unknown>[]).map(mapStudentRow);
+  }
+
+  throw new Error('Không có quyền truy vấn danh sách học sinh của lớp này.');
 }
 
 export async function upsertStudentsNeon(
@@ -285,7 +584,8 @@ export async function upsertStudentsNeon(
     full_name: string;
     student_code: string;
     access_code: string | null;
-  }>
+  }>,
+  teacherId = ROOT_TEACHER_ID
 ): Promise<void> {
   if (rows.length === 0) return;
 
@@ -319,13 +619,27 @@ export async function upsertStudentsNeon(
   if (uniqueRows.length === 0) return;
 
   const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+
+  const classIds = Array.from(new Set(uniqueRows.map((r) => r.class_id)));
+  const ownedClasses = await sql.query(
+    `SELECT id FROM classes WHERE id = ANY($1::uuid[]) AND teacher_id = $2`,
+    [classIds, teacherId]
+  );
+  if (ownedClasses.length !== classIds.length) {
+    throw new Error('Bạn không có quyền thêm học sinh vào lớp không thuộc tài khoản của mình.');
+  }
+
   const values: unknown[] = [];
   const tuples: string[] = [];
   uniqueRows.forEach((r, idx) => {
-    const base = idx * 5;
-    tuples.push(`($${base + 1}::uuid, $${base + 2}::int, $${base + 3}, $${base + 4}, $${base + 5})`);
+    const base = idx * 6;
+    tuples.push(
+      `($${base + 1}::uuid, $${base + 2}, $${base + 3}::int, $${base + 4}, $${base + 5}, $${base + 6})`
+    );
     values.push(
       r.class_id,
+      teacherId,
       r.order_index,
       r.full_name,
       r.student_code,
@@ -335,10 +649,11 @@ export async function upsertStudentsNeon(
 
   await sql.query(
     `
-    INSERT INTO students (class_id, order_index, full_name, student_code, access_code)
+    INSERT INTO students (class_id, teacher_id, order_index, full_name, student_code, access_code)
     VALUES ${tuples.join(', ')}
     ON CONFLICT (class_id, student_code)
     DO UPDATE SET
+      teacher_id = EXCLUDED.teacher_id,
       order_index = EXCLUDED.order_index,
       full_name = EXCLUDED.full_name,
       access_code = EXCLUDED.access_code
@@ -347,14 +662,23 @@ export async function upsertStudentsNeon(
   );
 }
 
-export async function deleteStudentNeon(studentId: string): Promise<void> {
+export async function deleteStudentNeon(
+  studentId: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<void> {
   const sql = getNeonSql();
-  await sql.query(`DELETE FROM students WHERE id = $1::uuid`, [studentId]);
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(`DELETE FROM students WHERE id = $1::uuid AND teacher_id = $2`, [
+    studentId,
+    teacherId,
+  ]);
 }
 
-export async function listExamsNeon(): Promise<ExamRecord[]> {
+export async function listExamsNeon(teacherId = ROOT_TEACHER_ID): Promise<ExamRecord[]> {
   const sql = getNeonSql();
-  const rows = await sql.query(`
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `
     SELECT
       e.*,
       COALESCE(qc.question_count, 0)::int AS question_count
@@ -364,26 +688,48 @@ export async function listExamsNeon(): Promise<ExamRecord[]> {
       FROM exam_questions
       GROUP BY exam_id
     ) qc ON qc.exam_id = e.id
+    WHERE e.teacher_id = $1
     ORDER BY e.created_at DESC
-  `);
+    `,
+    [teacherId]
+  );
   return (rows as Record<string, unknown>[]).map(mapExamRow);
 }
 
-export async function listExamQuestionsNeon(examId: string): Promise<ExamQuestionRecord[]> {
+export async function listExamQuestionsNeon(
+  examId: string,
+  teacherId?: string
+): Promise<ExamQuestionRecord[]> {
   const sql = getNeonSql();
-  const rows = await sql.query(
-    `SELECT * FROM exam_questions WHERE exam_id = $1::uuid ORDER BY question_number ASC`,
-    [examId]
-  );
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = teacherId
+    ? await sql.query(
+        `
+        SELECT eq.*
+        FROM exam_questions eq
+        INNER JOIN exams e ON e.id = eq.exam_id
+        WHERE eq.exam_id = $1::uuid AND e.teacher_id = $2
+        ORDER BY eq.question_number ASC
+        `,
+        [examId, teacherId]
+      )
+    : await sql.query(
+        `SELECT * FROM exam_questions WHERE exam_id = $1::uuid ORDER BY question_number ASC`,
+        [examId]
+      );
   return (rows as Record<string, unknown>[]).map(mapQuestionRow);
 }
 
-export async function saveExamWithQuestionsNeon(params: {
-  editingExamId: string | null;
-  examData: ParsedExamData;
-  sourceFilename: string | null;
-}): Promise<{ examId: string; questionCount: number }> {
+export async function saveExamWithQuestionsNeon(
+  params: {
+    editingExamId: string | null;
+    examData: ParsedExamData;
+    sourceFilename: string | null;
+  },
+  teacherId = ROOT_TEACHER_ID
+): Promise<{ examId: string; questionCount: number }> {
   const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
   const { editingExamId, examData, sourceFilename } = params;
   const totalPoints =
     Math.round(
@@ -399,15 +745,18 @@ export async function saveExamWithQuestionsNeon(params: {
   const description = examData.description.trim() || null;
 
   if (targetExamId) {
-    await sql.query(
-      `UPDATE exams SET title = $1, description = $2, total_points = $3 WHERE id = $4::uuid`,
-      [title, description, totalPoints, targetExamId]
+    const updatedExamRows = await sql.query(
+      `UPDATE exams SET title = $1, description = $2, total_points = $3 WHERE id = $4::uuid AND teacher_id = $5 RETURNING id`,
+      [title, description, totalPoints, targetExamId, teacherId]
     );
+    if (updatedExamRows.length === 0) {
+      throw new Error('Không tìm thấy đề thi hoặc bạn không có quyền chỉnh sửa đề này.');
+    }
     await sql.query(`DELETE FROM exam_questions WHERE exam_id = $1::uuid`, [targetExamId]);
   } else {
     const rows = await sql.query(
-      `INSERT INTO exams (title, description, total_points, source_filename) VALUES ($1, $2, $3, $4) RETURNING id`,
-      [title, description, totalPoints, sourceFilename]
+      `INSERT INTO exams (title, description, total_points, source_filename, teacher_id) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+      [title, description, totalPoints, sourceFilename, teacherId]
     );
     if (!rows[0]) {
       throw new Error('Không thể lưu thông tin đề thi vào Neon Postgres.');
@@ -524,14 +873,25 @@ export async function saveExamWithQuestionsNeon(params: {
   return { examId: targetExamId, questionCount: questionRows.length };
 }
 
-export async function deleteExamNeon(examId: string): Promise<void> {
+export async function deleteExamNeon(
+  examId: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<void> {
   const sql = getNeonSql();
-  await sql.query(`DELETE FROM exams WHERE id = $1::uuid`, [examId]);
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(`DELETE FROM exams WHERE id = $1::uuid AND teacher_id = $2`, [
+    examId,
+    teacherId,
+  ]);
 }
 
-export async function listAssignmentsWithDetailsNeon(): Promise<ExamAssignmentRecord[]> {
+export async function listAssignmentsWithDetailsNeon(
+  teacherId = ROOT_TEACHER_ID
+): Promise<ExamAssignmentRecord[]> {
   const sql = getNeonSql();
-  const rows = await sql.query(`
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `
     SELECT
       a.*,
       row_to_json(e.*) AS exams,
@@ -539,8 +899,11 @@ export async function listAssignmentsWithDetailsNeon(): Promise<ExamAssignmentRe
     FROM exam_assignments a
     LEFT JOIN exams e ON e.id = a.exam_id
     LEFT JOIN classes c ON c.id = a.class_id
+    WHERE a.teacher_id = $1
     ORDER BY a.created_at DESC
-  `);
+    `,
+    [teacherId]
+  );
   return (rows as Record<string, unknown>[]).map(mapAssignmentRow);
 }
 
@@ -554,7 +917,8 @@ export async function upsertAssignmentsNeon(
     shuffle_questions: boolean;
     shuffle_options: boolean;
     require_access_code: boolean;
-  }>
+  }>,
+  teacherId = ROOT_TEACHER_ID
 ): Promise<ExamAssignmentRecord[]> {
   if (rows.length === 0) return [];
 
@@ -567,16 +931,35 @@ export async function upsertAssignmentsNeon(
   if (uniqueRows.length === 0) return [];
 
   const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+
+  const examIds = Array.from(new Set(uniqueRows.map((r) => r.exam_id)));
+  const classIds = Array.from(new Set(uniqueRows.map((r) => r.class_id)));
+  const [ownedExams, ownedClasses] = await Promise.all([
+    sql.query(`SELECT id FROM exams WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
+      examIds,
+      teacherId,
+    ]),
+    sql.query(`SELECT id FROM classes WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
+      classIds,
+      teacherId,
+    ]),
+  ]);
+  if (ownedExams.length !== examIds.length || ownedClasses.length !== classIds.length) {
+    throw new Error('Bạn không có quyền giao đề hoặc lớp học không thuộc tài khoản của mình.');
+  }
+
   const values: unknown[] = [];
   const tuples: string[] = [];
   uniqueRows.forEach((r, idx) => {
-    const base = idx * 8;
+    const base = idx * 9;
     tuples.push(
-      `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}::timestamptz, $${base + 4}::timestamptz, $${base + 5}::int, $${base + 6}::boolean, $${base + 7}::boolean, $${base + 8}::boolean)`
+      `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}, $${base + 4}::timestamptz, $${base + 5}::timestamptz, $${base + 6}::int, $${base + 7}::boolean, $${base + 8}::boolean, $${base + 9}::boolean)`
     );
     values.push(
       r.exam_id,
       r.class_id,
+      teacherId,
       r.start_time,
       r.end_time,
       Number(r.duration_minutes) || 45,
@@ -590,12 +973,13 @@ export async function upsertAssignmentsNeon(
     `
     WITH upserted AS (
       INSERT INTO exam_assignments (
-        exam_id, class_id, start_time, end_time, duration_minutes,
+        exam_id, class_id, teacher_id, start_time, end_time, duration_minutes,
         shuffle_questions, shuffle_options, require_access_code
       )
       VALUES ${tuples.join(', ')}
       ON CONFLICT (exam_id, class_id)
       DO UPDATE SET
+        teacher_id = EXCLUDED.teacher_id,
         start_time = EXCLUDED.start_time,
         end_time = EXCLUDED.end_time,
         duration_minutes = EXCLUDED.duration_minutes,
@@ -618,9 +1002,16 @@ export async function upsertAssignmentsNeon(
   return (savedRows as Record<string, unknown>[]).map(mapAssignmentRow);
 }
 
-export async function deleteAssignmentNeon(id: string): Promise<void> {
+export async function deleteAssignmentNeon(
+  id: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<void> {
   const sql = getNeonSql();
-  await sql.query(`DELETE FROM exam_assignments WHERE id = $1::uuid`, [id]);
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(`DELETE FROM exam_assignments WHERE id = $1::uuid AND teacher_id = $2`, [
+    id,
+    teacherId,
+  ]);
 }
 
 export async function loadExamRoomBundleNeon(examIdOrAssignId: string): Promise<{
@@ -724,9 +1115,10 @@ export async function upsertSubmissionNeon(payload: {
   violation_note?: string | null;
 }): Promise<SubmissionRecord> {
   const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
   await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const assignRows = await sql.query(
-    `SELECT start_time, end_time FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
+    `SELECT start_time, end_time, teacher_id, class_id FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
     [payload.assignment_id]
   );
   if (assignRows.length === 0) {
@@ -735,6 +1127,16 @@ export async function upsertSubmissionNeon(payload: {
 
   const nowMs = Date.now();
   const assignRow = assignRows[0] as Record<string, unknown>;
+  const ownerTeacherId = String(assignRow.teacher_id || ROOT_TEACHER_ID);
+  const assignClassId = String(assignRow.class_id || '');
+  const studentCheck = await sql.query(
+    `SELECT id FROM students WHERE id = $1::uuid AND class_id = $2::uuid LIMIT 1`,
+    [payload.student_id, assignClassId]
+  );
+  if (studentCheck.length === 0) {
+    throw new Error('Học sinh không thuộc danh sách lớp được giao bài thi này.');
+  }
+
   const startMs = new Date(toIso(assignRow.start_time)).getTime();
   const endMs = new Date(toIso(assignRow.end_time)).getTime();
   if (nowMs < startMs - 30_000) {
@@ -759,17 +1161,18 @@ export async function upsertSubmissionNeon(payload: {
   const rows = await sql.query(
     `
     INSERT INTO submissions (
-      assignment_id, student_id, started_at, submitted_at, status,
+      assignment_id, student_id, teacher_id, started_at, submitted_at, status,
       mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
       tab_switch_count, penalty_percent, violation_note
     )
     VALUES (
-      $1::uuid, $2::uuid, $3::timestamptz, $4::timestamptz, $5,
-      $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::numeric,
-      $12::integer, $13::numeric, $14
+      $1::uuid, $2::uuid, $3, $4::timestamptz, $5::timestamptz, $6,
+      $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::numeric,
+      $13::integer, $14::numeric, $15
     )
     ON CONFLICT (assignment_id, student_id)
     DO UPDATE SET
+      teacher_id = EXCLUDED.teacher_id,
       started_at = EXCLUDED.started_at,
       submitted_at = EXCLUDED.submitted_at,
       status = EXCLUDED.status,
@@ -787,6 +1190,7 @@ export async function upsertSubmissionNeon(payload: {
     [
       payload.assignment_id,
       payload.student_id,
+      ownerTeacherId,
       payload.started_at,
       serverSubmittedAt,
       payload.status,
@@ -854,9 +1258,11 @@ export async function updateSubmissionScoreNeon(
     tab_switch_count?: number;
     penalty_percent?: number;
     violation_note?: string | null;
-  }
+  },
+  teacherId?: string
 ): Promise<SubmissionRecord> {
   const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
   await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const tabSwitchCount = Math.max(
     0,
@@ -871,32 +1277,61 @@ export async function updateSubmissionScoreNeon(
       ? patch.violation_note
       : patch.auto_score?.violation_note ?? null;
 
-  const updated = await sql.query(
-    `
-    UPDATE submissions
-    SET
-      auto_score = $1::jsonb,
-      final_score = $2::numeric,
-      status = $3,
-      tab_switch_count = GREATEST(COALESCE(tab_switch_count, 0), $4::integer),
-      penalty_percent = GREATEST(COALESCE(penalty_percent, 0), $5::numeric),
-      violation_note = COALESCE($6, violation_note)
-    WHERE id = $7::uuid
-    RETURNING id
-    `,
-    [
-      JSON.stringify(patch.auto_score || {}),
-      Number(patch.final_score) || 0,
-      patch.status,
-      tabSwitchCount,
-      penaltyPercent,
-      violationNote,
-      submissionId,
-    ]
-  );
+  const updated = teacherId
+    ? await sql.query(
+        `
+        UPDATE submissions
+        SET
+          auto_score = $1::jsonb,
+          final_score = $2::numeric,
+          status = $3,
+          tab_switch_count = GREATEST(COALESCE(tab_switch_count, 0), $4::integer),
+          penalty_percent = GREATEST(COALESCE(penalty_percent, 0), $5::numeric),
+          violation_note = COALESCE($6, violation_note)
+        WHERE id = $7::uuid
+          AND EXISTS (
+            SELECT 1 FROM exam_assignments ea
+            WHERE ea.id = submissions.assignment_id AND ea.teacher_id = $8
+          )
+        RETURNING id
+        `,
+        [
+          JSON.stringify(patch.auto_score || {}),
+          Number(patch.final_score) || 0,
+          patch.status,
+          tabSwitchCount,
+          penaltyPercent,
+          violationNote,
+          submissionId,
+          teacherId,
+        ]
+      )
+    : await sql.query(
+        `
+        UPDATE submissions
+        SET
+          auto_score = $1::jsonb,
+          final_score = $2::numeric,
+          status = $3,
+          tab_switch_count = GREATEST(COALESCE(tab_switch_count, 0), $4::integer),
+          penalty_percent = GREATEST(COALESCE(penalty_percent, 0), $5::numeric),
+          violation_note = COALESCE($6, violation_note)
+        WHERE id = $7::uuid
+        RETURNING id
+        `,
+        [
+          JSON.stringify(patch.auto_score || {}),
+          Number(patch.final_score) || 0,
+          patch.status,
+          tabSwitchCount,
+          penaltyPercent,
+          violationNote,
+          submissionId,
+        ]
+      );
 
   if (updated.length === 0) {
-    throw new Error('Không tìm thấy bài nộp để cập nhật điểm.');
+    throw new Error('Không tìm thấy bài nộp hoặc bạn không có quyền chấm bài nộp này.');
   }
 
   const full = await getSubmissionWithDetailsNeon(submissionId);
@@ -906,28 +1341,41 @@ export async function updateSubmissionScoreNeon(
   return full;
 }
 
-export async function listExamResultsDataNeon(examId: string): Promise<{
+export async function listExamResultsDataNeon(
+  examId: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<{
   exam: ExamRecord;
   questions: ExamQuestionRecord[];
   classes: ClassRecord[];
   submissions: SubmissionRecord[];
 }> {
   const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
   await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const [examRows, questionRows, assignRows] = await Promise.all([
-    sql.query(`SELECT * FROM exams WHERE id = $1::uuid LIMIT 1`, [examId]),
+    sql.query(`SELECT * FROM exams WHERE id = $1::uuid AND teacher_id = $2 LIMIT 1`, [
+      examId,
+      teacherId,
+    ]),
     sql.query(
-      `SELECT * FROM exam_questions WHERE exam_id = $1::uuid ORDER BY question_number ASC`,
-      [examId]
+      `
+      SELECT eq.*
+      FROM exam_questions eq
+      INNER JOIN exams e ON e.id = eq.exam_id
+      WHERE eq.exam_id = $1::uuid AND e.teacher_id = $2
+      ORDER BY eq.question_number ASC
+      `,
+      [examId, teacherId]
     ),
     sql.query(
       `
       SELECT a.*, row_to_json(c.*) AS classes
       FROM exam_assignments a
       LEFT JOIN classes c ON c.id = a.class_id
-      WHERE a.exam_id = $1::uuid
+      WHERE a.exam_id = $1::uuid AND a.teacher_id = $2
       `,
-      [examId]
+      [examId, teacherId]
     ),
   ]);
 
