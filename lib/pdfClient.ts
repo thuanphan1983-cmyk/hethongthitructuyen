@@ -1,4 +1,5 @@
 import type { ParsedExamData } from './types';
+import { cleanEdgeArtifactsOnCanvas } from './figureCleanup';
 
 export interface RenderedExamPage {
   pageNumber: number; // 1-indexed
@@ -8,12 +9,12 @@ export interface RenderedExamPage {
 
 /**
  * Chuẩn hóa và kẹp tọa độ khung bao [ymin, xmin, ymax, xmax] trong thang 0..1000,
- * mặc định tự động cộng thêm lề an toàn ít nhất 25 đơn vị (2.5% kích thước trang)
- * về cả 4 phía để không cắt mất nhãn trục Ox/Oy, mũi tên, tên đỉnh hay chú thích.
+ * chỉ cộng thêm lề tinh gọn 5–8 đơn vị (mặc định 6 đơn vị = 0.6%) để ôm sát hình vẽ
+ * và không ăn lẹm sang chữ hay hình của câu bên cạnh.
  */
 export function normalizeFigureBbox(
   rawBbox?: number[] | null,
-  safetyPad = 25
+  safetyPad = 6
 ): [number, number, number, number] | null {
   if (!Array.isArray(rawBbox) || rawBbox.length !== 4) return null;
   const nums = rawBbox.map((v) => Number(v));
@@ -214,11 +215,13 @@ export async function renderImageFileToPage(imageFile: File): Promise<RenderedEx
 
 /**
  * Cắt trực tiếp vùng ảnh [ymin, xmin, ymax, xmax] từ Canvas trang độ phân giải cao.
+ * Tùy chọn `cleanEdges` tự động tẩy chữ thừa rời rạc ở dải lề ngoài cùng (trên/dưới/trái).
  */
 export async function cropFigureFromCanvas(
   hiResCanvas: HTMLCanvasElement,
   bbox: [number, number, number, number],
-  outputName = 'crop.png'
+  outputName = 'crop.png',
+  options?: { cleanEdges?: boolean }
 ): Promise<File | null> {
   const [ymin, xmin, ymax, xmax] = bbox;
   const sx = Math.max(0, Math.floor((xmin / 1000) * hiResCanvas.width));
@@ -230,11 +233,11 @@ export async function cropFigureFromCanvas(
   const sh = ey - sy;
   if (sw < 12 || sh < 12) return null;
 
-  const cropCanvas = document.createElement('canvas');
+  let cropCanvas = document.createElement('canvas');
   cropCanvas.width = sw;
   cropCanvas.height = sh;
 
-  const ctx = cropCanvas.getContext('2d');
+  const ctx = cropCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
 
   ctx.fillStyle = '#ffffff';
@@ -242,6 +245,10 @@ export async function cropFigureFromCanvas(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(hiResCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  if (options?.cleanEdges) {
+    cropCanvas = cleanEdgeArtifactsOnCanvas(cropCanvas);
+  }
 
   let blob = await canvasToBlob(cropCanvas, 'image/png');
   let mime = 'image/png';
@@ -252,7 +259,7 @@ export async function cropFigureFromCanvas(
   return new File([blob], outputName, { type: mime });
 }
 
-async function uploadOrInlineCroppedFile(file: File): Promise<string> {
+export async function uploadOrInlineCroppedFile(file: File): Promise<string> {
   try {
     const formData = new FormData();
     formData.append('file', file);
@@ -300,7 +307,7 @@ export async function attachCroppedFiguresFromPages(
 
   const cropOne = async <T extends CropTarget>(q: T, prefix: string): Promise<T> => {
     if (q.figure_url) return q;
-    const normalized = normalizeFigureBbox(q.figure_bbox, 25);
+    const normalized = normalizeFigureBbox(q.figure_bbox, 6);
     if (!normalized) return q;
 
     const pageObj =
@@ -311,7 +318,8 @@ export async function attachCroppedFiguresFromPages(
     const croppedFile = await cropFigureFromCanvas(
       pageObj.hiResCanvas,
       normalized,
-      `${prefix}-q${q.question_number || 1}.png`
+      `${prefix}-q${q.question_number || 1}.png`,
+      { cleanEdges: true }
     );
     if (!croppedFile) return q;
 

@@ -278,7 +278,7 @@ const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
     type: Type.ARRAY,
     items: { type: Type.INTEGER },
     description:
-      'CHỈ DÙNG cho PDF hoặc Ảnh khi câu hỏi có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị, hình học, biểu đồ): mảng đúng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang 0–1000 của chính trang đó, BẮT BUỘC cộng thêm lề an toàn padding 15–20 đơn vị mọi phía để không cắt mất nhãn trục Ox/Oy, mũi tên, ±∞ hay tên đỉnh. Trả [] nếu không có hình.',
+      'CHỈ DÙNG cho PDF hoặc Ảnh khi câu hỏi có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị, hình học, biểu đồ): mảng đúng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang 0–1000 của chính trang đó. KHOANH VÙNG ÔM SÁT (TIGHT BOUNDING BOX) CHỈ ĐÚNG PHẦN HÌNH VẼ: đường biên ngoài cùng của hình, trục tọa độ Ox/Oy, nhãn đỉnh (S, A, B, C, H, O...), giá trị ±∞ và khung bảng biến thiên của chính câu đó. TUYỆT ĐỐI KHÔNG bao gồm các dòng văn bản đề bài phía trên/phía dưới hay các chữ cái chạy dọc sát lề trái/lề phải của hình (bố cục Wrap Text). Trả [] nếu không có hình.',
   },
 };
 
@@ -953,7 +953,10 @@ Nhiệm vụ của bạn:
      + Với BẤT KỲ câu hỏi nào có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị hàm số, hình chóp/lăng trụ/nón/trụ/cầu, hình phẳng, biểu đồ...), BẮT BUỘC trả về đúng:
        * figure_page: số trang (1, 2, 3...) chứa hình minh họa đó.
        * figure_bbox: mảng [ymin, xmin, ymax, xmax] theo thang chuẩn hóa 0–1000 của đúng trang đó (0 là mép trên/trái, 1000 là mép dưới/phải).
-     + BẮT BUỘC cộng thêm lề an toàn (padding) khoảng 15–20 đơn vị về cả 4 phía xung quanh hình minh họa để bao trọn 100% nhãn trục Ox, Oy, gốc O, mũi tên, giá trị −∞, +∞, f'(x) và tên các đỉnh (S, A, B, C, D, H...), đồng thời không lấn vào phần chữ đề bài của câu lân cận.
+     + TIGHT BOUNDING BOX (KHOANH ÔM SÁT ĐÚNG HÌNH — KHÔNG DÍNH CHỮ LÂN CẬN):
+       * Chỉ khoanh đúng đường biên ngoài cùng của phần hình vẽ, trục tọa độ Ox/Oy, gốc O, mũi tên, nhãn ±∞ / f'(x), tên đỉnh (S, A, B, C, D, H...) và khung bảng biến thiên của chính câu hỏi đó (chỉ dư nhẹ 3–6 đơn vị vừa đủ không cụt nét).
+       * TUYỆT ĐỐI KHÔNG bao gồm các dòng văn bản đề bài hay phương án A/B/C/D phía trên hoặc phía dưới hình.
+       * TUYỆT ĐỐI KHÔNG dính mép hình của câu trên/dưới và KHÔNG dính các chữ cái chạy dọc sát lề trái/lề phải của hình (bố cục Wrap Text trong đề gốc).
      + Nếu câu hỏi thuần chữ không có hình minh họa: đặt figure_page = 0, figure_bbox = [] và source_image_ref = "".
 6. BẢO TOÀN NGUYÊN VẸN 100% BẢNG SỐ LIỆU TRONG ĐỀ BÀI:
    - Nếu câu hỏi chứa bảng số liệu (bảng tần số ghép nhóm, bảng thống kê, bảng giá trị, bảng phân bố xác suất, bảng dữ kiện thực tế...):

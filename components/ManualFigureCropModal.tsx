@@ -1,0 +1,572 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  ClipboardPaste,
+  Crop,
+  ImagePlus,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  cropFigureFromCanvas,
+  uploadOrInlineCroppedFile,
+  type RenderedExamPage,
+} from '@/lib/pdfClient';
+
+interface ManualFigureCropModalProps {
+  isOpen: boolean;
+  questionLabel: string;
+  sourcePages?: RenderedExamPage[];
+  initialPageNumber?: number;
+  initialBbox?: number[];
+  currentFigureUrl?: string;
+  onApply: (patch: {
+    figure_url: string;
+    figure_bbox?: number[];
+    figure_page?: number;
+    figure_svg?: undefined;
+  }) => void;
+  onClose: () => void;
+}
+
+type Bbox4 = [number, number, number, number];
+
+function clampValidBbox(raw?: number[] | null): Bbox4 {
+  if (!raw || raw.length !== 4 || raw.some((n) => !Number.isFinite(Number(n)))) {
+    return [120, 120, 520, 620];
+  }
+  let [ymin, xmin, ymax, xmax] = raw.map((n) => Math.round(Number(n)));
+  if (ymin > ymax) [ymin, ymax] = [ymax, ymin];
+  if (xmin > xmax) [xmin, xmax] = [xmax, xmin];
+  ymin = Math.max(0, Math.min(990, ymin));
+  xmin = Math.max(0, Math.min(990, xmin));
+  ymax = Math.max(ymin + 10, Math.min(1000, ymax));
+  xmax = Math.max(xmin + 10, Math.min(1000, xmax));
+  return [ymin, xmin, ymax, xmax];
+}
+
+async function decodeImageSourceToCanvas(src: string): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (w < 8 || h < 8) {
+        reject(new Error('Kích thước ảnh quá nhỏ.'));
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        reject(new Error('Không khởi tạo được Canvas 2D.'));
+        return;
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      try {
+        // Kiểm tra quyền đọc pixel tránh lỗi tainted canvas khi cắt
+        ctx.getImageData(0, 0, 1, 1);
+      } catch {
+        reject(new Error('Ảnh ngoài tên miền bị trình duyệt chặn đọc pixel (CORS).'));
+        return;
+      }
+      resolve(canvas);
+    };
+    img.onerror = () => reject(new Error('Không thể tải ảnh hiện tại để cắt lại.'));
+    img.src = src;
+  });
+}
+
+async function decodeFileToCanvas(file: File): Promise<HTMLCanvasElement> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    return await decodeImageSourceToCanvas(objectUrl);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export function ManualFigureCropModal({
+  isOpen,
+  questionLabel,
+  sourcePages = [],
+  initialPageNumber,
+  initialBbox,
+  currentFigureUrl,
+  onApply,
+  onClose,
+}: ManualFigureCropModalProps) {
+  const [selectedPageNum, setSelectedPageNum] = useState<number>(1);
+  const [customCanvas, setCustomCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [customLabel, setCustomLabel] = useState<string>('');
+  const [fallbackCanvas, setFallbackCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [fallbackError, setFallbackError] = useState<string | null>(null);
+
+  const [bbox, setBbox] = useState<Bbox4>([120, 120, 520, 620]);
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const [cleanEdges, setCleanEdges] = useState<boolean>(false);
+  const [saving, setSaving] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+
+  const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+
+  // Khởi tạo lại trạng thái mỗi lần mở modal
+  useEffect(() => {
+    if (!isOpen) return;
+    setErrorMsg(null);
+    setPasteNotice(null);
+    setCustomCanvas(null);
+    setCustomLabel('');
+    setFallbackError(null);
+    setZoomPercent(100);
+    setCleanEdges(false);
+
+    if (sourcePages.length > 0) {
+      const targetPage =
+        sourcePages.find((p) => p.pageNumber === initialPageNumber)?.pageNumber ||
+        sourcePages[0].pageNumber;
+      setSelectedPageNum(targetPage);
+      setBbox(
+        initialBbox && initialBbox.length === 4
+          ? clampValidBbox(initialBbox)
+          : [140, 120, 480, 620]
+      );
+      setFallbackCanvas(null);
+      return;
+    }
+
+    setFallbackCanvas(null);
+    if (currentFigureUrl) {
+      decodeImageSourceToCanvas(currentFigureUrl)
+        .then((canvas) => {
+          setFallbackCanvas(canvas);
+          setBbox([0, 0, 1000, 1000]);
+        })
+        .catch((err) => {
+          setFallbackError(
+            err instanceof Error
+              ? err.message
+              : 'Không thể nạp ảnh hiện tại. Hãy nhấn Ctrl+V để dán ảnh chụp màn hình.'
+          );
+        });
+    }
+  }, [isOpen, sourcePages, initialPageNumber, initialBbox, currentFigureUrl]);
+
+  const selectedSourcePage = useMemo(
+    () => sourcePages.find((p) => p.pageNumber === selectedPageNum) || sourcePages[0] || null,
+    [sourcePages, selectedPageNum]
+  );
+
+  const activeCanvas: HTMLCanvasElement | null = useMemo(() => {
+    if (customCanvas) return customCanvas;
+    if (selectedSourcePage) return selectedSourcePage.hiResCanvas;
+    return fallbackCanvas;
+  }, [customCanvas, selectedSourcePage, fallbackCanvas]);
+
+  // Vẽ lại canvas nguồn lên stage hiển thị
+  useEffect(() => {
+    const dest = stageCanvasRef.current;
+    if (!isOpen || !dest || !activeCanvas) return;
+    dest.width = activeCanvas.width;
+    dest.height = activeCanvas.height;
+    const ctx = dest.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, dest.width, dest.height);
+    ctx.drawImage(activeCanvas, 0, 0);
+  }, [isOpen, activeCanvas]);
+
+  const handleLoadFileIntoStage = useCallback(async (file: File, fromPaste = false) => {
+    setErrorMsg(null);
+    try {
+      const canvas = await decodeFileToCanvas(file);
+      setCustomCanvas(canvas);
+      setCustomLabel(
+        fromPaste
+          ? 'Ảnh vừa dán từ Clipboard (Ctrl+V)'
+          : `Ảnh tải lên (${file.name})`
+      );
+      setBbox([0, 0, 1000, 1000]);
+      setPasteNotice(
+        fromPaste
+          ? 'Đã nhận ảnh từ Clipboard (Ctrl+V)! Kéo chuột nếu muốn cắt gọn thêm hoặc bấm "Lưu đè ảnh ngay".'
+          : 'Đã nạp ảnh mới! Kéo chọn vùng cần lấy hoặc bấm "Lưu đè ảnh ngay".'
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Không thể đọc tệp ảnh.');
+    }
+  }, []);
+
+  // Lắng nghe Ctrl+V toàn cục khi modal đang mở
+  useEffect(() => {
+    if (!isOpen) return;
+    const onWindowPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void handleLoadFileIntoStage(file, true);
+          }
+          return;
+        }
+      }
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [isOpen, handleLoadFileIntoStage]);
+
+  if (!isOpen) return null;
+
+  const getNormalizedPoint = (clientX: number, clientY: number) => {
+    const el = stageCanvasRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = Math.max(0, Math.min(1000, ((clientX - rect.left) / rect.width) * 1000));
+    const y = Math.max(0, Math.min(1000, ((clientY - rect.top) / rect.height) * 1000));
+    return { x: Math.round(x), y: Math.round(y) };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activeCanvas) return;
+    const pt = getNormalizedPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStartRef.current = pt;
+    setIsDragging(true);
+    setBbox([pt.y, pt.x, Math.min(1000, pt.y + 8), Math.min(1000, pt.x + 8)]);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDragging || !dragStartRef.current) return;
+    const pt = getNormalizedPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    const start = dragStartRef.current;
+    const ymin = Math.min(start.y, pt.y);
+    const ymax = Math.max(start.y, pt.y);
+    const xmin = Math.min(start.x, pt.x);
+    const xmax = Math.max(start.x, pt.x);
+    setBbox([
+      ymin,
+      xmin,
+      Math.max(ymin + 6, ymax),
+      Math.max(xmin + 6, xmax),
+    ]);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDragging) return;
+    setIsDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if capture already released
+    }
+    dragStartRef.current = null;
+  };
+
+  const cropPixelSize = activeCanvas
+    ? {
+        w: Math.max(1, Math.round(((bbox[3] - bbox[1]) / 1000) * activeCanvas.width)),
+        h: Math.max(1, Math.round(((bbox[2] - bbox[0]) / 1000) * activeCanvas.height)),
+      }
+    : null;
+
+  const baseDisplayWidth = activeCanvas
+    ? Math.min(920, Math.max(420, activeCanvas.width))
+    : 760;
+  const stageDisplayWidth = Math.round((baseDisplayWidth * zoomPercent) / 100);
+
+  const handleApply = async () => {
+    if (!activeCanvas) {
+      setErrorMsg('Chưa có trang đề hoặc ảnh để cắt. Hãy dán ảnh bằng Ctrl+V hoặc chọn tệp ảnh.');
+      return;
+    }
+    const finalBbox = clampValidBbox(bbox);
+    if (finalBbox[2] - finalBbox[0] < 12 || finalBbox[3] - finalBbox[1] < 12) {
+      setErrorMsg('Vùng chọn quá nhỏ. Hãy kéo chuột khoanh rộng hơn quanh hình vẽ.');
+      return;
+    }
+
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      const croppedFile = await cropFigureFromCanvas(
+        activeCanvas,
+        finalBbox,
+        'manual-figure-crop.png',
+        { cleanEdges }
+      );
+      if (!croppedFile) {
+        throw new Error('Không thể xuất ảnh từ vùng đã khoanh.');
+      }
+      const url = await uploadOrInlineCroppedFile(croppedFile);
+      const isFromSourcePage = !customCanvas && Boolean(selectedSourcePage);
+      onApply({
+        figure_url: url,
+        figure_svg: undefined,
+        ...(isFromSourcePage && selectedSourcePage
+          ? {
+              figure_page: selectedSourcePage.pageNumber,
+              figure_bbox: finalBbox,
+            }
+          : {}),
+      });
+      onClose();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Lỗi lưu ảnh vừa cắt.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-2 sm:p-4">
+      <div className="flex max-h-[94vh] w-full max-w-5xl flex-col rounded-2xl bg-white shadow-2xl overflow-hidden border border-slate-200">
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-100 text-blue-700">
+              <Crop className="h-5 w-5" />
+            </div>
+            <div>
+              <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                Cắt lại / Sửa ảnh — {questionLabel}
+              </h3>
+              <p className="text-xs text-slate-600">
+                Kéo chuột khoanh sát hình trên trang đề gốc hoặc nhấn{' '}
+                <kbd className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold">
+                  Ctrl+V
+                </kbd>{' '}
+                để dán ảnh chụp màn hình và lưu đè ngay.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+            title="Đóng"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {sourcePages.length > 0 && (
+              <>
+                <span className="font-semibold text-slate-600 mr-1">Trang gốc:</span>
+                {sourcePages.map((p) => {
+                  const active = !customCanvas && selectedSourcePage?.pageNumber === p.pageNumber;
+                  return (
+                    <button
+                      key={p.pageNumber}
+                      type="button"
+                      onClick={() => {
+                        setCustomCanvas(null);
+                        setCustomLabel('');
+                        setPasteNotice(null);
+                        setSelectedPageNum(p.pageNumber);
+                      }}
+                      className={`rounded-lg px-2.5 py-1 font-semibold border transition-colors ${
+                        active
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Trang {p.pageNumber}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+
+            {customCanvas && (
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 font-semibold text-emerald-800">
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                <span>{customLabel}</span>
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {activeCanvas && (
+              <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setZoomPercent((z) => Math.max(60, z - 20))}
+                  className="rounded p-1 text-slate-600 hover:bg-white"
+                  title="Thu nhỏ trang"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <span className="px-2 font-mono font-semibold text-slate-700">
+                  {zoomPercent}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setZoomPercent((z) => Math.min(200, z + 20))}
+                  className="rounded p-1 text-slate-600 hover:bg-white"
+                  title="Phóng to để khoanh chuẩn từng pixel"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {activeCanvas && (
+              <button
+                type="button"
+                onClick={() => setBbox([0, 0, 1000, 1000])}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                title="Chọn toàn bộ khung ảnh"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Chọn cả ảnh</span>
+              </button>
+            )}
+
+            <label className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-700 hover:bg-blue-100 cursor-pointer">
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span>Chọn file ảnh</span>
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleLoadFileIntoStage(f, false);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+        </div>
+
+        {/* Notices */}
+        {(pasteNotice || errorMsg || fallbackError) && (
+          <div className="px-4 pt-2.5 space-y-1.5">
+            {pasteNotice && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                {pasteNotice}
+              </div>
+            )}
+            {(errorMsg || fallbackError) && (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                {errorMsg || fallbackError}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Interactive Crop Stage */}
+        <div className="flex-1 overflow-auto bg-slate-900 p-4 flex justify-center items-start min-h-[340px]">
+          {activeCanvas ? (
+            <div
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerUp}
+              style={{ width: zoomPercent === 100 ? '100%' : `${stageDisplayWidth}px`, maxWidth: zoomPercent === 100 ? `${stageDisplayWidth}px` : 'none' }}
+              className="relative inline-block overflow-hidden rounded-lg bg-white shadow-xl select-none touch-none cursor-crosshair"
+            >
+              <canvas
+                ref={stageCanvasRef}
+                className="block w-full h-auto pointer-events-none"
+              />
+
+              {/* Khung cắt tương tác kèm làm tối vùng bên ngoài */}
+              <div
+                style={{
+                  top: `${bbox[0] / 10}%`,
+                  left: `${bbox[1] / 10}%`,
+                  width: `${(bbox[3] - bbox[1]) / 10}%`,
+                  height: `${(bbox[2] - bbox[0]) / 10}%`,
+                  boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.56)',
+                }}
+                className="pointer-events-none absolute border-2 border-blue-500 ring-1 ring-white/90"
+              >
+                {cropPixelSize && (
+                  <span className="absolute -top-6 left-0 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-mono font-bold text-white shadow whitespace-nowrap">
+                    {cropPixelSize.w} × {cropPixelSize.h} px
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="my-auto max-w-md rounded-2xl border-2 border-dashed border-slate-600 bg-slate-800/70 p-8 text-center text-slate-200 space-y-3">
+              <ClipboardPaste className="h-10 w-10 text-blue-400 mx-auto" />
+              <p className="text-sm font-bold">
+                Dán ảnh chụp màn hình bằng Ctrl+V hoặc chọn ảnh từ máy
+              </p>
+              <p className="text-xs text-slate-400">
+                Đề này được mở từ ngân hàng đề đã lưu hoặc file Word nên không có sẵn các trang PDF gốc. Bạn chỉ cần chụp màn hình hình vẽ và nhấn Ctrl+V ngay tại đây!
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={cleanEdges}
+              onChange={(e) => setCleanEdges(e.target.checked)}
+              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+            />
+            <span className="inline-flex items-center gap-1 font-medium">
+              <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+              Tự động tẩy chữ thừa sát rìa ngoài sau khi cắt
+            </span>
+          </label>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              onClick={handleApply}
+              disabled={saving || !activeCanvas}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50"
+            >
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Check className="h-4 w-4" />
+              )}
+              <span>{saving ? 'Đang lưu ảnh...' : 'Lưu đè ảnh ngay'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

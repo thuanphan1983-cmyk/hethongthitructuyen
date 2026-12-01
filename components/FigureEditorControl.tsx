@@ -1,18 +1,20 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Code2, ImagePlus, Loader2, Trash2 } from 'lucide-react';
+import { Code2, Crop, ImagePlus, Loader2, Trash2 } from 'lucide-react';
 import { QuestionFigure } from './QuestionFigure';
 
 interface FigureEditorControlProps {
   figureUrl?: string;
   figureSvg?: string;
+  onOpenManualCrop?: () => void;
   onChange: (patch: { figure_url?: string; figure_svg?: string }) => void;
 }
 
 export function FigureEditorControl({
   figureUrl,
   figureSvg,
+  onOpenManualCrop,
   onChange,
 }: FigureEditorControlProps) {
   const [svgOpen, setSvgOpen] = useState(false);
@@ -79,6 +81,17 @@ export function FigureEditorControl({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {onOpenManualCrop && (
+            <button
+              type="button"
+              onClick={onOpenManualCrop}
+              className="inline-flex items-center gap-1 rounded-md border border-blue-300 bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+            >
+              <Crop className="h-3.5 w-3.5" />
+              <span>Cắt lại / Sửa ảnh</span>
+            </button>
+          )}
+
           <label className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer">
             {uploading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />

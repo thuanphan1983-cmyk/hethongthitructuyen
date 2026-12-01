@@ -337,7 +337,7 @@ export async function POST(request: NextRequest) {
 
     if (pageFiles.length > 0) {
       parts.push({
-        text: `Hãy đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Trước tiên hãy quét xem đề có Bảng đáp án cuối đề, chữ in đậm/gạch chân/tô đỏ/tô vàng hoặc lời giải sẵn không; nếu có phải giữ đúng 100% đáp án đề gốc. Với câu chưa có đáp án: bắt buộc giải nháp từng bước trong scratchpad_calculation trước khi chốt correct_answer/statements. Nếu câu hỏi có BẢNG SỐ LIỆU (thống kê tần số ghép nhóm, bảng giá trị, bảng phân bố xác suất...), BẮT BUỘC trích xuất đầy đủ toàn bộ bảng sang bảng Markdown chuẩn (| Cột 1 | Cột 2 |) hoặc HTML <table> chính xác từng hàng, từng cột và từng con số/công thức; nếu bảng phức tạp có ô gộp/ký hiệu đồ họa đặc biệt hoặc là bảng biến thiên/xét dấu, hãy trả về thêm figure_page và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 (padding 15–20 đơn vị) để cắt nguyên ảnh bảng gốc. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art.`,
+        text: `Hãy đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Trước tiên hãy quét xem đề có Bảng đáp án cuối đề, chữ in đậm/gạch chân/tô đỏ/tô vàng hoặc lời giải sẵn không; nếu có phải giữ đúng 100% đáp án đề gốc. Với câu chưa có đáp án: bắt buộc giải nháp từng bước trong scratchpad_calculation trước khi chốt correct_answer/statements. Nếu câu hỏi có BẢNG SỐ LIỆU (thống kê tần số ghép nhóm, bảng giá trị, bảng phân bố xác suất...), BẮT BUỘC trích xuất đầy đủ toàn bộ bảng sang bảng Markdown chuẩn (| Cột 1 | Cột 2 |) hoặc HTML <table> chính xác từng hàng, từng cột và từng con số/công thức; nếu bảng phức tạp có ô gộp/ký hiệu đồ họa đặc biệt hoặc là bảng biến thiên/xét dấu, hãy trả về thêm figure_page và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 khoanh vùng ôm sát đúng phần hình vẽ/bảng biến thiên (tuyệt đối không dính văn bản đề bài phía trên/dưới hoặc chữ chạy dọc Wrap Text bên trái/phải hình). TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art.`,
       });
 
       for (let i = 0; i < pageFiles.length; i += 1) {
@@ -461,7 +461,7 @@ export async function POST(request: NextRequest) {
 
       if (ext === 'pdf' || file.type === 'application/pdf') {
         parts.push({
-          text: `Hãy đọc toàn bộ các trang của file PDF đề thi Toán "${fileName}", bóc tách chính xác từng câu hỏi theo 4 phần, tự giải đáp án và lập Rubric cho phần tự luận. TUYỆT ĐỐI không tự vẽ lại SVG hay ASCII art; hãy trả về figure_page và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000, có padding 15–20) cho mọi câu có hình minh họa.`,
+          text: `Hãy đọc toàn bộ các trang của file PDF đề thi Toán "${fileName}", bóc tách chính xác từng câu hỏi theo 4 phần, tự giải đáp án và lập Rubric cho phần tự luận. TUYỆT ĐỐI không tự vẽ lại SVG hay ASCII art; hãy trả về figure_page và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khoanh vùng ôm sát đúng phần hình vẽ, trục tọa độ, nhãn đỉnh và khung bảng biến thiên — tuyệt đối không bao gồm văn bản đề bài trên/dưới hay chữ chạy dọc bên trái/phải.`,
         });
         parts.push({
           inlineData: {
@@ -472,7 +472,7 @@ export async function POST(request: NextRequest) {
       } else if (ext in ALLOWED_IMAGE_MIME || file.type.startsWith('image/')) {
         const mimeType = ALLOWED_IMAGE_MIME[ext] || file.type || 'image/jpeg';
         parts.push({
-          text: `Hãy đọc nội dung đề thi Toán từ hình ảnh "${fileName}" (Trang 1), bóc tách chính xác các câu hỏi theo 4 phần, tự giải đáp án đúng và lập Rubric cho phần tự luận. TUYỆT ĐỐI không vẽ SVG/ASCII; với mọi câu có hình minh họa hãy trả về figure_page=1 và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000, có padding 15–20).`,
+          text: `Hãy đọc nội dung đề thi Toán từ hình ảnh "${fileName}" (Trang 1), bóc tách chính xác các câu hỏi theo 4 phần, tự giải đáp án đúng và lập Rubric cho phần tự luận. TUYỆT ĐỐI không vẽ SVG/ASCII; với mọi câu có hình minh họa hãy trả về figure_page=1 và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khoanh vùng ôm sát đúng phần hình vẽ, trục tọa độ, nhãn đỉnh và khung bảng biến thiên — tuyệt đối không bao gồm văn bản đề bài trên/dưới hay chữ chạy dọc bên trái/phải.`,
         });
         parts.push({
           inlineData: {

@@ -10,10 +10,13 @@ import {
   Loader2,
   CheckCircle2,
   ListChecks,
+  Crop,
 } from 'lucide-react';
 import { MathRenderer, getOptionsGridClass } from './MathRenderer';
 import { QuestionFigure } from './QuestionFigure';
 import { FigureEditorControl } from './FigureEditorControl';
+import { ManualFigureCropModal } from './ManualFigureCropModal';
+import type { RenderedExamPage } from '@/lib/pdfClient';
 import type {
   EssayQuestionInput,
   MultipleChoiceQuestionInput,
@@ -22,12 +25,15 @@ import type {
   TrueFalseQuestionInput,
 } from '@/lib/types';
 
+type ExamPartKey = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
+
 interface ExamEditorProps {
   exam: ParsedExamData;
   onChange: (updated: ParsedExamData) => void;
   onSave: () => Promise<void>;
   saving: boolean;
   saveLabel?: string;
+  sourcePages?: RenderedExamPage[];
 }
 
 export function ExamEditor({
@@ -36,8 +42,13 @@ export function ExamEditor({
   onSave,
   saving,
   saveLabel = 'Lưu đề thi vào Supabase',
+  sourcePages = [],
 }: ExamEditorProps) {
   const [previewOnly, setPreviewOnly] = useState(false);
+  const [cropTarget, setCropTarget] = useState<{
+    part: ExamPartKey;
+    index: number;
+  } | null>(null);
 
   const totalPoints = useMemo(() => {
     const mc = exam.multiple_choice.reduce((s, q) => s + (Number(q.points) || 0), 0);
@@ -70,6 +81,40 @@ export function ExamEditor({
     next[index] = { ...next[index], ...patch };
     onChange({ ...exam, essay: next });
   };
+
+  const renderQuestionFigureWithRecrop = (
+    part: ExamPartKey,
+    index: number,
+    q: { figure_url?: string; figure_svg?: string },
+    alt: string
+  ) => (
+    <>
+      <QuestionFigure figureUrl={q.figure_url} figureSvg={q.figure_svg} alt={alt} />
+      {(q.figure_url || q.figure_svg) && (
+        <div className="flex justify-center">
+          <button
+            type="button"
+            onClick={() => setCropTarget({ part, index })}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/90 px-3 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition-colors"
+          >
+            <Crop className="h-3.5 w-3.5" />
+            <span>Cắt lại ảnh</span>
+          </button>
+        </div>
+      )}
+    </>
+  );
+
+  const partLabelMap: Record<ExamPartKey, string> = {
+    multiple_choice: 'Phần I',
+    true_false: 'Phần II',
+    short_answer: 'Phần III',
+    essay: 'Phần IV',
+  };
+
+  const activeCropQuestion = cropTarget
+    ? exam[cropTarget.part][cropTarget.index]
+    : undefined;
 
   const addMcQuestion = () => {
     const nextNum = exam.multiple_choice.length + 1;
@@ -292,11 +337,12 @@ export function ExamEditor({
               </div>
             </div>
 
-            <QuestionFigure
-              figureUrl={q.figure_url}
-              figureSvg={q.figure_svg}
-              alt={`Hình minh họa Câu ${idx + 1} Phần I`}
-            />
+            {renderQuestionFigureWithRecrop(
+              'multiple_choice',
+              idx,
+              q,
+              `Hình minh họa Câu ${idx + 1} Phần I`
+            )}
 
             {/* Options rendered with automatic grid layout - click directly to set correct answer */}
             <div className={getOptionsGridClass(q.options)}>
@@ -405,6 +451,7 @@ export function ExamEditor({
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
+                  onOpenManualCrop={() => setCropTarget({ part: 'multiple_choice', index: idx })}
                   onChange={(patch) => updateMc(idx, patch)}
                 />
               </div>
@@ -468,11 +515,12 @@ export function ExamEditor({
               </div>
             </div>
 
-            <QuestionFigure
-              figureUrl={q.figure_url}
-              figureSvg={q.figure_svg}
-              alt={`Hình minh họa Câu ${idx + 1} Phần II`}
-            />
+            {renderQuestionFigureWithRecrop(
+              'true_false',
+              idx,
+              q,
+              `Hình minh họa Câu ${idx + 1} Phần II`
+            )}
 
             <div className="space-y-2">
               {q.statements.map((st, sIdx) => (
@@ -572,6 +620,7 @@ export function ExamEditor({
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
+                  onOpenManualCrop={() => setCropTarget({ part: 'true_false', index: idx })}
                   onChange={(patch) => updateTf(idx, patch)}
                 />
               </div>
@@ -635,11 +684,12 @@ export function ExamEditor({
               </div>
             </div>
 
-            <QuestionFigure
-              figureUrl={q.figure_url}
-              figureSvg={q.figure_svg}
-              alt={`Hình minh họa Câu ${idx + 1} Phần III`}
-            />
+            {renderQuestionFigureWithRecrop(
+              'short_answer',
+              idx,
+              q,
+              `Hình minh họa Câu ${idx + 1} Phần III`
+            )}
 
             <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-semibold text-emerald-900">
               <label htmlFor={`sa-quick-${idx}`} className="shrink-0">
@@ -727,6 +777,7 @@ export function ExamEditor({
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
+                  onOpenManualCrop={() => setCropTarget({ part: 'short_answer', index: idx })}
                   onChange={(patch) => updateSa(idx, patch)}
                 />
               </div>
@@ -790,11 +841,12 @@ export function ExamEditor({
               </div>
             </div>
 
-            <QuestionFigure
-              figureUrl={q.figure_url}
-              figureSvg={q.figure_svg}
-              alt={`Hình minh họa Câu ${idx + 1} Phần IV`}
-            />
+            {renderQuestionFigureWithRecrop(
+              'essay',
+              idx,
+              q,
+              `Hình minh họa Câu ${idx + 1} Phần IV`
+            )}
 
             {/* Rubric preview */}
             <div className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3.5 space-y-2">
@@ -842,6 +894,7 @@ export function ExamEditor({
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
+                  onOpenManualCrop={() => setCropTarget({ part: 'essay', index: idx })}
                   onChange={(patch) => updateEssay(idx, patch)}
                 />
 
@@ -949,6 +1002,32 @@ export function ExamEditor({
           </div>
         ))}
       </section>
+
+      <ManualFigureCropModal
+        isOpen={Boolean(cropTarget)}
+        questionLabel={
+          cropTarget
+            ? `${partLabelMap[cropTarget.part]} - Câu ${cropTarget.index + 1}`
+            : ''
+        }
+        sourcePages={sourcePages}
+        initialPageNumber={activeCropQuestion?.figure_page}
+        initialBbox={activeCropQuestion?.figure_bbox}
+        currentFigureUrl={activeCropQuestion?.figure_url}
+        onClose={() => setCropTarget(null)}
+        onApply={(patch) => {
+          if (!cropTarget) return;
+          if (cropTarget.part === 'multiple_choice') {
+            updateMc(cropTarget.index, patch);
+          } else if (cropTarget.part === 'true_false') {
+            updateTf(cropTarget.index, patch);
+          } else if (cropTarget.part === 'short_answer') {
+            updateSa(cropTarget.index, patch);
+          } else {
+            updateEssay(cropTarget.index, patch);
+          }
+        }}
+      />
     </div>
   );
 }

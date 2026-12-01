@@ -48,6 +48,7 @@ export default function CreateExamPage() {
   const { db, isConfigured } = useSupabase();
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [sourcePages, setSourcePages] = useState<RenderedExamPage[]>([]);
   const [parsing, setParsing] = useState(false);
   const [parsingStatus, setParsingStatus] = useState<string>('');
   const [parseError, setParseError] = useState<string | null>(null);
@@ -181,6 +182,7 @@ export default function CreateExamPage() {
       }
 
       let finalExam = payload.exam;
+      setSourcePages(renderedPages);
       if (renderedPages.length > 0) {
         finalExam = await attachCroppedFiguresFromPages(
           finalExam,
@@ -267,6 +269,7 @@ export default function CreateExamPage() {
       };
 
       setEditingExamId(examRecord.id);
+      setSourcePages([]);
       setExamData(loaded);
       window.scrollTo({ top: 320, behavior: 'smooth' });
     } catch (err) {
@@ -358,6 +361,7 @@ export default function CreateExamPage() {
               type="button"
               onClick={() => {
                 setExamData({ ...SAMPLE_MATH_12_EXAM });
+                setSourcePages([]);
                 setEditingExamId(null);
                 setSavedExamId(null);
                 setSaveMessage(null);
@@ -371,6 +375,7 @@ export default function CreateExamPage() {
               type="button"
               onClick={() => {
                 setExamData({ ...EMPTY_EXAM });
+                setSourcePages([]);
                 setEditingExamId(null);
                 setSavedExamId(null);
                 setSaveMessage(null);
@@ -533,6 +538,7 @@ export default function CreateExamPage() {
             onSave={handleSaveExam}
             saving={saving}
             saveLabel={editingExamId ? 'Cập nhật đề thi đã lưu' : 'Lưu đề thi'}
+            sourcePages={sourcePages}
           />
         )}
 
