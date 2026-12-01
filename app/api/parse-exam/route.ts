@@ -11,6 +11,7 @@ import {
 import { isNeonConfigured } from '@/lib/neon';
 import { getTeacherByIdNeon } from '@/lib/neonDb';
 import { GeminiApiError, parseExamWithGemini } from '@/lib/gemini';
+import { normalizeQuestionContent } from '@/lib/questionContent';
 import type { ParsedExamData } from '@/lib/types';
 
 export const maxDuration = 60;
@@ -189,11 +190,9 @@ async function attachDocxEmbeddedFigures(
   docxImages: Map<string, DocxExtractedImage>,
   titleHint: string
 ): Promise<ParsedExamData> {
-  if (docxImages.size === 0) return exam;
-
   const resolvedUrlCache = new Map<string, Promise<string>>();
   const getUrlForRef = (ref?: string): Promise<string | undefined> => {
-    if (!ref) return Promise.resolve(undefined);
+    if (!ref || docxImages.size === 0) return Promise.resolve(undefined);
     const normalizedRef = ref.trim().toUpperCase();
     const img = docxImages.get(normalizedRef);
     if (!img) return Promise.resolve(undefined);
@@ -206,25 +205,32 @@ async function attachDocxEmbeddedFigures(
   };
 
   const replaceInlineImgRefs = async (text: string): Promise<string> => {
-    if (!text || !/DOCX_IMG_\d+/i.test(text)) return text;
-    const matches = Array.from(text.matchAll(/\bDOCX_IMG_(\d+)\b/gi));
+    if (!text) return '';
     let nextText = text;
-    for (const m of matches) {
-      const refId = `DOCX_IMG_${m[1]}`;
-      const resolvedUrl = await getUrlForRef(refId);
-      if (resolvedUrl) {
-        nextText = nextText.replace(
-          new RegExp(`(src\\s*=\\s*["'])${refId}(["'])`, 'gi'),
-          `$1${resolvedUrl}$2`
-        );
+    if (docxImages.size > 0 && /DOCX_IMG_\d+/i.test(text)) {
+      const matches = Array.from(text.matchAll(/\bDOCX_IMG_(\d+)\b/gi));
+      for (const m of matches) {
+        const refId = `DOCX_IMG_${m[1]}`;
+        const resolvedUrl = await getUrlForRef(refId);
+        if (resolvedUrl) {
+          nextText = nextText.replace(
+            new RegExp(`(src\\s*=\\s*["'])${refId}(["'])`, 'gi'),
+            `$1${resolvedUrl}$2`
+          );
+        }
       }
     }
-    return nextText;
+    return normalizeQuestionContent(nextText, {
+      stripAllImages: false,
+      preserveDocxPlaceholders: false,
+    });
   };
 
   const attachQuestionList = async <
     T extends {
       prompt: string;
+      explanation?: string;
+      solution?: string;
       source_image_ref?: string;
       figure_url?: string;
       options?: Array<{ label: 'A' | 'B' | 'C' | 'D'; text: string }>;
@@ -235,17 +241,16 @@ async function attachDocxEmbeddedFigures(
   ): Promise<T[]> =>
     Promise.all(
       list.map(async (q) => {
-        const resolvedUrl = q.figure_url || (await getUrlForRef(q.source_image_ref));
-        let nextPrompt = await replaceInlineImgRefs(q.prompt);
-        if (resolvedUrl) {
-          // Tránh hiển thị trùng lặp 2 lần nếu figure_url đã gắn ở cấp câu hỏi
-          nextPrompt = nextPrompt
-            .replace(
-              new RegExp(`<img\\b[^>]*src=["']${resolvedUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*\\/?>`, 'gi'),
-              ''
-            )
-            .trim();
-        }
+        const inlineDocxRef =
+          !q.figure_url && !q.source_image_ref
+            ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
+            : undefined;
+        const resolvedUrl =
+          q.figure_url || (await getUrlForRef(q.source_image_ref || inlineDocxRef));
+        // Xóa sạch toàn bộ thẻ <img ...> và chuyển <br> -> \n trong văn bản câu hỏi
+        const nextPrompt = normalizeQuestionContent(q.prompt, {
+          stripAllImages: true,
+        });
         const nextOptions = q.options
           ? await Promise.all(
               q.options.map(async (o) => ({
@@ -266,6 +271,20 @@ async function attachDocxEmbeddedFigures(
         return {
           ...q,
           prompt: nextPrompt,
+          ...(typeof q.explanation === 'string'
+            ? {
+                explanation: normalizeQuestionContent(q.explanation, {
+                  stripAllImages: true,
+                }),
+              }
+            : {}),
+          ...(typeof q.solution === 'string'
+            ? {
+                solution: normalizeQuestionContent(q.solution, {
+                  stripAllImages: true,
+                }),
+              }
+            : {}),
           ...(nextOptions ? { options: nextOptions } : {}),
           ...(nextStatements ? { statements: nextStatements } : {}),
           ...(resolvedUrl ? { figure_url: resolvedUrl } : {}),

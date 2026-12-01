@@ -985,7 +985,10 @@ Nhiệm vụ của bạn:
    - Nếu câu hỏi chứa bảng số liệu (bảng tần số ghép nhóm, bảng thống kê, bảng giá trị, bảng phân bố xác suất, bảng dữ kiện thực tế...):
      + File Word (.docx): HTML đầu vào giữ nguyên thẻ <table>, <tr>, <th>, <td> (kể cả colspan, rowspan). TUYỆT ĐỐI KHÔNG được bỏ qua, lược bớt hay tóm tắt nội dung nằm bên trong <table>! Phải đưa toàn bộ bảng vào đúng vị trí trong prompt (dưới dạng bảng Markdown chuẩn | Cột 1 | Cột 2 | có đầy đủ hàng phân cách |---|---| và xuống dòng thật giữa mỗi hàng, hoặc HTML <table> nếu có ô gộp colspan/rowspan), bảo toàn chính xác từng hàng, từng cột và công thức Toán ($...$) trong từng ô.
      + File PDF / Ảnh: CHỈ trích xuất bảng số liệu đó thành bảng Markdown chuẩn trong trường "prompt" (mỗi hàng nằm trên một dòng riêng biệt bắt đầu bằng | ... |, tuyệt đối không nối dính 1 dòng) VÀ **BẮT BUỘC đặt figure_page = 0, figure_bbox = []** (TUYỆT ĐỐI KHÔNG trả về bounding_box cắt ảnh cho bảng số liệu để tránh hiển thị lặp 2 lần vừa bảng chữ vừa ảnh cắt).
-     + Chỉ trả về figure_page và figure_bbox khi câu hỏi thực sự có hình minh họa đồ họa (đồ thị hàm số, hình học không gian/phẳng, biểu đồ, hoặc bảng biến thiên / bảng xét dấu có mũi tên biến thiên).`;
+     + Chỉ trả về figure_page và figure_bbox khi câu hỏi thực sự có hình minh họa đồ họa (đồ thị hàm số, hình học không gian/phẳng, biểu đồ, hoặc bảng biến thiên / bảng xét dấu có mũi tên biến thiên).
+7. ĐỊNH DẠNG VĂN BẢN THUẦN SẠCH (TUYỆT ĐỐI KHÔNG CHỨA THẺ HTML THỪA):
+- TUYỆT ĐỐI KHÔNG chèn thẻ HTML <br>, <br/>, <br /> vào trường prompt, options, statements, explanation hay solution; luôn dùng ký tự xuống dòng thật (\n) trong chuỗi JSON (kể cả giữa các hàng của bảng Markdown).
+- TUYỆT ĐỐI KHÔNG để sót thẻ <img src="DOCX_IMG_..." /> bên trong trường "prompt" (mọi ảnh minh họa đề bài đều gán qua "source_image_ref").`;
 
   const { data: parsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,
@@ -994,7 +997,98 @@ Nhiệm vụ của bạn:
     responseSchema: EXAM_EXTRACTION_SCHEMA,
   });
 
-  return normalizeParsedExam(parsed, params.fallbackTitle);
+  // Giữ tạm mã ảnh DOCX_IMG_k trong options/statements qua bước chuẩn hóa trước khi route upload thành URL thật;
+  // đồng thời cứu ref ảnh nếu Gemini lỡ nhúng DOCX_IMG_k trong prompt mà quên điền source_image_ref.
+  const protectDocxTokens = (text?: string): string | undefined =>
+    typeof text === 'string'
+      ? text.replace(
+          /<img\b[^>]*\bsrc\s*=\s*(?:"(DOCX_IMG_\d+)"|'(DOCX_IMG_\d+)')[^>]*>/gi,
+          (_full, g1, g2) => `[[__${(g1 || g2).toUpperCase()}__]]`
+        )
+      : text;
+  const restoreDocxTokens = (text: string): string =>
+    text.replace(/\[\[__(DOCX_IMG_\d+)__\]\]/gi, '<img src="$1" />');
+
+  const prepped: ParsedExamData = {
+    ...parsed,
+    multiple_choice: Array.isArray(parsed?.multiple_choice)
+      ? parsed.multiple_choice.map((q) => {
+          const fallbackRef =
+            !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
+              ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
+              : undefined;
+          return {
+            ...q,
+            ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
+            ...(Array.isArray(q.options)
+              ? {
+                  options: q.options.map((o) => ({
+                    ...o,
+                    text: protectDocxTokens(o?.text) || '',
+                  })),
+                }
+              : {}),
+          };
+        })
+      : [],
+    true_false: Array.isArray(parsed?.true_false)
+      ? parsed.true_false.map((q) => {
+          const fallbackRef =
+            !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
+              ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
+              : undefined;
+          return {
+            ...q,
+            ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
+            ...(Array.isArray(q.statements)
+              ? {
+                  statements: q.statements.map((st) => ({
+                    ...st,
+                    text: protectDocxTokens(st?.text) || '',
+                  })),
+                }
+              : {}),
+          };
+        })
+      : [],
+    short_answer: Array.isArray(parsed?.short_answer)
+      ? parsed.short_answer.map((q) => {
+          const fallbackRef =
+            !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
+              ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
+              : undefined;
+          return fallbackRef ? { ...q, source_image_ref: fallbackRef } : q;
+        })
+      : [],
+    essay: Array.isArray(parsed?.essay)
+      ? parsed.essay.map((q) => {
+          const fallbackRef =
+            !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
+              ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
+              : undefined;
+          return fallbackRef ? { ...q, source_image_ref: fallbackRef } : q;
+        })
+      : [],
+  };
+
+  const normalized = normalizeParsedExam(prepped, params.fallbackTitle);
+  return {
+    ...normalized,
+    multiple_choice: normalized.multiple_choice.map((q) => ({
+      ...q,
+      options: q.options.map((o) => ({
+        ...o,
+        text: restoreDocxTokens(o.text),
+      })),
+    })),
+    true_false: normalized.true_false.map((q) => ({
+      ...q,
+      statements: q.statements.map((st) => ({
+        ...st,
+        text: restoreDocxTokens(st.text),
+      })),
+    })),
+  };
 }
 
 export async function gradeEssayWithGemini(params: {

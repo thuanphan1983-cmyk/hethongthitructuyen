@@ -162,8 +162,8 @@ function renderTextWithFormatting(text: string, keyPrefix: string): React.ReactN
               alt={altText}
             />
           );
-          return;
         }
+        return;
       }
 
       if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
@@ -275,7 +275,9 @@ export function MathRenderer({
   inline = false,
 }: MathRendererProps) {
   const blocks = useMemo(() => {
-    const normalized = normalizeQuestionContent(content || '');
+    const normalized = normalizeQuestionContent(content || '', {
+      stripAllImages: !inline,
+    });
     if (inline) {
       return [{ type: 'prose' as const, content: normalized }];
     }

@@ -157,16 +157,76 @@ function splitInlineGluedTableLines(line: string): string[] {
  * Chuẩn hóa văn bản câu hỏi: đổi ký tự `\r\n` và `\n` bị escape thành xuống dòng thật,
  * tách gọn bảng pipe bị dính liền dòng văn bản.
  */
-export function normalizeQuestionContent(raw?: string | null): string {
+export interface NormalizeQuestionOptions {
+  /**
+   * Mặc định `true`: xóa sạch toàn bộ thẻ `<img ...>` khỏi chuỗi văn bản câu hỏi
+   * (vì ảnh minh họa câu hỏi đã được render ở khung ảnh riêng bên dưới câu hỏi).
+   * Đặt `false` cho phương án/mệnh đề inline có thể chứa ảnh URL hợp lệ.
+   */
+  stripAllImages?: boolean;
+  /**
+   * Chỉ giữ `<img src="DOCX_IMG_...">` tạm thời trên server trước bước map sang URL thật.
+   */
+  preserveDocxPlaceholders?: boolean;
+}
+
+const IMG_SRC_ATTR_RE = /\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i;
+
+function isAllowedInlineImgSrc(src: string, preserveDocxPlaceholders: boolean): boolean {
+  const trimmed = src.trim();
+  if (!trimmed) return false;
+  if (preserveDocxPlaceholders && /^DOCX_IMG_\d+$/i.test(trimmed)) {
+    return true;
+  }
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (/^data:image\/(?:png|jpeg|jpg|gif|webp|bmp);base64,/i.test(trimmed)) return true;
+  return false;
+}
+
+function sanitizeImageTags(text: string, options?: NormalizeQuestionOptions): string {
+  const stripAll = options?.stripAllImages ?? true;
+  const preserveDocx = options?.preserveDocxPlaceholders ?? false;
+
+  if (stripAll) {
+    return text.replace(/<img\b[^>]*>/gi, '');
+  }
+
+  return text.replace(/<img\b[^>]*>/gi, (tag) => {
+    const match = tag.match(IMG_SRC_ATTR_RE);
+    const src = match ? match[1] || match[2] || '' : '';
+    return isAllowedInlineImgSrc(src, preserveDocx) ? tag : '';
+  });
+}
+
+function convertHtmlBreaksToNewlines(text: string): string {
+  return text
+    .replace(/[ \t]*<br(?:\s+[^>]*)?\s*\/?>[ \t]*/gi, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n');
+}
+
+export function normalizeQuestionContent(
+  raw?: string | null,
+  options?: NormalizeQuestionOptions
+): string {
   if (!raw || typeof raw !== 'string') return '';
-  const unifiedNewlines = raw.replace(/\r\n/g, '\n');
+  const withoutImages = sanitizeImageTags(raw, options);
+  const unifiedNewlines = withoutImages.replace(/\r\n?/g, '\n');
   const unescaped = unescapeProseNewlines(unifiedNewlines);
-  const rawLines = unescaped.split('\n');
+  const withRealBreaks = convertHtmlBreaksToNewlines(unescaped)
+    .replace(/ {2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  if (!withRealBreaks) return '';
+  const rawLines = withRealBreaks.split('\n');
   const normalizedLines: string[] = [];
   for (const line of rawLines) {
     normalizedLines.push(...splitInlineGluedTableLines(line));
   }
-  return normalizedLines.join('\n');
+  return normalizedLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 function decodeHtmlEntitiesBasic(str: string): string {
