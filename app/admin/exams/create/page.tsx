@@ -90,6 +90,12 @@ export default function CreateExamPage() {
   const [matrixFile, setMatrixFile] = useState<File | null>(null);
   const [generatingMatrix, setGeneratingMatrix] = useState(false);
   const [matrixStatus, setMatrixStatus] = useState('');
+  const [matrixProgress, setMatrixProgress] = useState<{
+    currentStep: number;
+    totalSteps: number;
+    percent: number;
+    completedLabels: string[];
+  } | null>(null);
   const [matrixError, setMatrixError] = useState<string | null>(null);
   const [generatedModelInfo, setGeneratedModelInfo] = useState<string | null>(null);
 
@@ -248,6 +254,27 @@ export default function CreateExamPage() {
   };
 
   const handleGenerateFromMatrix = async () => {
+    type PartKey = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
+    interface SectionPlan {
+      part: PartKey;
+      count: number;
+      points_per_question: number;
+      section_instruction: string;
+    }
+    interface MatrixPlan {
+      title: string;
+      description: string;
+      matrix_summary: string;
+      sections: SectionPlan[];
+    }
+
+    const PART_DISPLAY: Record<PartKey, string> = {
+      multiple_choice: 'Trắc nghiệm nhiều lựa chọn',
+      true_false: 'Trắc nghiệm Đúng/Sai',
+      short_answer: 'Trả lời ngắn',
+      essay: 'Tự luận & Rubric',
+    };
+
     const trimmedPrompt = matrixPrompt.trim();
     if (!trimmedPrompt && !matrixFile) {
       setMatrixError(
@@ -257,13 +284,57 @@ export default function CreateExamPage() {
     }
 
     setGeneratingMatrix(true);
-    setMatrixStatus('Đang chuẩn bị yêu cầu & ma trận kiến thức...');
+    setMatrixStatus('Đang phân tích cấu trúc & ma trận đề thi...');
+    setMatrixProgress({
+      currentStep: 0,
+      totalSteps: 4,
+      percent: 8,
+      completedLabels: [],
+    });
     setMatrixError(null);
     setGeneratedModelInfo(null);
     setSavedExamId(null);
     setSaveMessage(null);
     setEditingExamId(null);
     setSelectedFile(null);
+
+    const savedKey =
+      getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
+
+    const parseJsonResponse = async <T,>(response: Response): Promise<T> => {
+      const rawText = await response.text();
+      try {
+        return rawText ? (JSON.parse(rawText) as T) : ({} as T);
+      } catch {
+        throw new Error(
+          response.status === 504 || /timeout|an error occurred/i.test(rawText)
+            ? 'Yêu cầu tới AI vượt quá thời gian chờ. Vui lòng thử lại.'
+            : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}).`
+        );
+      }
+    };
+
+    const callWithOverloadRetry = async <T extends { error?: string }>(
+      doFetch: () => Promise<Response>,
+      retryNotice: string
+    ): Promise<T> => {
+      let response = await doFetch();
+      let payload = await parseJsonResponse<T>(response);
+
+      if ((response.status === 503 || response.status === 429) && payload.error) {
+        setMatrixStatus(retryNotice);
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        response = await doFetch();
+        payload = await parseJsonResponse<T>(response);
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          payload.error || `Không thể sinh đề thi từ ma trận (HTTP ${response.status}).`
+        );
+      }
+      return payload;
+    };
 
     try {
       let matrixPages: RenderedExamPage[] = [];
@@ -279,12 +350,15 @@ export default function CreateExamPage() {
         }
       }
 
-      setMatrixStatus(
-        'Gemini AI đang biên soạn đề thi chuẩn KNTT / BGD, giải nháp kiểm chứng & lập Rubric tự luận...'
-      );
-
-      const sendGenerateRequest = async () => {
+      // Lượt 0: Lập kế hoạch nhanh các phần có trong cấu trúc đề (~1-2 giây)
+      const planPayload = await callWithOverloadRetry<{
+        plan?: MatrixPlan;
+        extractedMatrixText?: string;
+        modelUsed?: string;
+        error?: string;
+      }>(() => {
         const formData = new FormData();
+        formData.append('mode', 'plan');
         if (trimmedPrompt) formData.append('promptText', trimmedPrompt);
         if (matrixTitle.trim()) formData.append('title', matrixTitle.trim());
         if (matrixPages.length > 0) {
@@ -292,56 +366,159 @@ export default function CreateExamPage() {
         } else if (matrixFile) {
           formData.append('matrixFile', matrixFile);
         }
+        if (savedKey) formData.append('geminiApiKey', savedKey);
 
-        const savedKey =
-          getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
-        if (savedKey) {
-          formData.append('geminiApiKey', savedKey);
-        }
-
-        const response = await fetch('/api/exams/generate-from-matrix', {
+        return fetch('/api/exams/generate-from-matrix', {
           method: 'POST',
           headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
           body: formData,
         });
+      }, 'Model chính đang bận, tự động chuyển sang model dự phòng để đọc ma trận...');
 
-        const rawText = await response.text();
-        let payload: { exam?: ParsedExamData; modelUsed?: string; error?: string } = {};
-        try {
-          payload = rawText
-            ? (JSON.parse(rawText) as {
-                exam?: ParsedExamData;
-                modelUsed?: string;
-                error?: string;
-              })
-            : {};
-        } catch {
-          throw new Error(
-            response.status === 504 || /timeout|an error occurred/i.test(rawText)
-              ? 'AI xử lý quá thời gian cho phép (timeout). Vui lòng rút gọn bớt số câu mỗi lần sinh hoặc thử lại.'
-              : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng thử lại.`
-          );
+      if (!planPayload.plan || !Array.isArray(planPayload.plan.sections)) {
+        throw new Error('Không phân tích được cấu trúc các phần từ yêu cầu/ma trận.');
+      }
+
+      const plan = planPayload.plan;
+      const extractedMatrixText = planPayload.extractedMatrixText || '';
+
+      // Chia nhỏ nếu một phần có quá 12 câu để đảm bảo mỗi lượt API chạy chỉ 3-5 giây
+      const jobs: Array<{
+        part: PartKey;
+        count: number;
+        startNumber: number;
+        pointsPerQuestion: number;
+        sectionInstruction: string;
+        partOrdinal: number;
+      }> = [];
+
+      plan.sections.forEach((sec, secIdx) => {
+        const totalForPart = Math.max(0, sec.count);
+        if (totalForPart === 0) return;
+        const maxPerBatch = 12;
+        let offset = 0;
+        while (offset < totalForPart) {
+          const batchCount = Math.min(maxPerBatch, totalForPart - offset);
+          jobs.push({
+            part: sec.part,
+            count: batchCount,
+            startNumber: offset + 1,
+            pointsPerQuestion: sec.points_per_question,
+            sectionInstruction: sec.section_instruction,
+            partOrdinal: secIdx + 1,
+          });
+          offset += batchCount;
         }
+      });
 
-        return { response, payload };
+      const totalSteps = Math.max(1, jobs.length);
+      const accumulatedExam: ParsedExamData = {
+        title: matrixTitle.trim() || plan.title,
+        description: plan.description,
+        multiple_choice: [],
+        true_false: [],
+        short_answer: [],
+        essay: [],
       };
 
-      let { response, payload } = await sendGenerateRequest();
-      if ((response.status === 503 || response.status === 429) && !payload.exam) {
-        setMatrixStatus('Model chính đang quá tải, tự động chuyển sang model dự phòng (gemini-2.5-flash-lite)...');
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        ({ response, payload } = await sendGenerateRequest());
-      }
-
-      if (!response.ok || !payload.exam) {
-        throw new Error(
-          payload.error || `Không thể sinh đề thi từ ma trận (HTTP ${response.status}).`
-        );
-      }
-
       setSourcePages([]);
-      setExamData(payload.exam);
-      setGeneratedModelInfo(payload.modelUsed || 'gemini-2.5-flash');
+      setExamData({ ...accumulatedExam });
+
+      const completedLabels: string[] = [];
+      const generatedTopics: string[] = [];
+      let lastModelUsed = planPayload.modelUsed || 'gemini-2.5-flash';
+
+      for (let i = 0; i < jobs.length; i += 1) {
+        const job = jobs[i];
+        const stepTitle = `Phần ${i + 1}/${totalSteps}: ${PART_DISPLAY[job.part]} (${job.count} câu)`;
+        setMatrixStatus(`Đang biên soạn ${stepTitle}...`);
+        setMatrixProgress({
+          currentStep: i + 1,
+          totalSteps,
+          percent: Math.min(95, Math.round((i / totalSteps) * 85) + 12),
+          completedLabels: [...completedLabels],
+        });
+
+        const sectionPayload = await callWithOverloadRetry<{
+          questions?: ParsedExamData[PartKey];
+          modelUsed?: string;
+          error?: string;
+        }>(
+          () =>
+            fetch('/api/exams/generate-from-matrix', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+              },
+              body: JSON.stringify({
+                mode: 'section',
+                part: job.part,
+                count: job.count,
+                startQuestionNumber: job.startNumber,
+                pointsPerQuestion: job.pointsPerQuestion,
+                examTitle: accumulatedExam.title,
+                examDescription: accumulatedExam.description,
+                matrixSummary: plan.matrix_summary,
+                sectionInstruction: job.sectionInstruction,
+                promptText: trimmedPrompt,
+                extractedMatrixText,
+                avoidTopics: generatedTopics.slice(-24),
+                geminiApiKey: savedKey || undefined,
+              }),
+            }),
+          `Đang thử lại ${stepTitle} bằng model dự phòng (gemini-2.5-flash-lite)...`
+        );
+
+        const rawQs = Array.isArray(sectionPayload.questions)
+          ? sectionPayload.questions
+          : [];
+
+        if (job.part === 'multiple_choice') {
+          accumulatedExam.multiple_choice = [
+            ...accumulatedExam.multiple_choice,
+            ...(rawQs as ParsedExamData['multiple_choice']),
+          ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
+        } else if (job.part === 'true_false') {
+          accumulatedExam.true_false = [
+            ...accumulatedExam.true_false,
+            ...(rawQs as ParsedExamData['true_false']),
+          ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
+        } else if (job.part === 'short_answer') {
+          accumulatedExam.short_answer = [
+            ...accumulatedExam.short_answer,
+            ...(rawQs as ParsedExamData['short_answer']),
+          ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
+        } else {
+          accumulatedExam.essay = [
+            ...accumulatedExam.essay,
+            ...(rawQs as ParsedExamData['essay']),
+          ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
+        }
+
+        rawQs.forEach((q) => {
+          const snippet = String((q as { prompt?: string }).prompt || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 90);
+          if (snippet) generatedTopics.push(snippet);
+        });
+
+        if (sectionPayload.modelUsed) {
+          lastModelUsed = sectionPayload.modelUsed;
+        }
+
+        completedLabels.push(`${PART_DISPLAY[job.part]} (${rawQs.length} câu)`);
+        setExamData({ ...accumulatedExam });
+      }
+
+      setMatrixProgress({
+        currentStep: totalSteps,
+        totalSteps,
+        percent: 100,
+        completedLabels: [...completedLabels],
+      });
+      setGeneratedModelInfo(lastModelUsed);
     } catch (err) {
       setMatrixError(
         err instanceof Error ? err.message : 'Lỗi kết nối tới Gemini API.'
@@ -753,16 +930,44 @@ export default function CreateExamPage() {
             </div>
 
             {generatingMatrix && (
-              <div className="flex items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs sm:text-sm text-indigo-900">
-                <Loader2 className="h-5 w-5 animate-spin text-indigo-600 shrink-0" />
-                <div>
-                  <p className="font-semibold">
-                    {matrixStatus || 'Gemini AI đang biên soạn đề thi theo cấu trúc BGD...'}
-                  </p>
-                  <p className="text-xs text-indigo-700 mt-0.5">
-                    Quá trình giải nháp kiểm chứng đáp án từng câu và tạo Rubric tự luận thường mất khoảng 15–40 giây.
-                  </p>
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/80 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3 text-xs sm:text-sm text-indigo-950">
+                  <div className="flex items-center gap-2.5 font-semibold">
+                    <Loader2 className="h-4 w-4 animate-spin text-indigo-600 shrink-0" />
+                    <span>
+                      {matrixStatus || 'Gemini AI đang biên soạn từng phần theo cấu trúc BGD...'}
+                    </span>
+                  </div>
+                  {matrixProgress && (
+                    <span className="font-mono text-xs font-bold text-indigo-700 shrink-0">
+                      {matrixProgress.percent}%
+                    </span>
+                  )}
                 </div>
+
+                {matrixProgress && (
+                  <>
+                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-indigo-100">
+                      <div
+                        className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+                        style={{ width: `${matrixProgress.percent}%` }}
+                      />
+                    </div>
+                    {matrixProgress.completedLabels.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {matrixProgress.completedLabels.map((lbl, idx) => (
+                          <span
+                            key={`${lbl}-${idx}`}
+                            className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
+                          >
+                            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                            <span>{lbl}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )}
 

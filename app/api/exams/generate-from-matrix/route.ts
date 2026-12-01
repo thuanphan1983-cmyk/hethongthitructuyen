@@ -2,7 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import mammoth from 'mammoth';
 import type { Part } from '@google/genai';
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
-import { GeminiApiError, generateExamFromMatrixWithGemini } from '@/lib/gemini';
+import {
+  ExamMatrixPartKey,
+  GeminiApiError,
+  generateExamFromMatrixWithGemini,
+  generateExamSectionFromMatrixWithGemini,
+  planExamMatrixWithGemini,
+} from '@/lib/gemini';
 
 export const maxDuration = 60;
 export const runtime = 'nodejs';
@@ -23,6 +29,13 @@ const SUPPORTED_DOCX_MATRIX_IMAGE_MIME = new Set([
   'image/gif',
 ]);
 
+const VALID_PART_KEYS = new Set<ExamMatrixPartKey>([
+  'multiple_choice',
+  'true_false',
+  'short_answer',
+  'essay',
+]);
+
 function deriveFallbackTitle(promptText: string, matrixFileName: string): string {
   if (promptText.trim()) {
     const firstLine = promptText.trim().split(/\r?\n/)[0].trim();
@@ -37,17 +50,159 @@ function deriveFallbackTitle(promptText: string, matrixFileName: string): string
   return 'Đề kiểm tra Toán theo Ma trận BGD';
 }
 
+async function buildMatrixFileParts(params: {
+  matrixFile: File | null;
+  matrixPages: File[];
+}): Promise<{ parts: Part[]; extractedMatrixText: string }> {
+  const parts: Part[] = [];
+  let extractedMatrixText = '';
+  const { matrixFile, matrixPages } = params;
+  const matrixFileName = matrixFile?.name || '';
+
+  if (matrixPages.length > 0) {
+    parts.push({
+      text: `Đính kèm ${matrixPages.length} trang ảnh bảng Ma trận / Bản đặc tả (${matrixFileName || 'ma-tran.pdf'}): hãy đọc đầy đủ mọi hàng, cột, chủ đề, số câu và tỷ lệ NB–TH–VD–VDC.`,
+    });
+    for (let i = 0; i < matrixPages.length; i += 1) {
+      const pageBuf = Buffer.from(await matrixPages[i].arrayBuffer());
+      parts.push({ text: `[Trang Ma trận ${i + 1}]` });
+      parts.push({
+        inlineData: {
+          data: pageBuf.toString('base64'),
+          mimeType: matrixPages[i].type || 'image/jpeg',
+        },
+      });
+    }
+    return { parts, extractedMatrixText };
+  }
+
+  if (!matrixFile) {
+    return { parts, extractedMatrixText };
+  }
+
+  const ext = matrixFile.name.split('.').pop()?.toLowerCase() || '';
+  const buffer = Buffer.from(await matrixFile.arrayBuffer());
+  if (buffer.length === 0) {
+    throw new GeminiApiError('Tệp ma trận tải lên bị rỗng.', 400);
+  }
+
+  if (ext === 'docx') {
+    const embeddedMatrixImages: Array<{ base64: string; mimeType: string; index: number }> = [];
+    const htmlResult = await mammoth.convertToHtml(
+      { buffer },
+      {
+        styleMap: ['u => u'],
+        convertImage: mammoth.images.imgElement(async (image) => {
+          const rawMime = (image.contentType || '').toLowerCase().trim();
+          if (
+            embeddedMatrixImages.length < 10 &&
+            SUPPORTED_DOCX_MATRIX_IMAGE_MIME.has(rawMime)
+          ) {
+            const idx = embeddedMatrixImages.length + 1;
+            const base64 = await image.readAsBase64String();
+            embeddedMatrixImages.push({
+              base64,
+              mimeType: rawMime === 'image/jpg' ? 'image/jpeg' : rawMime,
+              index: idx,
+            });
+            return { src: `MATRIX_IMG_${idx}`, alt: `MATRIX_IMG_${idx}` };
+          }
+          return { src: '', alt: '' };
+        }),
+      }
+    );
+
+    const htmlContent = (htmlResult.value || '').trim();
+    if (!htmlContent && embeddedMatrixImages.length === 0) {
+      throw new GeminiApiError(
+        'Không đọc được nội dung văn bản hoặc bảng ma trận từ tệp .docx.',
+        400
+      );
+    }
+
+    extractedMatrixText = htmlContent.slice(0, 24_000);
+    parts.push({
+      text: `--- NỘI DUNG FILE MA TRẬN WORD (${matrixFile.name}) — giữ nguyên thẻ <table>, colspan, rowspan ---\n${htmlContent}`,
+    });
+    for (const img of embeddedMatrixImages) {
+      parts.push({ text: `[Ảnh đính kèm trong file Ma trận #${img.index}]` });
+      parts.push({
+        inlineData: {
+          data: img.base64,
+          mimeType: img.mimeType,
+        },
+      });
+    }
+    return { parts, extractedMatrixText };
+  }
+
+  if (ext === 'pdf' || matrixFile.type === 'application/pdf') {
+    parts.push({
+      text: `Đọc kỹ toàn bộ nội dung bảng Ma trận / Bản đặc tả trong tệp PDF "${matrixFile.name}" dưới đây để lấy chính xác số câu, chủ đề, mức độ tư duy và điểm số.`,
+    });
+    parts.push({
+      inlineData: {
+        data: buffer.toString('base64'),
+        mimeType: 'application/pdf',
+      },
+    });
+    return { parts, extractedMatrixText };
+  }
+
+  if (ext in IMAGE_MIME_BY_EXT || matrixFile.type.startsWith('image/')) {
+    const mimeType = IMAGE_MIME_BY_EXT[ext] || matrixFile.type || 'image/jpeg';
+    parts.push({
+      text: `Đọc kỹ bảng Ma trận / Bản đặc tả trong hình ảnh "${matrixFile.name}" dưới đây.`,
+    });
+    parts.push({
+      inlineData: {
+        data: buffer.toString('base64'),
+        mimeType,
+      },
+    });
+    return { parts, extractedMatrixText };
+  }
+
+  if (['txt', 'md', 'csv'].includes(ext) || matrixFile.type.startsWith('text/')) {
+    const plain = buffer.toString('utf8');
+    extractedMatrixText = plain.slice(0, 24_000);
+    parts.push({
+      text: `--- NỘI DUNG TỆP MA TRẬN (${matrixFile.name}) ---\n${plain}`,
+    });
+    return { parts, extractedMatrixText };
+  }
+
+  throw new GeminiApiError(
+    'Định dạng file ma trận chưa hỗ trợ. Vui lòng dùng .docx, .pdf, ảnh (.jpg/.png/.webp) hoặc .txt/.csv.',
+    400
+  );
+}
+
 export async function POST(request: NextRequest) {
   try {
     const contentType = (request.headers.get('content-type') || '').toLowerCase();
+    let mode = '';
     let promptText = '';
     let customTitle = '';
     let bodyApiKey = '';
     let matrixFile: File | null = null;
     let matrixPages: File[] = [];
 
+    // Tham số cho mode === 'section'
+    let sectionPart: ExamMatrixPartKey = 'multiple_choice';
+    let sectionCount = 0;
+    let startQuestionNumber = 1;
+    let pointsPerQuestion = 0.25;
+    let examTitle = '';
+    let examDescription = '';
+    let matrixSummary = '';
+    let sectionInstruction = '';
+    let extractedMatrixText = '';
+    let avoidTopics: string[] = [];
+
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
+      mode = typeof formData.get('mode') === 'string' ? String(formData.get('mode')).trim() : '';
       promptText =
         typeof formData.get('promptText') === 'string'
           ? String(formData.get('promptText')).trim()
@@ -69,18 +224,79 @@ export async function POST(request: NextRequest) {
         .filter((entry): entry is File => entry instanceof File && entry.size > 0);
     } else {
       const body = (await request.json().catch(() => ({}))) as {
+        mode?: string;
         promptText?: string;
         title?: string;
         geminiApiKey?: string;
+        part?: ExamMatrixPartKey;
+        count?: number;
+        startQuestionNumber?: number;
+        pointsPerQuestion?: number;
+        examTitle?: string;
+        examDescription?: string;
+        matrixSummary?: string;
+        sectionInstruction?: string;
+        extractedMatrixText?: string;
+        avoidTopics?: string[];
       };
+      mode = typeof body.mode === 'string' ? body.mode.trim() : '';
       promptText = typeof body.promptText === 'string' ? body.promptText.trim() : '';
       customTitle = typeof body.title === 'string' ? body.title.trim() : '';
       bodyApiKey = typeof body.geminiApiKey === 'string' ? body.geminiApiKey.trim() : '';
+
+      if (body.part && VALID_PART_KEYS.has(body.part)) {
+        sectionPart = body.part;
+      }
+      sectionCount = Math.max(1, Math.min(25, Math.round(Number(body.count) || 1)));
+      startQuestionNumber = Math.max(1, Math.round(Number(body.startQuestionNumber) || 1));
+      pointsPerQuestion =
+        Number(body.pointsPerQuestion) > 0 ? Number(body.pointsPerQuestion) : 0.25;
+      examTitle = typeof body.examTitle === 'string' ? body.examTitle.trim() : '';
+      examDescription =
+        typeof body.examDescription === 'string' ? body.examDescription.trim() : '';
+      matrixSummary =
+        typeof body.matrixSummary === 'string' ? body.matrixSummary.trim() : '';
+      sectionInstruction =
+        typeof body.sectionInstruction === 'string' ? body.sectionInstruction.trim() : '';
+      extractedMatrixText =
+        typeof body.extractedMatrixText === 'string' ? body.extractedMatrixText.trim() : '';
+      avoidTopics = Array.isArray(body.avoidTopics)
+        ? body.avoidTopics.map((t) => String(t).trim()).filter(Boolean).slice(0, 30)
+        : [];
     }
 
     const auth = await authenticateTeacherAiRequest(request, bodyApiKey);
     if (!auth.ok) {
       return auth.response;
+    }
+
+    // ==================== MODE 2: SINH 1 PHẦN CỤ THỂ (NHANH 3-5 GIÂY) ====================
+    if (mode === 'section') {
+      const extraParts: Part[] = extractedMatrixText
+        ? [{ text: `CHI TIẾT TỆP MA TRẬN GỐC:\n${extractedMatrixText}` }]
+        : [];
+      const result = await generateExamSectionFromMatrixWithGemini({
+        part: sectionPart,
+        count: sectionCount,
+        startQuestionNumber,
+        pointsPerQuestion,
+        examTitle: examTitle || customTitle || 'Đề kiểm tra Toán',
+        examDescription,
+        matrixSummary,
+        sectionInstruction,
+        promptText,
+        avoidTopics,
+        extraParts,
+        apiKey: auth.clientApiKey,
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: 'section',
+        part: result.part,
+        questions: result.questions,
+        modelUsed: result.modelUsed,
+      });
     }
 
     if (!promptText && !matrixFile && matrixPages.length === 0) {
@@ -93,124 +309,55 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const parts: Part[] = [];
     const matrixFileName = matrixFile?.name || '';
     const fallbackTitle = customTitle || deriveFallbackTitle(promptText, matrixFileName);
+    const { parts: fileParts, extractedMatrixText: docMatrixText } =
+      await buildMatrixFileParts({
+        matrixFile,
+        matrixPages,
+      });
 
+    // ==================== MODE 1: LẬP KẾ HOẠCH CÁC PHẦN (~1-2 GIÂY) ====================
+    if (mode === 'plan') {
+      const planParts: Part[] = [
+        {
+          text: [
+            'Phân tích cấu trúc ma trận đề thi từ yêu cầu dưới đây để chia thành danh sách các phần cần biên soạn.',
+            promptText ? `YÊU CẦU TỪ GIÁO VIÊN:\n${promptText}` : '',
+            customTitle ? `TIÊU ĐỀ ĐỀ XUẤT: ${customTitle}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
+        ...fileParts,
+      ];
+
+      const { plan, modelUsed } = await planExamMatrixWithGemini({
+        parts: planParts,
+        fallbackTitle,
+        apiKey: auth.clientApiKey,
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: 'plan',
+        plan,
+        extractedMatrixText: docMatrixText,
+        modelUsed,
+      });
+    }
+
+    // ==================== FALLBACK LEGACY SINGLE-SHOT ====================
     const introLines = [
       'Hãy biên soạn MỘT ĐỀ THI HOÀN CHỈNH MỚI 100% theo chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT dựa trên yêu cầu & ma trận dưới đây.',
-      'Nhớ kiểm chứng mọi phép tính trong scratchpad_calculation trước khi chốt đáp án, xuất LaTeX $...$ / $$...$$ chuẩn KaTeX, bảng số liệu dạng Markdown |...| và lập đầy đủ lời giải + Rubric chi tiết cho câu tự luận.',
+      'Tính nháp chính xác trước khi chốt đáp án, viết explanation súc tích (2-4 dòng), xuất LaTeX $...$ / $$...$$ chuẩn KaTeX, bảng số liệu dạng Markdown |...| và lập Rubric chi tiết cho câu tự luận.',
     ];
     if (promptText) {
       introLines.push(`--- YÊU CẦU / MÔ TẢ / MA TRẬN TỪ GIÁO VIÊN ---\n${promptText}`);
     }
-    parts.push({ text: introLines.join('\n\n') });
-
-    if (matrixPages.length > 0) {
-      parts.push({
-        text: `Đính kèm ${matrixPages.length} trang ảnh bảng Ma trận / Bản đặc tả (${matrixFileName || 'ma-tran.pdf'}): hãy đọc đầy đủ mọi hàng, cột, chủ đề, số câu và tỷ lệ NB–TH–VD–VDC trong các trang này.`,
-      });
-      for (let i = 0; i < matrixPages.length; i += 1) {
-        const pageBuf = Buffer.from(await matrixPages[i].arrayBuffer());
-        parts.push({ text: `[Trang Ma trận ${i + 1}]` });
-        parts.push({
-          inlineData: {
-            data: pageBuf.toString('base64'),
-            mimeType: matrixPages[i].type || 'image/jpeg',
-          },
-        });
-      }
-    } else if (matrixFile) {
-      const ext = matrixFile.name.split('.').pop()?.toLowerCase() || '';
-      const buffer = Buffer.from(await matrixFile.arrayBuffer());
-      if (buffer.length === 0) {
-        return NextResponse.json({ error: 'Tệp ma trận tải lên bị rỗng.' }, { status: 400 });
-      }
-
-      if (ext === 'docx') {
-        const embeddedMatrixImages: Array<{ base64: string; mimeType: string; index: number }> = [];
-        const htmlResult = await mammoth.convertToHtml(
-          { buffer },
-          {
-            styleMap: ['u => u'],
-            convertImage: mammoth.images.imgElement(async (image) => {
-              const rawMime = (image.contentType || '').toLowerCase().trim();
-              if (
-                embeddedMatrixImages.length < 10 &&
-                SUPPORTED_DOCX_MATRIX_IMAGE_MIME.has(rawMime)
-              ) {
-                const idx = embeddedMatrixImages.length + 1;
-                const base64 = await image.readAsBase64String();
-                embeddedMatrixImages.push({
-                  base64,
-                  mimeType: rawMime === 'image/jpg' ? 'image/jpeg' : rawMime,
-                  index: idx,
-                });
-                return { src: `MATRIX_IMG_${idx}`, alt: `MATRIX_IMG_${idx}` };
-              }
-              return { src: '', alt: '' };
-            }),
-          }
-        );
-
-        const htmlContent = (htmlResult.value || '').trim();
-        if (!htmlContent && embeddedMatrixImages.length === 0) {
-          return NextResponse.json(
-            { error: 'Không đọc được nội dung văn bản hoặc bảng ma trận từ tệp .docx.' },
-            { status: 400 }
-          );
-        }
-
-        parts.push({
-          text: `--- NỘI DUNG FILE MA TRẬN WORD (${matrixFile.name}) — giữ nguyên thẻ <table>, colspan, rowspan ---\n${htmlContent}`,
-        });
-        for (const img of embeddedMatrixImages) {
-          parts.push({ text: `[Ảnh đính kèm trong file Ma trận #${img.index}]` });
-          parts.push({
-            inlineData: {
-              data: img.base64,
-              mimeType: img.mimeType,
-            },
-          });
-        }
-      } else if (ext === 'pdf' || matrixFile.type === 'application/pdf') {
-        parts.push({
-          text: `Đọc kỹ toàn bộ nội dung bảng Ma trận / Bản đặc tả trong tệp PDF "${matrixFile.name}" dưới đây để ra đề khớp chính xác 100% số câu, chủ đề, mức độ tư duy và điểm số.`,
-        });
-        parts.push({
-          inlineData: {
-            data: buffer.toString('base64'),
-            mimeType: 'application/pdf',
-          },
-        });
-      } else if (ext in IMAGE_MIME_BY_EXT || matrixFile.type.startsWith('image/')) {
-        const mimeType = IMAGE_MIME_BY_EXT[ext] || matrixFile.type || 'image/jpeg';
-        parts.push({
-          text: `Đọc kỹ bảng Ma trận / Bản đặc tả trong hình ảnh "${matrixFile.name}" dưới đây để ra đề khớp chính xác 100%.`,
-        });
-        parts.push({
-          inlineData: {
-            data: buffer.toString('base64'),
-            mimeType,
-          },
-        });
-      } else if (['txt', 'md', 'csv'].includes(ext) || matrixFile.type.startsWith('text/')) {
-        parts.push({
-          text: `--- NỘI DUNG TỆP MA TRẬN (${matrixFile.name}) ---\n${buffer.toString('utf8')}`,
-        });
-      } else {
-        return NextResponse.json(
-          {
-            error:
-              'Định dạng file ma trận chưa hỗ trợ. Vui lòng dùng .docx, .pdf, ảnh (.jpg/.png/.webp) hoặc .txt/.csv.',
-          },
-          { status: 400 }
-        );
-      }
-    }
 
     const { exam, modelUsed } = await generateExamFromMatrixWithGemini({
-      parts,
+      parts: [{ text: introLines.join('\n\n') }, ...fileParts],
       fallbackTitle,
       apiKey: auth.clientApiKey,
     });

@@ -20,6 +20,11 @@ export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-3.1-flash-lite',
 ] as const;
 
+export const GEMINI_MATRIX_MODEL_CHAIN = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
+
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
 
 export class GeminiApiError extends Error {
@@ -107,16 +112,21 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   systemInstruction: string;
   responseSchema: Schema;
   temperature?: number;
+  thinkingBudget?: number;
+  modelChain?: readonly string[];
+  firstChunkTimeoutMs?: number;
   totalBudgetMs?: number;
   overloadRetryDelayMs?: number;
 }): Promise<{ data: T; modelUsed: string }> {
   let lastError: unknown = null;
+  const models = params.modelChain?.length ? params.modelChain : GEMINI_FREE_MODEL_CHAIN;
   const deadlineAt = Date.now() + (params.totalBudgetMs ?? 52_000);
   const overloadDelayMs = params.overloadRetryDelayMs ?? 800;
+  const firstChunkLimit = params.firstChunkTimeoutMs ?? 20_000;
 
-  for (let i = 0; i < GEMINI_FREE_MODEL_CHAIN.length; i += 1) {
-    const model = GEMINI_FREE_MODEL_CHAIN[i];
-    const isLastModel = i === GEMINI_FREE_MODEL_CHAIN.length - 1;
+  for (let i = 0; i < models.length; i += 1) {
+    const model = models[i];
+    const isLastModel = i === models.length - 1;
     const remainingMs = deadlineAt - Date.now();
 
     if (remainingMs <= 2500) {
@@ -138,7 +148,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     let firstChunkTimer: ReturnType<typeof setTimeout> | null = !isLastModel
       ? setTimeout(
           () => controller.abort(new Error(`First chunk timeout on ${model}`)),
-          Math.min(overallMs, 22_000)
+          Math.min(overallMs, firstChunkLimit)
         )
       : null;
 
@@ -151,11 +161,15 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     };
 
     try {
+      const supportsThinking = /gemini-(?:2\.5|3)/i.test(model);
       const requestConfig = {
         systemInstruction: params.systemInstruction,
         temperature: params.temperature ?? 0.1,
         responseMimeType: 'application/json' as const,
         responseSchema: params.responseSchema,
+        ...(supportsThinking && params.thinkingBudget !== undefined
+          ? { thinkingConfig: { thinkingBudget: params.thinkingBudget } }
+          : {}),
         abortSignal: controller.signal,
         httpOptions: {
           timeout: overallMs,
@@ -216,7 +230,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       }
 
       console.info(
-        `[Gemini AI] Chuyển sang model dự phòng ${GEMINI_FREE_MODEL_CHAIN[i + 1]}...`
+        `[Gemini AI] Chuyển sang model dự phòng ${models[i + 1]}...`
       );
     } finally {
       clearTimers();
@@ -1074,6 +1088,367 @@ Nhiệm vụ của bạn:
   };
 }
 
+export type ExamMatrixPartKey = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
+
+export interface MatrixSectionPlan {
+  part: ExamMatrixPartKey;
+  count: number;
+  points_per_question: number;
+  section_instruction: string;
+}
+
+export interface ExamMatrixPlan {
+  title: string;
+  description: string;
+  matrix_summary: string;
+  sections: MatrixSectionPlan[];
+}
+
+const EXAM_MATRIX_PLAN_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['title', 'description', 'matrix_summary', 'sections'],
+  properties: {
+    title: {
+      type: Type.STRING,
+      description: 'Tên đề thi phù hợp nhất theo yêu cầu / ma trận.',
+    },
+    description: {
+      type: Type.STRING,
+      description: 'Mô tả ngắn (khối lớp, bộ sách Kết nối tri thức, thời gian, tổng điểm).',
+    },
+    matrix_summary: {
+      type: Type.STRING,
+      description:
+        'Tóm tắt đầy đủ phạm vi chương/bài học, tỷ lệ Nhận biết–Thông hiểu–Vận dụng–Vận dụng cao và quy tắc điểm từ yêu cầu hoặc file ma trận đính kèm.',
+    },
+    sections: {
+      type: Type.ARRAY,
+      description: 'Kế hoạch chi tiết cho tối đa 4 phần theo đúng cấu trúc đề.',
+      items: {
+        type: Type.OBJECT,
+        required: ['part', 'count', 'points_per_question', 'section_instruction'],
+        properties: {
+          part: {
+            type: Type.STRING,
+            enum: ['multiple_choice', 'true_false', 'short_answer', 'essay'],
+          },
+          count: {
+            type: Type.INTEGER,
+            description: 'Số câu cần tạo cho phần này (0 nếu đề không có phần này).',
+          },
+          points_per_question: {
+            type: Type.NUMBER,
+            description: 'Điểm mỗi câu ở phần này (VD: 0.25 cho TN, 1.0 cho Đ/S, 0.5 cho TLN).',
+          },
+          section_instruction: {
+            type: Type.STRING,
+            description:
+              'Chi tiết chủ đề từng câu và mức độ NB/TH/VD/VDC cho riêng phần này để AI biên soạn chính xác.',
+          },
+        },
+      },
+    },
+  },
+};
+
+function buildLeanGenerationItemSchema(part: ExamMatrixPartKey): Schema {
+  if (part === 'multiple_choice') {
+    return {
+      type: Type.OBJECT,
+      required: ['question_number', 'points', 'prompt', 'options', 'correct_answer', 'explanation'],
+      propertyOrdering: ['question_number', 'points', 'prompt', 'options', 'correct_answer', 'explanation'],
+      properties: {
+        question_number: { type: Type.INTEGER },
+        points: { type: Type.NUMBER },
+        prompt: {
+          type: Type.STRING,
+          description: 'Nội dung câu hỏi (không kèm Câu X:). Công thức bọc $...$ hoặc $$...$$.',
+        },
+        options: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            required: ['label', 'text'],
+            properties: {
+              label: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+              text: { type: Type.STRING },
+            },
+          },
+        },
+        correct_answer: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+        explanation: {
+          type: Type.STRING,
+          description: 'Giải thích SÚC TÍCH tối đa 2–3 dòng: công thức cốt lõi, phép tính chính và đáp án.',
+        },
+      },
+    };
+  }
+
+  if (part === 'true_false') {
+    return {
+      type: Type.OBJECT,
+      required: ['question_number', 'points', 'prompt', 'statements', 'explanation'],
+      propertyOrdering: ['question_number', 'points', 'prompt', 'statements', 'explanation'],
+      properties: {
+        question_number: { type: Type.INTEGER },
+        points: { type: Type.NUMBER },
+        prompt: { type: Type.STRING },
+        statements: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            required: ['label', 'text', 'is_true'],
+            properties: {
+              label: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
+              text: { type: Type.STRING },
+              is_true: { type: Type.BOOLEAN },
+            },
+          },
+        },
+        explanation: {
+          type: Type.STRING,
+          description: 'Giải thích SÚC TÍCH mỗi ý a, b, c, d gọn trong 1 dòng (tối đa 4 dòng/câu).',
+        },
+      },
+    };
+  }
+
+  if (part === 'short_answer') {
+    return {
+      type: Type.OBJECT,
+      required: ['question_number', 'points', 'prompt', 'correct_answer', 'accepted_variants', 'explanation'],
+      propertyOrdering: ['question_number', 'points', 'prompt', 'correct_answer', 'accepted_variants', 'explanation'],
+      properties: {
+        question_number: { type: Type.INTEGER },
+        points: { type: Type.NUMBER },
+        prompt: {
+          type: Type.STRING,
+          description: 'Nội dung câu hỏi. Không chèn dòng Đáp số: ....',
+        },
+        correct_answer: { type: Type.STRING },
+        accepted_variants: { type: Type.ARRAY, items: { type: Type.STRING } },
+        explanation: {
+          type: Type.STRING,
+          description: 'Giải thích SÚC TÍCH tối đa 2–3 dòng: hướng giải, công thức cốt lõi và đáp số.',
+        },
+      },
+    };
+  }
+
+  return {
+    type: Type.OBJECT,
+    required: ['question_number', 'points', 'prompt', 'solution', 'rubric'],
+    propertyOrdering: ['question_number', 'points', 'prompt', 'solution', 'rubric'],
+    properties: {
+      question_number: { type: Type.INTEGER },
+      points: { type: Type.NUMBER },
+      prompt: { type: Type.STRING },
+      solution: {
+        type: Type.STRING,
+        description: 'Lời giải SÚC TÍCH, đúng trọng tâm từng bước biến đổi và kết luận.',
+      },
+      rubric: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          required: ['step', 'description', 'points'],
+          properties: {
+            step: { type: Type.STRING },
+            description: { type: Type.STRING },
+            points: { type: Type.NUMBER },
+          },
+        },
+      },
+    },
+  };
+}
+
+function buildSectionExamSchema(part: ExamMatrixPartKey): Schema {
+  return {
+    type: Type.OBJECT,
+    required: ['questions'],
+    properties: {
+      questions: {
+        type: Type.ARRAY,
+        items: buildLeanGenerationItemSchema(part),
+      },
+    },
+  };
+}
+
+export async function planExamMatrixWithGemini(params: {
+  parts: Part[];
+  fallbackTitle?: string;
+  apiKey?: string;
+}): Promise<{ plan: ExamMatrixPlan; modelUsed: string }> {
+  const ai = getGeminiClient(params.apiKey);
+
+  const systemInstruction = `Bạn là chuyên gia lập ma trận đề thi Toán THPT Việt Nam theo chương trình GDPT 2018 (Kết nối tri thức) và cấu trúc Bộ GD&ĐT.
+Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trích xuất KẾ HOẠCH SINH TỪNG PHẦN thật gọn, chính xác:
+- Bốn loại phần hợp lệ: multiple_choice, true_false, short_answer, essay.
+- Nếu đề KHÔNG yêu cầu tự luận (VD: Đề thi Tốt nghiệp THPT 2025 chỉ gồm 12 TN + 4 Đ/S + 6 TLN), đặt essay.count = 0.
+- Nếu người dùng không nêu số câu cụ thể, tự phân bổ cấu trúc chuẩn 10 điểm hợp lý với thời lượng bài thi (VD 45 phút: 8 TN + 2 Đ/S + 2 TLN + 2 Tự luận; 90 phút: 12 TN + 2 Đ/S + 4 TLN + 3 Tự luận).
+- Xuất matrix_summary và section_instruction ngắn gọn nhưng đầy đủ phạm vi chương và số câu NB/TH/VD/VDC cho từng phần.`;
+
+  const { data: rawPlan, modelUsed } = await generateStructuredJsonWithFallback<ExamMatrixPlan>({
+    ai,
+    parts: params.parts,
+    systemInstruction,
+    responseSchema: EXAM_MATRIX_PLAN_SCHEMA,
+    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    thinkingBudget: 0,
+    temperature: 0.1,
+    firstChunkTimeoutMs: 15_000,
+    totalBudgetMs: 30_000,
+  });
+
+  const order: ExamMatrixPartKey[] = ['multiple_choice', 'true_false', 'short_answer', 'essay'];
+  const defaults: Record<ExamMatrixPartKey, number> = {
+    multiple_choice: 0.25,
+    true_false: 1.0,
+    short_answer: 0.5,
+    essay: 1.0,
+  };
+
+  const normalizedSections: MatrixSectionPlan[] = order
+    .map((partKey) => {
+      const found = rawPlan.sections?.find((s) => s.part === partKey);
+      const count = Math.max(0, Math.min(40, Math.round(Number(found?.count) || 0)));
+      const pts =
+        Number(found?.points_per_question) > 0
+          ? Math.round(Number(found?.points_per_question) * 100) / 100
+          : defaults[partKey];
+      return {
+        part: partKey,
+        count,
+        points_per_question: pts,
+        section_instruction: String(found?.section_instruction || '').trim(),
+      };
+    })
+    .filter((s) => s.count > 0);
+
+  if (normalizedSections.length === 0) {
+    normalizedSections.push(
+      { part: 'multiple_choice', count: 12, points_per_question: 0.25, section_instruction: '' },
+      { part: 'true_false', count: 2, points_per_question: 1.0, section_instruction: '' },
+      { part: 'short_answer', count: 4, points_per_question: 0.5, section_instruction: '' },
+      { part: 'essay', count: 3, points_per_question: 1.0, section_instruction: '' }
+    );
+  }
+
+  return {
+    plan: {
+      title: (rawPlan.title || params.fallbackTitle || 'Đề kiểm tra Toán theo Ma trận BGD').trim(),
+      description: (rawPlan.description || 'Chương trình Kết nối tri thức - Chuẩn Bộ GD&ĐT').trim(),
+      matrix_summary: (rawPlan.matrix_summary || '').trim(),
+      sections: normalizedSections,
+    },
+    modelUsed,
+  };
+}
+
+export async function generateExamSectionFromMatrixWithGemini(params: {
+  part: ExamMatrixPartKey;
+  count: number;
+  startQuestionNumber?: number;
+  pointsPerQuestion: number;
+  examTitle: string;
+  examDescription: string;
+  matrixSummary: string;
+  sectionInstruction: string;
+  promptText: string;
+  avoidTopics?: string[];
+  extraParts?: Part[];
+  apiKey?: string;
+}): Promise<{
+  part: ExamMatrixPartKey;
+  questions: ParsedExamData[ExamMatrixPartKey];
+  modelUsed: string;
+}> {
+  const ai = getGeminiClient(params.apiKey);
+  const startNum = Math.max(1, params.startQuestionNumber ?? 1);
+  const partNameMap: Record<ExamMatrixPartKey, string> = {
+    multiple_choice: 'Phần I — Trắc nghiệm nhiều lựa chọn (4 phương án A, B, C, D)',
+    true_false: 'Phần II — Trắc nghiệm Đúng / Sai (mỗi câu gồm 4 mệnh đề a, b, c, d)',
+    short_answer: 'Phần III — Câu hỏi Trả lời ngắn (đáp số số học duy nhất)',
+    essay: 'Phần IV — Tự luận (kèm lời giải chuẩn và thang điểm Rubric)',
+  };
+
+  const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT.
+
+NHIỆM VỤ: Chỉ biên soạn ĐÚNG ${params.count} câu hỏi cho ${partNameMap[params.part]} (đánh số từ ${startNum} đến ${startNum + params.count - 1}), mỗi câu khoảng ${params.pointsPerQuestion} điểm.
+
+QUY TẮC BẮT BUỘC VỀ ĐỘ CHÍNH XÁC & TỐC ĐỘ:
+1. Dùng khả năng suy luận nội bộ để tính nháp kỹ trước khi xuất kết quả: đảm bảo ĐỘ CHÍNH XÁC TOÁN HỌC 100%, nghiệm đẹp/chuẩn, không mơ hồ; Phần I có duy nhất 1 đáp án đúng; Phần II có đủ ý Đúng và ý Sai hợp lý; Phần III ghi rõ làm tròn (nếu có) và đủ accepted_variants; Phần IV có tổng điểm các bước Rubric khớp đúng điểm câu.
+2. VIẾT SÚC TÍCH ĐỂ PHẢN HỒI NHANH:
+   - Trường "explanation" (hoặc "solution" với Tự luận): đi thẳng vào công thức cốt lõi, phép tính quyết định và kết quả cuối cùng (TỐI ĐA 2–4 dòng/câu, không diễn giải dài dòng).
+3. ĐỊNH DẠNG CHUẨN KATEX & WEB:
+   - Công thức Toán bọc bằng $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt...).
+   - Không ghi tiền tố "Câu X:" vào "prompt", không ghi "Đáp số: ..." vào câu Trả lời ngắn.
+   - Nếu có bảng số liệu thống kê, xuất chuẩn Markdown | Cột 1 | Cột 2 | với | --- | --- | và \\n giữa mỗi hàng.
+   - TUYỆT ĐỐI không sinh <svg>, ASCII art, <br> hay <img>.`;
+
+  const userPromptSections = [
+    `ĐỀ THI: ${params.examTitle} (${params.examDescription})`,
+    `CẦN BIÊN SOẠN ĐÚNG ${params.count} CÂU CHO: ${partNameMap[params.part]} (question_number từ ${startNum} đến ${startNum + params.count - 1}, points mặc định ${params.pointsPerQuestion}).`,
+    params.sectionInstruction ? `PHÂN BỔ CHUYÊN ĐỀ & MỨC ĐỘ PHẦN NÀY:\n${params.sectionInstruction}` : '',
+    params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary}` : '',
+    params.promptText ? `YÊU CẦU GỐC TỪ GIÁO VIÊN:\n${params.promptText}` : '',
+    params.avoidTopics && params.avoidTopics.length > 0
+      ? `TRÁNH TRÙNG LẶP NỘI DUNG VỚI CÁC CÂU ĐÃ TẠO:\n- ${params.avoidTopics.join('\n- ')}`
+      : '',
+  ].filter(Boolean);
+
+  const requestParts: Part[] = [
+    { text: userPromptSections.join('\n\n') },
+    ...(params.extraParts || []),
+  ];
+
+  const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<{
+    questions?: unknown[];
+  }>({
+    ai,
+    parts: requestParts,
+    systemInstruction,
+    responseSchema: buildSectionExamSchema(params.part),
+    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    thinkingBudget: 1024,
+    temperature: 0.25,
+    firstChunkTimeoutMs: 18_000,
+    totalBudgetMs: 48_000,
+  });
+
+  const partialRaw: ParsedExamData = {
+    title: params.examTitle,
+    description: params.examDescription,
+    multiple_choice: params.part === 'multiple_choice' ? (rawSection.questions as ParsedExamData['multiple_choice']) || [] : [],
+    true_false: params.part === 'true_false' ? (rawSection.questions as ParsedExamData['true_false']) || [] : [],
+    short_answer: params.part === 'short_answer' ? (rawSection.questions as ParsedExamData['short_answer']) || [] : [],
+    essay: params.part === 'essay' ? (rawSection.questions as ParsedExamData['essay']) || [] : [],
+  };
+
+  const normalized = normalizeParsedExam(partialRaw, params.examTitle);
+  const stripSectionFigures = <T extends { question_number: number }>(list: T[]): T[] =>
+    list.map((q, idx) => {
+      const rest = { ...(q as Record<string, unknown>) };
+      delete rest.source_image_ref;
+      delete rest.figure_page;
+      delete rest.figure_bbox;
+      return {
+        ...(rest as T),
+        question_number: startNum + idx,
+      };
+    });
+
+  return {
+    part: params.part,
+    questions: stripSectionFigures(
+      normalized[params.part] as Array<{ question_number: number }>
+    ) as ParsedExamData[ExamMatrixPartKey],
+    modelUsed,
+  };
+}
+
 export async function generateExamFromMatrixWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
@@ -1092,23 +1467,25 @@ CÁC QUY CHUẨN BẮT BUỘC:
 - Phần II (Đúng/Sai): phân bổ rõ cả mệnh đề Đúng và mệnh đề Sai theo tỷ lệ hợp lý (khớp bản đặc tả nếu có), tuyệt đối không cho 4 ý toàn Đúng hoặc toàn Sai nếu không được yêu cầu; mỗi mệnh đề khẳng định rành mạch không mơ hồ.
 - Phần III (Trả lời ngắn): đáp án số học duy nhất, chỉ rõ quy tắc làm tròn trong đề bài nếu số không nguyên, ghi đầy đủ các cách viết tương đương trong accepted_variants (dấu chấm '.' / dấu phẩy ',' / phân số) và TUYỆT ĐỐI KHÔNG chèn dòng "Đáp số: ...." vào prompt.
 
-2. ĐỘ CHÍNH XÁC TOÁN HỌC TUYỆT ĐỐI (ZERO ERROR):
-- Với MỌI câu hỏi ở cả 4 phần, BẮT BUỘC viết quá trình giải nháp từng bước vào trường "scratchpad_calculation" TRƯỚC KHI chốt "correct_answer", "statements", hoặc "solution".
-- Tự kiểm chứng lại nghiệm, điều kiện xác định, tập giá trị, dấu đạo hàm, độ dài hình học không gian, xác suất... đảm bảo Phần I có DUY NHẤT 1 phương án đúng và 3 phương án nhiễu hợp lý; các số liệu đẹp/chuẩn sư phạm.
-- Biên soạn đầy đủ "explanation" (cho Phần I, II, III) và "solution" + "rubric" chia bước điểm rõ ràng (cho Phần IV Tự luận).
+2. ĐỘ CHÍNH XÁC & TỐC ĐỘ SINH TOKEN:
+- Dùng suy luận nội bộ để tính kiểm chứng từng bước trước khi chốt đáp án; đảm bảo ZERO sai số toán học.
+- Trường "explanation" (hoặc "solution" cho Tự luận) viết SÚC TÍCH, đi thẳng vào công thức cốt lõi và kết quả cuối cùng (tối đa 3–4 dòng/câu), không viết dài dòng.
 
 3. ĐỊNH DẠNG LATEX & BẢNG SỐ LIỆU CHUẨN KATEX:
-- Toàn bộ công thức toán, biểu thức, ký hiệu tập hợp, vectơ, phân số, tích phân, giới hạn PHẢI đặt trong \`$...$\` (inline) hoặc \`$$...$$\` (display block). Nhớ escape backslash đúng chuẩn JSON (\`\\\\frac\`, \`\\\\sqrt\`, \`\\\\mathbb{R}\`, \`\\\\in\`, \`\\\\rightleftharpoons\`, ...).
-- KHÔNG bao gồm tiền tố "Câu 1:", "Câu 2:" trong trường "prompt" (hệ thống tự hiển thị **Câu [Số]:** ).
-- Các bảng số liệu thống kê (bảng tần số ghép nhóm, bảng xác suất, bảng giá trị...) PHẢI xuất dưới dạng bảng Markdown chuẩn \`| Cột 1 | Cột 2 |\` với dòng phân cách \`| --- | --- |\` và ký tự xuống dòng thật \`\\n\` giữa mỗi hàng.
-- TUYỆT ĐỐI KHÔNG tự vẽ hình bằng \`<svg>\`, ký tự ASCII art, KHÔNG chèn thẻ \`<br>\`, \`<br/>\` hay \`<img ...>\`. Các câu hỏi phải hoàn chỉnh và tự giải được 100% từ dữ kiện văn bản/công thức/bảng số liệu đã cho (với câu hình học/hàm số, cho đầy đủ phương trình, tham số hoặc giả thiết hình học rõ ràng thay vì tham chiếu "như hình vẽ bên").`;
+- Toàn bộ công thức toán PHẢI đặt trong \`$...$\` hoặc \`$$...$$\` với escape backslash đúng chuẩn JSON (\`\\\\frac\`, \`\\\\sqrt\`, ...).
+- KHÔNG bao gồm tiền tố "Câu 1:", "Câu 2:" trong "prompt".
+- Các bảng số liệu thống kê xuất chuẩn Markdown \`| Cột 1 | Cột 2 |\` với dòng \`| --- | --- |\` và \`\\n\` giữa mỗi hàng.
+- TUYỆT ĐỐI KHÔNG tự vẽ hình bằng \`<svg>\`, ASCII art, thẻ \`<br>\`, \`<br/>\` hay \`<img ...>\`.`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,
     parts: params.parts,
     systemInstruction,
     responseSchema: EXAM_GENERATION_SCHEMA,
+    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    thinkingBudget: 1024,
     temperature: 0.25,
+    firstChunkTimeoutMs: 18_000,
     totalBudgetMs: 54_000,
   });
 
