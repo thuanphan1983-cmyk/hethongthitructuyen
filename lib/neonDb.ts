@@ -1275,6 +1275,41 @@ export async function loadExamRoomBundleNeon(examIdOrAssignId: string): Promise<
   };
 }
 
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function getExamRoomMetadataNeon(
+  examIdOrAssignId: string
+): Promise<{ title: string } | null> {
+  const cleaned = (examIdOrAssignId || '').trim();
+  if (!UUID_PATTERN.test(cleaned)) return null;
+
+  const sql = getNeonSql();
+  const assignRows = await sql.query(
+    `
+    SELECT e.title
+    FROM exam_assignments a
+    INNER JOIN exams e ON e.id = a.exam_id
+    WHERE a.id = $1::uuid
+    LIMIT 1
+    `,
+    [cleaned]
+  );
+  if (assignRows[0]?.title) {
+    return { title: String(assignRows[0].title) };
+  }
+
+  const examRows = await sql.query(
+    `SELECT title FROM exams WHERE id = $1::uuid LIMIT 1`,
+    [cleaned]
+  );
+  if (examRows[0]?.title) {
+    return { title: String(examRows[0].title) };
+  }
+
+  return null;
+}
+
 export async function getStudentSubmissionNeon(
   assignmentId: string,
   studentId: string

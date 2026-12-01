@@ -1,4 +1,5 @@
 import './globals.css';
+import type { Metadata } from 'next';
 import { Inter } from 'next/font/google';
 import { Provider as SupabaseProvider } from '@/components/SupabaseProvider';
 import { KaTeXProvider } from '@/components/KaTeXProvider';
@@ -6,10 +7,17 @@ import { isNeonConfigured } from '@/lib/neon';
 
 const inter = Inter({ subsets: ['latin', 'vietnamese'] });
 
-export const metadata = {
-  title: 'Hệ thống Kiểm tra & Chấm tự luận AI - Thầy Thuấn Phan',
-  description:
-    'Ứng dụng web kiểm tra trực tuyến môn Toán tích hợp bóc tách đề và chấm bài tự luận viết tay bằng Gemini AI.',
+const DEFAULT_TITLE = 'Phòng thi trực tuyến-thầy Thuấn Phan';
+
+export const metadata: Metadata = {
+  title: DEFAULT_TITLE,
+  description: '',
+  openGraph: {
+    title: DEFAULT_TITLE,
+    description: '',
+    type: 'website',
+    locale: 'vi_VN',
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
