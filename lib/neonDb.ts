@@ -44,6 +44,9 @@ function mapExamRow(row: Record<string, unknown>): ExamRecord {
     total_points: Number(row.total_points ?? 10),
     source_filename: row.source_filename ? String(row.source_filename) : null,
     created_at: toIso(row.created_at),
+    ...(row.question_count !== undefined && row.question_count !== null
+      ? { question_count: Number(row.question_count) }
+      : {}),
   };
 }
 
@@ -351,7 +354,18 @@ export async function deleteStudentNeon(studentId: string): Promise<void> {
 
 export async function listExamsNeon(): Promise<ExamRecord[]> {
   const sql = getNeonSql();
-  const rows = await sql.query(`SELECT * FROM exams ORDER BY created_at DESC`);
+  const rows = await sql.query(`
+    SELECT
+      e.*,
+      COALESCE(qc.question_count, 0)::int AS question_count
+    FROM exams e
+    LEFT JOIN (
+      SELECT exam_id, COUNT(*)::int AS question_count
+      FROM exam_questions
+      GROUP BY exam_id
+    ) qc ON qc.exam_id = e.id
+    ORDER BY e.created_at DESC
+  `);
   return (rows as Record<string, unknown>[]).map(mapExamRow);
 }
 

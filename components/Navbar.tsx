@@ -7,6 +7,7 @@ import {
   Calculator,
   Users,
   FilePlus2,
+  FolderKanban,
   Send,
   BarChart3,
   Home,
@@ -14,11 +15,12 @@ import {
 } from 'lucide-react';
 
 const NAV_ITEMS = [
-  { href: '/', label: 'Trang chủ', icon: Home },
-  { href: '/admin/classes', label: 'Lớp & Học sinh', icon: Users },
-  { href: '/admin/exams/create', label: 'Tạo đề AI', icon: FilePlus2 },
-  { href: '/admin/exams/assign', label: 'Giao đề & Phòng thi', icon: Send },
-  { href: '/admin/results', label: 'Kết quả & Chấm điểm', icon: BarChart3 },
+  { href: '/', label: 'Trang chủ', icon: Home, exact: true },
+  { href: '/admin/classes', label: 'Lớp & Học sinh', icon: Users, exact: false },
+  { href: '/admin/exams/create', label: 'Tạo đề AI', icon: FilePlus2, exact: false },
+  { href: '/admin/exams', label: 'Kho đề thi', icon: FolderKanban, exact: true },
+  { href: '/admin/exams/assign', label: 'Giao đề & Phòng thi', icon: Send, exact: false },
+  { href: '/admin/results', label: 'Kết quả & Chấm điểm', icon: BarChart3, exact: false },
 ];
 
 export function Navbar() {
@@ -54,10 +56,9 @@ export function Navbar() {
         <nav className="flex flex-wrap items-center gap-1.5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const isActive =
-              item.href === '/'
-                ? pathname === '/'
-                : pathname === item.href || pathname.startsWith(`${item.href}/`);
+            const isActive = item.exact
+              ? pathname === item.href
+              : pathname === item.href || pathname.startsWith(`${item.href}/`);
 
             return (
               <Link

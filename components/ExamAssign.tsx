@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import {
   Send,
   Clock,
@@ -39,6 +40,10 @@ function toLocalDateTimeInput(date: Date): string {
 
 export function ExamAssign() {
   const { db } = useSupabase();
+  const searchParams = useSearchParams();
+  const preselectedExamId = searchParams.get('examId') || '';
+  const appliedPreselectRef = useRef<string>('');
+
   const [exams, setExams] = useState<ExamRecord[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [assignments, setAssignments] = useState<ExamAssignmentRecord[]>([]);
@@ -77,7 +82,14 @@ export function ExamAssign() {
       setClasses(classList);
       setAssignments(assignList);
 
-      if (examList.length > 0 && !selectedExamId) {
+      if (
+        preselectedExamId &&
+        appliedPreselectRef.current !== preselectedExamId &&
+        examList.some((ex) => ex.id === preselectedExamId)
+      ) {
+        setSelectedExamId(preselectedExamId);
+        appliedPreselectRef.current = preselectedExamId;
+      } else if (examList.length > 0 && !selectedExamId) {
         setSelectedExamId(examList[0].id);
       }
     } catch (err) {
@@ -85,7 +97,7 @@ export function ExamAssign() {
     } finally {
       setLoading(false);
     }
-  }, [db, selectedExamId]);
+  }, [db, selectedExamId, preselectedExamId]);
 
   useEffect(() => {
     loadData();

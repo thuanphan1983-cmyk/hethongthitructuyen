@@ -112,6 +112,7 @@ export interface ExamRecord {
   source_filename: string | null;
   created_by?: string | null;
   created_at: string;
+  question_count?: number;
 }
 
 export interface ExamQuestionContent {

@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { Suspense } from 'react';
 import { Navbar } from '@/components/Navbar';
 import { ExamAssign } from '@/components/ExamAssign';
 
@@ -18,7 +18,15 @@ export default function AssignExamPage() {
           </p>
         </div>
 
-        <ExamAssign />
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
+              Đang tải dữ liệu giao đề...
+            </div>
+          }
+        >
+          <ExamAssign />
+        </Suspense>
       </main>
     </div>
   );

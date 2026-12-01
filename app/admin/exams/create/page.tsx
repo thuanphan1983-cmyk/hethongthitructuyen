@@ -15,10 +15,12 @@ import {
   BookOpen,
   Edit3,
   KeyRound,
+  FolderKanban,
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
 import { useSupabase } from '@/components/SupabaseProvider';
+import { examQuestionsToParsedData } from '@/lib/examMapper';
 import {
   attachCroppedFiguresFromPages,
   renderImageFileToPage,
@@ -207,66 +209,7 @@ export default function CreateExamPage() {
     setSavedExamId(null);
     try {
       const rows = await listExamQuestions(db, examRecord.id);
-
-      const loaded: ParsedExamData = {
-        title: examRecord.title,
-        description: examRecord.description || '',
-        multiple_choice: rows
-          .filter((q) => q.part === 'multiple_choice')
-          .map((q, idx) => ({
-            question_number: idx + 1,
-            points: Number(q.points) || 0.25,
-            prompt: q.content?.prompt || '',
-            ...(q.content?.figure_svg ? { figure_svg: q.content.figure_svg } : {}),
-            ...(q.content?.figure_url ? { figure_url: q.content.figure_url } : {}),
-            options: q.content?.options || [
-              { label: 'A', text: '' },
-              { label: 'B', text: '' },
-              { label: 'C', text: '' },
-              { label: 'D', text: '' },
-            ],
-            correct_answer: (q.answer?.correct || 'A') as 'A' | 'B' | 'C' | 'D',
-            explanation: q.answer?.explanation || '',
-          })),
-        true_false: rows
-          .filter((q) => q.part === 'true_false')
-          .map((q, idx) => ({
-            question_number: idx + 1,
-            points: Number(q.points) || 1.0,
-            prompt: q.content?.prompt || '',
-            ...(q.content?.figure_svg ? { figure_svg: q.content.figure_svg } : {}),
-            ...(q.content?.figure_url ? { figure_url: q.content.figure_url } : {}),
-            statements: (q.content?.statements || []).map((st) => ({
-              label: st.label,
-              text: st.text,
-              is_true: Boolean(q.answer?.statements?.[st.label]),
-            })),
-            explanation: q.answer?.explanation || '',
-          })),
-        short_answer: rows
-          .filter((q) => q.part === 'short_answer')
-          .map((q, idx) => ({
-            question_number: idx + 1,
-            points: Number(q.points) || 0.5,
-            prompt: q.content?.prompt || '',
-            ...(q.content?.figure_svg ? { figure_svg: q.content.figure_svg } : {}),
-            ...(q.content?.figure_url ? { figure_url: q.content.figure_url } : {}),
-            correct_answer: q.answer?.correct || '',
-            accepted_variants: q.answer?.accepted_variants || [],
-            explanation: q.answer?.explanation || '',
-          })),
-        essay: rows
-          .filter((q) => q.part === 'essay')
-          .map((q, idx) => ({
-            question_number: idx + 1,
-            points: Number(q.points) || 1.0,
-            prompt: q.content?.prompt || '',
-            ...(q.content?.figure_svg ? { figure_svg: q.content.figure_svg } : {}),
-            ...(q.content?.figure_url ? { figure_url: q.content.figure_url } : {}),
-            solution: q.answer?.solution || '',
-            rubric: q.answer?.rubric || [],
-          })),
-      };
+      const loaded = examQuestionsToParsedData(examRecord, rows);
 
       setEditingExamId(examRecord.id);
       setSourcePages([]);
@@ -510,13 +453,20 @@ export default function CreateExamPage() {
             </div>
 
             {savedExamId && (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Link
-                  href="/admin/exams/assign"
+                  href="/admin/exams"
+                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  <FolderKanban className="h-3.5 w-3.5" />
+                  <span>Mở Kho đề thi</span>
+                </Link>
+                <Link
+                  href={`/admin/exams/assign?examId=${savedExamId}`}
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   <Send className="h-3.5 w-3.5" />
-                  <span>Giao đề cho lớp ngay</span>
+                  <span>Giao đề ngay</span>
                 </Link>
                 <Link
                   href={`/exam/${savedExamId}`}
@@ -537,7 +487,7 @@ export default function CreateExamPage() {
             onChange={setExamData}
             onSave={handleSaveExam}
             saving={saving}
-            saveLabel={editingExamId ? 'Cập nhật đề thi đã lưu' : 'Lưu đề thi'}
+            saveLabel={editingExamId ? 'Cập nhật đề trong kho' : 'Lưu đề vào kho'}
             sourcePages={sourcePages}
           />
         )}

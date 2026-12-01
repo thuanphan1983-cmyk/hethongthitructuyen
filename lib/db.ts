@@ -406,16 +406,38 @@ export async function listExams(
     return callNeonDbApi('listExams');
   }
   if (!supabase) {
-    return [...readLocalDb().exams].sort((a, b) =>
-      b.created_at.localeCompare(a.created_at)
-    );
+    const localDb = readLocalDb();
+    const counts = new Map<string, number>();
+    for (const q of localDb.exam_questions) {
+      counts.set(q.exam_id, (counts.get(q.exam_id) || 0) + 1);
+    }
+    return [...localDb.exams]
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((ex) => ({
+        ...ex,
+        question_count: counts.get(ex.id) ?? 0,
+      }));
   }
   const { data, error } = await supabase
     .from('exams')
-    .select('*')
+    .select('*, exam_questions(count)')
     .order('created_at', { ascending: false });
   if (error) throw new Error(error.message);
-  return (data || []) as ExamRecord[];
+  return ((data || []) as Array<ExamRecord & { exam_questions?: Array<{ count?: number }> }>).map(
+    (row) => {
+      const countVal = Array.isArray(row.exam_questions)
+        ? Number(row.exam_questions[0]?.count ?? 0)
+        : undefined;
+      const { exam_questions: _ignored, ...rest } = row;
+      void _ignored;
+      return {
+        ...rest,
+        ...(countVal !== undefined && Number.isFinite(countVal)
+          ? { question_count: countVal }
+          : {}),
+      };
+    }
+  );
 }
 
 export async function listExamQuestions(
