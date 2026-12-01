@@ -12,7 +12,12 @@ import {
   ListChecks,
   Crop,
 } from 'lucide-react';
-import { MathRenderer, getOptionsGridClass } from './MathRenderer';
+import {
+  MathRenderer,
+  getOptionsGridClass,
+  hasQuestionTable,
+  renderQuestionContent,
+} from './MathRenderer';
 import { QuestionFigure } from './QuestionFigure';
 import { FigureEditorControl } from './FigureEditorControl';
 import { ManualFigureCropModal } from './ManualFigureCropModal';
@@ -85,25 +90,36 @@ export function ExamEditor({
   const renderQuestionFigureWithRecrop = (
     part: ExamPartKey,
     index: number,
-    q: { figure_url?: string; figure_svg?: string },
+    q: { prompt?: string; figure_url?: string; figure_svg?: string },
     alt: string
-  ) => (
-    <>
-      <QuestionFigure figureUrl={q.figure_url} figureSvg={q.figure_svg} alt={alt} />
-      {(q.figure_url || q.figure_svg) && (
-        <div className="flex justify-center">
-          <button
-            type="button"
-            onClick={() => setCropTarget({ part, index })}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/90 px-3 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition-colors"
-          >
-            <Crop className="h-3.5 w-3.5" />
-            <span>Cắt lại ảnh</span>
-          </button>
-        </div>
-      )}
-    </>
-  );
+  ) => {
+    if (hasQuestionTable(q.prompt) && !(q.figure_svg || '').trim()) {
+      return null;
+    }
+
+    return (
+      <>
+        <QuestionFigure
+          figureUrl={q.figure_url}
+          figureSvg={q.figure_svg}
+          questionPrompt={q.prompt}
+          alt={alt}
+        />
+        {(q.figure_url || q.figure_svg) && (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={() => setCropTarget({ part, index })}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/90 px-3 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition-colors"
+            >
+              <Crop className="h-3.5 w-3.5" />
+              <span>Cắt lại ảnh</span>
+            </button>
+          </div>
+        )}
+      </>
+    );
+  };
 
   const partLabelMap: Record<ExamPartKey, string> = {
     multiple_choice: 'Phần I',
@@ -306,10 +322,9 @@ export function ExamEditor({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">
-                <MathRenderer
-                  content={`**Câu ${idx + 1}:** ${q.prompt}`}
-                  className="text-sm text-slate-900"
-                />
+                {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
+                  className: 'text-sm text-slate-900',
+                })}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -485,10 +500,9 @@ export function ExamEditor({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">
-                <MathRenderer
-                  content={`**Câu ${idx + 1}:** ${q.prompt}`}
-                  className="text-sm text-slate-900"
-                />
+                {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
+                  className: 'text-sm text-slate-900',
+                })}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -654,10 +668,9 @@ export function ExamEditor({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">
-                <MathRenderer
-                  content={`**Câu ${idx + 1}:** ${q.prompt}`}
-                  className="text-sm text-slate-900"
-                />
+                {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
+                  className: 'text-sm text-slate-900',
+                })}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -811,10 +824,9 @@ export function ExamEditor({
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">
-                <MathRenderer
-                  content={`**Câu ${idx + 1}:** ${q.prompt}`}
-                  className="text-sm text-slate-900"
-                />
+                {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
+                  className: 'text-sm text-slate-900',
+                })}
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <span className="rounded bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">

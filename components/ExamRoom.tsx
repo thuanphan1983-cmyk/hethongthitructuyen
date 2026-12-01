@@ -18,7 +18,11 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
-import { MathRenderer, getOptionsGridClass } from './MathRenderer';
+import {
+  MathRenderer,
+  getOptionsGridClass,
+  renderQuestionContent,
+} from './MathRenderer';
 import { QuestionFigure } from './QuestionFigure';
 import {
   compressHandwritingImage,
@@ -1923,14 +1927,14 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   id={`q-${q.id}`}
                   className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
                 >
-                  <MathRenderer
-                    content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
-                    className="text-sm sm:text-base text-slate-900"
-                  />
+                  {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
+                    className: 'text-sm sm:text-base text-slate-900',
+                  })}
 
                   <QuestionFigure
                     figureUrl={q.content?.figure_url}
                     figureSvg={q.content?.figure_svg}
+                    questionPrompt={q.content?.prompt}
                     alt={`Hình minh họa Câu ${idx + 1} Phần I`}
                   />
 
@@ -1992,14 +1996,14 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   id={`q-${q.id}`}
                   className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
                 >
-                  <MathRenderer
-                    content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
-                    className="text-sm sm:text-base text-slate-900"
-                  />
+                  {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
+                    className: 'text-sm sm:text-base text-slate-900',
+                  })}
 
                   <QuestionFigure
                     figureUrl={q.content?.figure_url}
                     figureSvg={q.content?.figure_svg}
+                    questionPrompt={q.content?.prompt}
                     alt={`Hình minh họa Câu ${idx + 1} Phần II`}
                   />
 
@@ -2073,14 +2077,14 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                 id={`q-${q.id}`}
                 className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
               >
-                <MathRenderer
-                  content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
-                  className="text-sm sm:text-base text-slate-900"
-                />
+                {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
+                  className: 'text-sm sm:text-base text-slate-900',
+                })}
 
                 <QuestionFigure
                   figureUrl={q.content?.figure_url}
                   figureSvg={q.content?.figure_svg}
+                  questionPrompt={q.content?.prompt}
                   alt={`Hình minh họa Câu ${idx + 1} Phần III`}
                 />
 
@@ -2120,10 +2124,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <MathRenderer
-                      content={`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`}
-                      className="text-sm sm:text-base text-slate-900"
-                    />
+                    {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
+                      className: 'text-sm sm:text-base text-slate-900',
+                    })}
                     <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
                       {q.points} đ
                     </span>
@@ -2132,6 +2135,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   <QuestionFigure
                     figureUrl={q.content?.figure_url}
                     figureSvg={q.content?.figure_svg}
+                    questionPrompt={q.content?.prompt}
                     alt={`Hình minh họa Câu ${idx + 1} Phần IV`}
                   />
 

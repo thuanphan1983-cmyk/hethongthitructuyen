@@ -54,8 +54,15 @@
 
 .math-prose th {
   background-color: #f8fafc;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+.math-prose table th:first-child,
+.math-prose table td:first-child {
   font-weight: 600;
   color: #0f172a;
+  background-color: #f8fafc;
 }
 
 /* Hình ảnh minh họa câu hỏi: gọn gàng, giữ nguyên tỷ lệ gốc, không cắt/che khuất */

@@ -1252,6 +1252,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                           <QuestionFigure
                             figureUrl={currentEssayQuestion.content?.figure_url}
                             figureSvg={currentEssayQuestion.content?.figure_svg}
+                            questionPrompt={currentEssayQuestion.content?.prompt}
                             alt={`Hình minh họa câu tự luận ${activeQuestionIdx + 1}`}
                           />
                         </div>

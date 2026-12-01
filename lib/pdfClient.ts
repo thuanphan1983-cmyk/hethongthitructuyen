@@ -1,5 +1,9 @@
 import type { ParsedExamData } from './types';
 import { cleanEdgeArtifactsOnCanvas } from './figureCleanup';
+import {
+  hasQuestionTable,
+  mentionsStandaloneVisualFigure,
+} from './questionContent';
 
 export interface RenderedExamPage {
   pageNumber: number; // 1-indexed
@@ -289,24 +293,34 @@ export async function attachCroppedFiguresFromPages(
 
   type CropTarget = {
     question_number?: number;
+    prompt?: string;
     figure_url?: string;
     figure_page?: number;
     figure_bbox?: number[];
   };
+
+  const hasDuplicateTableOnly = (q: CropTarget) =>
+    hasQuestionTable(q.prompt) && !mentionsStandaloneVisualFigure(q.prompt);
 
   const targets: CropTarget[] = [
     ...exam.multiple_choice,
     ...exam.true_false,
     ...exam.short_answer,
     ...exam.essay,
-  ].filter((q) => !q.figure_url && Array.isArray(q.figure_bbox) && q.figure_bbox.length === 4);
+  ].filter(
+    (q) =>
+      !q.figure_url &&
+      !hasDuplicateTableOnly(q) &&
+      Array.isArray(q.figure_bbox) &&
+      q.figure_bbox.length === 4
+  );
 
   if (targets.length === 0) return exam;
 
   onProgress?.(`Đang cắt ${targets.length} hình minh họa sắc nét từ trang đề gốc...`);
 
   const cropOne = async <T extends CropTarget>(q: T, prefix: string): Promise<T> => {
-    if (q.figure_url) return q;
+    if (q.figure_url || hasDuplicateTableOnly(q)) return q;
     const normalized = normalizeFigureBbox(q.figure_bbox, 6);
     if (!normalized) return q;
 

@@ -1,0 +1,442 @@
+/**
+ * Chuẩn hóa nội dung câu hỏi Toán & phân tách bảng Markdown / HTML sang mô hình bảng có cấu trúc.
+ * Dùng chung ở cả server (Gemini normalizer, PDF crop guard) và UI (Xem trước Giáo viên + Phòng thi Học sinh).
+ */
+
+export interface ParsedTableCell {
+  isHeader: boolean;
+  colSpan: number;
+  rowSpan: number;
+  content: string;
+}
+
+export interface ParsedTableRow {
+  inHeader: boolean;
+  cells: ParsedTableCell[];
+}
+
+export interface ParsedTableModel {
+  rows: ParsedTableRow[];
+}
+
+export type ContentBlock =
+  | { type: 'prose'; content: string }
+  | { type: 'table'; table: ParsedTableModel };
+
+const MATH_SEGMENT_RE =
+  /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\])+\$)/g;
+
+// Bảo vệ các lệnh LaTeX bắt đầu bằng \n như \ne, \neq, \nu, \nabla, \not, \newline...
+const ESCAPED_NEWLINE_OUTSIDE_LATEX_RE =
+  /(?<!\\)(?:\\r)?\\n(?!(?:e\b|eq\b|ewline\b|abla\b|u\b|ot\b|exists\b|leq\b|geq\b|less\b|gtr\b|sim\b|mid\b|parallel\b|subset\b|subseteq\b|supset\b|supseteq\b|cong\b|equiv\b|approx\b|rightarrow\b|leftarrow\b|leftrightarrow\b|Rightarrow\b|Leftarrow\b|Leftrightarrow\b|vdash\b|vDash\b|models\b|triangleleft\b|triangleright\b|angle\b|mathbb\b|mathbf\b|mathrm\b|mathit\b|mathsf\b|text\b|ormalsize\b|oindent\b|icefrac\b|onumber\b))/g;
+
+const MARKDOWN_DIVIDER_RE =
+  /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+(?:\s*:?-{2,}:?\s*)?\|?\s*$/;
+
+function unescapeProseNewlines(text: string): string {
+  if (!text) return '';
+  let result = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  MATH_SEGMENT_RE.lastIndex = 0;
+
+  while ((match = MATH_SEGMENT_RE.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      const prose = text.slice(lastIdx, match.index);
+      result += prose
+        .replace(/(?:\\\\r)?\\\\n/g, '\n')
+        .replace(ESCAPED_NEWLINE_OUTSIDE_LATEX_RE, '\n');
+    }
+    // Bên trong vùng Toán chỉ thay thế nếu có mẫu bảng bị kẹt sau \n
+    result += match[0];
+    lastIdx = MATH_SEGMENT_RE.lastIndex;
+  }
+
+  if (lastIdx < text.length) {
+    const tail = text.slice(lastIdx);
+    result += tail
+      .replace(/(?:\\\\r)?\\\\n/g, '\n')
+      .replace(ESCAPED_NEWLINE_OUTSIDE_LATEX_RE, '\n');
+  }
+
+  return result;
+}
+
+/**
+ * Tách các vị trí dấu `|` ngoài công thức Toán `$...$` trên một dòng.
+ */
+function findOutsideMathPipePositions(line: string): number[] {
+  const positions: number[] = [];
+  let inInlineDollar = false;
+  let inDoubleDollar = false;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < line.length) {
+      i += 1;
+      continue;
+    }
+    if (ch === '$') {
+      if (!inInlineDollar && line[i + 1] === '$') {
+        inDoubleDollar = !inDoubleDollar;
+        i += 1;
+        continue;
+      }
+      if (!inDoubleDollar) {
+        inInlineDollar = !inInlineDollar;
+      }
+      continue;
+    }
+    if (ch === '|' && !inInlineDollar && !inDoubleDollar) {
+      positions.push(i);
+    }
+  }
+  return positions;
+}
+
+/**
+ * Chuẩn hóa các bảng bị dính trên cùng 1 dòng:
+ * 1) "Cho bảng số liệu sau: | Thời gian | [0,5; 1,0) | ... |" -> tách dòng trước dấu `|` mở bảng
+ * 2) "| Hàng 1 | 1 | 2 | | Hàng 2 | 3 | 4 |" -> chèn xuống dòng giữa hai hàng nối tiếp
+ */
+function splitInlineGluedTableLines(line: string): string[] {
+  let working = line;
+  const pipePositions = findOutsideMathPipePositions(working);
+  if (pipePositions.length < 3) return [working];
+
+  // Nếu trước dấu | đầu tiên vẫn có văn bản đề bài (VD: "Cho bảng sau: | A | B |"), tách xuống dòng
+  const firstPipe = pipePositions[0];
+  const leading = working.slice(0, firstPipe).trim();
+  const outLines: string[] = [];
+
+  if (leading.length > 0) {
+    // Chỉ tách khi phần sau dấu | đầu tiên thực sự có cấu trúc bảng (>= 2 cột)
+    if (pipePositions.length >= 3) {
+      outLines.push(leading);
+      working = working.slice(firstPipe).trimStart();
+    } else {
+      return [working];
+    }
+  }
+
+  // Tách các hàng bị dính liền theo mẫu "| cell | | next_cell |" nếu số cột cân xứng
+  const remainingPipes = findOutsideMathPipePositions(working);
+  if (remainingPipes.length >= 6) {
+    const rowSplitIndices: number[] = [];
+    for (let k = 2; k < remainingPipes.length - 2; k += 1) {
+      const pEnd = remainingPipes[k];
+      const pStart = remainingPipes[k + 1];
+      const between = working.slice(pEnd + 1, pStart);
+      if (/^\s*$/.test(between) && pStart > pEnd) {
+        // Kiểm tra vế trước có ít nhất 2 cột và vế sau bắt đầu một hàng hợp lệ
+        const cellsBefore = k;
+        const cellsAfterMin = remainingPipes.length - 1 - (k + 1);
+        if (cellsBefore >= 2 && cellsAfterMin >= 2) {
+          rowSplitIndices.push(pStart);
+        }
+      }
+    }
+    if (rowSplitIndices.length > 0) {
+      let prev = 0;
+      for (const splitPos of rowSplitIndices) {
+        const chunk = working.slice(prev, splitPos).trim();
+        if (chunk) outLines.push(chunk);
+        prev = splitPos;
+      }
+      const lastChunk = working.slice(prev).trim();
+      if (lastChunk) outLines.push(lastChunk);
+      return outLines;
+    }
+  }
+
+  outLines.push(working);
+  return outLines;
+}
+
+/**
+ * Chuẩn hóa văn bản câu hỏi: đổi ký tự `\r\n` và `\n` bị escape thành xuống dòng thật,
+ * tách gọn bảng pipe bị dính liền dòng văn bản.
+ */
+export function normalizeQuestionContent(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const unifiedNewlines = raw.replace(/\r\n/g, '\n');
+  const unescaped = unescapeProseNewlines(unifiedNewlines);
+  const rawLines = unescaped.split('\n');
+  const normalizedLines: string[] = [];
+  for (const line of rawLines) {
+    normalizedLines.push(...splitInlineGluedTableLines(line));
+  }
+  return normalizedLines.join('\n');
+}
+
+function decodeHtmlEntitiesBasic(str: string): string {
+  return str
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&le;/gi, '≤')
+    .replace(/&ge;/gi, '≥')
+    .replace(/&ne;/gi, '≠')
+    .replace(/&infin;/gi, '∞');
+}
+
+function cleanHtmlCellContent(rawCellHtml: string): string {
+  const cleaned = rawCellHtml
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li)>/gi, '\n')
+    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
+    .replace(/<sup\b[^>]*>([\s\S]*?)<\/sup>/gi, '^$1')
+    .replace(/<sub\b[^>]*>([\s\S]*?)<\/sub>/gi, '_$1')
+    .replace(/<[^>]+>/g, '');
+  return decodeHtmlEntitiesBasic(cleaned)
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+export function parseHtmlTable(tableHtml: string): ParsedTableModel | null {
+  const rows: ParsedTableRow[] = [];
+  const headMatch = tableHtml.match(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i);
+  const headStart = headMatch?.index ?? -1;
+  const headEnd = headStart >= 0 ? headStart + headMatch![0].length : -1;
+
+  const trRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let trMatch: RegExpExecArray | null;
+
+  while ((trMatch = trRegex.exec(tableHtml)) !== null) {
+    const inThead = headStart >= 0 && trMatch.index >= headStart && trMatch.index < headEnd;
+    const trBody = trMatch[1];
+    const cells: ParsedTableCell[] = [];
+    const cellRegex = /<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+    let cellMatch: RegExpExecArray | null;
+
+    while ((cellMatch = cellRegex.exec(trBody)) !== null) {
+      const tag = cellMatch[1].toLowerCase();
+      const attrs = cellMatch[2] || '';
+      const inner = cellMatch[3] || '';
+
+      const colMatch = attrs.match(/\bcolspan\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
+      const rowMatch = attrs.match(/\browspan\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
+      const colSpan = Math.max(
+        1,
+        parseInt((colMatch && (colMatch[1] || colMatch[2] || colMatch[3])) || '1', 10) || 1
+      );
+      const rowSpan = Math.max(
+        1,
+        parseInt((rowMatch && (rowMatch[1] || rowMatch[2] || rowMatch[3])) || '1', 10) || 1
+      );
+
+      cells.push({
+        isHeader: tag === 'th' || inThead,
+        colSpan,
+        rowSpan,
+        content: cleanHtmlCellContent(inner),
+      });
+    }
+
+    if (cells.length > 0) {
+      rows.push({
+        inHeader: inThead || cells.every((c) => c.isHeader),
+        cells,
+      });
+    }
+  }
+
+  return rows.length > 0 ? { rows } : null;
+}
+
+/**
+ * Tách một hàng bảng Markdown theo dấu | nhưng KHÔNG làm vỡ dấu | nằm bên trong
+ * biểu thức Toán $...$, \(...\) (VD: $|x - 1|$) hoặc ký tự escape \|.
+ */
+export function splitMarkdownTableRow(line: string): string[] {
+  const trimmed = line.trim();
+  const inner = trimmed.replace(/^\|/, '').replace(/\|$/, '');
+  const cells: string[] = [];
+  let current = '';
+  let inInlineDollar = false;
+  let inDoubleDollar = false;
+
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i];
+    if (ch === '\\' && i + 1 < inner.length) {
+      if (inner[i + 1] === '|') {
+        current += '|';
+        i += 1;
+        continue;
+      }
+      current += ch + inner[i + 1];
+      i += 1;
+      continue;
+    }
+
+    if (ch === '$') {
+      if (!inInlineDollar && inner[i + 1] === '$') {
+        inDoubleDollar = !inDoubleDollar;
+        current += '$$';
+        i += 1;
+        continue;
+      }
+      if (!inDoubleDollar) {
+        inInlineDollar = !inInlineDollar;
+      }
+      current += ch;
+      continue;
+    }
+
+    if (ch === '|' && !inInlineDollar && !inDoubleDollar) {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  cells.push(current.trim());
+  return cells;
+}
+
+function isMarkdownPipeRow(line?: string): boolean {
+  if (!line) return false;
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('|')) return false;
+  const pipes = findOutsideMathPipePositions(trimmed);
+  return pipes.length >= 2;
+}
+
+export function parseMarkdownTable(lines: string[]): ParsedTableModel | null {
+  if (lines.length < 2) return null;
+  const hasDivider = MARKDOWN_DIVIDER_RE.test(lines[1]);
+  const rows: ParsedTableRow[] = [];
+
+  lines.forEach((line, idx) => {
+    if (hasDivider && idx === 1) return;
+    if (MARKDOWN_DIVIDER_RE.test(line)) return;
+    const rawCells = splitMarkdownTableRow(line);
+    if (rawCells.length === 0) return;
+    const isHeaderRow = idx === 0 && (hasDivider || lines.length >= 2);
+    rows.push({
+      inHeader: isHeaderRow,
+      cells: rawCells.map((text) => ({
+        isHeader: isHeaderRow,
+        colSpan: 1,
+        rowSpan: 1,
+        content: text,
+      })),
+    });
+  });
+
+  return rows.length > 0 ? { rows } : null;
+}
+
+function splitProseSegmentIntoMarkdownTables(segment: string): ContentBlock[] {
+  const lines = segment.split('\n');
+  const blocks: ContentBlock[] = [];
+  let proseBuffer: string[] = [];
+
+  const flushProse = () => {
+    const joined = proseBuffer.join('\n');
+    if (joined.trim()) {
+      blocks.push({ type: 'prose', content: joined.replace(/^\n+|\n+$/g, '') });
+    }
+    proseBuffer = [];
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const nextLine = lines[i + 1];
+
+    const startsWithDividerTable =
+      isMarkdownPipeRow(line) &&
+      typeof nextLine === 'string' &&
+      MARKDOWN_DIVIDER_RE.test(nextLine);
+    const startsWithConsecutivePipeRows =
+      isMarkdownPipeRow(line) && isMarkdownPipeRow(nextLine);
+
+    if (startsWithDividerTable || startsWithConsecutivePipeRows) {
+      flushProse();
+      const tableLines: string[] = [line];
+      let j = i + 1;
+      while (j < lines.length) {
+        const candidate = lines[j];
+        if (
+          isMarkdownPipeRow(candidate) ||
+          (j === i + 1 && MARKDOWN_DIVIDER_RE.test(candidate))
+        ) {
+          tableLines.push(candidate);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      const parsed = parseMarkdownTable(tableLines);
+      if (parsed) {
+        blocks.push({ type: 'table', table: parsed });
+      } else {
+        blocks.push({ type: 'prose', content: tableLines.join('\n') });
+      }
+      i = j;
+      continue;
+    }
+
+    proseBuffer.push(line);
+    i += 1;
+  }
+
+  flushProse();
+  return blocks;
+}
+
+export function splitContentIntoBlocks(rawInput?: string | null): ContentBlock[] {
+  const normalized = normalizeQuestionContent(rawInput);
+  if (!normalized) return [];
+
+  const blocks: ContentBlock[] = [];
+  const htmlTableRe = /<table\b[^>]*>[\s\S]*?<\/table>/gi;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = htmlTableRe.exec(normalized)) !== null) {
+    if (match.index > lastIdx) {
+      blocks.push(
+        ...splitProseSegmentIntoMarkdownTables(normalized.slice(lastIdx, match.index))
+      );
+    }
+    const parsedTable = parseHtmlTable(match[0]);
+    if (parsedTable) {
+      blocks.push({ type: 'table', table: parsedTable });
+    } else {
+      blocks.push(...splitProseSegmentIntoMarkdownTables(match[0]));
+    }
+    lastIdx = htmlTableRe.lastIndex;
+  }
+
+  if (lastIdx < normalized.length) {
+    blocks.push(...splitProseSegmentIntoMarkdownTables(normalized.slice(lastIdx)));
+  }
+
+  return blocks;
+}
+
+/**
+ * Kiểm tra nội dung văn bản câu hỏi đã chứa bảng số liệu (Markdown hoặc HTML <table>) hay chưa.
+ */
+export function hasQuestionTable(rawInput?: string | null): boolean {
+  if (!rawInput || typeof rawInput !== 'string') return false;
+  return splitContentIntoBlocks(rawInput).some((block) => block.type === 'table');
+}
+
+/**
+ * Phát hiện câu hỏi có nhắc tới hình vẽ đồ họa thực sự (đồ thị, hình học, BBT, biểu đồ)
+ * để tránh ẩn nhầm hình minh họa thực sự nếu câu hỏi vừa có bảng giá trị vừa có hình vẽ riêng.
+ */
+export function mentionsStandaloneVisualFigure(rawInput?: string | null): boolean {
+  if (!rawInput || typeof rawInput !== 'string') return false;
+  return /(bảng biến thiên|bảng xét dấu|đồ thị|hình vẽ|hình bên|hình chóp|lăng trụ|hình hộp|hình nón|hình trụ|mặt cầu|đường tròn|parabol|biểu đồ)/i.test(
+    rawInput
+  );
+}

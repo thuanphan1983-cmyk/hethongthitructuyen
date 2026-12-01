@@ -4,31 +4,32 @@ import React, { useMemo, useState } from 'react';
 import katex from 'katex';
 import { ZoomIn } from 'lucide-react';
 import { FigureLightboxModal } from './QuestionFigure';
+import {
+  hasQuestionTable,
+  normalizeQuestionContent,
+  parseHtmlTable,
+  parseMarkdownTable,
+  splitContentIntoBlocks,
+  splitMarkdownTableRow,
+  type ParsedTableCell,
+  type ParsedTableModel,
+  type ParsedTableRow,
+} from '@/lib/questionContent';
+
+export {
+  hasQuestionTable,
+  normalizeQuestionContent,
+  parseHtmlTable,
+  parseMarkdownTable,
+  splitContentIntoBlocks,
+  splitMarkdownTableRow,
+};
+export type { ParsedTableCell, ParsedTableModel, ParsedTableRow };
 
 type MathToken =
   | { type: 'text'; content: string }
   | { type: 'inline-math'; content: string }
   | { type: 'display-math'; content: string };
-
-export interface ParsedTableCell {
-  isHeader: boolean;
-  colSpan: number;
-  rowSpan: number;
-  content: string;
-}
-
-export interface ParsedTableRow {
-  inHeader: boolean;
-  cells: ParsedTableCell[];
-}
-
-export interface ParsedTableModel {
-  rows: ParsedTableRow[];
-}
-
-type ContentBlock =
-  | { type: 'prose'; content: string }
-  | { type: 'table'; table: ParsedTableModel };
 
 function isSafeInlineImageSrc(src: string): boolean {
   const s = src.trim();
@@ -36,250 +37,6 @@ function isSafeInlineImageSrc(src: string): boolean {
     /^https?:\/\//i.test(s) ||
     /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)
   );
-}
-
-function decodeHtmlEntitiesBasic(str: string): string {
-  return str
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&le;/gi, '≤')
-    .replace(/&ge;/gi, '≥')
-    .replace(/&ne;/gi, '≠')
-    .replace(/&infin;/gi, '∞');
-}
-
-function cleanHtmlCellContent(rawCellHtml: string): string {
-  const cleaned = rawCellHtml
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li)>/gi, '\n')
-    .replace(/<(strong|b)\b[^>]*>([\s\S]*?)<\/\1>/gi, '**$2**')
-    .replace(/<sup\b[^>]*>([\s\S]*?)<\/sup>/gi, '^$1')
-    .replace(/<sub\b[^>]*>([\s\S]*?)<\/sub>/gi, '_$1')
-    .replace(/<[^>]+>/g, '');
-  return decodeHtmlEntitiesBasic(cleaned)
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
-
-export function parseHtmlTable(tableHtml: string): ParsedTableModel | null {
-  const rows: ParsedTableRow[] = [];
-  const headMatch = tableHtml.match(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i);
-  const headStart = headMatch?.index ?? -1;
-  const headEnd = headStart >= 0 ? headStart + headMatch![0].length : -1;
-
-  const trRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
-  let trMatch: RegExpExecArray | null;
-
-  while ((trMatch = trRegex.exec(tableHtml)) !== null) {
-    const inThead = headStart >= 0 && trMatch.index >= headStart && trMatch.index < headEnd;
-    const trBody = trMatch[1];
-    const cells: ParsedTableCell[] = [];
-    const cellRegex = /<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
-    let cellMatch: RegExpExecArray | null;
-
-    while ((cellMatch = cellRegex.exec(trBody)) !== null) {
-      const tag = cellMatch[1].toLowerCase();
-      const attrs = cellMatch[2] || '';
-      const inner = cellMatch[3] || '';
-
-      const colMatch = attrs.match(/\bcolspan\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
-      const rowMatch = attrs.match(/\browspan\s*=\s*(?:"(\d+)"|'(\d+)'|(\d+))/i);
-      const colSpan = Math.max(
-        1,
-        parseInt((colMatch && (colMatch[1] || colMatch[2] || colMatch[3])) || '1', 10) || 1
-      );
-      const rowSpan = Math.max(
-        1,
-        parseInt((rowMatch && (rowMatch[1] || rowMatch[2] || rowMatch[3])) || '1', 10) || 1
-      );
-
-      cells.push({
-        isHeader: tag === 'th' || inThead,
-        colSpan,
-        rowSpan,
-        content: cleanHtmlCellContent(inner),
-      });
-    }
-
-    if (cells.length > 0) {
-      rows.push({
-        inHeader: inThead || cells.every((c) => c.isHeader),
-        cells,
-      });
-    }
-  }
-
-  return rows.length > 0 ? { rows } : null;
-}
-
-const MARKDOWN_DIVIDER_RE =
-  /^\s*\|?(?:\s*:?-{2,}:?\s*\|)+(?:\s*:?-{2,}:?\s*)?\|?\s*$/;
-
-const MARKDOWN_ROW_RE = /^\s*\|.+\|\s*$/;
-
-/**
- * Tách một hàng bảng Markdown theo dấu | nhưng KHÔNG làm vỡ dấu | nằm bên trong
- * biểu thức Toán $...$, \(...\) (VD: $|x - 1|$) hoặc ký tự escape \|.
- */
-export function splitMarkdownTableRow(line: string): string[] {
-  const trimmed = line.trim();
-  const inner = trimmed.replace(/^\|/, '').replace(/\|$/, '');
-  const cells: string[] = [];
-  let current = '';
-  let inInlineDollar = false;
-  let inDoubleDollar = false;
-
-  for (let i = 0; i < inner.length; i += 1) {
-    const ch = inner[i];
-    if (ch === '\\' && i + 1 < inner.length) {
-      if (inner[i + 1] === '|') {
-        current += '|';
-        i += 1;
-        continue;
-      }
-      current += ch + inner[i + 1];
-      i += 1;
-      continue;
-    }
-
-    if (ch === '$') {
-      if (!inInlineDollar && inner[i + 1] === '$') {
-        inDoubleDollar = !inDoubleDollar;
-        current += '$$';
-        i += 1;
-        continue;
-      }
-      if (!inDoubleDollar) {
-        inInlineDollar = !inInlineDollar;
-      }
-      current += ch;
-      continue;
-    }
-
-    if (ch === '|' && !inInlineDollar && !inDoubleDollar) {
-      cells.push(current.trim());
-      current = '';
-      continue;
-    }
-
-    current += ch;
-  }
-
-  cells.push(current.trim());
-  return cells;
-}
-
-export function parseMarkdownTable(lines: string[]): ParsedTableModel | null {
-  if (lines.length < 2) return null;
-  const hasDivider = MARKDOWN_DIVIDER_RE.test(lines[1]);
-  const rows: ParsedTableRow[] = [];
-
-  lines.forEach((line, idx) => {
-    if (hasDivider && idx === 1) return;
-    const rawCells = splitMarkdownTableRow(line);
-    if (rawCells.length === 0) return;
-    const isHeaderRow = idx === 0 && (hasDivider || lines.length >= 2);
-    rows.push({
-      inHeader: isHeaderRow,
-      cells: rawCells.map((text) => ({
-        isHeader: isHeaderRow,
-        colSpan: 1,
-        rowSpan: 1,
-        content: text,
-      })),
-    });
-  });
-
-  return rows.length > 0 ? { rows } : null;
-}
-
-function splitProseSegmentIntoMarkdownTables(segment: string): ContentBlock[] {
-  const lines = segment.split('\n');
-  const blocks: ContentBlock[] = [];
-  let proseBuffer: string[] = [];
-
-  const flushProse = () => {
-    const joined = proseBuffer.join('\n');
-    if (joined.trim()) {
-      blocks.push({ type: 'prose', content: joined.replace(/^\n+|\n+$/g, '') });
-    }
-    proseBuffer = [];
-  };
-
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i];
-    const nextLine = lines[i + 1];
-    const startsWithDividerTable =
-      MARKDOWN_ROW_RE.test(line) &&
-      typeof nextLine === 'string' &&
-      MARKDOWN_DIVIDER_RE.test(nextLine);
-    const startsWithConsecutivePipeRows =
-      /^\s*\|(?:[^|\n]+\|){2,}\s*$/.test(line) &&
-      typeof nextLine === 'string' &&
-      /^\s*\|(?:[^|\n]+\|){2,}\s*$/.test(nextLine);
-
-    if (startsWithDividerTable || startsWithConsecutivePipeRows) {
-      flushProse();
-      const tableLines: string[] = [line];
-      let j = i + 1;
-      while (j < lines.length) {
-        const candidate = lines[j];
-        if (MARKDOWN_ROW_RE.test(candidate) || (j === i + 1 && MARKDOWN_DIVIDER_RE.test(candidate))) {
-          tableLines.push(candidate);
-          j += 1;
-        } else {
-          break;
-        }
-      }
-      const parsed = parseMarkdownTable(tableLines);
-      if (parsed) {
-        blocks.push({ type: 'table', table: parsed });
-      } else {
-        blocks.push({ type: 'prose', content: tableLines.join('\n') });
-      }
-      i = j;
-      continue;
-    }
-
-    proseBuffer.push(line);
-    i += 1;
-  }
-
-  flushProse();
-  return blocks;
-}
-
-export function splitContentIntoBlocks(input: string): ContentBlock[] {
-  if (!input) return [];
-
-  const blocks: ContentBlock[] = [];
-  const htmlTableRe = /<table\b[^>]*>[\s\S]*?<\/table>/gi;
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = htmlTableRe.exec(input)) !== null) {
-    if (match.index > lastIdx) {
-      blocks.push(...splitProseSegmentIntoMarkdownTables(input.slice(lastIdx, match.index)));
-    }
-    const parsedTable = parseHtmlTable(match[0]);
-    if (parsedTable) {
-      blocks.push({ type: 'table', table: parsedTable });
-    } else {
-      blocks.push(...splitProseSegmentIntoMarkdownTables(match[0]));
-    }
-    lastIdx = htmlTableRe.lastIndex;
-  }
-
-  if (lastIdx < input.length) {
-    blocks.push(...splitProseSegmentIntoMarkdownTables(input.slice(lastIdx)));
-  }
-
-  return blocks;
 }
 
 /**
@@ -478,7 +235,7 @@ function renderMathProseSegment(content: string, keyPrefix: string) {
 }
 
 export function getVisibleTextLength(text: string): number {
-  if (/<table\b/i.test(text) || /^\s*\|.+\|/m.test(text)) {
+  if (hasQuestionTable(text)) {
     return 100;
   }
   return text
@@ -518,10 +275,11 @@ export function MathRenderer({
   inline = false,
 }: MathRendererProps) {
   const blocks = useMemo(() => {
+    const normalized = normalizeQuestionContent(content || '');
     if (inline) {
-      return [{ type: 'prose' as const, content: content || '' }];
+      return [{ type: 'prose' as const, content: normalized }];
     }
-    return splitContentIntoBlocks(content || '');
+    return splitContentIntoBlocks(normalized);
   }, [content, inline]);
 
   const Wrapper = inline ? 'span' : 'div';
@@ -588,5 +346,23 @@ export function MathRenderer({
         );
       })}
     </Wrapper>
+  );
+}
+
+/**
+ * Hàm dùng chung cho cả màn hình xem trước của Giáo viên và phòng thi của Học sinh:
+ * chuẩn hóa ký tự `\n` bị escape, parse bảng số liệu Markdown/HTML sang thẻ <table> chuẩn
+ * và render công thức toán KaTeX bên trong văn bản lẫn từng ô bảng.
+ */
+export function renderQuestionContent(
+  text: string,
+  options?: { className?: string; inline?: boolean }
+): React.ReactElement {
+  return (
+    <MathRenderer
+      content={text}
+      className={options?.className}
+      inline={options?.inline}
+    />
   );
 }

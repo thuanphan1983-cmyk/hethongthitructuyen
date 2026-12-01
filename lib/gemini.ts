@@ -1,4 +1,9 @@
 import { GoogleGenAI, Part, Schema, Type } from '@google/genai';
+import {
+  hasQuestionTable,
+  mentionsStandaloneVisualFigure,
+  normalizeQuestionContent,
+} from './questionContent';
 import type {
   EssayQuestionGrade,
   EssayRubricStep,
@@ -793,23 +798,33 @@ function normalizeBboxArray(raw: unknown): number[] | undefined {
 
 export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string): ParsedExamData {
   const cleanPromptPrefix = (text: string) =>
-    (text || '')
+    normalizeQuestionContent(text || '')
       .replace(/<svg\b[\s\S]*?<\/svg>/gi, '')
       .replace(/^\s*(?:\*{0,2})Câu\s+\d+\s*[:.]\s*(?:\*{0,2})\s*/i, '')
       .trim();
 
-  const buildFigureFields = (q: {
-    figure_url?: unknown;
-    source_image_ref?: unknown;
-    figure_page?: unknown;
-    figure_bbox?: unknown;
-  }) => {
+  const buildFigureFields = (
+    q: {
+      figure_url?: unknown;
+      source_image_ref?: unknown;
+      figure_page?: unknown;
+      figure_bbox?: unknown;
+    },
+    cleanedPrompt: string
+  ) => {
     const figure_url = normalizeOptionalString(q.figure_url);
     const source_image_ref = normalizeOptionalString(q.source_image_ref);
     const parsedPage = Number(q.figure_page);
     const figure_page =
       Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.trunc(parsedPage) : undefined;
-    const figure_bbox = normalizeBboxArray(q.figure_bbox);
+    const rawBbox = normalizeBboxArray(q.figure_bbox);
+
+    // Chống lặp 2 lần: nếu câu hỏi chỉ có bảng số liệu HTML/Markdown (không phải đồ thị/BBT/hình học),
+    // KHÔNG giữ tọa độ cắt ảnh của bảng đó nữa.
+    const shouldDropTableBbox =
+      hasQuestionTable(cleanedPrompt) && !mentionsStandaloneVisualFigure(cleanedPrompt);
+    const figure_bbox = shouldDropTableBbox ? undefined : rawBbox;
+
     return {
       ...(figure_url ? { figure_url } : {}),
       ...(source_image_ref ? { source_image_ref } : {}),
@@ -820,16 +835,19 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
 
   const multiple_choice = (raw.multiple_choice || []).map((q, idx) => {
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
+    const cleanedPrompt = cleanPromptPrefix(q.prompt);
     return {
       question_number: Number(q.question_number) || idx + 1,
       points: Number(q.points) > 0 ? Number(q.points) : 0.25,
-      prompt: cleanPromptPrefix(q.prompt),
-      ...buildFigureFields(q),
+      prompt: cleanedPrompt,
+      ...buildFigureFields(q, cleanedPrompt),
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
       options: (['A', 'B', 'C', 'D'] as const).map((label, optIdx) => {
         const found =
           q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[optIdx];
-        const rawOptText = (found?.text || '').replace(/^\s*[A-D]\s*[.:)]\s*/i, '').trim();
+        const rawOptText = normalizeQuestionContent(found?.text || '')
+          .replace(/^\s*[A-D]\s*[.:)]\s*/i, '')
+          .trim();
         return {
           label,
           text: rawOptText,
@@ -838,66 +856,71 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
       correct_answer: (['A', 'B', 'C', 'D'].includes(String(q.correct_answer).toUpperCase())
         ? String(q.correct_answer).toUpperCase()
         : 'A') as 'A' | 'B' | 'C' | 'D',
-      explanation: (q.explanation || '').trim(),
+      explanation: normalizeQuestionContent(q.explanation || '').trim(),
     };
   });
 
   const true_false = (raw.true_false || []).map((q, idx) => {
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
+    const cleanedPrompt = cleanPromptPrefix(q.prompt);
     return {
       question_number: Number(q.question_number) || idx + 1,
       points: Number(q.points) > 0 ? Number(q.points) : 1.0,
-      prompt: cleanPromptPrefix(q.prompt),
-      ...buildFigureFields(q),
+      prompt: cleanedPrompt,
+      ...buildFigureFields(q, cleanedPrompt),
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
       statements: (['a', 'b', 'c', 'd'] as const).map((label, sIdx) => {
         const found =
           q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
           q.statements?.[sIdx];
-        const rawText = (found?.text || '').replace(/^\s*[a-d]\s*[.:)]\s*/i, '').trim();
+        const rawText = normalizeQuestionContent(found?.text || '')
+          .replace(/^\s*[a-d]\s*[.:)]\s*/i, '')
+          .trim();
         return {
           label,
           text: rawText,
           is_true: Boolean(found?.is_true),
         };
       }),
-      explanation: (q.explanation || '').trim(),
+      explanation: normalizeQuestionContent(q.explanation || '').trim(),
     };
   });
 
   const short_answer = (raw.short_answer || []).map((q, idx) => {
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
+    const cleanedPrompt = cleanPromptPrefix(q.prompt);
     return {
       question_number: Number(q.question_number) || idx + 1,
       points: Number(q.points) > 0 ? Number(q.points) : 0.5,
-      prompt: cleanPromptPrefix(q.prompt),
-      ...buildFigureFields(q),
+      prompt: cleanedPrompt,
+      ...buildFigureFields(q, cleanedPrompt),
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
       correct_answer: String(q.correct_answer ?? '').trim(),
       accepted_variants: Array.isArray(q.accepted_variants)
         ? q.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
         : [],
-      explanation: (q.explanation || '').trim(),
+      explanation: normalizeQuestionContent(q.explanation || '').trim(),
     };
   });
 
   const essay = (raw.essay || []).map((q, idx) => {
     const rubric = (q.rubric || []).map((r, rIdx) => ({
       step: (r.step || `Bước ${rIdx + 1}`).trim(),
-      description: (r.description || '').trim(),
+      description: normalizeQuestionContent(r.description || '').trim(),
       points: Number(r.points) >= 0 ? Number(r.points) : 0.25,
     }));
     const sumRubric = rubric.reduce((sum, item) => sum + item.points, 0);
     const points = sumRubric > 0 ? Math.round(sumRubric * 100) / 100 : Number(q.points) || 1.0;
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
+    const cleanedPrompt = cleanPromptPrefix(q.prompt);
 
     return {
       question_number: Number(q.question_number) || idx + 1,
       points,
-      prompt: cleanPromptPrefix(q.prompt),
-      ...buildFigureFields(q),
+      prompt: cleanedPrompt,
+      ...buildFigureFields(q, cleanedPrompt),
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
-      solution: (q.solution || '').trim(),
+      solution: normalizeQuestionContent(q.solution || '').trim(),
       rubric:
         rubric.length > 0
           ? rubric
@@ -958,10 +981,11 @@ Nhiệm vụ của bạn:
        * TUYỆT ĐỐI KHÔNG bao gồm các dòng văn bản đề bài hay phương án A/B/C/D phía trên hoặc phía dưới hình.
        * TUYỆT ĐỐI KHÔNG dính mép hình của câu trên/dưới và KHÔNG dính các chữ cái chạy dọc sát lề trái/lề phải của hình (bố cục Wrap Text trong đề gốc).
      + Nếu câu hỏi thuần chữ không có hình minh họa: đặt figure_page = 0, figure_bbox = [] và source_image_ref = "".
-6. BẢO TOÀN NGUYÊN VẸN 100% BẢNG SỐ LIỆU TRONG ĐỀ BÀI:
+6. BẢO TOÀN NGUYÊN VẸN 100% BẢNG SỐ LIỆU TRONG ĐỀ BÀI & CHỐNG TRÙNG LẶP ẢNH:
    - Nếu câu hỏi chứa bảng số liệu (bảng tần số ghép nhóm, bảng thống kê, bảng giá trị, bảng phân bố xác suất, bảng dữ kiện thực tế...):
-     + File Word (.docx): HTML đầu vào giữ nguyên thẻ <table>, <tr>, <th>, <td> (kể cả colspan, rowspan). TUYỆT ĐỐI KHÔNG được bỏ qua, lược bớt hay tóm tắt nội dung nằm bên trong <table>! Phải đưa toàn bộ bảng vào đúng vị trí trong prompt (dưới dạng bảng Markdown chuẩn | Cột 1 | Cột 2 | hoặc HTML <table> nếu có ô gộp colspan/rowspan), bảo toàn chính xác từng hàng, từng cột và công thức Toán ($...$) trong từng ô.
-     + File PDF / Ảnh: Trích xuất đầy đủ bảng số liệu sang bảng Markdown chuẩn (| Cột 1 | Cột 2 |) hoặc HTML <table> chính xác từng ký tự/số liệu. Nếu bảng quá phức tạp, có ô gộp nhiều tầng hoặc chứa ký hiệu đồ họa/mũi tên đặc biệt (bảng biến thiên, bảng xét dấu), hãy trả về thêm figure_page và figure_bbox=[ymin, xmin, ymax, xmax] để hệ thống cắt nguyên khung ảnh bảng gốc sắc nét.`;
+     + File Word (.docx): HTML đầu vào giữ nguyên thẻ <table>, <tr>, <th>, <td> (kể cả colspan, rowspan). TUYỆT ĐỐI KHÔNG được bỏ qua, lược bớt hay tóm tắt nội dung nằm bên trong <table>! Phải đưa toàn bộ bảng vào đúng vị trí trong prompt (dưới dạng bảng Markdown chuẩn | Cột 1 | Cột 2 | có đầy đủ hàng phân cách |---|---| và xuống dòng thật giữa mỗi hàng, hoặc HTML <table> nếu có ô gộp colspan/rowspan), bảo toàn chính xác từng hàng, từng cột và công thức Toán ($...$) trong từng ô.
+     + File PDF / Ảnh: CHỈ trích xuất bảng số liệu đó thành bảng Markdown chuẩn trong trường "prompt" (mỗi hàng nằm trên một dòng riêng biệt bắt đầu bằng | ... |, tuyệt đối không nối dính 1 dòng) VÀ **BẮT BUỘC đặt figure_page = 0, figure_bbox = []** (TUYỆT ĐỐI KHÔNG trả về bounding_box cắt ảnh cho bảng số liệu để tránh hiển thị lặp 2 lần vừa bảng chữ vừa ảnh cắt).
+     + Chỉ trả về figure_page và figure_bbox khi câu hỏi thực sự có hình minh họa đồ họa (đồ thị hàm số, hình học không gian/phẳng, biểu đồ, hoặc bảng biến thiên / bảng xét dấu có mũi tên biến thiên).`;
 
   const { data: parsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,

@@ -3,10 +3,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { hasQuestionTable } from '@/lib/questionContent';
 
 interface QuestionFigureProps {
   figureUrl?: string | null;
   figureSvg?: string | null;
+  questionPrompt?: string | null;
   alt?: string;
   className?: string;
 }
@@ -164,6 +166,7 @@ export function FigureLightboxModal({
 export function QuestionFigure({
   figureUrl,
   figureSvg,
+  questionPrompt,
   alt = 'Hình vẽ minh họa câu hỏi',
   className = '',
 }: QuestionFigureProps) {
@@ -171,8 +174,12 @@ export function QuestionFigure({
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const safeSvg = useMemo(() => sanitizeClientSvg(figureSvg), [figureSvg]);
+  const promptAlreadyHasTable = useMemo(
+    () => hasQuestionTable(questionPrompt),
+    [questionPrompt]
+  );
   const normalizedUrl = (figureUrl || '').trim();
-  const showImage = Boolean(normalizedUrl) && !imgFailed;
+  const showImage = Boolean(normalizedUrl) && !imgFailed && !promptAlreadyHasTable;
 
   if (!showImage && !safeSvg) {
     return null;
