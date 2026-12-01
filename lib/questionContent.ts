@@ -500,3 +500,97 @@ export function mentionsStandaloneVisualFigure(rawInput?: string | null): boolea
     rawInput
   );
 }
+
+/**
+ * Ước lượng độ dài hiển thị thực tế của phương án/nội dung (bỏ qua lệnh LaTeX thô)
+ * dùng chung cho giao diện web và bộ xuất Word (.docx).
+ */
+export function getVisibleTextLength(text: string): number {
+  if (hasQuestionTable(text)) {
+    return 100;
+  }
+  return text
+    .replace(/<img\b[^>]*>/gi, 'x'.repeat(24))
+    .replace(/\$+/g, '')
+    .replace(
+      /\\(frac|sqrt|left|right|text|mathrm|mathbf|mathbb|cdot|times|le|ge|ne|in|cup|cap|subset|infty|alpha|beta|gamma|delta|pi|theta|sin|cos|tan|cot|log|ln|lim|sum|int)/g,
+      'x'
+    )
+    .replace(/[{}^_\\]/g, '')
+    .trim().length;
+}
+
+/**
+ * Xác định số cột tối ưu (4 cột -> 1 dòng, 2 cột -> 2 dòng, 1 cột -> 4 dòng) cho A/B/C/D.
+ */
+export function getOptionColumnCount(options: Array<{ text: string }>): 4 | 2 | 1 {
+  const maxLen = options.reduce(
+    (max, opt) => Math.max(max, getVisibleTextLength(opt.text || '')),
+    0
+  );
+  if (maxLen <= 16) return 4;
+  if (maxLen <= 50) return 2;
+  return 1;
+}
+
+export type MathToken =
+  | { type: 'text'; content: string }
+  | { type: 'inline-math'; content: string }
+  | { type: 'display-math'; content: string };
+
+/**
+ * Tách chuỗi văn bản có xen lẫn công thức LaTeX ($...$, $$...$$, \(...\), \[...\]).
+ */
+export function tokenizeMathText(input: string): MathToken[] {
+  if (!input) return [];
+
+  const tokens: MathToken[] = [];
+  const pattern =
+    /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\])+\$)/g;
+
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = pattern.exec(input)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push({
+        type: 'text',
+        content: input.slice(lastIndex, match.index),
+      });
+    }
+
+    const raw = match[0];
+    if (raw.startsWith('$$') && raw.endsWith('$$')) {
+      tokens.push({
+        type: 'display-math',
+        content: raw.slice(2, -2).trim(),
+      });
+    } else if (raw.startsWith('\\[') && raw.endsWith('\\]')) {
+      tokens.push({
+        type: 'display-math',
+        content: raw.slice(2, -2).trim(),
+      });
+    } else if (raw.startsWith('\\(') && raw.endsWith('\\)')) {
+      tokens.push({
+        type: 'inline-math',
+        content: raw.slice(2, -2).trim(),
+      });
+    } else if (raw.startsWith('$') && raw.endsWith('$')) {
+      tokens.push({
+        type: 'inline-math',
+        content: raw.slice(1, -1).trim(),
+      });
+    }
+
+    lastIndex = pattern.lastIndex;
+  }
+
+  if (lastIndex < input.length) {
+    tokens.push({
+      type: 'text',
+      content: input.slice(lastIndex),
+    });
+  }
+
+  return tokens;
+}

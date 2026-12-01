@@ -25,6 +25,7 @@ import {
 import { QuestionFigure } from './QuestionFigure';
 import { FigureEditorControl } from './FigureEditorControl';
 import { ManualFigureCropModal } from './ManualFigureCropModal';
+import { ExportWordButton } from './ExportWordButton';
 import type { RenderedExamPage } from '@/lib/pdfClient';
 import type {
   EssayQuestionInput,
@@ -44,6 +45,7 @@ interface ExamEditorProps {
   saveLabel?: string;
   sourcePages?: RenderedExamPage[];
   matrixContext?: string;
+  showWordExport?: boolean;
 }
 
 export function ExamEditor({
@@ -54,6 +56,7 @@ export function ExamEditor({
   saveLabel = 'Lưu đề thi vào Supabase',
   sourcePages = [],
   matrixContext = '',
+  showWordExport = true,
 }: ExamEditorProps) {
   const { teacherSession } = useSupabase();
   const [previewOnly, setPreviewOnly] = useState(false);
@@ -359,6 +362,14 @@ export function ExamEditor({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {showWordExport && (
+            <ExportWordButton
+              exam={exam}
+              size="md"
+              onError={(msg) => setRegenerateNotice({ type: 'error', text: msg })}
+            />
+          )}
+
           <button
             type="button"
             onClick={() => setPreviewOnly((prev) => !prev)}

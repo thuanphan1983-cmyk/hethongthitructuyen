@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { ExamEditor } from './ExamEditor';
+import { ExportWordButton } from './ExportWordButton';
 import {
   deleteExam,
   listExamQuestions,
@@ -277,6 +278,11 @@ export function ExamBank() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <ExportWordButton
+              exam={editingData}
+              size="md"
+              onError={(msg) => setNotice({ type: 'error', text: msg })}
+            />
             <Link
               href={`/admin/exams/assign?examId=${editingRecord.id}`}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
@@ -317,6 +323,7 @@ export function ExamBank() {
           onSave={handleSaveEditedExam}
           saving={savingEdit}
           saveLabel="Cập nhật đề thi lên Database"
+          showWordExport={false}
         />
       </div>
     );
@@ -551,7 +558,7 @@ export function ExamBank() {
                   </div>
                 </div>
 
-                {/* 4 thao tác nhanh */}
+                {/* Các thao tác nhanh */}
                 <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3.5">
                   <button
                     type="button"
@@ -566,6 +573,13 @@ export function ExamBank() {
                     )}
                     <span>Xem &amp; Sửa đề</span>
                   </button>
+
+                  <ExportWordButton
+                    examRecord={exam}
+                    db={db}
+                    size="sm"
+                    onError={(msg) => setNotice({ type: 'error', text: msg })}
+                  />
 
                   <button
                     type="button"

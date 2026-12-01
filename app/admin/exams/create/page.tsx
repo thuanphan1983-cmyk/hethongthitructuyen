@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
+import { ExportWordButton } from '@/components/ExportWordButton';
 import { useSupabase } from '@/components/SupabaseProvider';
 import { examQuestionsToParsedData } from '@/lib/examMapper';
 import {
@@ -1082,6 +1083,7 @@ export default function CreateExamPage() {
                       <Edit3 className="h-3.5 w-3.5" />
                       <span>Xem / Sửa đề</span>
                     </button>
+                    <ExportWordButton examRecord={ex} db={db} size="sm" />
                     <Link
                       href={`/admin/results/${ex.id}`}
                       className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"

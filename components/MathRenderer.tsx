@@ -5,31 +5,32 @@ import katex from 'katex';
 import { ZoomIn } from 'lucide-react';
 import { FigureLightboxModal } from './QuestionFigure';
 import {
+  getOptionColumnCount,
+  getVisibleTextLength,
   hasQuestionTable,
   normalizeQuestionContent,
   parseHtmlTable,
   parseMarkdownTable,
   splitContentIntoBlocks,
   splitMarkdownTableRow,
+  tokenizeMathText,
   type ParsedTableCell,
   type ParsedTableModel,
   type ParsedTableRow,
 } from '@/lib/questionContent';
 
 export {
+  getOptionColumnCount,
+  getVisibleTextLength,
   hasQuestionTable,
   normalizeQuestionContent,
   parseHtmlTable,
   parseMarkdownTable,
   splitContentIntoBlocks,
   splitMarkdownTableRow,
+  tokenizeMathText,
 };
 export type { ParsedTableCell, ParsedTableModel, ParsedTableRow };
-
-type MathToken =
-  | { type: 'text'; content: string }
-  | { type: 'inline-math'; content: string }
-  | { type: 'display-math'; content: string };
 
 function isSafeInlineImageSrc(src: string): boolean {
   const s = src.trim();
@@ -37,66 +38,6 @@ function isSafeInlineImageSrc(src: string): boolean {
     /^https?:\/\//i.test(s) ||
     /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)
   );
-}
-
-/**
- * Tách chuỗi văn bản tiếng Việt có xen lẫn công thức Toán LaTeX:
- * - Display math: $$...$$ hoặc \[...\]
- * - Inline math: $...$ hoặc \(...\)
- * - Giữ nguyên ký hiệu tiền tệ escape \$
- */
-function tokenizeMathText(input: string): MathToken[] {
-  if (!input) return [];
-
-  const tokens: MathToken[] = [];
-  const pattern =
-    /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\])+\$)/g;
-
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = pattern.exec(input)) !== null) {
-    if (match.index > lastIndex) {
-      tokens.push({
-        type: 'text',
-        content: input.slice(lastIndex, match.index),
-      });
-    }
-
-    const raw = match[0];
-    if (raw.startsWith('$$') && raw.endsWith('$$')) {
-      tokens.push({
-        type: 'display-math',
-        content: raw.slice(2, -2).trim(),
-      });
-    } else if (raw.startsWith('\\[') && raw.endsWith('\\]')) {
-      tokens.push({
-        type: 'display-math',
-        content: raw.slice(2, -2).trim(),
-      });
-    } else if (raw.startsWith('\\(') && raw.endsWith('\\)')) {
-      tokens.push({
-        type: 'inline-math',
-        content: raw.slice(2, -2).trim(),
-      });
-    } else if (raw.startsWith('$') && raw.endsWith('$')) {
-      tokens.push({
-        type: 'inline-math',
-        content: raw.slice(1, -1).trim(),
-      });
-    }
-
-    lastIndex = pattern.lastIndex;
-  }
-
-  if (lastIndex < input.length) {
-    tokens.push({
-      type: 'text',
-      content: input.slice(lastIndex),
-    });
-  }
-
-  return tokens;
 }
 
 function InlineZoomableImage({ src, alt }: { src: string; alt: string }) {
@@ -234,30 +175,12 @@ function renderMathProseSegment(content: string, keyPrefix: string) {
   });
 }
 
-export function getVisibleTextLength(text: string): number {
-  if (hasQuestionTable(text)) {
-    return 100;
-  }
-  return text
-    .replace(/<img\b[^>]*>/gi, 'x'.repeat(24))
-    .replace(/\$+/g, '')
-    .replace(
-      /\\(frac|sqrt|left|right|text|mathrm|mathbf|mathbb|cdot|times|le|ge|ne|in|cup|cap|subset|infty|alpha|beta|gamma|delta|pi|theta|sin|cos|tan|cot|log|ln|lim|sum|int)/g,
-      'x'
-    )
-    .replace(/[{}^_\\]/g, '')
-    .trim().length;
-}
-
 export function getOptionsGridClass(options: Array<{ text: string }>): string {
-  const maxLen = options.reduce(
-    (max, opt) => Math.max(max, getVisibleTextLength(opt.text || '')),
-    0
-  );
-  if (maxLen <= 16) {
+  const cols = getOptionColumnCount(options);
+  if (cols === 4) {
     return 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5';
   }
-  if (maxLen <= 50) {
+  if (cols === 2) {
     return 'grid grid-cols-1 sm:grid-cols-2 gap-2.5';
   }
   return 'grid grid-cols-1 gap-2.5';
