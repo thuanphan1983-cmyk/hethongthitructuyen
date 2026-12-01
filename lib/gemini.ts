@@ -262,12 +262,18 @@ const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
   source_image_ref: {
     type: Type.STRING,
     description:
-      'Chỉ dùng khi đề gốc là file Word (.docx) có ảnh đính kèm nhãn DOCX_IMG_k khớp đúng hình vẽ/đồ thị/bảng biến thiên của câu này (VD: "DOCX_IMG_3"). Để rỗng "" nếu không có ảnh đính kèm tương ứng.',
+      'CHỈ DÙNG cho file Word (.docx): mã ảnh đính kèm dạng DOCX_IMG_k khớp đúng bảng biến thiên, bảng xét dấu, đồ thị hàm số hoặc hình vẽ minh họa của câu này (VD: "DOCX_IMG_3"). Tuyệt đối KHÔNG điền nếu đó chỉ là ảnh công thức toán ngắn inline. Để rỗng "" nếu không có.',
   },
-  figure_svg: {
-    type: Type.STRING,
+  figure_page: {
+    type: Type.INTEGER,
     description:
-      'Chuỗi SVG gọn (<1200 ký tự, <svg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 420 260\'>...</svg>) tái tạo chính xác hình vẽ minh họa (đồ thị hàm số, bảng biến thiên/xét dấu chuẩn SGK, hình học 2D/3D nét liền/nét đứt, nhãn đỉnh in nghiêng) nếu câu hỏi gốc có hình. Trong <text> chỉ dùng Unicode (−∞, +∞, x₀, f\'(x), √2, π/2), không dùng $...$. Để rỗng "" nếu không có hình.',
+      'CHỈ DÙNG cho PDF hoặc Ảnh: số thứ tự trang (bắt đầu từ 1 ứng với Trang 1, Trang 2...) chứa hình minh họa của câu này. Đặt 0 nếu câu hỏi thuần chữ không có hình.',
+  },
+  figure_bbox: {
+    type: Type.ARRAY,
+    items: { type: Type.INTEGER },
+    description:
+      'CHỈ DÙNG cho PDF hoặc Ảnh khi câu hỏi có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị, hình học, biểu đồ): mảng đúng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang 0–1000 của chính trang đó, BẮT BUỘC cộng thêm lề an toàn padding 15–20 đơn vị mọi phía để không cắt mất nhãn trục Ox/Oy, mũi tên, ±∞ hay tên đỉnh. Trả [] nếu không có hình.',
   },
 };
 
@@ -691,24 +697,45 @@ function normalizeOptionalString(raw: unknown): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+function normalizeBboxArray(raw: unknown): number[] | undefined {
+  if (!Array.isArray(raw) || raw.length !== 4) return undefined;
+  const nums = raw.map((v) => Math.round(Number(v)));
+  if (nums.some((n) => !Number.isFinite(n))) return undefined;
+  let [ymin, xmin, ymax, xmax] = nums;
+  if (ymin > ymax) [ymin, ymax] = [ymax, ymin];
+  if (xmin > xmax) [xmin, xmax] = [xmax, xmin];
+  ymin = Math.max(0, Math.min(1000, ymin));
+  xmin = Math.max(0, Math.min(1000, xmin));
+  ymax = Math.max(0, Math.min(1000, ymax));
+  xmax = Math.max(0, Math.min(1000, xmax));
+  if (ymax - ymin < 10 || xmax - xmin < 10) return undefined;
+  return [ymin, xmin, ymax, xmax];
+}
+
 export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string): ParsedExamData {
   const cleanPromptPrefix = (text: string) =>
     (text || '')
+      .replace(/<svg\b[\s\S]*?<\/svg>/gi, '')
       .replace(/^\s*(?:\*{0,2})Câu\s+\d+\s*[:.]\s*(?:\*{0,2})\s*/i, '')
       .trim();
 
   const buildFigureFields = (q: {
-    figure_svg?: unknown;
     figure_url?: unknown;
     source_image_ref?: unknown;
+    figure_page?: unknown;
+    figure_bbox?: unknown;
   }) => {
-    const figure_svg = sanitizeSvgMarkup(q.figure_svg);
     const figure_url = normalizeOptionalString(q.figure_url);
     const source_image_ref = normalizeOptionalString(q.source_image_ref);
+    const parsedPage = Number(q.figure_page);
+    const figure_page =
+      Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.trunc(parsedPage) : undefined;
+    const figure_bbox = normalizeBboxArray(q.figure_bbox);
     return {
-      ...(figure_svg ? { figure_svg } : {}),
       ...(figure_url ? { figure_url } : {}),
       ...(source_image_ref ? { source_image_ref } : {}),
+      ...(figure_page && figure_bbox ? { figure_page } : {}),
+      ...(figure_bbox ? { figure_bbox } : {}),
     };
   };
 
@@ -816,16 +843,18 @@ Nhiệm vụ của bạn:
 4. Định dạng LaTeX & JSON cực kỳ cẩn thận:
    - Bọc mọi biểu thức Toán bằng $...$ (nội tuyến) hoặc $$...$$ (hiển thị riêng dòng).
    - Trong chuỗi JSON trả về, MỌI dấu gạch chéo ngược của LaTeX PHẢI được escape thành hai dấu (ví dụ: "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge") để JSON hợp lệ tuyệt đối.
-5. BẮT BUỘC GIỮ NGUYÊN VÀ TÁI TẠO ĐẦY ĐỦ HÌNH VẼ MINH HỌA:
-   - Với BẤT KỲ câu hỏi nào trong đề gốc có hình vẽ minh họa (đồ thị hàm số, bảng biến thiên, bảng xét dấu, hình chóp/lăng trụ/hình hộp/nón/trụ/cầu, hình phẳng/parabol/đường tròn, hệ trục Oxy/Oxyz, biểu đồ thống kê, bảng tần số ghép nhóm dạng hình):
-     + Nếu nguồn là file Word (.docx) có ảnh đính kèm [DOCX_IMG_k] chính là hình vẽ minh họa của câu đó (KHÔNG phải ảnh công thức lẻ): điền đúng source_image_ref="DOCX_IMG_k" VÀ vẫn nên cung cấp figure_svg nếu cần rõ nét hơn (ưu tiên giữ source_image_ref chính xác).
-     + Nếu nguồn là PDF, Ảnh (PNG/JPG), hoặc hình vẽ trong Word không có raster [DOCX_IMG_k] (ví dụ bảng biến thiên kẻ bảng, Word Shapes, WMF/EMF): BẮT BUỘC sinh figure_svg là thẻ <svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 260'>...</svg> tái tạo GIỐNG HỆT hình trong đề gốc về số liệu, nhãn, chiều biến thiên, điểm đi qua, tiệm cận và vị trí các đỉnh.
-   - Quy chuẩn bắt buộc khi vẽ figure_svg:
-     + Bảng biến thiên / Bảng xét dấu (chuẩn SGK Bộ GD&ĐT / tkz-tab): CHỈ có đúng 1 đường kẻ dọc phân cách cột tiêu đề (x, f'(x)/y', f(x)/y) và vùng biến thiên bên phải; TUYỆT ĐỐI KHÔNG kẻ lưới cột dọc chia ô trong vùng dữ liệu. Có đủ đường kẻ ngang mép trên, đường phân cách hàng và mép đáy. Các nghiệm ở hàng x phải thẳng hàng dọc tuyệt đối với số 0 hoặc vạch kép || ở hàng đạo hàm; dấu +, - nằm chính giữa khoảng; mũi tên hướng lên khi +, hướng xuống khi -.
-     + Hình học không gian & phẳng: Khớp 100% giả thiết (đường cao dựng thẳng đứng đúng đỉnh vuông góc xuống đáy), cạnh nhìn thấy vẽ nét liền (stroke='#0f172a' stroke-width='1.6'), cạnh khuất/bị che lấp BẮT BUỘC vẽ nét đứt (stroke-dasharray='5,4'). Ghi đầy đủ tên các đỉnh và điểm (S, A, B, C, D, H, O, M...) bằng font-family='Times New Roman, Georgia, serif' font-style='italic', đặt cách điểm 6-10px phía ngoài, không để nét vẽ đè qua chữ.
-     + Đồ thị hàm số: Có đầy đủ trục Ox, Oy kèm mũi tên, gốc O, vạch chia và số tọa độ đúng như đề gốc, đường tiệm cận nét đứt, đường cong <path> mượt khớp đúng cực trị và giao điểm của đề gốc.
-     + Kỹ thuật SVG trong JSON: Dùng dấu nháy đơn '...' cho attribute SVG (<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 260'>), đặt nền trắng/trong suốt sạch sẽ, và trong <text> dùng ký tự Toán học Unicode (−∞, +∞, x₀, y', √2, π/2), TUYỆT ĐỐI KHÔNG viết $ ... $ bên trong <text> của SVG.
-     + Với câu hỏi thuần văn bản không có hình vẽ minh họa trong đề gốc, để figure_svg="" và source_image_ref="".`;
+5. TUYỆT ĐỐI CẤM TỰ VẼ HÌNH BẰNG SVG HAY KÝ TỰ ASCII — GIỮ NGUYÊN 100% HÌNH ẢNH GỐC:
+   - NGHIÊM CẤM sinh mã <svg>, hình vẽ ASCII (---, |, / \\) hay tự kẻ bảng Markdown/HTML giả lập bảng biến thiên, đồ thị hoặc hình học.
+   - Đối với tài liệu Word (.docx):
+     + Trong HTML có các thẻ <img src="DOCX_IMG_k" /> ứng với ảnh đính kèm [Hình đính kèm DOCX_IMG_k].
+     + Phân biệt rõ: nếu ảnh là CÔNG THỨC TOÁN NGẮN INLINE nằm trong dòng chữ (phân số, căn thức, tích phân đơn lẻ...), hãy phiên dịch sang LaTeX $...$ ngay trong prompt/options/statements và KHÔNG đưa vào source_image_ref.
+     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, HÌNH HỌC KHÔNG GIAN/PHẲNG hoặc BIỂU ĐỒ: bắt buộc giữ nguyên bằng cách điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi đó (hoặc giữ nguyên thẻ <img src="DOCX_IMG_k" /> nếu 4 đáp án A, B, C, D là 4 hình đồ thị riêng).
+   - Đối với file PDF hoặc Ảnh (gửi theo từng trang [Trang 1], [Trang 2]...):
+     + Với BẤT KỲ câu hỏi nào có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị hàm số, hình chóp/lăng trụ/nón/trụ/cầu, hình phẳng, biểu đồ...), BẮT BUỘC trả về đúng:
+       * figure_page: số trang (1, 2, 3...) chứa hình minh họa đó.
+       * figure_bbox: mảng [ymin, xmin, ymax, xmax] theo thang chuẩn hóa 0–1000 của đúng trang đó (0 là mép trên/trái, 1000 là mép dưới/phải).
+     + BẮT BUỘC cộng thêm lề an toàn (padding) khoảng 15–20 đơn vị về cả 4 phía xung quanh hình minh họa để bao trọn 100% nhãn trục Ox, Oy, gốc O, mũi tên, giá trị −∞, +∞, f'(x) và tên các đỉnh (S, A, B, C, D, H...), đồng thời không lấn vào phần chữ đề bài của câu lân cận.
+     + Nếu câu hỏi thuần chữ không có hình minh họa: đặt figure_page = 0, figure_bbox = [] và source_image_ref = "".`;
 
   const { data: parsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,

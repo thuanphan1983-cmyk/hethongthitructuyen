@@ -10,7 +10,7 @@ interface QuestionFigureProps {
 }
 
 /**
- * Làm sạch SVG phía client trước khi render innerHTML nhằm chống XSS
+ * Làm sạch SVG cũ (nếu có từ đề đã lưu trước đó) trước khi render innerHTML nhằm chống XSS
  * và chuẩn hóa viewBox để co giãn vừa khung câu hỏi.
  */
 export function sanitizeClientSvg(rawSvg?: string | null): string | null {
@@ -31,7 +31,6 @@ export function sanitizeClientSvg(rawSvg?: string | null): string | null {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
-  // Đảm bảo luôn có viewBox để SVG tự scale theo khung chứa
   const openTagMatch = cleaned.match(/^<svg\b[^>]*>/i);
   if (openTagMatch && !/\bviewBox\s*=/i.test(openTagMatch[0])) {
     const widthMatch = openTagMatch[0].match(/\bwidth\s*=\s*['"]?(\d+(?:\.\d+)?)/i);
@@ -62,18 +61,19 @@ export function QuestionFigure({
 
   return (
     <div
-      className={`my-2.5 flex justify-center rounded-xl border border-slate-200 bg-white p-3 shadow-xs ${className}`}
+      className={`my-3 flex w-full items-center justify-center rounded-xl border border-slate-200 bg-white p-3 ${className}`}
     >
       {showImage ? (
         <img
           src={normalizedUrl}
           alt={alt}
           onError={() => setImgFailed(true)}
-          className="max-h-80 w-auto max-w-full rounded-md object-contain"
+          style={{ maxWidth: '100%', height: 'auto', objectFit: 'contain' }}
+          className="mx-auto block max-h-[380px] rounded-md bg-white"
         />
       ) : (
         <div
-          className="w-full overflow-x-auto [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-h-[300px] [&>svg]:max-w-full"
+          className="w-full overflow-x-auto [&>svg]:mx-auto [&>svg]:h-auto [&>svg]:max-h-[340px] [&>svg]:max-w-full"
           dangerouslySetInnerHTML={{ __html: safeSvg! }}
         />
       )}

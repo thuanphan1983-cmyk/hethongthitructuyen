@@ -19,7 +19,12 @@ import {
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
 import { useSupabase } from '@/components/SupabaseProvider';
-import { compressHandwritingImage } from '@/lib/imageCompression';
+import {
+  attachCroppedFiguresFromPages,
+  renderImageFileToPage,
+  renderPdfToPages,
+  type RenderedExamPage,
+} from '@/lib/pdfClient';
 import {
   deleteExam,
   listExamQuestions,
@@ -44,6 +49,7 @@ export default function CreateExamPage() {
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [parsing, setParsing] = useState(false);
+  const [parsingStatus, setParsingStatus] = useState<string>('');
   const [parseError, setParseError] = useState<string | null>(null);
 
   const [serverGeminiReady, setServerGeminiReady] = useState<boolean | null>(null);
@@ -91,26 +97,48 @@ export default function CreateExamPage() {
   const handleParseFile = async (rawFile: File) => {
     setSelectedFile(rawFile);
     setParsing(true);
+    setParsingStatus('Đang chuẩn bị tài liệu đề thi...');
     setParseError(null);
     setSavedExamId(null);
     setSaveMessage(null);
     setEditingExamId(null);
 
     try {
-      let fileToSend = rawFile;
+      const ext = (rawFile.name.split('.').pop() || '').toLowerCase();
+      const isPdf = ext === 'pdf' || rawFile.type === 'application/pdf';
+      const isImage =
+        rawFile.type.startsWith('image/') ||
+        ['jpg', 'jpeg', 'png', 'webp'].includes(ext);
 
-      if (rawFile.type.startsWith('image/') && rawFile.size > 3.5 * 1024 * 1024) {
-        const compressed = await compressHandwritingImage(rawFile, 2000);
-        fileToSend = compressed.file;
+      let renderedPages: RenderedExamPage[] = [];
+      if (isPdf) {
+        renderedPages = await renderPdfToPages(rawFile, (msg) => setParsingStatus(msg));
+      } else if (isImage) {
+        setParsingStatus('Đang nạp ảnh đề thi vào Canvas độ phân giải gốc...');
+        renderedPages = await renderImageFileToPage(rawFile);
       } else if (rawFile.size > 4.4 * 1024 * 1024) {
         throw new Error(
-          'Dung lượng tệp PDF/Word vượt quá 4.4 MB (giới hạn serverless Vercel). Vui lòng nén nhẹ file hoặc chuyển thành ảnh/Word gọn hơn.'
+          'Dung lượng tệp Word vượt quá 4.4 MB (giới hạn serverless Vercel). Vui lòng nén nhẹ ảnh trong file Word hoặc xuất sang PDF.'
         );
       }
 
+      setParsingStatus(
+        renderedPages.length > 0
+          ? `Gemini AI đang đọc ${renderedPages.length} trang đề, giải toán & xác định tọa độ hình minh họa...`
+          : 'Gemini AI đang bóc tách nội dung Word, giữ ảnh gốc & lập đáp án...'
+      );
+
       const sendParseRequest = async () => {
         const formData = new FormData();
-        formData.append('file', fileToSend);
+        formData.append('fileName', rawFile.name);
+        if (renderedPages.length > 0) {
+          renderedPages.forEach((p) => {
+            formData.append('pages', p.uploadFile);
+          });
+        } else {
+          formData.append('file', rawFile);
+        }
+
         const savedKey = getSavedGeminiKey() || clientGeminiKey.trim();
         if (savedKey) {
           formData.append('geminiApiKey', savedKey);
@@ -141,6 +169,7 @@ export default function CreateExamPage() {
 
       let { response, payload } = await sendParseRequest();
       if ((response.status === 503 || response.status === 429) && !payload.exam) {
+        setParsingStatus('Hệ thống AI đang chuyển sang model dự phòng...');
         await new Promise((resolve) => setTimeout(resolve, 1500));
         ({ response, payload } = await sendParseRequest());
       }
@@ -151,13 +180,23 @@ export default function CreateExamPage() {
         );
       }
 
-      setExamData(payload.exam);
+      let finalExam = payload.exam;
+      if (renderedPages.length > 0) {
+        finalExam = await attachCroppedFiguresFromPages(
+          finalExam,
+          renderedPages,
+          (msg) => setParsingStatus(msg)
+        );
+      }
+
+      setExamData(finalExam);
     } catch (err) {
       setParseError(
         err instanceof Error ? err.message : 'Lỗi kết nối tới Gemini API.'
       );
     } finally {
       setParsing(false);
+      setParsingStatus('');
     }
   };
 
@@ -393,10 +432,10 @@ export default function CreateExamPage() {
               <>
                 <Loader2 className="h-10 w-10 animate-spin text-blue-600 mb-3" />
                 <p className="text-sm font-bold text-blue-800">
-                  Gemini Free Tier (3.8 Flash) đang đọc tài liệu &amp; giải đề Toán...
+                  {parsingStatus || 'Gemini AI đang đọc tài liệu & bóc tách đề Toán...'}
                 </p>
                 <p className="text-xs text-slate-600 mt-1">
-                  Quá trình bóc tách công thức LaTeX, tạo đáp án và Rubric thường mất 15 - 45 giây.
+                  Hình minh họa sẽ được giữ nguyên bản từ file Word hoặc cắt sắc nét từ trang PDF gốc.
                 </p>
               </>
             ) : (

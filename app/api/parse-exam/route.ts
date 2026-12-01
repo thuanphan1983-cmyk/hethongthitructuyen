@@ -13,6 +13,50 @@ interface DocxExtractedImage {
   refId: string;
   base64: string;
   mimeType: string;
+  width?: number;
+  height?: number;
+}
+
+function getRasterDimensions(
+  buf: Buffer,
+  mimeType: string
+): { width: number; height: number } | null {
+  try {
+    if (mimeType === 'image/png' && buf.length >= 24) {
+      return {
+        width: buf.readUInt32BE(16),
+        height: buf.readUInt32BE(20),
+      };
+    }
+    if (mimeType === 'image/gif' && buf.length >= 10) {
+      return {
+        width: buf.readUInt16LE(6),
+        height: buf.readUInt16LE(8),
+      };
+    }
+    if (mimeType === 'image/jpeg' && buf.length >= 4) {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) {
+          i += 1;
+          continue;
+        }
+        const marker = buf[i + 1];
+        if (marker >= 0xc0 && marker <= 0xc3) {
+          return {
+            height: buf.readUInt16BE(i + 5),
+            width: buf.readUInt16BE(i + 7),
+          };
+        }
+        const segLen = buf.readUInt16BE(i + 2);
+        if (segLen < 2) break;
+        i += 2 + segLen;
+      }
+    }
+  } catch {
+    // Ignore dimension parse failures cleanly
+  }
+  return null;
 }
 
 async function resolveDocxImageUrl(
@@ -66,16 +110,71 @@ async function attachDocxEmbeddedFigures(
     return cached;
   };
 
+  const replaceInlineImgRefs = async (text: string): Promise<string> => {
+    if (!text || !/DOCX_IMG_\d+/i.test(text)) return text;
+    const matches = Array.from(text.matchAll(/\bDOCX_IMG_(\d+)\b/gi));
+    let nextText = text;
+    for (const m of matches) {
+      const refId = `DOCX_IMG_${m[1]}`;
+      const resolvedUrl = await getUrlForRef(refId);
+      if (resolvedUrl) {
+        nextText = nextText.replace(
+          new RegExp(`(src\\s*=\\s*["'])${refId}(["'])`, 'gi'),
+          `$1${resolvedUrl}$2`
+        );
+      }
+    }
+    return nextText;
+  };
+
   const attachQuestionList = async <
-    T extends { source_image_ref?: string; figure_url?: string }
+    T extends {
+      prompt: string;
+      source_image_ref?: string;
+      figure_url?: string;
+      options?: Array<{ label: 'A' | 'B' | 'C' | 'D'; text: string }>;
+      statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string; is_true: boolean }>;
+    }
   >(
     list: T[]
   ): Promise<T[]> =>
     Promise.all(
       list.map(async (q) => {
-        if (q.figure_url) return q;
-        const resolvedUrl = await getUrlForRef(q.source_image_ref);
-        return resolvedUrl ? { ...q, figure_url: resolvedUrl } : q;
+        const resolvedUrl = q.figure_url || (await getUrlForRef(q.source_image_ref));
+        let nextPrompt = await replaceInlineImgRefs(q.prompt);
+        if (resolvedUrl) {
+          // Tránh hiển thị trùng lặp 2 lần nếu figure_url đã gắn ở cấp câu hỏi
+          nextPrompt = nextPrompt
+            .replace(
+              new RegExp(`<img\\b[^>]*src=["']${resolvedUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'][^>]*\\/?>`, 'gi'),
+              ''
+            )
+            .trim();
+        }
+        const nextOptions = q.options
+          ? await Promise.all(
+              q.options.map(async (o) => ({
+                ...o,
+                text: await replaceInlineImgRefs(o.text),
+              }))
+            )
+          : undefined;
+        const nextStatements = q.statements
+          ? await Promise.all(
+              q.statements.map(async (st) => ({
+                ...st,
+                text: await replaceInlineImgRefs(st.text),
+              }))
+            )
+          : undefined;
+
+        return {
+          ...q,
+          prompt: nextPrompt,
+          ...(nextOptions ? { options: nextOptions } : {}),
+          ...(nextStatements ? { statements: nextStatements } : {}),
+          ...(resolvedUrl ? { figure_url: resolvedUrl } : {}),
+        };
       })
     );
 
@@ -114,7 +213,14 @@ export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData();
     const file = formData.get('file');
+    const pageFiles = formData
+      .getAll('pages')
+      .filter((entry): entry is File => entry instanceof File && entry.size > 0);
     const customTitle = formData.get('title');
+    const rawOriginalName =
+      typeof formData.get('fileName') === 'string'
+        ? String(formData.get('fileName')).trim()
+        : '';
     const headerApiKey = request.headers.get('x-gemini-api-key')?.trim() || '';
     const formApiKey =
       typeof formData.get('geminiApiKey') === 'string'
@@ -122,24 +228,16 @@ export async function POST(request: NextRequest) {
         : '';
     const clientApiKey = headerApiKey || formApiKey;
 
-    if (!(file instanceof File)) {
+    if (pageFiles.length === 0 && !(file instanceof File)) {
       return NextResponse.json(
         { error: 'Vui lòng tải lên tệp đề thi (.pdf, .jpg, .png hoặc .docx).' },
         { status: 400 }
       );
     }
 
-    const fileName = file.name || 'de-thi';
+    const fileName =
+      (file instanceof File ? file.name : '') || rawOriginalName || 'de-thi';
     const ext = fileName.split('.').pop()?.toLowerCase() || '';
-    const arrayBuffer = await file.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
-
-    if (buffer.length === 0) {
-      return NextResponse.json(
-        { error: 'Tệp tải lên bị rỗng.' },
-        { status: 400 }
-      );
-    }
 
     const parts: Part[] = [];
     const titleHint =
@@ -149,8 +247,32 @@ export async function POST(request: NextRequest) {
 
     const docxImageMap = new Map<string, DocxExtractedImage>();
 
-    if (ext === 'docx') {
-      const embeddedImageParts: Part[] = [];
+    if (pageFiles.length > 0) {
+      parts.push({
+        text: `Hãy đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bóc tách chính xác 4 phần, tự giải đáp án và Rubric tự luận. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art; với mỗi câu có hình minh họa (bảng biến thiên, đồ thị, hình học, biểu đồ), hãy trả về chính xác figure_page (1..${pageFiles.length}) và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 (có lề padding an toàn 15–20 đơn vị mọi phía để không cắt mất nhãn trục hay tên đỉnh).`,
+      });
+
+      for (let i = 0; i < pageFiles.length; i += 1) {
+        const pageFile = pageFiles[i];
+        const pageBuf = Buffer.from(await pageFile.arrayBuffer());
+        const mimeType = pageFile.type || 'image/jpeg';
+        parts.push({
+          text: `[Trang ${i + 1} — Hệ quy chiếu tọa độ riêng của trang ${i + 1}: 0..1000]`,
+        });
+        parts.push({
+          inlineData: {
+            data: pageBuf.toString('base64'),
+            mimeType,
+          },
+        });
+      }
+    } else if (ext === 'docx' && file instanceof File) {
+      const buffer = Buffer.from(await file.arrayBuffer());
+      if (buffer.length === 0) {
+        return NextResponse.json({ error: 'Tệp tải lên bị rỗng.' }, { status: 400 });
+      }
+
+      const candidateImages: Array<DocxExtractedImage & { isTinyFormulaIcon: boolean }> = [];
       let nonRasterSeq = 0;
 
       const htmlResult = await mammoth.convertToHtml(
@@ -159,75 +281,111 @@ export async function POST(request: NextRequest) {
           convertImage: mammoth.images.imgElement(async (image) => {
             const rawMime = (image.contentType || '').toLowerCase().trim();
 
-            if (docxImageMap.size < 30 && SUPPORTED_DOCX_IMAGE_MIME.has(rawMime)) {
+            if (docxImageMap.size < 80 && SUPPORTED_DOCX_IMAGE_MIME.has(rawMime)) {
               const refId = `DOCX_IMG_${docxImageMap.size + 1}`;
               const base64 = await image.readAsBase64String();
               const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
-              docxImageMap.set(refId, { refId, base64, mimeType });
-              embeddedImageParts.push({ text: `[Hình đính kèm ${refId}]` });
-              embeddedImageParts.push({
-                inlineData: {
-                  data: base64,
-                  mimeType,
-                },
-              });
-              return { src: refId, alt: refId };
+              const imgBuf = Buffer.from(base64, 'base64');
+              const dims = getRasterDimensions(imgBuf, mimeType);
+              const isTinyFormulaIcon = Boolean(
+                dims && dims.height < 42 && dims.width < 130
+              );
+
+              const entry: DocxExtractedImage = {
+                refId,
+                base64,
+                mimeType,
+                ...(dims ? { width: dims.width, height: dims.height } : {}),
+              };
+              docxImageMap.set(refId, entry);
+              candidateImages.push({ ...entry, isTinyFormulaIcon });
+
+              return {
+                src: refId,
+                alt: refId,
+                ...(dims ? { 'data-size': `${dims.width}x${dims.height}` } : {}),
+              };
             }
 
             nonRasterSeq += 1;
             return {
               src: `nonraster-shape-${nonRasterSeq}`,
-              alt: 'Hình Word/WMF cần vẽ lại bằng figure_svg',
+              alt: 'Hình WMF/EMF không thuộc raster PNG/JPEG',
             };
           }),
         }
       );
+
+      const imagesForVision =
+        candidateImages.length <= 35
+          ? candidateImages
+          : [
+              ...candidateImages.filter((c) => !c.isTinyFormulaIcon),
+              ...candidateImages.filter((c) => c.isTinyFormulaIcon),
+            ].slice(0, 40);
 
       const htmlBody = (htmlResult.value || '').trim();
       const docContent =
         htmlBody || (await mammoth.extractRawText({ buffer })).value || '(Trống)';
       const combinedDocText = [
         `Hãy phân tích đề thi Toán từ tài liệu Word (.docx) "${fileName}" dưới đây.`,
-        `Lưu ý hình ảnh: Trong HTML có các thẻ <img src="DOCX_IMG_k" /> ứng với từng hình đính kèm [Hình đính kèm DOCX_IMG_k]. Nếu hình nào là hình vẽ/đồ thị/bảng biến thiên minh họa cho câu hỏi, hãy điền source_image_ref="DOCX_IMG_k". Nếu đề gốc có hình vẽ dạng Word Shape/WMF/EMF hoặc bảng biến thiên gõ chữ không có ảnh PNG/JPEG, hãy tái tạo bằng figure_svg chuẩn SVG.`,
+        `Lưu ý QUAN TRỌNG về ảnh gốc: Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức toán ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
         `--- NỘI DUNG TÀI LIỆU WORD ---\n${docContent}`,
       ].join('\n\n');
 
       parts.push({ text: combinedDocText });
-      if (embeddedImageParts.length > 0) {
+      if (imagesForVision.length > 0) {
         parts.push({
-          text: `Danh sách ${docxImageMap.size} hình ảnh trích xuất từ file Word theo đúng mã nhận dạng DOCX_IMG_1..DOCX_IMG_${docxImageMap.size}:`,
+          text: `Danh sách ${imagesForVision.length} hình ảnh gốc trích xuất từ file Word theo đúng mã nhận dạng DOCX_IMG_k:`,
         });
-        parts.push(...embeddedImageParts);
+        for (const img of imagesForVision) {
+          const sizeNote =
+            img.width && img.height ? ` (${img.width}x${img.height}px)` : '';
+          parts.push({ text: `[Hình đính kèm ${img.refId}${sizeNote}]` });
+          parts.push({
+            inlineData: {
+              data: img.base64,
+              mimeType: img.mimeType,
+            },
+          });
+        }
       }
-    } else if (ext === 'pdf' || file.type === 'application/pdf') {
-      parts.push({
-        text: `Hãy đọc toàn bộ các trang của file PDF đề thi Toán "${fileName}", bóc tách chính xác từng câu hỏi theo 4 phần, tái tạo đầy đủ hình vẽ minh họa (đồ thị, bảng biến thiên, hình học 2D/3D) bằng figure_svg giống như đề gốc, tự giải đáp án và lập Rubric cho phần tự luận.`,
-      });
-      parts.push({
-        inlineData: {
-          data: buffer.toString('base64'),
-          mimeType: 'application/pdf',
-        },
-      });
-    } else if (ext in ALLOWED_IMAGE_MIME || file.type.startsWith('image/')) {
-      const mimeType = ALLOWED_IMAGE_MIME[ext] || file.type || 'image/jpeg';
-      parts.push({
-        text: `Hãy đọc nội dung đề thi Toán từ hình ảnh "${fileName}", bóc tách chính xác các câu hỏi theo 4 phần, tái tạo đầy đủ hình vẽ minh họa (đồ thị, bảng biến thiên, hình học 2D/3D) bằng figure_svg giống như đề gốc, tự giải đáp án đúng và lập Rubric cho phần tự luận.`,
-      });
-      parts.push({
-        inlineData: {
-          data: buffer.toString('base64'),
-          mimeType,
-        },
-      });
-    } else {
-      return NextResponse.json(
-        {
-          error:
-            'Định dạng file chưa hỗ trợ. Vui lòng dùng .pdf, .jpg, .jpeg, .png, .webp hoặc .docx.',
-        },
-        { status: 400 }
-      );
+    } else if (file instanceof File) {
+      const buffer = Buffer.from(await file.arrayBuffer());
+      if (buffer.length === 0) {
+        return NextResponse.json({ error: 'Tệp tải lên bị rỗng.' }, { status: 400 });
+      }
+
+      if (ext === 'pdf' || file.type === 'application/pdf') {
+        parts.push({
+          text: `Hãy đọc toàn bộ các trang của file PDF đề thi Toán "${fileName}", bóc tách chính xác từng câu hỏi theo 4 phần, tự giải đáp án và lập Rubric cho phần tự luận. TUYỆT ĐỐI không tự vẽ lại SVG hay ASCII art; hãy trả về figure_page và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000, có padding 15–20) cho mọi câu có hình minh họa.`,
+        });
+        parts.push({
+          inlineData: {
+            data: buffer.toString('base64'),
+            mimeType: 'application/pdf',
+          },
+        });
+      } else if (ext in ALLOWED_IMAGE_MIME || file.type.startsWith('image/')) {
+        const mimeType = ALLOWED_IMAGE_MIME[ext] || file.type || 'image/jpeg';
+        parts.push({
+          text: `Hãy đọc nội dung đề thi Toán từ hình ảnh "${fileName}" (Trang 1), bóc tách chính xác các câu hỏi theo 4 phần, tự giải đáp án đúng và lập Rubric cho phần tự luận. TUYỆT ĐỐI không vẽ SVG/ASCII; với mọi câu có hình minh họa hãy trả về figure_page=1 và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000, có padding 15–20).`,
+        });
+        parts.push({
+          inlineData: {
+            data: buffer.toString('base64'),
+            mimeType,
+          },
+        });
+      } else {
+        return NextResponse.json(
+          {
+            error:
+              'Định dạng file chưa hỗ trợ. Vui lòng dùng .pdf, .jpg, .jpeg, .png, .webp hoặc .docx.',
+          },
+          { status: 400 }
+        );
+      }
     }
 
     const rawParsedExam = await parseExamWithGemini({

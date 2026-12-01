@@ -25,6 +25,8 @@ export interface MultipleChoiceQuestionInput {
   figure_svg?: string;
   figure_url?: string;
   source_image_ref?: string;
+  figure_page?: number;
+  figure_bbox?: number[];
   options: MultipleChoiceOption[];
   correct_answer: 'A' | 'B' | 'C' | 'D';
   explanation: string;
@@ -38,6 +40,8 @@ export interface TrueFalseQuestionInput {
   figure_svg?: string;
   figure_url?: string;
   source_image_ref?: string;
+  figure_page?: number;
+  figure_bbox?: number[];
   statements: TrueFalseStatement[];
   explanation: string;
 }
@@ -50,6 +54,8 @@ export interface ShortAnswerQuestionInput {
   figure_svg?: string;
   figure_url?: string;
   source_image_ref?: string;
+  figure_page?: number;
+  figure_bbox?: number[];
   correct_answer: string;
   accepted_variants: string[];
   explanation: string;
@@ -63,6 +69,8 @@ export interface EssayQuestionInput {
   figure_svg?: string;
   figure_url?: string;
   source_image_ref?: string;
+  figure_page?: number;
+  figure_bbox?: number[];
   solution: string;
   rubric: EssayRubricStep[];
 }

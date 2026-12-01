@@ -67,14 +67,45 @@ function tokenizeMathText(input: string): MathToken[] {
   return tokens;
 }
 
+function isSafeInlineImageSrc(src: string): boolean {
+  const s = src.trim();
+  return (
+    /^https?:\/\//i.test(s) ||
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)
+  );
+}
+
 function renderTextWithFormatting(text: string, keyPrefix: string): React.ReactNode[] {
   const unescaped = text.replace(/\\\$/g, '$');
   const lines = unescaped.split('\n');
   const nodes: React.ReactNode[] = [];
 
   lines.forEach((line, lineIdx) => {
-    const boldParts = line.split(/(\*\*[^*]+\*\*)/g);
-    boldParts.forEach((part, partIdx) => {
+    const segmentParts = line.split(/(<img\b[^>]*\/?>|\*\*[^*]+\*\*)/gi);
+    segmentParts.forEach((part, partIdx) => {
+      if (/^<img\b/i.test(part)) {
+        const srcMatch = part.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+        const rawSrc = srcMatch ? srcMatch[1] || srcMatch[2] || '' : '';
+        if (isSafeInlineImageSrc(rawSrc)) {
+          const altMatch = part.match(/\balt\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+          const altText = altMatch ? altMatch[1] || altMatch[2] || 'Hình minh họa' : 'Hình minh họa';
+          nodes.push(
+            <span
+              key={`${keyPrefix}-img-${lineIdx}-${partIdx}`}
+              className="my-2 flex w-full justify-center rounded-lg bg-white p-2"
+            >
+              <img
+                src={rawSrc}
+                alt={altText}
+                style={{ maxWidth: '100%', height: 'auto', objectFit: 'contain' }}
+                className="mx-auto block max-h-72 rounded bg-white"
+              />
+            </span>
+          );
+          return;
+        }
+      }
+
       if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
         nodes.push(
           <strong key={`${keyPrefix}-${lineIdx}-${partIdx}`} className="font-semibold text-slate-900">
@@ -98,6 +129,7 @@ function renderTextWithFormatting(text: string, keyPrefix: string): React.ReactN
 
 export function getVisibleTextLength(text: string): number {
   return text
+    .replace(/<img\b[^>]*>/gi, 'x'.repeat(24))
     .replace(/\$+/g, '')
     .replace(/\\(frac|sqrt|left|right|text|mathrm|mathbf|mathbb|cdot|times|le|ge|ne|in|cup|cap|subset|infty|alpha|beta|gamma|delta|pi|theta|sin|cos|tan|cot|log|ln|lim|sum|int)/g, 'x')
     .replace(/[{}^_\\]/g, '')
