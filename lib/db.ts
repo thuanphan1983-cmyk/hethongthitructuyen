@@ -1,4 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  OPEN_CLASS_FILTER_ID,
+  formatVietnamesePersonName,
+  normalizeOpenClassName,
+  normalizeOpenStudentNameKey,
+} from './scoring';
 import type {
   AutoScoreBreakdown,
   ClassRecord,
@@ -748,7 +754,9 @@ export async function upsertAssignments(
   supabase: DatabaseHandle,
   rows: Array<{
     exam_id: string;
-    class_id: string;
+    class_id: string | null;
+    is_open_class?: boolean;
+    max_attempts?: number;
     start_time: string;
     end_time: string;
     duration_minutes: number;
@@ -759,8 +767,16 @@ export async function upsertAssignments(
 ): Promise<ExamAssignmentRecord[]> {
   const dedupedMap = new Map<string, (typeof rows)[number]>();
   for (const row of rows) {
-    if (!row.exam_id || !row.class_id) continue;
-    dedupedMap.set(`${row.exam_id}::${row.class_id}`, row);
+    const isOpen = Boolean(row.is_open_class);
+    if (!row.exam_id || (!isOpen && !row.class_id)) continue;
+    const key = isOpen ? `${row.exam_id}::__OPEN__` : `${row.exam_id}::${row.class_id}`;
+    dedupedMap.set(key, {
+      ...row,
+      class_id: isOpen ? null : row.class_id,
+      is_open_class: isOpen,
+      max_attempts: isOpen ? Math.max(1, Number(row.max_attempts ?? 2)) : 1,
+      require_access_code: isOpen ? false : Boolean(row.require_access_code),
+    });
   }
   const uniqueRows = Array.from(dedupedMap.values());
   if (uniqueRows.length === 0) return [];
@@ -773,9 +789,9 @@ export async function upsertAssignments(
     const now = new Date().toISOString();
     const saved: ExamAssignmentRecord[] = [];
     for (const row of uniqueRows) {
-      const idx = db.exam_assignments.findIndex(
-        (a) => a.exam_id === row.exam_id && a.class_id === row.class_id
-      );
+      const idx = row.is_open_class
+        ? db.exam_assignments.findIndex((a) => a.exam_id === row.exam_id && Boolean(a.is_open_class))
+        : db.exam_assignments.findIndex((a) => a.exam_id === row.exam_id && a.class_id === row.class_id);
       let record: ExamAssignmentRecord;
       if (idx >= 0) {
         record = {
@@ -794,7 +810,7 @@ export async function upsertAssignments(
       saved.push({
         ...record,
         exams: db.exams.find((e) => e.id === record.exam_id),
-        classes: db.classes.find((c) => c.id === record.class_id),
+        classes: record.class_id ? db.classes.find((c) => c.id === record.class_id) : undefined,
       });
     }
     writeLocalDb(db);
@@ -802,13 +818,59 @@ export async function upsertAssignments(
   }
 
   const tid = getActiveTeacherId();
-  const rowsWithTeacher = uniqueRows.map((r) => ({ ...r, teacher_id: tid }));
-  const { data, error } = await supabase
-    .from('exam_assignments')
-    .upsert(rowsWithTeacher, { onConflict: 'exam_id,class_id' })
-    .select('*, exams(*), classes(*)');
-  if (error) throw new Error(error.message);
-  return (data || []) as ExamAssignmentRecord[];
+  const regularRows = uniqueRows
+    .filter((r) => !r.is_open_class && r.class_id)
+    .map((r) => ({ ...r, teacher_id: tid }));
+  const openRows = uniqueRows.filter((r) => r.is_open_class);
+  const saved: ExamAssignmentRecord[] = [];
+
+  if (regularRows.length > 0) {
+    const { data, error } = await supabase
+      .from('exam_assignments')
+      .upsert(regularRows, { onConflict: 'exam_id,class_id' })
+      .select('*, exams(*), classes(*)');
+    if (error) throw new Error(error.message);
+    saved.push(...((data || []) as ExamAssignmentRecord[]));
+  }
+
+  for (const r of openRows) {
+    const { data: existing } = await supabase
+      .from('exam_assignments')
+      .select('id')
+      .eq('exam_id', r.exam_id)
+      .eq('teacher_id', tid)
+      .eq('is_open_class', true)
+      .maybeSingle();
+
+    if (existing?.id) {
+      const { data, error } = await supabase
+        .from('exam_assignments')
+        .update({
+          start_time: r.start_time,
+          end_time: r.end_time,
+          duration_minutes: r.duration_minutes,
+          shuffle_questions: r.shuffle_questions,
+          shuffle_options: r.shuffle_options,
+          require_access_code: false,
+          max_attempts: r.max_attempts ?? 2,
+        })
+        .eq('id', existing.id)
+        .select('*, exams(*), classes(*)')
+        .single();
+      if (error || !data) throw new Error(error?.message || 'Không thể cập nhật phòng thi lớp tự do.');
+      saved.push(data as ExamAssignmentRecord);
+    } else {
+      const { data, error } = await supabase
+        .from('exam_assignments')
+        .insert({ ...r, class_id: null, teacher_id: tid })
+        .select('*, exams(*), classes(*)')
+        .single();
+      if (error || !data) throw new Error(error?.message || 'Không thể tạo phòng thi lớp tự do.');
+      saved.push(data as ExamAssignmentRecord);
+    }
+  }
+
+  return saved;
 }
 
 export async function deleteAssignment(
@@ -972,6 +1034,138 @@ export async function getStudentSubmission(
   return (data as SubmissionRecord | null) || null;
 }
 
+export async function getOpenClassSubmissions(
+  supabase: DatabaseHandle,
+  assignmentId: string,
+  customStudentName: string
+): Promise<SubmissionRecord[]> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('getOpenClassSubmissions', { assignmentId, customStudentName });
+  }
+  const nameKey = normalizeOpenStudentNameKey(customStudentName);
+  if (!nameKey) return [];
+
+  if (!supabase) {
+    const db = readLocalDb();
+    const nowIso = new Date().toISOString();
+    return db.submissions
+      .filter(
+        (s) =>
+          s.assignment_id === assignmentId &&
+          !s.student_id &&
+          normalizeOpenStudentNameKey(s.custom_student_name || '') === nameKey
+      )
+      .sort((a, b) => (a.attempt_number || 1) - (b.attempt_number || 1))
+      .map((s) => ({ ...s, server_now: nowIso }));
+  }
+
+  const { data, error } = await supabase
+    .from('submissions')
+    .select('*')
+    .eq('assignment_id', assignmentId)
+    .is('student_id', null)
+    .order('attempt_number', { ascending: true })
+    .order('created_at', { ascending: true });
+  if (error) throw new Error(error.message);
+  return ((data || []) as SubmissionRecord[]).filter(
+    (s) => normalizeOpenStudentNameKey(s.custom_student_name || '') === nameKey
+  );
+}
+
+export async function startOpenClassAttempt(
+  supabase: DatabaseHandle,
+  params: {
+    assignmentId: string;
+    customStudentName: string;
+    customClassName?: string | null;
+    attemptNumber?: number;
+  }
+): Promise<SubmissionRecord> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('startOpenClassAttempt', params);
+  }
+
+  const formattedName = formatVietnamesePersonName(params.customStudentName);
+  const nameKey = normalizeOpenStudentNameKey(formattedName);
+  if (!nameKey) throw new Error('Vui lòng nhập Họ và tên thí sinh.');
+  const formattedClass = normalizeOpenClassName(params.customClassName);
+  const requestedAttempt = Math.max(1, Math.min(2, Number(params.attemptNumber || 1)));
+
+  const existing = await getOpenClassSubmissions(supabase, params.assignmentId, formattedName);
+  const locked = existing.find(
+    (s) => s.status === 'disqualified_cooldown' || s.status === 'permanently_disqualified'
+  );
+  if (locked) return locked;
+  const inProgress = existing.find((s) => s.status === 'in_progress');
+  if (inProgress) return inProgress;
+  const matchedAttempt = existing.find((s) => (s.attempt_number || 1) === requestedAttempt);
+  if (matchedAttempt) return matchedAttempt;
+
+  const nowIso = new Date().toISOString();
+  const shuffleNonce = makeUuid();
+  const note = requestedAttempt >= 2 ? 'Làm lần 2' : null;
+
+  if (!supabase) {
+    const db = readLocalDb();
+    const newRow: SubmissionRecord = {
+      id: makeUuid(),
+      assignment_id: params.assignmentId,
+      student_id: null,
+      custom_student_name: formattedName,
+      custom_class_name: formattedClass,
+      started_at: nowIso,
+      submitted_at: nowIso,
+      status: 'in_progress',
+      mc_answers: {},
+      tf_answers: {},
+      short_answers: {},
+      essay_images: {},
+      auto_score: {} as AutoScoreBreakdown,
+      final_score: 0,
+      tab_switch_count: 0,
+      penalty_percent: 0,
+      violation_note: note,
+      disqualified_at: null,
+      violation_history_count: 0,
+      has_previous_violation: false,
+      attempt_number: requestedAttempt,
+      shuffle_nonce: shuffleNonce,
+      server_now: nowIso,
+      created_at: nowIso,
+    };
+    db.submissions.unshift(newRow);
+    writeLocalDb(db);
+    return newRow;
+  }
+
+  const { data, error } = await supabase
+    .from('submissions')
+    .insert({
+      assignment_id: params.assignmentId,
+      student_id: null,
+      custom_student_name: formattedName,
+      custom_class_name: formattedClass,
+      started_at: nowIso,
+      submitted_at: nowIso,
+      status: 'in_progress',
+      mc_answers: {},
+      tf_answers: {},
+      short_answers: {},
+      essay_images: {},
+      auto_score: {},
+      final_score: 0,
+      violation_note: note,
+      attempt_number: requestedAttempt,
+      shuffle_nonce: shuffleNonce,
+    })
+    .select('*')
+    .single();
+  if (error || !data) {
+    throw new Error(error?.message || 'Không thể khởi tạo lượt làm bài lớp tự do.');
+  }
+  return data as SubmissionRecord;
+}
+
 export async function uploadEssayImage(
   supabase: DatabaseHandle,
   params: {
@@ -1031,8 +1225,13 @@ export async function uploadEssayImage(
 export async function upsertSubmission(
   supabase: DatabaseHandle,
   payload: {
+    submission_id?: string | null;
     assignment_id: string;
-    student_id: string;
+    student_id: string | null;
+    custom_student_name?: string | null;
+    custom_class_name?: string | null;
+    attempt_number?: number;
+    shuffle_nonce?: string | null;
     started_at?: string | null;
     submitted_at?: string | null;
     status: SubmissionRecord['status'];
@@ -1055,11 +1254,23 @@ export async function upsertSubmission(
   }
   if (!supabase) {
     const db = readLocalDb();
-    const idx = db.submissions.findIndex(
-      (s) =>
-        s.assignment_id === payload.assignment_id &&
-        s.student_id === payload.student_id
-    );
+    const nameKey = normalizeOpenStudentNameKey(payload.custom_student_name || '');
+    const targetAttempt = Math.max(1, Number(payload.attempt_number ?? 1));
+    const idx = payload.submission_id
+      ? db.submissions.findIndex((s) => s.id === payload.submission_id)
+      : payload.student_id
+      ? db.submissions.findIndex(
+          (s) =>
+            s.assignment_id === payload.assignment_id &&
+            s.student_id === payload.student_id
+        )
+      : db.submissions.findIndex(
+          (s) =>
+            s.assignment_id === payload.assignment_id &&
+            !s.student_id &&
+            normalizeOpenStudentNameKey(s.custom_student_name || '') === nameKey &&
+            (s.attempt_number || 1) === targetAttempt
+        );
     const prev = idx >= 0 ? db.submissions[idx] : undefined;
     const nowIso = new Date().toISOString();
     const isDisqualified =
@@ -1074,21 +1285,41 @@ export async function upsertSubmission(
         ? 'permanently_disqualified'
         : 'disqualified_cooldown'
       : payload.status;
+    const effectiveAttempt = prev?.attempt_number ?? targetAttempt;
+    const isOpenAttempt2 = !payload.student_id && effectiveAttempt >= 2;
+    const computedNote = isDisqualified
+      ? isOpenAttempt2
+        ? effectiveStatus === 'permanently_disqualified'
+          ? 'Làm lần 2 | Khóa vĩnh viễn (Vi phạm lần 2)'
+          : 'Làm lần 2 | Đang bị khóa 10p (Vi phạm quy chế)'
+        : payload.violation_note
+      : isOpenAttempt2 && (payload.penalty_percent || 0) > 0
+      ? 'Làm lần 2 | Trừ 20% điểm - Chuyển tab 1 lần'
+      : isOpenAttempt2
+      ? payload.violation_note || 'Làm lần 2'
+      : payload.violation_note;
 
     const record: SubmissionRecord = {
       id: prev ? prev.id : makeUuid(),
       ...payload,
+      custom_student_name: payload.custom_student_name
+        ? formatVietnamesePersonName(payload.custom_student_name)
+        : prev?.custom_student_name ?? null,
+      custom_class_name: payload.custom_class_name
+        ? normalizeOpenClassName(payload.custom_class_name)
+        : prev?.custom_class_name ?? null,
       started_at: payload.started_at || prev?.started_at || nowIso,
       submitted_at: payload.submitted_at || nowIso,
       status: effectiveStatus,
       final_score: isDisqualified ? 0 : payload.final_score,
+      violation_note: computedNote ?? null,
       disqualified_at: isDisqualified ? nowIso : null,
       violation_history_count: nextHistoryCount,
       has_previous_violation: isDisqualified
         ? effectiveStatus === 'permanently_disqualified'
         : nextPrevFlag,
-      attempt_number: prev?.attempt_number ?? 1,
-      shuffle_nonce: prev?.shuffle_nonce ?? null,
+      attempt_number: effectiveAttempt,
+      shuffle_nonce: prev?.shuffle_nonce ?? payload.shuffle_nonce ?? null,
       server_now: nowIso,
       created_at: prev ? prev.created_at : nowIso,
     };
@@ -1104,6 +1335,10 @@ export async function upsertSubmission(
   const supabasePayload = {
     assignment_id: payload.assignment_id,
     student_id: payload.student_id,
+    ...(payload.custom_student_name ? { custom_student_name: formatVietnamesePersonName(payload.custom_student_name) } : {}),
+    ...(payload.custom_class_name ? { custom_class_name: normalizeOpenClassName(payload.custom_class_name) } : {}),
+    ...(payload.attempt_number !== undefined ? { attempt_number: payload.attempt_number } : {}),
+    ...(payload.shuffle_nonce !== undefined ? { shuffle_nonce: payload.shuffle_nonce } : {}),
     started_at: payload.started_at || new Date().toISOString(),
     submitted_at: payload.submitted_at || new Date().toISOString(),
     status: payload.status,
@@ -1113,6 +1348,7 @@ export async function upsertSubmission(
     essay_images: payload.essay_images,
     auto_score: payload.auto_score,
     final_score: payload.final_score,
+    ...(payload.violation_note !== undefined ? { violation_note: payload.violation_note } : {}),
     ...(payload.disqualified_at !== undefined ? { disqualified_at: payload.disqualified_at } : {}),
     ...(payload.violation_history_count !== undefined
       ? { violation_history_count: payload.violation_history_count }
@@ -1121,6 +1357,26 @@ export async function upsertSubmission(
       ? { has_previous_violation: payload.has_previous_violation }
       : {}),
   };
+
+  if (payload.submission_id || !payload.student_id) {
+    if (payload.submission_id) {
+      const { data, error } = await supabase
+        .from('submissions')
+        .update(supabasePayload)
+        .eq('id', payload.submission_id)
+        .select('*')
+        .single();
+      if (error || !data) throw new Error(error?.message || 'Không thể lưu bài làm vào Supabase.');
+      return data as SubmissionRecord;
+    }
+    const { data, error } = await supabase
+      .from('submissions')
+      .insert(supabasePayload)
+      .select('*')
+      .single();
+    if (error || !data) throw new Error(error?.message || 'Không thể lưu bài làm vào Supabase.');
+    return data as SubmissionRecord;
+  }
 
   const { data, error } = await supabase
     .from('submissions')
@@ -1136,16 +1392,23 @@ export async function upsertSubmission(
 export async function startRetakeSubmission(
   supabase: DatabaseHandle,
   assignmentId: string,
-  studentId: string
+  studentId: string | null,
+  submissionId?: string
 ): Promise<SubmissionRecord> {
   if (supabase === 'neon') {
-    return callNeonDbApi('startRetakeSubmission', { assignmentId, studentId });
+    return callNeonDbApi('startRetakeSubmission', {
+      assignmentId,
+      studentId,
+      ...(submissionId ? { submissionId } : {}),
+    });
   }
   if (!supabase) {
     const db = readLocalDb();
-    const idx = db.submissions.findIndex(
-      (s) => s.assignment_id === assignmentId && s.student_id === studentId
-    );
+    const idx = submissionId
+      ? db.submissions.findIndex((s) => s.id === submissionId && s.assignment_id === assignmentId)
+      : db.submissions.findIndex(
+          (s) => s.assignment_id === assignmentId && s.student_id === studentId
+        );
     if (idx < 0) throw new Error('Không tìm thấy bài thi bị khóa.');
     const cur = db.submissions[idx];
     if (cur.status !== 'disqualified_cooldown') {
@@ -1157,6 +1420,8 @@ export async function startRetakeSubmission(
       throw new Error('Chưa đủ 10 phút khóa phòng thi.');
     }
     const nowIso = new Date().toISOString();
+    const isOpen = !cur.student_id;
+    const curAttempt = cur.attempt_number || 1;
     const updated: SubmissionRecord = {
       ...cur,
       status: 'in_progress',
@@ -1176,9 +1441,12 @@ export async function startRetakeSubmission(
       penalty_percent: 0,
       has_previous_violation: true,
       violation_history_count: Math.max(1, cur.violation_history_count || 1),
-      attempt_number: (cur.attempt_number || 1) + 1,
+      attempt_number: isOpen ? curAttempt : curAttempt + 1,
       shuffle_nonce: makeUuid(),
-      violation_note: 'Đang làm lại sau khi vi phạm quy chế lần 1',
+      violation_note:
+        isOpen && curAttempt >= 2
+          ? 'Làm lần 2 | Đang làm lại sau khi vi phạm quy chế lần 1'
+          : 'Đang làm lại sau khi vi phạm quy chế lần 1',
       server_now: nowIso,
     };
     db.submissions[idx] = updated;
@@ -1187,7 +1455,7 @@ export async function startRetakeSubmission(
   }
 
   const nowIso = new Date().toISOString();
-  const { data, error } = await supabase
+  const query = supabase
     .from('submissions')
     .update({
       status: 'in_progress',
@@ -1205,11 +1473,11 @@ export async function startRetakeSubmission(
       has_previous_violation: true,
       shuffle_nonce: makeUuid(),
       violation_note: 'Đang làm lại sau khi vi phạm quy chế lần 1',
-    })
-    .eq('assignment_id', assignmentId)
-    .eq('student_id', studentId)
-    .select('*')
-    .single();
+    });
+  const scoped = submissionId
+    ? query.eq('id', submissionId)
+    : query.eq('assignment_id', assignmentId).eq('student_id', studentId);
+  const { data, error } = await scoped.select('*').single();
   if (error || !data) throw new Error(error?.message || 'Không thể mở lại bài thi.');
   return data as SubmissionRecord;
 }
@@ -1356,8 +1624,15 @@ export async function listExamResultsData(
     const assignRows = db.exam_assignments.filter((a) => a.exam_id === examId);
     const assignIds = new Set(assignRows.map((a) => a.id));
     const classes = assignRows
-      .map((a) => db.classes.find((c) => c.id === a.class_id))
+      .map((a) => (a.class_id ? db.classes.find((c) => c.id === a.class_id) : undefined))
       .filter((c): c is ClassRecord => Boolean(c));
+    if (assignRows.some((a) => a.is_open_class)) {
+      classes.push({
+        id: OPEN_CLASS_FILTER_ID,
+        name: 'Lớp tự do (Không cần danh sách sẵn)',
+        created_at: new Date().toISOString(),
+      });
+    }
 
     const submissions: SubmissionRecord[] = db.submissions
       .filter((s) => assignIds.has(s.assignment_id))
@@ -1404,6 +1679,13 @@ export async function listExamResultsData(
   const classes = assignRows
     .map((a) => a.classes as ClassRecord | undefined)
     .filter((c): c is ClassRecord => Boolean(c));
+  if (assignRows.some((a) => a.is_open_class)) {
+    classes.push({
+      id: OPEN_CLASS_FILTER_ID,
+      name: 'Lớp tự do (Không cần danh sách sẵn)',
+      created_at: new Date().toISOString(),
+    });
+  }
 
   let submissions: SubmissionRecord[] = [];
   if (assignIds.length > 0) {

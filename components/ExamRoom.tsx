@@ -32,16 +32,20 @@ import {
   VIOLATION_COOLDOWN_SECONDS,
   applyAntiCheatPenalty,
   computeFinalScore,
+  formatVietnamesePersonName,
   getCooldownRemainingSeconds,
   getSubmissionViolationSummary,
   gradeObjectiveQuestions,
+  normalizeOpenClassName,
   preserveSubmissionAntiCheat,
 } from '@/lib/scoring';
 import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
 import {
+  getOpenClassSubmissions,
   getStudentSubmission,
   listStudentsByClass,
   loadExamRoomBundle,
+  startOpenClassAttempt,
   startRetakeSubmission,
   updateSubmissionScore,
   uploadEssayImage,
@@ -158,13 +162,22 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   const [lobbyNowMs, setLobbyNowMs] = useState<number>(() => Date.now());
 
   // Lobby selection
-  const [selectedClassId, setSelectedClassId] = useState('');
+  const [selectedAssignmentId, setSelectedAssignmentId] = useState('');
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [studentFilter, setStudentFilter] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState('');
   const [accessPinInput, setAccessPinInput] = useState('');
+  const [openStudentNameInput, setOpenStudentNameInput] = useState('');
+  const [openClassNameInput, setOpenClassNameInput] = useState('');
   const [lobbyError, setLobbyError] = useState<string | null>(null);
+  const [startingExam, setStartingExam] = useState(false);
+  const [openRetakeConfirm, setOpenRetakeConfirm] = useState<{
+    assignment: ExamAssignmentRecord;
+    studentName: string;
+    className: string;
+    attempt1Submission: SubmissionRecord;
+  } | null>(null);
 
   // Active exam state
   const [phase, setPhase] = useState<
@@ -172,6 +185,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   >('lobby');
   const [activeAssignment, setActiveAssignment] = useState<ExamAssignmentRecord | null>(null);
   const [activeStudent, setActiveStudent] = useState<StudentRecord | null>(null);
+  const [activeSubmissionId, setActiveSubmissionId] = useState<string | null>(null);
+  const [activeOpenClassName, setActiveOpenClassName] = useState<string>('');
   const [startedAtIso, setStartedAtIso] = useState<string>('');
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
@@ -203,6 +218,12 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [completedSubmission, setCompletedSubmission] =
     useState<SubmissionRecord | null>(null);
+  const [submittedAttemptsHistory, setSubmittedAttemptsHistory] = useState<
+    SubmissionRecord[]
+  >([]);
+  const [maxAttemptsReachedNotice, setMaxAttemptsReachedNotice] = useState<string | null>(
+    null
+  );
   const [essayGradingStatus, setEssayGradingStatus] = useState<
     'idle' | 'grading' | 'retrying' | 'done' | 'error'
   >('idle');
@@ -282,18 +303,53 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   );
 
   const persistActiveSession = useCallback(
-    (classId: string, assignmentId: string, studentId: string) => {
+    (
+      classId: string | null,
+      assignmentId: string,
+      studentId: string,
+      extra?: {
+        submissionId?: string | null;
+        isOpenClass?: boolean;
+        customStudentName?: string;
+        customClassName?: string;
+      }
+    ) => {
       if (typeof window === 'undefined') return;
       try {
         localStorage.setItem(
           activeSessionStorageKey,
-          JSON.stringify({ classId, assignmentId, studentId })
+          JSON.stringify({
+            classId: classId || '',
+            assignmentId,
+            studentId,
+            ...(extra?.submissionId ? { submissionId: extra.submissionId } : {}),
+            ...(extra?.isOpenClass ? { isOpenClass: true } : {}),
+            ...(extra?.customStudentName
+              ? { customStudentName: extra.customStudentName }
+              : {}),
+            ...(extra?.customClassName
+              ? { customClassName: extra.customClassName }
+              : {}),
+          })
         );
       } catch {
         // Ignore storage error
       }
     },
     [activeSessionStorageKey]
+  );
+
+  const buildVirtualOpenStudent = useCallback(
+    (name: string, attemptNum: number, subId?: string | null): StudentRecord => ({
+      id: subId ? `open_${subId}` : 'open_student',
+      class_id: '',
+      order_index: 0,
+      full_name: name,
+      student_code: attemptNum >= 2 ? `TD-L${attemptNum}` : 'TỰ DO',
+      access_code: null,
+      created_at: new Date().toISOString(),
+    }),
+    []
   );
 
   const clearActiveSession = useCallback(() => {
@@ -328,7 +384,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         }
 
         if (bundle.assignments.length > 0) {
-          setSelectedClassId(bundle.assignments[0].class_id);
+          setSelectedAssignmentId(bundle.assignments[0].id);
         }
 
         // Khôi phục ngay màn hình khóa đếm ngược 10p hoặc khóa vĩnh viễn nếu thí sinh F5 tải lại trang
@@ -340,18 +396,55 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                 classId?: string;
                 assignmentId?: string;
                 studentId?: string;
+                submissionId?: string;
+                isOpenClass?: boolean;
+                customStudentName?: string;
+                customClassName?: string;
               };
               const matchedAssign = bundle.assignments.find(
                 (a) => a.id === parsed.assignmentId
               );
-              if (matchedAssign && parsed.studentId) {
-                const [existingSub, classStudents] = await Promise.all([
-                  getStudentSubmission(db, matchedAssign.id, parsed.studentId),
-                  listStudentsByClass(db, matchedAssign.class_id, matchedAssign.id),
-                ]);
-                const matchedStudent = classStudents.find(
-                  (st) => st.id === parsed.studentId
-                );
+              if (matchedAssign) {
+                let existingSub: SubmissionRecord | null = null;
+                let matchedStudent: StudentRecord | null = null;
+
+                if (matchedAssign.is_open_class && parsed.customStudentName) {
+                  const openList = await getOpenClassSubmissions(
+                    db,
+                    matchedAssign.id,
+                    parsed.customStudentName
+                  );
+                  existingSub =
+                    (parsed.submissionId
+                      ? openList.find((s) => s.id === parsed.submissionId)
+                      : undefined) ||
+                    openList.find(
+                      (s) =>
+                        s.status === 'disqualified_cooldown' ||
+                        s.status === 'permanently_disqualified'
+                    ) ||
+                    null;
+                  if (existingSub) {
+                    matchedStudent = buildVirtualOpenStudent(
+                      existingSub.custom_student_name || parsed.customStudentName,
+                      existingSub.attempt_number || 1,
+                      existingSub.id
+                    );
+                    setActiveOpenClassName(
+                      existingSub.custom_class_name ||
+                        parsed.customClassName ||
+                        'Thí sinh tự do'
+                    );
+                  }
+                } else if (parsed.studentId && matchedAssign.class_id) {
+                  const [sub, classStudents] = await Promise.all([
+                    getStudentSubmission(db, matchedAssign.id, parsed.studentId),
+                    listStudentsByClass(db, matchedAssign.class_id, matchedAssign.id),
+                  ]);
+                  existingSub = sub;
+                  matchedStudent =
+                    classStudents.find((st) => st.id === parsed.studentId) || null;
+                }
 
                 if (existingSub && matchedStudent) {
                   if (existingSub.server_now) {
@@ -365,6 +458,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   if (existingSub.status === 'disqualified_cooldown') {
                     setActiveAssignment(matchedAssign);
                     setActiveStudent(matchedStudent);
+                    setActiveSubmissionId(existingSub.id);
                     setDisqualifiedSubmission(existingSub);
                     setHasPreviousViolation(Boolean(existingSub.has_previous_violation));
                     setViolationHistoryCount(existingSub.violation_history_count || 1);
@@ -383,6 +477,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   if (existingSub.status === 'permanently_disqualified') {
                     setActiveAssignment(matchedAssign);
                     setActiveStudent(matchedStudent);
+                    setActiveSubmissionId(existingSub.id);
                     setDisqualifiedSubmission(existingSub);
                     setHasPreviousViolation(true);
                     setViolationHistoryCount(existingSub.violation_history_count || 2);
@@ -408,7 +503,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     };
 
     loadExamAndAssignments();
-  }, [db, examId, activeSessionStorageKey]);
+  }, [db, examId, activeSessionStorageKey, buildVirtualOpenStudent]);
 
   // Cooldown 10 phút đếm ngược chính xác từng giây theo đồng hồ máy chủ (chống chỉnh giờ thiết bị)
   useEffect(() => {
@@ -444,14 +539,15 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   }, [phase, serverOffsetMs]);
 
   const selectedAssignment = useMemo(
-    () => assignments.find((a) => a.class_id === selectedClassId) || null,
-    [assignments, selectedClassId]
+    () => assignments.find((a) => a.id === selectedAssignmentId) || null,
+    [assignments, selectedAssignmentId]
   );
 
   useEffect(() => {
     const loadClassStudents = async () => {
-      if (!selectedClassId) {
+      if (!selectedAssignment || selectedAssignment.is_open_class || !selectedAssignment.class_id) {
         setStudents([]);
+        setSelectedStudentId('');
         return;
       }
       setLoadingStudents(true);
@@ -459,8 +555,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       try {
         const list = await listStudentsByClass(
           db,
-          selectedClassId,
-          selectedAssignment?.id
+          selectedAssignment.class_id,
+          selectedAssignment.id
         );
         setStudents(list);
       } catch (err) {
@@ -471,7 +567,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     };
 
     loadClassStudents();
-  }, [db, selectedClassId, selectedAssignment?.id]);
+  }, [db, selectedAssignment]);
 
   const filteredStudents = useMemo(() => {
     const q = studentFilter.trim().toLowerCase();
@@ -572,10 +668,409 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     [activeAssignment, activeStudent, attemptSeedNonce, attemptNumber]
   );
 
+  const enterExamWithSubmission = useCallback(
+    async (
+      assignment: ExamAssignmentRecord,
+      student: StudentRecord,
+      existingSub: SubmissionRecord | null,
+      authoritativeNowMs: number,
+      openClassDisplay?: string
+    ) => {
+      const endMs = new Date(assignment.end_time).getTime();
+      if (authoritativeNowMs > endMs) {
+        setLobbyError(
+          `Phòng thi đã đóng theo giờ máy chủ (${new Date(
+            assignment.end_time
+          ).toLocaleString('vi-VN')}).`
+        );
+        return;
+      }
+
+      const effectiveAttemptNum = Math.max(1, Number(existingSub?.attempt_number ?? 1));
+      const effectiveShuffleNonce = existingSub?.shuffle_nonce || '';
+      const effectiveHasPrevViolation = Boolean(
+        existingSub?.has_previous_violation || (existingSub?.violation_history_count ?? 0) >= 1
+      );
+      const effectiveHistoryCount = Number(existingSub?.violation_history_count ?? 0);
+
+      const storageKey = `thuanphan_exam_${assignment.id}_${student.id}_att${effectiveAttemptNum}`;
+      const isFreshTeacherUnlock = Boolean(existingSub && !existingSub.started_at);
+      let restoredStartedAt =
+        existingSub?.started_at || new Date(authoritativeNowMs).toISOString();
+      let restoredMcAnswers = existingSub?.mc_answers || {};
+      let restoredTfAnswers = existingSub?.tf_answers || {};
+      let restoredShortAnswers = existingSub?.short_answers || {};
+      let restoredSwitches = Math.max(
+        0,
+        Number(
+          existingSub?.tab_switch_count ??
+            existingSub?.auto_score?.tab_switch_count ??
+            0
+        )
+      );
+      let restoredPenalty = Math.max(
+        0,
+        Number(
+          existingSub?.penalty_percent ??
+            existingSub?.auto_score?.penalty_percent ??
+            0
+        )
+      );
+
+      if (!isFreshTeacherUnlock) {
+        try {
+          const savedRaw = localStorage.getItem(storageKey);
+          if (savedRaw) {
+            const saved = JSON.parse(savedRaw) as {
+              startedAtIso?: string;
+              mcAnswers?: Record<string, string>;
+              tfAnswers?: Record<string, Record<string, boolean | null>>;
+              shortAnswers?: Record<string, string>;
+              tabSwitchCount?: number;
+              penaltyPercent?: number;
+            };
+            if (!existingSub?.started_at && saved.startedAtIso) {
+              restoredStartedAt = saved.startedAtIso;
+            }
+            if (saved.mcAnswers && Object.keys(saved.mcAnswers).length > 0) {
+              restoredMcAnswers = { ...restoredMcAnswers, ...saved.mcAnswers };
+            }
+            if (saved.tfAnswers && Object.keys(saved.tfAnswers).length > 0) {
+              restoredTfAnswers = { ...restoredTfAnswers, ...saved.tfAnswers };
+            }
+            if (saved.shortAnswers && Object.keys(saved.shortAnswers).length > 0) {
+              restoredShortAnswers = { ...restoredShortAnswers, ...saved.shortAnswers };
+            }
+            if (typeof saved.tabSwitchCount === 'number') {
+              restoredSwitches = Math.max(restoredSwitches, saved.tabSwitchCount);
+            }
+            if (typeof saved.penaltyPercent === 'number') {
+              restoredPenalty = Math.max(restoredPenalty, saved.penaltyPercent);
+            }
+          }
+        } catch {
+          // Ignore parse error
+        }
+      }
+
+      if (restoredSwitches >= 2) {
+        restoredPenalty = 100;
+      } else if (restoredSwitches === 1 && restoredPenalty < 20) {
+        restoredPenalty = 20;
+      }
+
+      setMcAnswers(restoredMcAnswers);
+      setTfAnswers(restoredTfAnswers);
+      setShortAnswers(restoredShortAnswers);
+      setEssayImageQueue({});
+
+      // Nếu giáo viên vừa mở khóa thủ công (started_at = null), neo started_at ngay trên DB để F5 không reset đồng hồ
+      if (isFreshTeacherUnlock) {
+        void upsertSubmission(db, {
+          submission_id: existingSub?.id ?? null,
+          assignment_id: assignment.id,
+          student_id: assignment.is_open_class ? null : student.id,
+          custom_student_name: assignment.is_open_class ? student.full_name : null,
+          custom_class_name: assignment.is_open_class
+            ? openClassDisplay || 'Thí sinh tự do'
+            : null,
+          attempt_number: effectiveAttemptNum,
+          shuffle_nonce: effectiveShuffleNonce || null,
+          started_at: restoredStartedAt,
+          submitted_at: restoredStartedAt,
+          status: 'in_progress',
+          mc_answers: {},
+          tf_answers: {},
+          short_answers: {},
+          essay_images: {},
+          auto_score: {
+            ...gradeObjectiveQuestions(questions, {}, {}, {}),
+            has_previous_violation: effectiveHasPrevViolation,
+            violation_history_count: effectiveHistoryCount,
+          },
+          final_score: 0,
+          tab_switch_count: 0,
+          penalty_percent: 0,
+          has_previous_violation: effectiveHasPrevViolation,
+          violation_history_count: effectiveHistoryCount,
+          violation_note:
+            existingSub?.violation_note || 'Đang làm lại sau khi được giáo viên mở khóa',
+        }).catch(() => {});
+      }
+
+      persistActiveSession(assignment.class_id, assignment.id, student.id, {
+        submissionId: existingSub?.id ?? null,
+        isOpenClass: Boolean(assignment.is_open_class),
+        customStudentName: assignment.is_open_class ? student.full_name : undefined,
+        customClassName: assignment.is_open_class ? openClassDisplay : undefined,
+      });
+
+      tabSwitchCountRef.current = restoredSwitches;
+      penaltyPercentRef.current = restoredPenalty;
+      setTabSwitchCount(restoredSwitches);
+      setPenaltyPercent(restoredPenalty);
+      setHasPreviousViolation(effectiveHasPrevViolation);
+      setViolationHistoryCount(effectiveHistoryCount);
+      setAttemptNumber(effectiveAttemptNum);
+      setAttemptSeedNonce(effectiveShuffleNonce);
+      setShowStrike1Warning(restoredSwitches === 1);
+      setExamLockedByViolation(restoredSwitches >= 2);
+
+      const startTimestamp = new Date(restoredStartedAt).getTime();
+      const durationDeadline = startTimestamp + assignment.duration_minutes * 60_000;
+      const hardDeadline = Math.min(durationDeadline, endMs);
+      const initialRemaining = Math.max(
+        0,
+        Math.floor((hardDeadline - authoritativeNowMs) / 1000)
+      );
+
+      hasAutoSubmittedRef.current = false;
+      setSubmittedAttemptsHistory([]);
+      setMaxAttemptsReachedNotice(null);
+      setActiveAssignment(assignment);
+      setActiveStudent(student);
+      setActiveSubmissionId(existingSub?.id ?? null);
+      setActiveOpenClassName(openClassDisplay || '');
+      setStartedAtIso(restoredStartedAt);
+      setSecondsLeft(initialRemaining);
+      setPhase('taking');
+    },
+    [db, questions, persistActiveSession]
+  );
+
+  const handleConfirmOpenSecondAttempt = async () => {
+    if (!openRetakeConfirm || startingExam) return;
+    setStartingExam(true);
+    setLobbyError(null);
+    try {
+      const { assignment, studentName, className } = openRetakeConfirm;
+      const attempt2Sub = await startOpenClassAttempt(db, {
+        assignmentId: assignment.id,
+        customStudentName: studentName,
+        customClassName: className,
+        attemptNumber: 2,
+      });
+      const srvMs = attempt2Sub.server_now
+        ? new Date(attempt2Sub.server_now).getTime()
+        : await syncServerClock();
+      if (!Number.isNaN(srvMs)) {
+        setServerOffsetMs(srvMs - Date.now());
+      }
+      const virtualStudent = buildVirtualOpenStudent(
+        attempt2Sub.custom_student_name || studentName,
+        attempt2Sub.attempt_number || 2,
+        attempt2Sub.id
+      );
+      setOpenRetakeConfirm(null);
+      await enterExamWithSubmission(
+        assignment,
+        virtualStudent,
+        attempt2Sub,
+        Number.isNaN(srvMs) ? Date.now() : srvMs,
+        attempt2Sub.custom_class_name || className
+      );
+    } catch (err) {
+      setLobbyError(
+        err instanceof Error ? err.message : 'Không thể bắt đầu lượt làm lại lần 2.'
+      );
+      setOpenRetakeConfirm(null);
+    } finally {
+      setStartingExam(false);
+    }
+  };
+
   const handleStartExam = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAssignment) return;
+    if (!selectedAssignment || startingExam) return;
     setLobbyError(null);
+    setOpenRetakeConfirm(null);
+
+    if (selectedAssignment.is_open_class) {
+      const formattedName = formatVietnamesePersonName(openStudentNameInput);
+      const formattedClass = normalizeOpenClassName(openClassNameInput);
+      if (!formattedName) {
+        setLobbyError('Vui lòng nhập Họ và tên thí sinh trước khi bắt đầu làm bài.');
+        return;
+      }
+      setOpenStudentNameInput(formattedName);
+      if (openClassNameInput.trim()) {
+        setOpenClassNameInput(openClassNameInput.trim().replace(/\s+/g, ' '));
+      }
+
+      setStartingExam(true);
+      try {
+        const nowMs = await syncServerClock();
+        const startMs = new Date(selectedAssignment.start_time).getTime();
+        const endMs = new Date(selectedAssignment.end_time).getTime();
+
+        if (nowMs < startMs) {
+          setLobbyError(
+            `Phòng thi chưa mở theo giờ máy chủ. Thời gian mở đề: ${new Date(
+              selectedAssignment.start_time
+            ).toLocaleString('vi-VN')}.`
+          );
+          return;
+        }
+
+        const existingAttempts = await getOpenClassSubmissions(
+          db,
+          selectedAssignment.id,
+          formattedName
+        );
+        const srvNowSample = existingAttempts.find((s) => s.server_now)?.server_now;
+        const authoritativeNowMs =
+          srvNowSample && !Number.isNaN(new Date(srvNowSample).getTime())
+            ? new Date(srvNowSample).getTime()
+            : nowMs;
+        if (srvNowSample && !Number.isNaN(authoritativeNowMs)) {
+          setServerOffsetMs(authoritativeNowMs - Date.now());
+        }
+
+        const lockedSub = existingAttempts.find(
+          (s) =>
+            s.status === 'disqualified_cooldown' || s.status === 'permanently_disqualified'
+        );
+        if (lockedSub) {
+          const virtualStudent = buildVirtualOpenStudent(
+            lockedSub.custom_student_name || formattedName,
+            lockedSub.attempt_number || 1,
+            lockedSub.id
+          );
+          persistActiveSession(null, selectedAssignment.id, virtualStudent.id, {
+            submissionId: lockedSub.id,
+            isOpenClass: true,
+            customStudentName: lockedSub.custom_student_name || formattedName,
+            customClassName: lockedSub.custom_class_name || formattedClass,
+          });
+          setActiveAssignment(selectedAssignment);
+          setActiveStudent(virtualStudent);
+          setActiveSubmissionId(lockedSub.id);
+          setActiveOpenClassName(lockedSub.custom_class_name || formattedClass);
+          setDisqualifiedSubmission(lockedSub);
+          setHasPreviousViolation(Boolean(lockedSub.has_previous_violation));
+          setViolationHistoryCount(lockedSub.violation_history_count || 1);
+          setAttemptNumber(lockedSub.attempt_number || 1);
+          setAttemptSeedNonce(lockedSub.shuffle_nonce || '');
+          if (lockedSub.status === 'disqualified_cooldown') {
+            setCooldownRemainingSec(
+              getCooldownRemainingSeconds(lockedSub.disqualified_at, authoritativeNowMs)
+            );
+            setRetakeError(null);
+            setPhase('cooldown_locked');
+          } else {
+            setPhase('permanently_locked');
+          }
+          return;
+        }
+
+        const inProgressSub = existingAttempts.find((s) => s.status === 'in_progress');
+        if (inProgressSub) {
+          const virtualStudent = buildVirtualOpenStudent(
+            inProgressSub.custom_student_name || formattedName,
+            inProgressSub.attempt_number || 1,
+            inProgressSub.id
+          );
+          await enterExamWithSubmission(
+            selectedAssignment,
+            virtualStudent,
+            inProgressSub,
+            authoritativeNowMs,
+            inProgressSub.custom_class_name || formattedClass
+          );
+          return;
+        }
+
+        const maxAttempts = Math.max(1, Number(selectedAssignment.max_attempts ?? 2));
+        if (existingAttempts.length === 0) {
+          if (authoritativeNowMs > endMs) {
+            setLobbyError(
+              `Phòng thi đã đóng theo giờ máy chủ (${new Date(
+                selectedAssignment.end_time
+              ).toLocaleString('vi-VN')}).`
+            );
+            return;
+          }
+          const attempt1Sub = await startOpenClassAttempt(db, {
+            assignmentId: selectedAssignment.id,
+            customStudentName: formattedName,
+            customClassName: formattedClass,
+            attemptNumber: 1,
+          });
+          const virtualStudent = buildVirtualOpenStudent(
+            attempt1Sub.custom_student_name || formattedName,
+            attempt1Sub.attempt_number || 1,
+            attempt1Sub.id
+          );
+          await enterExamWithSubmission(
+            selectedAssignment,
+            virtualStudent,
+            attempt1Sub,
+            authoritativeNowMs,
+            attempt1Sub.custom_class_name || formattedClass
+          );
+          return;
+        }
+
+        // Đã nộp >= maxAttempts (ví dụ đủ 2 lần hoặc phòng chỉ cho 1 lần)
+        const latestAttemptNum = Math.max(
+          ...existingAttempts.map((s) => Number(s.attempt_number || 1)),
+          existingAttempts.length
+        );
+        if (existingAttempts.length >= maxAttempts || latestAttemptNum >= maxAttempts) {
+          clearActiveSession();
+          const lastSub = existingAttempts[existingAttempts.length - 1];
+          setActiveAssignment(selectedAssignment);
+          setActiveStudent(
+            buildVirtualOpenStudent(
+              lastSub.custom_student_name || formattedName,
+              lastSub.attempt_number || latestAttemptNum,
+              lastSub.id
+            )
+          );
+          setActiveOpenClassName(lastSub.custom_class_name || formattedClass);
+          setSubmittedAttemptsHistory(existingAttempts);
+          setMaxAttemptsReachedNotice(
+            `Bạn đã hoàn thành tối đa ${maxAttempts} lượt làm bài cho đề thi này.`
+          );
+          setCompletedSubmission(lastSub);
+          setPhase('submitted');
+          return;
+        }
+
+        // Đã nộp 1 lần (attempt_number = 1) và maxAttempts >= 2
+        if (authoritativeNowMs > endMs) {
+          clearActiveSession();
+          const onlySub = existingAttempts[0];
+          setActiveAssignment(selectedAssignment);
+          setActiveStudent(
+            buildVirtualOpenStudent(
+              onlySub.custom_student_name || formattedName,
+              onlySub.attempt_number || 1,
+              onlySub.id
+            )
+          );
+          setActiveOpenClassName(onlySub.custom_class_name || formattedClass);
+          setSubmittedAttemptsHistory(existingAttempts);
+          setCompletedSubmission(onlySub);
+          setPhase('submitted');
+          return;
+        }
+
+        setOpenRetakeConfirm({
+          assignment: selectedAssignment,
+          studentName: formattedName,
+          className: formattedClass,
+          attempt1Submission: existingAttempts[0],
+        });
+      } catch (err) {
+        setLobbyError(
+          err instanceof Error ? err.message : 'Không thể kiểm tra hồ sơ thí sinh.'
+        );
+      } finally {
+        setStartingExam(false);
+      }
+      return;
+    }
 
     const chosenStudent =
       students.find((s) => s.id === selectedStudentId) ||
@@ -596,221 +1091,102 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       }
     }
 
-    const nowMs = await syncServerClock();
-    const startMs = new Date(selectedAssignment.start_time).getTime();
-    const endMs = new Date(selectedAssignment.end_time).getTime();
+    setStartingExam(true);
+    try {
+      const nowMs = await syncServerClock();
+      const startMs = new Date(selectedAssignment.start_time).getTime();
 
-    if (nowMs < startMs) {
-      setLobbyError(
-        `Phòng thi chưa mở theo giờ máy chủ. Thời gian mở đề: ${new Date(
-          selectedAssignment.start_time
-        ).toLocaleString('vi-VN')}.`
-      );
-      return;
-    }
-
-    // Kiểm tra hồ sơ bài làm / trạng thái khóa trước đó trên máy chủ
-    const existingSub = await getStudentSubmission(
-      db,
-      selectedAssignment.id,
-      chosenStudent.id
-    );
-
-    const authoritativeNowMs =
-      existingSub?.server_now && !Number.isNaN(new Date(existingSub.server_now).getTime())
-        ? new Date(existingSub.server_now).getTime()
-        : nowMs;
-    if (existingSub?.server_now) {
-      setServerOffsetMs(authoritativeNowMs - Date.now());
-    }
-
-    if (existingSub?.status === 'disqualified_cooldown') {
-      persistActiveSession(
-        selectedAssignment.class_id,
-        selectedAssignment.id,
-        chosenStudent.id
-      );
-      setActiveAssignment(selectedAssignment);
-      setActiveStudent(chosenStudent);
-      setDisqualifiedSubmission(existingSub);
-      setHasPreviousViolation(Boolean(existingSub.has_previous_violation));
-      setViolationHistoryCount(existingSub.violation_history_count || 1);
-      setAttemptNumber(existingSub.attempt_number || 1);
-      setAttemptSeedNonce(existingSub.shuffle_nonce || '');
-      setCooldownRemainingSec(
-        getCooldownRemainingSeconds(existingSub.disqualified_at, authoritativeNowMs)
-      );
-      setRetakeError(null);
-      setPhase('cooldown_locked');
-      return;
-    }
-
-    if (existingSub?.status === 'permanently_disqualified') {
-      persistActiveSession(
-        selectedAssignment.class_id,
-        selectedAssignment.id,
-        chosenStudent.id
-      );
-      setActiveAssignment(selectedAssignment);
-      setActiveStudent(chosenStudent);
-      setDisqualifiedSubmission(existingSub);
-      setHasPreviousViolation(true);
-      setViolationHistoryCount(existingSub.violation_history_count || 2);
-      setAttemptNumber(existingSub.attempt_number || 2);
-      setAttemptSeedNonce(existingSub.shuffle_nonce || '');
-      setPhase('permanently_locked');
-      return;
-    }
-
-    if (existingSub && existingSub.status !== 'in_progress') {
-      clearActiveSession();
-      setActiveAssignment(selectedAssignment);
-      setActiveStudent(chosenStudent);
-      setCompletedSubmission(existingSub);
-      setPhase('submitted');
-      return;
-    }
-
-    if (authoritativeNowMs > endMs) {
-      setLobbyError(
-        `Phòng thi đã đóng theo giờ máy chủ (${new Date(
-          selectedAssignment.end_time
-        ).toLocaleString('vi-VN')}).`
-      );
-      return;
-    }
-
-    const effectiveAttemptNum = Math.max(1, Number(existingSub?.attempt_number ?? 1));
-    const effectiveShuffleNonce = existingSub?.shuffle_nonce || '';
-    const effectiveHasPrevViolation = Boolean(
-      existingSub?.has_previous_violation || (existingSub?.violation_history_count ?? 0) >= 1
-    );
-    const effectiveHistoryCount = Number(existingSub?.violation_history_count ?? 0);
-
-    const storageKey = `thuanphan_exam_${selectedAssignment.id}_${chosenStudent.id}_att${effectiveAttemptNum}`;
-    const isFreshTeacherUnlock = Boolean(existingSub && !existingSub.started_at);
-    let restoredStartedAt = existingSub?.started_at || new Date(authoritativeNowMs).toISOString();
-    let restoredMcAnswers = existingSub?.mc_answers || {};
-    let restoredTfAnswers = existingSub?.tf_answers || {};
-    let restoredShortAnswers = existingSub?.short_answers || {};
-    let restoredSwitches = Math.max(
-      0,
-      Number(
-        existingSub?.tab_switch_count ??
-          existingSub?.auto_score?.tab_switch_count ??
-          0
-      )
-    );
-    let restoredPenalty = Math.max(
-      0,
-      Number(
-        existingSub?.penalty_percent ??
-          existingSub?.auto_score?.penalty_percent ??
-          0
-      )
-    );
-
-    if (!isFreshTeacherUnlock) {
-      try {
-        const savedRaw = localStorage.getItem(storageKey);
-        if (savedRaw) {
-          const saved = JSON.parse(savedRaw) as {
-            startedAtIso?: string;
-            mcAnswers?: Record<string, string>;
-            tfAnswers?: Record<string, Record<string, boolean | null>>;
-            shortAnswers?: Record<string, string>;
-            tabSwitchCount?: number;
-            penaltyPercent?: number;
-          };
-          if (!existingSub?.started_at && saved.startedAtIso) {
-            restoredStartedAt = saved.startedAtIso;
-          }
-          if (saved.mcAnswers && Object.keys(saved.mcAnswers).length > 0) {
-            restoredMcAnswers = { ...restoredMcAnswers, ...saved.mcAnswers };
-          }
-          if (saved.tfAnswers && Object.keys(saved.tfAnswers).length > 0) {
-            restoredTfAnswers = { ...restoredTfAnswers, ...saved.tfAnswers };
-          }
-          if (saved.shortAnswers && Object.keys(saved.shortAnswers).length > 0) {
-            restoredShortAnswers = { ...restoredShortAnswers, ...saved.shortAnswers };
-          }
-          if (typeof saved.tabSwitchCount === 'number') {
-            restoredSwitches = Math.max(restoredSwitches, saved.tabSwitchCount);
-          }
-          if (typeof saved.penaltyPercent === 'number') {
-            restoredPenalty = Math.max(restoredPenalty, saved.penaltyPercent);
-          }
-        }
-      } catch {
-        // Ignore parse error
+      if (nowMs < startMs) {
+        setLobbyError(
+          `Phòng thi chưa mở theo giờ máy chủ. Thời gian mở đề: ${new Date(
+            selectedAssignment.start_time
+          ).toLocaleString('vi-VN')}.`
+        );
+        return;
       }
+
+      // Kiểm tra hồ sơ bài làm / trạng thái khóa trước đó trên máy chủ
+      const existingSub = await getStudentSubmission(
+        db,
+        selectedAssignment.id,
+        chosenStudent.id
+      );
+
+      const authoritativeNowMs =
+        existingSub?.server_now && !Number.isNaN(new Date(existingSub.server_now).getTime())
+          ? new Date(existingSub.server_now).getTime()
+          : nowMs;
+      if (existingSub?.server_now) {
+        setServerOffsetMs(authoritativeNowMs - Date.now());
+      }
+
+      if (existingSub?.status === 'disqualified_cooldown') {
+        persistActiveSession(
+          selectedAssignment.class_id,
+          selectedAssignment.id,
+          chosenStudent.id,
+          { submissionId: existingSub.id }
+        );
+        setActiveAssignment(selectedAssignment);
+        setActiveStudent(chosenStudent);
+        setActiveSubmissionId(existingSub.id);
+        setDisqualifiedSubmission(existingSub);
+        setHasPreviousViolation(Boolean(existingSub.has_previous_violation));
+        setViolationHistoryCount(existingSub.violation_history_count || 1);
+        setAttemptNumber(existingSub.attempt_number || 1);
+        setAttemptSeedNonce(existingSub.shuffle_nonce || '');
+        setCooldownRemainingSec(
+          getCooldownRemainingSeconds(existingSub.disqualified_at, authoritativeNowMs)
+        );
+        setRetakeError(null);
+        setPhase('cooldown_locked');
+        return;
+      }
+
+      if (existingSub?.status === 'permanently_disqualified') {
+        persistActiveSession(
+          selectedAssignment.class_id,
+          selectedAssignment.id,
+          chosenStudent.id,
+          { submissionId: existingSub.id }
+        );
+        setActiveAssignment(selectedAssignment);
+        setActiveStudent(chosenStudent);
+        setActiveSubmissionId(existingSub.id);
+        setDisqualifiedSubmission(existingSub);
+        setHasPreviousViolation(true);
+        setViolationHistoryCount(existingSub.violation_history_count || 2);
+        setAttemptNumber(existingSub.attempt_number || 2);
+        setAttemptSeedNonce(existingSub.shuffle_nonce || '');
+        setPhase('permanently_locked');
+        return;
+      }
+
+      if (existingSub && existingSub.status !== 'in_progress') {
+        clearActiveSession();
+        setActiveAssignment(selectedAssignment);
+        setActiveStudent(chosenStudent);
+        setActiveSubmissionId(existingSub.id);
+        setSubmittedAttemptsHistory([]);
+        setMaxAttemptsReachedNotice(null);
+        setCompletedSubmission(existingSub);
+        setPhase('submitted');
+        return;
+      }
+
+      await enterExamWithSubmission(
+        selectedAssignment,
+        chosenStudent,
+        existingSub,
+        authoritativeNowMs
+      );
+    } catch (err) {
+      setLobbyError(
+        err instanceof Error ? err.message : 'Không thể bắt đầu làm bài thi.'
+      );
+    } finally {
+      setStartingExam(false);
     }
-
-    if (restoredSwitches >= 2) {
-      restoredPenalty = 100;
-    } else if (restoredSwitches === 1 && restoredPenalty < 20) {
-      restoredPenalty = 20;
-    }
-
-    setMcAnswers(restoredMcAnswers);
-    setTfAnswers(restoredTfAnswers);
-    setShortAnswers(restoredShortAnswers);
-    setEssayImageQueue({});
-
-    // Nếu giáo viên vừa mở khóa thủ công (started_at = null), neo started_at ngay trên DB để F5 không reset đồng hồ
-    if (isFreshTeacherUnlock) {
-      void upsertSubmission(db, {
-        assignment_id: selectedAssignment.id,
-        student_id: chosenStudent.id,
-        started_at: restoredStartedAt,
-        submitted_at: restoredStartedAt,
-        status: 'in_progress',
-        mc_answers: {},
-        tf_answers: {},
-        short_answers: {},
-        essay_images: {},
-        auto_score: {
-          ...gradeObjectiveQuestions(questions, {}, {}, {}),
-          has_previous_violation: effectiveHasPrevViolation,
-          violation_history_count: effectiveHistoryCount,
-        },
-        final_score: 0,
-        tab_switch_count: 0,
-        penalty_percent: 0,
-        has_previous_violation: effectiveHasPrevViolation,
-        violation_history_count: effectiveHistoryCount,
-        violation_note: existingSub?.violation_note || 'Đang làm lại sau khi được giáo viên mở khóa',
-      }).catch(() => {});
-    }
-
-    persistActiveSession(
-      selectedAssignment.class_id,
-      selectedAssignment.id,
-      chosenStudent.id
-    );
-
-    tabSwitchCountRef.current = restoredSwitches;
-    penaltyPercentRef.current = restoredPenalty;
-    setTabSwitchCount(restoredSwitches);
-    setPenaltyPercent(restoredPenalty);
-    setHasPreviousViolation(effectiveHasPrevViolation);
-    setViolationHistoryCount(effectiveHistoryCount);
-    setAttemptNumber(effectiveAttemptNum);
-    setAttemptSeedNonce(effectiveShuffleNonce);
-    setShowStrike1Warning(restoredSwitches === 1);
-    setExamLockedByViolation(restoredSwitches >= 2);
-
-    const startTimestamp = new Date(restoredStartedAt).getTime();
-    const durationDeadline = startTimestamp + selectedAssignment.duration_minutes * 60_000;
-    const hardDeadline = Math.min(durationDeadline, endMs);
-    const initialRemaining = Math.max(0, Math.floor((hardDeadline - authoritativeNowMs) / 1000));
-
-    hasAutoSubmittedRef.current = false;
-    setActiveAssignment(selectedAssignment);
-    setActiveStudent(chosenStudent);
-    setStartedAtIso(restoredStartedAt);
-    setSecondsLeft(initialRemaining);
-    setPhase('taking');
   };
 
   const handleEssayFilesSelected = async (
@@ -1184,8 +1560,17 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
         // 1. Lưu NGAY bài làm / trạng thái khóa lên Cloud DB
         const savedSubmission = await upsertSubmission(db, {
+          submission_id: activeSubmissionId,
           assignment_id: activeAssignment.id,
-          student_id: activeStudent.id,
+          student_id: activeAssignment.is_open_class ? null : activeStudent.id,
+          custom_student_name: activeAssignment.is_open_class
+            ? activeStudent.full_name
+            : null,
+          custom_class_name: activeAssignment.is_open_class
+            ? activeOpenClassName || 'Thí sinh tự do'
+            : null,
+          attempt_number: attemptNumber,
+          shuffle_nonce: attemptSeedNonce || null,
           started_at: startedAtIso || new Date().toISOString(),
           submitted_at: new Date().toISOString(),
           status: targetSubmissionStatus,
@@ -1202,6 +1587,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           violation_note: objectiveBreakdown.violation_note || null,
         });
 
+        setActiveSubmissionId(savedSubmission.id);
+
         if (sessionStorageKey) {
           localStorage.removeItem(sessionStorageKey);
         }
@@ -1217,7 +1604,17 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           persistActiveSession(
             activeAssignment.class_id,
             activeAssignment.id,
-            activeStudent.id
+            activeStudent.id,
+            {
+              submissionId: savedSubmission.id,
+              isOpenClass: Boolean(activeAssignment.is_open_class),
+              customStudentName: activeAssignment.is_open_class
+                ? activeStudent.full_name
+                : undefined,
+              customClassName: activeAssignment.is_open_class
+                ? activeOpenClassName
+                : undefined,
+            }
           );
           setDisqualifiedSubmission(savedSubmission);
           setViolationHistoryCount(savedSubmission.violation_history_count || 1);
@@ -1242,7 +1639,17 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           persistActiveSession(
             activeAssignment.class_id,
             activeAssignment.id,
-            activeStudent.id
+            activeStudent.id,
+            {
+              submissionId: savedSubmission.id,
+              isOpenClass: Boolean(activeAssignment.is_open_class),
+              customStudentName: activeAssignment.is_open_class
+                ? activeStudent.full_name
+                : undefined,
+              customClassName: activeAssignment.is_open_class
+                ? activeOpenClassName
+                : undefined,
+            }
           );
           setDisqualifiedSubmission(savedSubmission);
           setViolationHistoryCount(savedSubmission.violation_history_count || 2);
@@ -1258,6 +1665,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
         // 2. Hiển thị "Đã nộp bài thành công!" tức thì cho học sinh
         setCompletedSubmission(savedSubmission);
+        setSubmittedAttemptsHistory([]);
+        setMaxAttemptsReachedNotice(null);
         setPhase('submitted');
         setSubmitting(false);
         setSubmitStatusText('');
@@ -1279,6 +1688,10 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       exam,
       activeAssignment,
       activeStudent,
+      activeSubmissionId,
+      activeOpenClassName,
+      attemptNumber,
+      attemptSeedNonce,
       submitting,
       orderedParts.es,
       essayImageQueue,
@@ -1310,7 +1723,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       const retakeSub = await startRetakeSubmission(
         db,
         activeAssignment.id,
-        activeStudent.id
+        activeAssignment.is_open_class ? null : activeStudent.id,
+        activeSubmissionId || undefined
       );
 
       let srvMs = Date.now() + serverOffsetMs;
@@ -1351,10 +1765,25 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       setViolationHistoryCount(retakeSub.violation_history_count || 1);
       setAttemptNumber(retakeSub.attempt_number || 2);
       setAttemptSeedNonce(retakeSub.shuffle_nonce || `retake_${retakeSub.attempt_number || 2}`);
+      setActiveSubmissionId(retakeSub.id);
       setDisqualifiedSubmission(null);
       setStartedAtIso(freshStartedIso);
       setSecondsLeft(initialRemaining);
-      persistActiveSession(activeAssignment.class_id, activeAssignment.id, activeStudent.id);
+      persistActiveSession(
+        activeAssignment.class_id,
+        activeAssignment.id,
+        activeStudent.id,
+        {
+          submissionId: retakeSub.id,
+          isOpenClass: Boolean(activeAssignment.is_open_class),
+          customStudentName: activeAssignment.is_open_class
+            ? activeStudent.full_name
+            : undefined,
+          customClassName: activeAssignment.is_open_class
+            ? activeOpenClassName
+            : undefined,
+        }
+      );
       setPhase('taking');
     } catch (err) {
       setRetakeError(
@@ -1370,6 +1799,8 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     db,
     activeAssignment,
     activeStudent,
+    activeSubmissionId,
+    activeOpenClassName,
     retakeLoading,
     serverOffsetMs,
     sessionStorageKey,
@@ -1400,9 +1831,18 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               ? 'Trừ 20% điểm (Chuyển tab 1 lần - Từng vi phạm quy chế lần 1)'
               : 'Trừ 20% điểm (Chuyển tab lần 1)',
         });
-        await upsertSubmission(db, {
+        const saved = await upsertSubmission(db, {
+          submission_id: activeSubmissionId,
           assignment_id: activeAssignment.id,
-          student_id: activeStudent.id,
+          student_id: activeAssignment.is_open_class ? null : activeStudent.id,
+          custom_student_name: activeAssignment.is_open_class
+            ? activeStudent.full_name
+            : null,
+          custom_class_name: activeAssignment.is_open_class
+            ? activeOpenClassName || 'Thí sinh tự do'
+            : null,
+          attempt_number: attemptNumber,
+          shuffle_nonce: attemptSeedNonce || null,
           started_at: startedAtIso || new Date().toISOString(),
           submitted_at: new Date().toISOString(),
           status: 'in_progress',
@@ -1418,6 +1858,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           violation_history_count: violationHistoryCount,
           violation_note: checkpointAuto.violation_note || null,
         });
+        setActiveSubmissionId(saved.id);
       } catch {
         // Giữ trạng thái localStorage nếu mạng tạm gián đoạn; điểm phạt vẫn áp dụng khi nộp bài
       }
@@ -1426,6 +1867,10 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       db,
       activeAssignment,
       activeStudent,
+      activeSubmissionId,
+      activeOpenClassName,
+      attemptNumber,
+      attemptSeedNonce,
       startedAtIso,
       questions,
       mcAnswers,
@@ -1685,8 +2130,10 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       ? Math.max(0, Math.ceil((startMs - lobbyNowMs) / 1000))
       : 0;
     const isLockedSingleClass = Boolean(lockedAssignmentId || assignments.length === 1);
-    const lockedClassName =
-      (selectedAssignment?.classes as ClassRecord | undefined)?.name || 'Lớp';
+    const isOpenClassRoom = Boolean(selectedAssignment?.is_open_class);
+    const lockedClassName = isOpenClassRoom
+      ? 'Lớp tự do (Thí sinh tự nhập tên)'
+      : `Lớp ${(selectedAssignment?.classes as ClassRecord | undefined)?.name || 'Lớp'}`;
 
     return (
       <div className="mx-auto max-w-2xl px-4 py-8 space-y-6">
@@ -1708,16 +2155,42 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           ) : (
             <form onSubmit={handleStartExam} className="space-y-5">
               {isLockedSingleClass ? (
-                <div className="rounded-xl border border-blue-200 bg-blue-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                <div
+                  className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 ${
+                    isOpenClassRoom
+                      ? 'border-indigo-200 bg-indigo-50/70'
+                      : 'border-blue-200 bg-blue-50/70'
+                  }`}
+                >
                   <div>
-                    <span className="text-xs font-medium text-blue-700">Lớp dự thi</span>
-                    <p className="text-base font-extrabold text-blue-950">
-                      Lớp {lockedClassName}
+                    <span
+                      className={`text-xs font-medium ${
+                        isOpenClassRoom ? 'text-indigo-700' : 'text-blue-700'
+                      }`}
+                    >
+                      Hình thức phòng thi
+                    </span>
+                    <p
+                      className={`text-base font-extrabold ${
+                        isOpenClassRoom ? 'text-indigo-950' : 'text-blue-950'
+                      }`}
+                    >
+                      {lockedClassName}
                     </p>
                   </div>
                   <div className="text-right">
-                    <span className="text-xs font-medium text-blue-700">Thời gian làm bài</span>
-                    <p className="text-base font-extrabold text-blue-950">
+                    <span
+                      className={`text-xs font-medium ${
+                        isOpenClassRoom ? 'text-indigo-700' : 'text-blue-700'
+                      }`}
+                    >
+                      Thời gian làm bài
+                    </span>
+                    <p
+                      className={`text-base font-extrabold ${
+                        isOpenClassRoom ? 'text-indigo-950' : 'text-blue-950'
+                      }`}
+                    >
                       {selectedAssignment?.duration_minutes} phút
                     </p>
                   </div>
@@ -1725,17 +2198,19 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               ) : (
                 <div>
                   <label className="block text-sm font-semibold text-slate-800 mb-1.5">
-                    1. Chọn lớp của bạn
+                    1. Chọn lớp / phòng thi của bạn
                   </label>
                   <select
-                    value={selectedClassId}
-                    onChange={(e) => setSelectedClassId(e.target.value)}
+                    value={selectedAssignmentId}
+                    onChange={(e) => setSelectedAssignmentId(e.target.value)}
                     className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
                   >
                     {assignments.map((assign) => (
-                      <option key={assign.id} value={assign.class_id}>
-                        Lớp {(assign.classes as ClassRecord | undefined)?.name || 'Lớp'} —{' '}
-                        {assign.duration_minutes} phút
+                      <option key={assign.id} value={assign.id}>
+                        {assign.is_open_class
+                          ? 'Lớp tự do (Tự nhập tên)'
+                          : `Lớp ${(assign.classes as ClassRecord | undefined)?.name || 'Lớp'}`}{' '}
+                        — {assign.duration_minutes} phút
                       </option>
                     ))}
                   </select>
@@ -1793,55 +2268,101 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                 </div>
               )}
 
-              <div className="space-y-2">
-                <label className="block text-sm font-semibold text-slate-800">
-                  {isLockedSingleClass ? '1.' : '2.'} Chọn Họ tên / Số báo danh (SBD) của bạn
-                </label>
-                <input
-                  type="text"
-                  value={studentFilter}
-                  onChange={(e) => setStudentFilter(e.target.value)}
-                  placeholder="Gõ nhanh tên hoặc SBD của bạn..."
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
-                />
+              {isOpenClassRoom ? (
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="block text-sm font-semibold text-slate-800">
+                      {isLockedSingleClass ? '1.' : '2.'} Họ và tên thí sinh{' '}
+                      <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={openStudentNameInput}
+                      onChange={(e) => setOpenStudentNameInput(e.target.value)}
+                      onBlur={() => {
+                        if (openStudentNameInput.trim()) {
+                          setOpenStudentNameInput((prev) => formatVietnamesePersonName(prev));
+                        }
+                      }}
+                      placeholder="Nhập đầy đủ Họ và tên (VD: Nguyễn Văn An)"
+                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-medium text-slate-900 focus:border-indigo-500 focus:outline-none"
+                      required
+                    />
+                  </div>
 
-                {loadingStudents ? (
-                  <p className="text-xs text-slate-500 py-2">Đang tải danh sách lớp...</p>
-                ) : (
-                  <select
-                    size={Math.min(6, Math.max(2, filteredStudents.length))}
-                    value={selectedStudentId}
-                    onChange={(e) => setSelectedStudentId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white p-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
-                  >
-                    {filteredStudents.length === 0 ? (
-                      <option value="" disabled>
-                        Không tìm thấy học sinh phù hợp trong lớp này
-                      </option>
-                    ) : (
-                      filteredStudents.map((st) => (
-                        <option key={st.id} value={st.id} className="py-1.5 px-2 rounded">
-                          [{st.student_code}] {st.full_name}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                )}
-              </div>
+                  <div className="space-y-1.5">
+                    <label className="block text-sm font-semibold text-slate-800">
+                      {isLockedSingleClass ? '2.' : '3.'} Lớp / Đơn vị{' '}
+                      <span className="text-xs font-normal text-slate-500">(tùy chọn)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={openClassNameInput}
+                      onChange={(e) => setOpenClassNameInput(e.target.value)}
+                      placeholder="Ví dụ: 12A1 (để trống mặc định là Thí sinh tự do)"
+                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
 
-              {selectedAssignment?.require_access_code && (
-                <div>
-                  <label className="block text-sm font-semibold text-slate-800 mb-1.5">
-                    {isLockedSingleClass ? '2.' : '3.'} Nhập mã truy cập cá nhân / SBD
-                  </label>
-                  <input
-                    type="text"
-                    value={accessPinInput}
-                    onChange={(e) => setAccessPinInput(e.target.value)}
-                    placeholder="Nhập mã truy cập hoặc SBD do giáo viên cung cấp..."
-                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono uppercase focus:border-blue-500 focus:outline-none"
-                  />
+                  {(selectedAssignment?.max_attempts ?? 2) >= 2 && (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900">
+                      Phòng thi tự do cho phép tối đa <strong>2 lượt làm bài</strong>. Nếu làm lại lần 2, hệ thống tự động đảo lại đề (nếu bật) và lưu kèm ghi chú <strong>Làm lần 2</strong>.
+                    </div>
+                  )}
                 </div>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <label className="block text-sm font-semibold text-slate-800">
+                      {isLockedSingleClass ? '1.' : '2.'} Chọn Họ tên / Số báo danh (SBD) của bạn
+                    </label>
+                    <input
+                      type="text"
+                      value={studentFilter}
+                      onChange={(e) => setStudentFilter(e.target.value)}
+                      placeholder="Gõ nhanh tên hoặc SBD của bạn..."
+                      className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                    />
+
+                    {loadingStudents ? (
+                      <p className="text-xs text-slate-500 py-2">Đang tải danh sách lớp...</p>
+                    ) : (
+                      <select
+                        size={Math.min(6, Math.max(2, filteredStudents.length))}
+                        value={selectedStudentId}
+                        onChange={(e) => setSelectedStudentId(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 bg-white p-2 text-sm text-slate-900 focus:border-blue-500 focus:outline-none"
+                      >
+                        {filteredStudents.length === 0 ? (
+                          <option value="" disabled>
+                            Không tìm thấy học sinh phù hợp trong lớp này
+                          </option>
+                        ) : (
+                          filteredStudents.map((st) => (
+                            <option key={st.id} value={st.id} className="py-1.5 px-2 rounded">
+                              [{st.student_code}] {st.full_name}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    )}
+                  </div>
+
+                  {selectedAssignment?.require_access_code && (
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        {isLockedSingleClass ? '2.' : '3.'} Nhập mã truy cập cá nhân / SBD
+                      </label>
+                      <input
+                        type="text"
+                        value={accessPinInput}
+                        onChange={(e) => setAccessPinInput(e.target.value)}
+                        placeholder="Nhập mã truy cập hoặc SBD do giáo viên cung cấp..."
+                        className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-mono uppercase focus:border-blue-500 focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </>
               )}
 
               {lobbyError && (
@@ -1854,16 +2375,24 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               <button
                 type="submit"
                 disabled={
+                  startingExam ||
                   !selectedAssignment ||
-                  students.length === 0 ||
+                  (!isOpenClassRoom && students.length === 0) ||
+                  (isOpenClassRoom && !openStudentNameInput.trim()) ||
                   isBeforeStart ||
                   isAfterEnd
                 }
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
-                <UserCheck className="h-4 w-4" />
+                {startingExam ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <UserCheck className="h-4 w-4" />
+                )}
                 <span>
-                  {isAfterEnd
+                  {startingExam
+                    ? 'Đang kiểm tra phòng thi...'
+                    : isAfterEnd
                     ? 'Phòng thi đã đóng'
                     : isBeforeStart
                     ? 'Chưa đến giờ mở đề'
@@ -1873,6 +2402,84 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             </form>
           )}
         </div>
+
+        {/* Hộp thoại xác nhận làm lại lần 2 cho thí sinh Lớp tự do */}
+        {openRetakeConfirm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/65 backdrop-blur-sm p-4">
+            <div className="w-full max-w-md rounded-2xl border border-indigo-200 bg-white p-6 shadow-2xl space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700">
+                  <RefreshCw className="h-5 w-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Xác nhận làm lại lần 2
+                  </h2>
+                  <p className="text-xs text-slate-600">
+                    Thí sinh: <strong className="text-slate-900">{openRetakeConfirm.studentName}</strong> ({openRetakeConfirm.className})
+                  </p>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-3.5 text-sm text-slate-800 leading-relaxed space-y-1.5">
+                <p>
+                  Hệ thống ghi nhận bạn đã hoàn thành bài thi này 1 lần. Bạn có muốn tiếp tục làm lại lần 2 không?{' '}
+                  <strong>(Kết quả lần 2 sẽ được lưu kèm ghi chú &apos;Làm lần 2&apos;)</strong>
+                </p>
+                <p className="text-xs text-indigo-800 font-medium">
+                  Điểm lần 1 đã lưu: <strong>{openRetakeConfirm.attempt1Submission.final_score} điểm</strong>
+                </p>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleConfirmOpenSecondAttempt}
+                  disabled={startingExam}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {startingExam ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-4 w-4" />
+                  )}
+                  <span>Đồng ý, vào làm lại lần 2</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={startingExam}
+                  onClick={() => {
+                    const sub1 = openRetakeConfirm.attempt1Submission;
+                    const vs = buildVirtualOpenStudent(
+                      openRetakeConfirm.studentName,
+                      1,
+                      sub1.id
+                    );
+                    setActiveAssignment(openRetakeConfirm.assignment);
+                    setActiveStudent(vs);
+                    setActiveOpenClassName(openRetakeConfirm.className);
+                    setSubmittedAttemptsHistory([sub1]);
+                    setMaxAttemptsReachedNotice(null);
+                    setCompletedSubmission(sub1);
+                    setOpenRetakeConfirm(null);
+                    setPhase('submitted');
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Xem lại kết quả lần 1
+                </button>
+                <button
+                  type="button"
+                  disabled={startingExam}
+                  onClick={() => setOpenRetakeConfirm(null)}
+                  className="w-full py-1.5 text-xs text-slate-500 hover:text-slate-800"
+                >
+                  Quay lại
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -2056,10 +2663,71 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   if (phase === 'submitted' && completedSubmission) {
     const scoreData = completedSubmission.auto_score;
     const essayGrades = Object.values(scoreData?.essay_grading || {});
-    const violationSummary = getSubmissionViolationSummary(completedSubmission);
+    const violationSummary = getSubmissionViolationSummary({
+      ...completedSubmission,
+      exam_assignments: activeAssignment || completedSubmission.exam_assignments,
+    });
+    const isOpenResult = Boolean(activeAssignment?.is_open_class || completedSubmission.custom_student_name);
 
     return (
       <div className="mx-auto max-w-4xl px-4 py-8 space-y-6">
+        {maxAttemptsReachedNotice && (
+          <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 sm:p-5 flex items-start gap-3 shadow-sm">
+            <AlertCircle className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="text-sm font-extrabold text-amber-950">
+                {maxAttemptsReachedNotice}
+              </p>
+              <p className="text-xs text-amber-800">
+                Dưới đây là kết quả các lượt bạn đã nộp. Bạn có thể chuyển qua lại giữa các lượt để xem chi tiết từng lần làm bài.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {submittedAttemptsHistory.length > 1 && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {submittedAttemptsHistory.map((item, idx) => {
+              const attNum = item.attempt_number || idx + 1;
+              const isSelected = item.id === completedSubmission.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setCompletedSubmission(item)}
+                  className={`rounded-xl border p-3.5 text-left transition-all flex items-center justify-between gap-3 ${
+                    isSelected
+                      ? 'border-indigo-500 bg-indigo-50/80 ring-1 ring-indigo-500'
+                      : 'border-slate-200 bg-white hover:border-indigo-200'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-slate-900">
+                        Lần {attNum}
+                      </span>
+                      {attNum >= 2 && (
+                        <span className="rounded-full bg-purple-100 border border-purple-200 px-2 py-0.5 text-[10px] font-bold text-purple-800">
+                          Làm lần 2
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Nộp lúc:{' '}
+                      {item.submitted_at
+                        ? new Date(item.submitted_at).toLocaleString('vi-VN')
+                        : '—'}
+                    </p>
+                  </div>
+                  <span className="rounded-lg bg-blue-600 px-3 py-1 text-sm font-extrabold text-white">
+                    {item.final_score} đ
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         <div
           className={`rounded-2xl border bg-white p-6 sm:p-8 shadow-sm space-y-5 ${
             violationSummary.violationStatus === 'violated'
@@ -2087,14 +2755,41 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                 )}
               </div>
               <div>
-                <h1 className="text-xl font-bold text-slate-900">
-                  {violationSummary.violationStatus === 'violated'
-                    ? 'Bài thi đã bị thu (VI PHẠM QUY CHẾ)'
-                    : 'Đã nộp bài thành công!'}
-                </h1>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-xl font-bold text-slate-900">
+                    {violationSummary.violationStatus === 'violated'
+                      ? 'Bài thi đã bị thu (VI PHẠM QUY CHẾ)'
+                      : 'Đã nộp bài thành công!'}
+                  </h1>
+                  {violationSummary.isSecondOpenAttempt && (
+                    <span className="inline-flex rounded-full bg-purple-100 border border-purple-300 px-2.5 py-0.5 text-xs font-bold text-purple-800">
+                      Làm lần 2
+                    </span>
+                  )}
+                </div>
                 <p className="text-sm text-slate-600">
-                  Thí sinh: <span className="font-semibold">{activeStudent?.full_name}</span> (SBD:{' '}
-                  <span className="font-mono font-semibold">{activeStudent?.student_code}</span>)
+                  Thí sinh:{' '}
+                  <span className="font-semibold">
+                    {completedSubmission.custom_student_name || activeStudent?.full_name}
+                  </span>{' '}
+                  {isOpenResult ? (
+                    <>
+                      • Lớp/Đơn vị:{' '}
+                      <span className="font-semibold text-indigo-700">
+                        {completedSubmission.custom_class_name ||
+                          activeOpenClassName ||
+                          'Thí sinh tự do'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      (SBD:{' '}
+                      <span className="font-mono font-semibold">
+                        {activeStudent?.student_code}
+                      </span>
+                      )
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -2291,8 +2986,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
   // ==================== PHASE 2: TAKING EXAM ====================
   const isTimeCritical = secondsLeft <= 300;
-  const activeClassName =
-    (activeAssignment?.classes as ClassRecord | undefined)?.name || '';
+  const activeClassName = activeAssignment?.is_open_class
+    ? activeOpenClassName || 'Thí sinh tự do'
+    : (activeAssignment?.classes as ClassRecord | undefined)?.name || '';
 
   const blockNonInputCopy = (e: React.ClipboardEvent | React.MouseEvent) => {
     if (isEditableFormTarget(e.target)) return;
@@ -2313,16 +3009,32 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             <h1 className="text-sm sm:text-base font-bold text-slate-900 line-clamp-1">
               {exam.title}
             </h1>
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-slate-600 flex flex-wrap items-center gap-1.5">
               {activeClassName && (
                 <>
-                  <span className="font-semibold text-blue-700">Lớp {activeClassName}</span> •{' '}
+                  <span className="font-semibold text-blue-700">
+                    {activeAssignment?.is_open_class ? activeClassName : `Lớp ${activeClassName}`}
+                  </span>{' '}
+                  •{' '}
                 </>
               )}
-              Thí sinh: <span className="font-semibold">{activeStudent?.full_name}</span> • SBD:{' '}
-              <span className="font-mono font-semibold text-blue-700">
-                {activeStudent?.student_code}
+              <span>
+                Thí sinh: <span className="font-semibold">{activeStudent?.full_name}</span>
               </span>
+              {!activeAssignment?.is_open_class && (
+                <>
+                  {' '}
+                  • SBD:{' '}
+                  <span className="font-mono font-semibold text-blue-700">
+                    {activeStudent?.student_code}
+                  </span>
+                </>
+              )}
+              {activeAssignment?.is_open_class && attemptNumber >= 2 && (
+                <span className="inline-flex rounded-full bg-purple-100 border border-purple-300 px-2 py-0.5 text-[10px] font-bold text-purple-800">
+                  Làm lần {attemptNumber}
+                </span>
+              )}
             </p>
           </div>
 

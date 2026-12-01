@@ -65,12 +65,14 @@ CREATE TABLE IF NOT EXISTS exam_questions (
     created_at timestamp with time zone DEFAULT now()
 );
 
--- 5. Giao đề & Cấu hình phòng thi theo lớp
+-- 5. Giao đề & Cấu hình phòng thi theo lớp (hỗ trợ cả Lớp tự do)
 CREATE TABLE IF NOT EXISTS exam_assignments (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     exam_id uuid NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
-    class_id uuid NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+    class_id uuid REFERENCES classes(id) ON DELETE CASCADE,
     teacher_id text NOT NULL DEFAULT 'admin_thuan',
+    is_open_class boolean NOT NULL DEFAULT false,
+    max_attempts integer NOT NULL DEFAULT 1,
     start_time timestamp with time zone NOT NULL,
     end_time timestamp with time zone NOT NULL,
     duration_minutes integer NOT NULL CHECK (duration_minutes > 0),
@@ -85,8 +87,10 @@ CREATE TABLE IF NOT EXISTS exam_assignments (
 CREATE TABLE IF NOT EXISTS submissions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     assignment_id uuid NOT NULL REFERENCES exam_assignments(id) ON DELETE CASCADE,
-    student_id uuid NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    student_id uuid REFERENCES students(id) ON DELETE CASCADE,
     teacher_id text NOT NULL DEFAULT 'admin_thuan',
+    custom_student_name text,
+    custom_class_name text,
     started_at timestamp with time zone DEFAULT now(),
     submitted_at timestamp with time zone DEFAULT now(),
     status text NOT NULL DEFAULT 'submitted' CHECK (status IN ('in_progress', 'submitted', 'grading_essay', 'graded', 'disqualified_cooldown', 'permanently_disqualified')),
@@ -113,7 +117,13 @@ ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'a
 ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
+ALTER TABLE exam_assignments ALTER COLUMN class_id DROP NOT NULL;
+ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS is_open_class boolean NOT NULL DEFAULT false;
+ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 1;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
+ALTER TABLE submissions ALTER COLUMN student_id DROP NOT NULL;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS custom_student_name text;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS custom_class_name text;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS tab_switch_count integer DEFAULT 0;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS penalty_percent numeric DEFAULT 0;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_note text;
@@ -125,6 +135,13 @@ ALTER TABLE submissions ADD COLUMN IF NOT EXISTS shuffle_nonce text;
 ALTER TABLE submissions DROP CONSTRAINT IF EXISTS submissions_status_check;
 ALTER TABLE submissions ADD CONSTRAINT submissions_status_check
     CHECK (status IN ('in_progress', 'submitted', 'grading_essay', 'graded', 'disqualified_cooldown', 'permanently_disqualified'));
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_exam_assignments_open_unique
+    ON exam_assignments(exam_id, teacher_id)
+    WHERE is_open_class = true;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_open_attempt
+    ON submissions (assignment_id, LOWER(REGEXP_REPLACE(BTRIM(custom_student_name), '\s+', ' ', 'g')), attempt_number)
+    WHERE student_id IS NULL AND custom_student_name IS NOT NULL;
 
 ALTER TABLE classes DROP CONSTRAINT IF EXISTS classes_name_key;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_classes_teacher_name ON classes(teacher_id, name);

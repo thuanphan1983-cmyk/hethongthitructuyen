@@ -366,6 +366,79 @@ export function preserveSubmissionAntiCheat(
   });
 }
 
+export const OPEN_CLASS_FILTER_ID = '__OPEN_CLASS__';
+
+/**
+ * Chuẩn hóa viết hoa chữ cái đầu mỗi từ cho Họ tên tiếng Việt (VD: "  nguyễn  văn an " -> "Nguyễn Văn An").
+ */
+export function formatVietnamesePersonName(raw: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  if (!cleaned) return '';
+  return cleaned
+    .split(' ')
+    .map((word) => {
+      const chars = Array.from(word);
+      if (chars.length === 0) return '';
+      return (
+        chars[0].toLocaleUpperCase('vi-VN') +
+        chars.slice(1).join('').toLocaleLowerCase('vi-VN')
+      );
+    })
+    .join(' ');
+}
+
+export function normalizeOpenStudentNameKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+}
+
+export function normalizeOpenClassName(raw?: string | null): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ');
+  return cleaned || 'Thí sinh tự do';
+}
+
+export function getSubmissionDisplayStudent(sub: {
+  student_id?: string | null;
+  custom_student_name?: string | null;
+  custom_class_name?: string | null;
+  attempt_number?: number;
+  students?: {
+    full_name?: string;
+    student_code?: string;
+    classes?: { name?: string };
+  } | null;
+  exam_assignments?: { is_open_class?: boolean } | null;
+}): {
+  fullName: string;
+  studentCode: string;
+  className: string;
+  isOpenStudent: boolean;
+} {
+  const isOpenStudent = Boolean(
+    !sub.student_id || sub.custom_student_name || sub.exam_assignments?.is_open_class
+  );
+  const fullName =
+    (sub.custom_student_name && sub.custom_student_name.trim()) ||
+    sub.students?.full_name ||
+    (isOpenStudent ? 'Thí sinh tự do' : 'Học sinh');
+  const attemptNum = Math.max(1, Number(sub.attempt_number) || 1);
+  const studentCode =
+    sub.students?.student_code ||
+    (isOpenStudent ? (attemptNum >= 2 ? `TD-L${attemptNum}` : 'TỰ DO') : '—');
+  const className =
+    (sub.custom_class_name && sub.custom_class_name.trim()) ||
+    sub.students?.classes?.name ||
+    (isOpenStudent ? 'Thí sinh tự do' : '—');
+
+  return { fullName, studentCode, className, isOpenStudent };
+}
+
 export type ViolationDisplayCategory =
   | 'valid'
   | 'retake_valid'
@@ -384,6 +457,8 @@ export interface SubmissionViolationSummary {
   cooldownRemainingSeconds: number;
   rawScore: number;
   finalScore: number;
+  attemptNumber: number;
+  isSecondOpenAttempt: boolean;
   statusLabel: string;
   violationNote: string;
 }
@@ -391,6 +466,9 @@ export interface SubmissionViolationSummary {
 export function getSubmissionViolationSummary(
   sub: {
     status?: string;
+    student_id?: string | null;
+    custom_student_name?: string | null;
+    attempt_number?: number;
     final_score?: number;
     tab_switch_count?: number;
     penalty_percent?: number;
@@ -400,6 +478,7 @@ export function getSubmissionViolationSummary(
     has_previous_violation?: boolean;
     server_now?: string;
     auto_score?: Partial<AutoScoreBreakdown> | null;
+    exam_assignments?: { is_open_class?: boolean } | null;
   },
   referenceNowMs?: number
 ): SubmissionViolationSummary {
@@ -422,6 +501,11 @@ export function getSubmissionViolationSummary(
     Number(sub.violation_history_count) || 0,
     Number(auto.violation_history_count) || 0
   );
+  const attemptNumber = Math.max(1, Number(sub.attempt_number) || 1);
+  const isOpenStudent = Boolean(
+    !sub.student_id || sub.custom_student_name || sub.exam_assignments?.is_open_class
+  );
+  const isSecondOpenAttempt = isOpenStudent && attemptNumber >= 2;
   const isCooldownLocked = sub.status === 'disqualified_cooldown';
   const isPermanentlyLocked = sub.status === 'permanently_disqualified';
   const cooldownRemainingSeconds = isCooldownLocked
@@ -491,17 +575,29 @@ export function getSubmissionViolationSummary(
     displayCategory = 'warning_20';
     statusLabel =
       hasPreviousViolation || violationHistoryCount >= 1
-        ? 'Trừ 20% điểm (Chuyển tab 1 lần - Từng vi phạm quy chế lần 1)'
-        : 'Trừ 20% (Chuyển tab 1 lần)';
+        ? 'Trừ 20% điểm - Chuyển tab 1 lần (Từng vi phạm)'
+        : 'Trừ 20% điểm - Chuyển tab 1 lần';
   } else if (hasPreviousViolation || violationHistoryCount >= 1) {
     displayCategory = 'retake_valid';
     statusLabel = 'Hợp lệ (Làm lại sau khi vi phạm quy chế lần 1)';
   }
 
+  if (isSecondOpenAttempt) {
+    if (displayCategory === 'valid') {
+      statusLabel = 'Làm lần 2';
+    } else {
+      statusLabel = `Làm lần 2 | ${statusLabel}`;
+    }
+  }
+
   const violationNote =
     sub.violation_note ||
     auto.violation_note ||
-    (isPermanentlyLocked || isCooldownLocked || violationStatus === 'violated' || violationStatus === 'warning_20_percent'
+    (isSecondOpenAttempt ||
+    isPermanentlyLocked ||
+    isCooldownLocked ||
+    violationStatus === 'violated' ||
+    violationStatus === 'warning_20_percent'
       ? statusLabel
       : '');
 
@@ -515,6 +611,8 @@ export function getSubmissionViolationSummary(
     cooldownRemainingSeconds,
     rawScore,
     finalScore,
+    attemptNumber,
+    isSecondOpenAttempt,
     statusLabel,
     violationNote,
   };

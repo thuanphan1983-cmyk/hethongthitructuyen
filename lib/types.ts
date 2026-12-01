@@ -168,8 +168,10 @@ export interface ExamQuestionRecord {
 export interface ExamAssignmentRecord {
   id: string;
   exam_id: string;
-  class_id: string;
+  class_id: string | null;
   teacher_id?: string;
+  is_open_class?: boolean;
+  max_attempts?: number;
   start_time: string;
   end_time: string;
   duration_minutes: number;
@@ -263,8 +265,10 @@ export interface AutoScoreBreakdown {
 export interface SubmissionRecord {
   id: string;
   assignment_id: string;
-  student_id: string;
+  student_id: string | null;
   teacher_id?: string;
+  custom_student_name?: string | null;
+  custom_class_name?: string | null;
   started_at: string | null;
   submitted_at: string | null;
   status: SubmissionStatus;

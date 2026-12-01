@@ -1,6 +1,12 @@
 import { randomUUID } from 'crypto';
 import { getNeonSql } from './neon';
-import { VIOLATION_COOLDOWN_SECONDS } from './scoring';
+import {
+  OPEN_CLASS_FILTER_ID,
+  VIOLATION_COOLDOWN_SECONDS,
+  formatVietnamesePersonName,
+  normalizeOpenClassName,
+  normalizeOpenStudentNameKey,
+} from './scoring';
 import {
   ROOT_TEACHER_FULLNAME,
   ROOT_TEACHER_ID,
@@ -101,8 +107,13 @@ function mapAssignmentRow(row: Record<string, unknown>): ExamAssignmentRecord {
   return {
     id: String(row.id),
     exam_id: String(row.exam_id),
-    class_id: String(row.class_id),
+    class_id: row.class_id ? String(row.class_id) : null,
     ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
+    is_open_class: Boolean(row.is_open_class),
+    max_attempts: Math.max(
+      1,
+      Number(row.max_attempts ?? (row.is_open_class ? 2 : 1))
+    ),
     start_time: toIso(row.start_time),
     end_time: toIso(row.end_time),
     duration_minutes: Number(row.duration_minutes ?? 45),
@@ -123,6 +134,20 @@ async function ensureSubmissionsAntiCheatColumnsNeon(
 ): Promise<void> {
   if (!ensureAntiCheatColumnsPromise) {
     ensureAntiCheatColumnsPromise = (async () => {
+      await sql.query(`ALTER TABLE exam_assignments ALTER COLUMN class_id DROP NOT NULL`);
+      await sql.query(
+        `ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS is_open_class boolean NOT NULL DEFAULT false`
+      );
+      await sql.query(
+        `ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 1`
+      );
+      await sql.query(`ALTER TABLE submissions ALTER COLUMN student_id DROP NOT NULL`);
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS custom_student_name text`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS custom_class_name text`
+      );
       await sql.query(
         `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS tab_switch_count integer DEFAULT 0`
       );
@@ -147,6 +172,16 @@ async function ensureSubmissionsAntiCheatColumnsNeon(
       await sql.query(
         `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS shuffle_nonce text`
       );
+      await sql.query(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_exam_assignments_open_unique
+          ON exam_assignments(exam_id, teacher_id)
+          WHERE is_open_class = true
+      `);
+      await sql.query(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_submissions_open_attempt
+          ON submissions (assignment_id, LOWER(REGEXP_REPLACE(BTRIM(custom_student_name), '\\s+', ' ', 'g')), attempt_number)
+          WHERE student_id IS NULL AND custom_student_name IS NOT NULL
+      `);
       await sql.query(`
         DO $$
         DECLARE
@@ -412,7 +447,12 @@ function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {
   return {
     id: String(row.id),
     assignment_id: String(row.assignment_id),
-    student_id: String(row.student_id),
+    student_id: row.student_id ? String(row.student_id) : null,
+    ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
+    custom_student_name:
+      typeof row.custom_student_name === 'string' ? row.custom_student_name : null,
+    custom_class_name:
+      typeof row.custom_class_name === 'string' ? row.custom_class_name : null,
     started_at: row.started_at ? toIso(row.started_at) : null,
     submitted_at: row.submitted_at ? toIso(row.submitted_at) : null,
     status: row.status as SubmissionRecord['status'],
@@ -468,6 +508,7 @@ export async function fetchDashboardDataNeon(teacherId = ROOT_TEACHER_ID): Promi
   const sql = getNeonSql();
   try {
     await ensureTeacherIsolationSchemaNeon(sql);
+    await ensureSubmissionsAntiCheatColumnsNeon(sql);
     const [countsRows, assignRows] = await Promise.all([
       sql.query(
         `
@@ -940,6 +981,7 @@ export async function listAssignmentsWithDetailsNeon(
 ): Promise<ExamAssignmentRecord[]> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const rows = await sql.query(
     `
     SELECT
@@ -960,7 +1002,9 @@ export async function listAssignmentsWithDetailsNeon(
 export async function upsertAssignmentsNeon(
   rows: Array<{
     exam_id: string;
-    class_id: string;
+    class_id: string | null;
+    is_open_class?: boolean;
+    max_attempts?: number;
     start_time: string;
     end_time: string;
     duration_minutes: number;
@@ -974,79 +1018,175 @@ export async function upsertAssignmentsNeon(
 
   const dedupedMap = new Map<string, (typeof rows)[number]>();
   for (const r of rows) {
-    if (!r.exam_id || !r.class_id) continue;
-    dedupedMap.set(`${r.exam_id}::${r.class_id}`, r);
+    const isOpen = Boolean(r.is_open_class);
+    if (!r.exam_id || (!isOpen && !r.class_id)) continue;
+    const key = isOpen ? `${r.exam_id}::__OPEN__` : `${r.exam_id}::${r.class_id}`;
+    dedupedMap.set(key, {
+      ...r,
+      class_id: isOpen ? null : r.class_id,
+      is_open_class: isOpen,
+      max_attempts: isOpen ? Math.max(1, Number(r.max_attempts ?? 2)) : 1,
+      require_access_code: isOpen ? false : Boolean(r.require_access_code),
+    });
   }
   const uniqueRows = Array.from(dedupedMap.values());
   if (uniqueRows.length === 0) return [];
 
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
+
+  const regularRows = uniqueRows.filter((r) => !r.is_open_class && r.class_id);
+  const openRows = uniqueRows.filter((r) => r.is_open_class);
 
   const examIds = Array.from(new Set(uniqueRows.map((r) => r.exam_id)));
-  const classIds = Array.from(new Set(uniqueRows.map((r) => r.class_id)));
+  const classIds = Array.from(
+    new Set(regularRows.map((r) => r.class_id).filter((id): id is string => Boolean(id)))
+  );
   const [ownedExams, ownedClasses] = await Promise.all([
     sql.query(`SELECT id FROM exams WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
       examIds,
       teacherId,
     ]),
-    sql.query(`SELECT id FROM classes WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
-      classIds,
-      teacherId,
-    ]),
+    classIds.length > 0
+      ? sql.query(`SELECT id FROM classes WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
+          classIds,
+          teacherId,
+        ])
+      : Promise.resolve([]),
   ]);
   if (ownedExams.length !== examIds.length || ownedClasses.length !== classIds.length) {
     throw new Error('Bạn không có quyền giao đề hoặc lớp học không thuộc tài khoản của mình.');
   }
 
-  const values: unknown[] = [];
-  const tuples: string[] = [];
-  uniqueRows.forEach((r, idx) => {
-    const base = idx * 9;
-    tuples.push(
-      `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}, $${base + 4}::timestamptz, $${base + 5}::timestamptz, $${base + 6}::int, $${base + 7}::boolean, $${base + 8}::boolean, $${base + 9}::boolean)`
-    );
-    values.push(
-      r.exam_id,
-      r.class_id,
-      teacherId,
-      r.start_time,
-      r.end_time,
-      Number(r.duration_minutes) || 45,
-      Boolean(r.shuffle_questions),
-      Boolean(r.shuffle_options),
-      Boolean(r.require_access_code)
-    );
-  });
+  const savedIds: string[] = [];
 
-  const savedRows = await sql.query(
-    `
-    WITH upserted AS (
+  if (regularRows.length > 0) {
+    const values: unknown[] = [];
+    const tuples: string[] = [];
+    regularRows.forEach((r, idx) => {
+      const base = idx * 9;
+      tuples.push(
+        `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}, false, 1, $${base + 4}::timestamptz, $${base + 5}::timestamptz, $${base + 6}::int, $${base + 7}::boolean, $${base + 8}::boolean, $${base + 9}::boolean)`
+      );
+      values.push(
+        r.exam_id,
+        r.class_id,
+        teacherId,
+        r.start_time,
+        r.end_time,
+        Number(r.duration_minutes) || 45,
+        Boolean(r.shuffle_questions),
+        Boolean(r.shuffle_options),
+        Boolean(r.require_access_code)
+      );
+    });
+
+    const regularSaved = await sql.query(
+      `
       INSERT INTO exam_assignments (
-        exam_id, class_id, teacher_id, start_time, end_time, duration_minutes,
+        exam_id, class_id, teacher_id, is_open_class, max_attempts,
+        start_time, end_time, duration_minutes,
         shuffle_questions, shuffle_options, require_access_code
       )
       VALUES ${tuples.join(', ')}
       ON CONFLICT (exam_id, class_id)
       DO UPDATE SET
         teacher_id = EXCLUDED.teacher_id,
+        is_open_class = false,
+        max_attempts = 1,
         start_time = EXCLUDED.start_time,
         end_time = EXCLUDED.end_time,
         duration_minutes = EXCLUDED.duration_minutes,
         shuffle_questions = EXCLUDED.shuffle_questions,
         shuffle_options = EXCLUDED.shuffle_options,
         require_access_code = EXCLUDED.require_access_code
-      RETURNING *
-    )
+      RETURNING id
+      `,
+      values
+    );
+    (regularSaved as Record<string, unknown>[]).forEach((row) => {
+      if (row.id) savedIds.push(String(row.id));
+    });
+  }
+
+  for (const r of openRows) {
+    const existingOpen = await sql.query(
+      `
+      SELECT id FROM exam_assignments
+      WHERE exam_id = $1::uuid AND teacher_id = $2 AND is_open_class = true
+      LIMIT 1
+      `,
+      [r.exam_id, teacherId]
+    );
+    const maxAttempts = Math.max(1, Number(r.max_attempts ?? 2));
+    if (existingOpen[0]?.id) {
+      const updated = await sql.query(
+        `
+        UPDATE exam_assignments
+        SET
+          start_time = $2::timestamptz,
+          end_time = $3::timestamptz,
+          duration_minutes = $4::int,
+          shuffle_questions = $5::boolean,
+          shuffle_options = $6::boolean,
+          require_access_code = false,
+          max_attempts = $7::int
+        WHERE id = $1::uuid
+        RETURNING id
+        `,
+        [
+          String(existingOpen[0].id),
+          r.start_time,
+          r.end_time,
+          Number(r.duration_minutes) || 45,
+          Boolean(r.shuffle_questions),
+          Boolean(r.shuffle_options),
+          maxAttempts,
+        ]
+      );
+      if (updated[0]?.id) savedIds.push(String(updated[0].id));
+    } else {
+      const inserted = await sql.query(
+        `
+        INSERT INTO exam_assignments (
+          exam_id, class_id, teacher_id, is_open_class, max_attempts,
+          start_time, end_time, duration_minutes,
+          shuffle_questions, shuffle_options, require_access_code
+        )
+        VALUES ($1::uuid, NULL, $2, true, $3::int, $4::timestamptz, $5::timestamptz, $6::int, $7::boolean, $8::boolean, false)
+        RETURNING id
+        `,
+        [
+          r.exam_id,
+          teacherId,
+          maxAttempts,
+          r.start_time,
+          r.end_time,
+          Number(r.duration_minutes) || 45,
+          Boolean(r.shuffle_questions),
+          Boolean(r.shuffle_options),
+        ]
+      );
+      if (inserted[0]?.id) savedIds.push(String(inserted[0].id));
+    }
+  }
+
+  if (savedIds.length === 0) return [];
+
+  const savedRows = await sql.query(
+    `
     SELECT
-      u.*,
+      a.*,
       row_to_json(e.*) AS exams,
       row_to_json(c.*) AS classes
-    FROM upserted u
-    LEFT JOIN exams e ON e.id = u.exam_id
-    LEFT JOIN classes c ON c.id = u.class_id
+    FROM exam_assignments a
+    LEFT JOIN exams e ON e.id = a.exam_id
+    LEFT JOIN classes c ON c.id = a.class_id
+    WHERE a.id = ANY($1::uuid[])
+    ORDER BY a.created_at DESC
     `,
-    values
+    [savedIds]
   );
 
   return (savedRows as Record<string, unknown>[]).map(mapAssignmentRow);
@@ -1072,6 +1212,7 @@ export async function loadExamRoomBundleNeon(examIdOrAssignId: string): Promise<
   serverNow: string;
 }> {
   const sql = getNeonSql();
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
   let resolvedExamId = examIdOrAssignId;
   let lockedAssignmentId: string | undefined;
 
@@ -1148,9 +1289,160 @@ export async function getStudentSubmissionNeon(
   return mapSubmissionRow(rows[0] as Record<string, unknown>);
 }
 
+export async function getOpenClassSubmissionsNeon(
+  assignmentId: string,
+  customStudentName: string
+): Promise<SubmissionRecord[]> {
+  const sql = getNeonSql();
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
+  const nameKey = normalizeOpenStudentNameKey(customStudentName);
+  if (!nameKey) return [];
+  const rows = await sql.query(
+    `
+    SELECT *, NOW() AS server_now
+    FROM submissions
+    WHERE assignment_id = $1::uuid
+      AND student_id IS NULL
+      AND LOWER(REGEXP_REPLACE(BTRIM(COALESCE(custom_student_name, '')), '\\s+', ' ', 'g')) = $2
+    ORDER BY attempt_number ASC, created_at ASC
+    `,
+    [assignmentId, nameKey]
+  );
+  return (rows as Record<string, unknown>[]).map(mapSubmissionRow);
+}
+
+export async function startOpenClassAttemptNeon(params: {
+  assignmentId: string;
+  customStudentName: string;
+  customClassName?: string | null;
+  attemptNumber?: number;
+}): Promise<SubmissionRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
+
+  const assignRows = await sql.query(
+    `
+    SELECT id, start_time, end_time, teacher_id, is_open_class, max_attempts
+    FROM exam_assignments
+    WHERE id = $1::uuid
+    LIMIT 1
+    `,
+    [params.assignmentId]
+  );
+  if (assignRows.length === 0) {
+    throw new Error('Phòng thi không tồn tại hoặc đã bị hủy.');
+  }
+  const assignRow = assignRows[0] as Record<string, unknown>;
+  if (!assignRow.is_open_class) {
+    throw new Error('Phòng thi này không bật chế độ Lớp tự do.');
+  }
+
+  const nowMs = Date.now();
+  const startMs = new Date(toIso(assignRow.start_time)).getTime();
+  const endMs = new Date(toIso(assignRow.end_time)).getTime();
+  if (nowMs < startMs - 30_000) {
+    throw new Error('Phòng thi chưa tới giờ mở đề.');
+  }
+  if (nowMs > endMs) {
+    throw new Error('Phòng thi đã đóng, không thể bắt đầu lượt làm bài mới.');
+  }
+
+  const formattedName = formatVietnamesePersonName(params.customStudentName);
+  const nameKey = normalizeOpenStudentNameKey(formattedName);
+  if (!nameKey) {
+    throw new Error('Vui lòng nhập Họ và tên thí sinh.');
+  }
+  const formattedClass = normalizeOpenClassName(params.customClassName);
+  const ownerTeacherId = String(assignRow.teacher_id || ROOT_TEACHER_ID);
+  const maxAttempts = Math.max(1, Number(assignRow.max_attempts ?? 2));
+  const requestedAttempt = Math.max(1, Math.min(2, Number(params.attemptNumber || 1)));
+
+  const existing = await getOpenClassSubmissionsNeon(params.assignmentId, formattedName);
+
+  // Chống lách khóa vi phạm bằng cách vào lại cùng tên
+  const lockedRow = existing.find(
+    (s) =>
+      s.status === 'disqualified_cooldown' || s.status === 'permanently_disqualified'
+  );
+  if (lockedRow) {
+    return lockedRow;
+  }
+
+  // Nếu có lượt đang làm dở (`in_progress`), khôi phục đúng lượt đó
+  const inProgressRow = existing.find((s) => s.status === 'in_progress');
+  if (inProgressRow) {
+    return inProgressRow;
+  }
+
+  const existingForAttempt = existing.find(
+    (s) => (s.attempt_number || 1) === requestedAttempt
+  );
+  if (existingForAttempt) {
+    return existingForAttempt;
+  }
+
+  if (requestedAttempt > maxAttempts) {
+    throw new Error(
+      `Bạn đã hoàn thành tối đa ${maxAttempts} lượt làm bài cho đề thi này.`
+    );
+  }
+
+  if (requestedAttempt === 2) {
+    const attempt1Done = existing.some((s) => (s.attempt_number || 1) === 1);
+    if (!attempt1Done) {
+      throw new Error('Chưa ghi nhận lượt làm lần 1 để bắt đầu làm lại lần 2.');
+    }
+  }
+
+  const serverNowIso = new Date(nowMs).toISOString();
+  const shuffleNonce = randomUUID();
+  const violationNote = requestedAttempt >= 2 ? 'Làm lần 2' : null;
+
+  const inserted = await sql.query(
+    `
+    INSERT INTO submissions (
+      assignment_id, student_id, teacher_id, custom_student_name, custom_class_name,
+      started_at, submitted_at, status,
+      mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
+      tab_switch_count, penalty_percent, violation_note,
+      disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
+    )
+    VALUES (
+      $1::uuid, NULL, $2, $3, $4,
+      $5::timestamptz, $5::timestamptz, 'in_progress',
+      '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, 0,
+      0, 0, $6,
+      NULL, 0, false, $7::integer, $8
+    )
+    RETURNING *, NOW() AS server_now
+    `,
+    [
+      params.assignmentId,
+      ownerTeacherId,
+      formattedName,
+      formattedClass,
+      serverNowIso,
+      violationNote,
+      requestedAttempt,
+      shuffleNonce,
+    ]
+  );
+
+  if (!inserted[0]) {
+    throw new Error('Không thể khởi tạo lượt làm bài cho thí sinh tự do.');
+  }
+  return mapSubmissionRow(inserted[0] as Record<string, unknown>);
+}
+
 export async function upsertSubmissionNeon(payload: {
+  submission_id?: string | null;
   assignment_id: string;
-  student_id: string;
+  student_id: string | null;
+  custom_student_name?: string | null;
+  custom_class_name?: string | null;
+  attempt_number?: number;
+  shuffle_nonce?: string | null;
   started_at?: string | null;
   submitted_at?: string | null;
   status: SubmissionRecord['status'];
@@ -1171,7 +1463,7 @@ export async function upsertSubmissionNeon(payload: {
   await ensureTeacherIsolationSchemaNeon(sql);
   await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const assignRows = await sql.query(
-    `SELECT start_time, end_time, teacher_id, class_id FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
+    `SELECT start_time, end_time, teacher_id, class_id, is_open_class, max_attempts FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
     [payload.assignment_id]
   );
   if (assignRows.length === 0) {
@@ -1181,13 +1473,29 @@ export async function upsertSubmissionNeon(payload: {
   const nowMs = Date.now();
   const assignRow = assignRows[0] as Record<string, unknown>;
   const ownerTeacherId = String(assignRow.teacher_id || ROOT_TEACHER_ID);
-  const assignClassId = String(assignRow.class_id || '');
-  const studentCheck = await sql.query(
-    `SELECT id FROM students WHERE id = $1::uuid AND class_id = $2::uuid LIMIT 1`,
-    [payload.student_id, assignClassId]
-  );
-  if (studentCheck.length === 0) {
-    throw new Error('Học sinh không thuộc danh sách lớp được giao bài thi này.');
+  const assignClassId = assignRow.class_id ? String(assignRow.class_id) : null;
+  const isOpenClass = Boolean(assignRow.is_open_class);
+
+  let formattedOpenName = '';
+  let formattedOpenClass = 'Thí sinh tự do';
+
+  if (isOpenClass) {
+    formattedOpenName = formatVietnamesePersonName(payload.custom_student_name || '');
+    formattedOpenClass = normalizeOpenClassName(payload.custom_class_name);
+    if (!formattedOpenName && !payload.submission_id) {
+      throw new Error('Thiếu họ và tên thí sinh cho phòng thi lớp tự do.');
+    }
+  } else {
+    if (!payload.student_id || !assignClassId) {
+      throw new Error('Thiếu thông tin học sinh hoặc lớp học.');
+    }
+    const studentCheck = await sql.query(
+      `SELECT id FROM students WHERE id = $1::uuid AND class_id = $2::uuid LIMIT 1`,
+      [payload.student_id, assignClassId]
+    );
+    if (studentCheck.length === 0) {
+      throw new Error('Học sinh không thuộc danh sách lớp được giao bài thi này.');
+    }
   }
 
   const startMs = new Date(toIso(assignRow.start_time)).getTime();
@@ -1199,14 +1507,35 @@ export async function upsertSubmissionNeon(payload: {
     throw new Error('Phòng thi đã đóng, không thể nộp bài sau giờ kết thúc.');
   }
 
+  const requestedAttemptNum = Math.max(1, Number(payload.attempt_number ?? 1));
+
   // Kiểm tra trạng thái hiện tại trên DB để chống lách khóa từ phía client
-  const existingRows = await sql.query(
-    `SELECT id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
-     FROM submissions
-     WHERE assignment_id = $1::uuid AND student_id = $2::uuid
-     LIMIT 1`,
-    [payload.assignment_id, payload.student_id]
-  );
+  const existingRows = isOpenClass
+    ? payload.submission_id
+      ? await sql.query(
+          `SELECT id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce, custom_student_name, custom_class_name
+           FROM submissions
+           WHERE id = $1::uuid AND assignment_id = $2::uuid
+           LIMIT 1`,
+          [payload.submission_id, payload.assignment_id]
+        )
+      : await sql.query(
+          `SELECT id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce, custom_student_name, custom_class_name
+           FROM submissions
+           WHERE assignment_id = $1::uuid
+             AND student_id IS NULL
+             AND LOWER(REGEXP_REPLACE(BTRIM(COALESCE(custom_student_name, '')), '\\s+', ' ', 'g')) = $2
+             AND attempt_number = $3::integer
+           LIMIT 1`,
+          [payload.assignment_id, normalizeOpenStudentNameKey(formattedOpenName), requestedAttemptNum]
+        )
+    : await sql.query(
+        `SELECT id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
+         FROM submissions
+         WHERE assignment_id = $1::uuid AND student_id = $2::uuid
+         LIMIT 1`,
+        [payload.assignment_id, payload.student_id]
+      );
   const existing = existingRows[0] as Record<string, unknown> | undefined;
 
   if (existing?.status === 'permanently_disqualified') {
@@ -1219,6 +1548,14 @@ export async function upsertSubmissionNeon(payload: {
       'Bài thi đang bị tạm khóa 10 phút do vi phạm quy chế. Vui lòng đợi hết thời gian đếm ngược để bấm làm lại.'
     );
   }
+
+  const effectiveAttemptNum = existing
+    ? Math.max(1, Number(existing.attempt_number ?? requestedAttemptNum))
+    : requestedAttemptNum;
+  const effectiveShuffleNonce =
+    (typeof existing?.shuffle_nonce === 'string' && existing.shuffle_nonce) ||
+    payload.shuffle_nonce ||
+    null;
 
   const serverNowIso = new Date(nowMs).toISOString();
   const effectiveStartedAt = payload.started_at || serverNowIso;
@@ -1258,12 +1595,24 @@ export async function upsertSubmissionNeon(payload: {
       effectiveStatus = 'permanently_disqualified';
       nextHasPreviousViolation = true;
       nextViolationHistoryCount = Math.max(2, existingViolationHistoryCount + 1);
-      violationNote = 'Khóa vĩnh viễn (Vi phạm lần 2)';
+      violationNote =
+        isOpenClass && effectiveAttemptNum >= 2
+          ? 'Làm lần 2 | Khóa vĩnh viễn (Vi phạm lần 2)'
+          : 'Khóa vĩnh viễn (Vi phạm lần 2)';
     } else {
       effectiveStatus = 'disqualified_cooldown';
       nextHasPreviousViolation = false;
       nextViolationHistoryCount = Math.max(1, existingViolationHistoryCount + 1);
-      violationNote = 'Đang bị khóa 10p (Vi phạm quy chế)';
+      violationNote =
+        isOpenClass && effectiveAttemptNum >= 2
+          ? 'Làm lần 2 | Đang bị khóa 10p (Vi phạm quy chế)'
+          : 'Đang bị khóa 10p (Vi phạm quy chế)';
+    }
+  } else if (isOpenClass && effectiveAttemptNum >= 2) {
+    if (penaltyPercent > 0 || tabSwitchCount === 1) {
+      violationNote = 'Làm lần 2 | Trừ 20% điểm - Chuyển tab 1 lần';
+    } else if (!violationNote) {
+      violationNote = 'Làm lần 2';
     }
   }
 
@@ -1282,61 +1631,166 @@ export async function upsertSubmissionNeon(payload: {
     ...(violationNote ? { violation_note: violationNote } : {}),
   };
 
-  const rows = await sql.query(
-    `
-    INSERT INTO submissions (
-      assignment_id, student_id, teacher_id, started_at, submitted_at, status,
-      mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
-      tab_switch_count, penalty_percent, violation_note,
-      disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
-    )
-    VALUES (
-      $1::uuid, $2::uuid, $3, $4::timestamptz, $5::timestamptz, $6,
-      $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::numeric,
-      $13::integer, $14::numeric, $15,
-      $16::timestamptz, $17::integer, $18::boolean, 1, NULL
-    )
-    ON CONFLICT (assignment_id, student_id)
-    DO UPDATE SET
-      teacher_id = EXCLUDED.teacher_id,
-      started_at = COALESCE(submissions.started_at, EXCLUDED.started_at),
-      submitted_at = EXCLUDED.submitted_at,
-      status = EXCLUDED.status,
-      mc_answers = EXCLUDED.mc_answers,
-      tf_answers = EXCLUDED.tf_answers,
-      short_answers = EXCLUDED.short_answers,
-      essay_images = EXCLUDED.essay_images,
-      auto_score = EXCLUDED.auto_score,
-      final_score = EXCLUDED.final_score,
-      tab_switch_count = GREATEST(COALESCE(submissions.tab_switch_count, 0), EXCLUDED.tab_switch_count),
-      penalty_percent = GREATEST(COALESCE(submissions.penalty_percent, 0), EXCLUDED.penalty_percent),
-      violation_note = COALESCE(EXCLUDED.violation_note, submissions.violation_note),
-      disqualified_at = COALESCE(EXCLUDED.disqualified_at, submissions.disqualified_at),
-      violation_history_count = GREATEST(COALESCE(submissions.violation_history_count, 0), EXCLUDED.violation_history_count),
-      has_previous_violation = (COALESCE(submissions.has_previous_violation, false) OR EXCLUDED.has_previous_violation)
-    RETURNING *, NOW() AS server_now
-    `,
-    [
-      payload.assignment_id,
-      payload.student_id,
-      ownerTeacherId,
-      effectiveStartedAt,
-      serverNowIso,
-      effectiveStatus,
-      JSON.stringify(payload.mc_answers || {}),
-      JSON.stringify(payload.tf_answers || {}),
-      JSON.stringify(payload.short_answers || {}),
-      JSON.stringify(payload.essay_images || {}),
-      JSON.stringify(enrichedAutoScore),
-      finalScore,
-      tabSwitchCount,
-      penaltyPercent,
-      violationNote,
-      nextDisqualifiedAt,
-      nextViolationHistoryCount,
-      nextHasPreviousViolation,
-    ]
-  );
+  let rows: unknown[];
+  if (isOpenClass) {
+    const finalName =
+      formattedOpenName ||
+      (typeof existing?.custom_student_name === 'string' ? existing.custom_student_name : 'Thí sinh tự do');
+    const finalClass =
+      formattedOpenClass ||
+      (typeof existing?.custom_class_name === 'string' ? existing.custom_class_name : 'Thí sinh tự do');
+
+    if (existing?.id) {
+      rows = await sql.query(
+        `
+        UPDATE submissions
+        SET
+          teacher_id = $2,
+          custom_student_name = COALESCE(NULLIF($3, ''), custom_student_name),
+          custom_class_name = COALESCE(NULLIF($4, ''), custom_class_name),
+          started_at = COALESCE(submissions.started_at, $5::timestamptz),
+          submitted_at = $6::timestamptz,
+          status = $7,
+          mc_answers = $8::jsonb,
+          tf_answers = $9::jsonb,
+          short_answers = $10::jsonb,
+          essay_images = $11::jsonb,
+          auto_score = $12::jsonb,
+          final_score = $13::numeric,
+          tab_switch_count = GREATEST(COALESCE(submissions.tab_switch_count, 0), $14::integer),
+          penalty_percent = GREATEST(COALESCE(submissions.penalty_percent, 0), $15::numeric),
+          violation_note = COALESCE($16, submissions.violation_note),
+          disqualified_at = COALESCE($17::timestamptz, submissions.disqualified_at),
+          violation_history_count = GREATEST(COALESCE(submissions.violation_history_count, 0), $18::integer),
+          has_previous_violation = (COALESCE(submissions.has_previous_violation, false) OR $19::boolean),
+          shuffle_nonce = COALESCE(submissions.shuffle_nonce, $20)
+        WHERE id = $1::uuid
+        RETURNING *, NOW() AS server_now
+        `,
+        [
+          String(existing.id),
+          ownerTeacherId,
+          finalName,
+          finalClass,
+          effectiveStartedAt,
+          serverNowIso,
+          effectiveStatus,
+          JSON.stringify(payload.mc_answers || {}),
+          JSON.stringify(payload.tf_answers || {}),
+          JSON.stringify(payload.short_answers || {}),
+          JSON.stringify(payload.essay_images || {}),
+          JSON.stringify(enrichedAutoScore),
+          finalScore,
+          tabSwitchCount,
+          penaltyPercent,
+          violationNote,
+          nextDisqualifiedAt,
+          nextViolationHistoryCount,
+          nextHasPreviousViolation,
+          effectiveShuffleNonce,
+        ]
+      );
+    } else {
+      rows = await sql.query(
+        `
+        INSERT INTO submissions (
+          assignment_id, student_id, teacher_id, custom_student_name, custom_class_name,
+          started_at, submitted_at, status,
+          mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
+          tab_switch_count, penalty_percent, violation_note,
+          disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
+        )
+        VALUES (
+          $1::uuid, NULL, $2, $3, $4,
+          $5::timestamptz, $6::timestamptz, $7,
+          $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::numeric,
+          $14::integer, $15::numeric, $16,
+          $17::timestamptz, $18::integer, $19::boolean, $20::integer, $21
+        )
+        RETURNING *, NOW() AS server_now
+        `,
+        [
+          payload.assignment_id,
+          ownerTeacherId,
+          finalName,
+          finalClass,
+          effectiveStartedAt,
+          serverNowIso,
+          effectiveStatus,
+          JSON.stringify(payload.mc_answers || {}),
+          JSON.stringify(payload.tf_answers || {}),
+          JSON.stringify(payload.short_answers || {}),
+          JSON.stringify(payload.essay_images || {}),
+          JSON.stringify(enrichedAutoScore),
+          finalScore,
+          tabSwitchCount,
+          penaltyPercent,
+          violationNote,
+          nextDisqualifiedAt,
+          nextViolationHistoryCount,
+          nextHasPreviousViolation,
+          effectiveAttemptNum,
+          effectiveShuffleNonce,
+        ]
+      );
+    }
+  } else {
+    rows = await sql.query(
+      `
+      INSERT INTO submissions (
+        assignment_id, student_id, teacher_id, started_at, submitted_at, status,
+        mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
+        tab_switch_count, penalty_percent, violation_note,
+        disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
+      )
+      VALUES (
+        $1::uuid, $2::uuid, $3, $4::timestamptz, $5::timestamptz, $6,
+        $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::numeric,
+        $13::integer, $14::numeric, $15,
+        $16::timestamptz, $17::integer, $18::boolean, 1, NULL
+      )
+      ON CONFLICT (assignment_id, student_id)
+      DO UPDATE SET
+        teacher_id = EXCLUDED.teacher_id,
+        started_at = COALESCE(submissions.started_at, EXCLUDED.started_at),
+        submitted_at = EXCLUDED.submitted_at,
+        status = EXCLUDED.status,
+        mc_answers = EXCLUDED.mc_answers,
+        tf_answers = EXCLUDED.tf_answers,
+        short_answers = EXCLUDED.short_answers,
+        essay_images = EXCLUDED.essay_images,
+        auto_score = EXCLUDED.auto_score,
+        final_score = EXCLUDED.final_score,
+        tab_switch_count = GREATEST(COALESCE(submissions.tab_switch_count, 0), EXCLUDED.tab_switch_count),
+        penalty_percent = GREATEST(COALESCE(submissions.penalty_percent, 0), EXCLUDED.penalty_percent),
+        violation_note = COALESCE(EXCLUDED.violation_note, submissions.violation_note),
+        disqualified_at = COALESCE(EXCLUDED.disqualified_at, submissions.disqualified_at),
+        violation_history_count = GREATEST(COALESCE(submissions.violation_history_count, 0), EXCLUDED.violation_history_count),
+        has_previous_violation = (COALESCE(submissions.has_previous_violation, false) OR EXCLUDED.has_previous_violation)
+      RETURNING *, NOW() AS server_now
+      `,
+      [
+        payload.assignment_id,
+        payload.student_id,
+        ownerTeacherId,
+        effectiveStartedAt,
+        serverNowIso,
+        effectiveStatus,
+        JSON.stringify(payload.mc_answers || {}),
+        JSON.stringify(payload.tf_answers || {}),
+        JSON.stringify(payload.short_answers || {}),
+        JSON.stringify(payload.essay_images || {}),
+        JSON.stringify(enrichedAutoScore),
+        finalScore,
+        tabSwitchCount,
+        penaltyPercent,
+        violationNote,
+        nextDisqualifiedAt,
+        nextViolationHistoryCount,
+        nextHasPreviousViolation,
+      ]
+    );
+  }
 
   if (!rows[0]) {
     throw new Error('Không thể lưu bài làm vào Neon Postgres.');
@@ -1346,7 +1800,8 @@ export async function upsertSubmissionNeon(payload: {
 
 export async function startRetakeSubmissionNeon(
   assignmentId: string,
-  studentId: string
+  studentId: string | null,
+  submissionId?: string
 ): Promise<SubmissionRecord> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
@@ -1364,17 +1819,29 @@ export async function startRetakeSubmissionNeon(
     throw new Error('Phòng thi đã đóng theo lịch quy định, vui lòng liên hệ giáo viên để được gia hạn.');
   }
 
-  const subRows = await sql.query(
-    `
-    SELECT *,
-      NOW() AS server_now,
-      EXTRACT(EPOCH FROM (NOW() - disqualified_at)) AS elapsed_seconds
-    FROM submissions
-    WHERE assignment_id = $1::uuid AND student_id = $2::uuid
-    LIMIT 1
-    `,
-    [assignmentId, studentId]
-  );
+  const subRows = submissionId
+    ? await sql.query(
+        `
+        SELECT *,
+          NOW() AS server_now,
+          EXTRACT(EPOCH FROM (NOW() - disqualified_at)) AS elapsed_seconds
+        FROM submissions
+        WHERE id = $1::uuid AND assignment_id = $2::uuid
+        LIMIT 1
+        `,
+        [submissionId, assignmentId]
+      )
+    : await sql.query(
+        `
+        SELECT *,
+          NOW() AS server_now,
+          EXTRACT(EPOCH FROM (NOW() - disqualified_at)) AS elapsed_seconds
+        FROM submissions
+        WHERE assignment_id = $1::uuid AND student_id = $2::uuid
+        LIMIT 1
+        `,
+        [assignmentId, studentId]
+      );
 
   if (subRows.length === 0) {
     throw new Error('Không tìm thấy hồ sơ bài thi bị khóa của thí sinh.');
@@ -1406,6 +1873,13 @@ export async function startRetakeSubmissionNeon(
     has_previous_violation: true,
     violation_history_count: nextHistoryCount,
   };
+  const isOpenRow = !sub.student_id;
+  const currentAttempt = Math.max(1, Number(sub.attempt_number ?? 1));
+  const nextAttemptNumber = isOpenRow ? currentAttempt : currentAttempt + 1;
+  const note =
+    isOpenRow && currentAttempt >= 2
+      ? 'Làm lần 2 | Đang làm lại sau khi vi phạm quy chế lần 1'
+      : 'Đang làm lại sau khi vi phạm quy chế lần 1';
 
   const updated = await sql.query(
     `
@@ -1419,19 +1893,26 @@ export async function startRetakeSubmissionNeon(
       tf_answers = '{}'::jsonb,
       short_answers = '{}'::jsonb,
       essay_images = '{}'::jsonb,
-      auto_score = $3::jsonb,
+      auto_score = $2::jsonb,
       final_score = 0,
       tab_switch_count = 0,
       penalty_percent = 0,
       has_previous_violation = true,
-      violation_history_count = $4::integer,
-      attempt_number = COALESCE(attempt_number, 1) + 1,
+      violation_history_count = $3::integer,
+      attempt_number = $4::integer,
       shuffle_nonce = $5,
-      violation_note = 'Đang làm lại sau khi vi phạm quy chế lần 1'
-    WHERE assignment_id = $1::uuid AND student_id = $2::uuid
+      violation_note = $6
+    WHERE id = $1::uuid
     RETURNING *, NOW() AS server_now
     `,
-    [assignmentId, studentId, JSON.stringify(resetAutoScore), nextHistoryCount, nextShuffleNonce]
+    [
+      String(sub.id),
+      JSON.stringify(resetAutoScore),
+      nextHistoryCount,
+      nextAttemptNumber,
+      nextShuffleNonce,
+      note,
+    ]
   );
 
   if (!updated[0]) {
@@ -1699,6 +2180,13 @@ export async function listExamResultsDataNeon(
   const classes = assignments
     .map((a) => a.classes)
     .filter((c): c is ClassRecord => Boolean(c));
+  if (assignments.some((a) => a.is_open_class)) {
+    classes.push({
+      id: OPEN_CLASS_FILTER_ID,
+      name: 'Lớp tự do (Không cần danh sách sẵn)',
+      created_at: new Date().toISOString(),
+    });
+  }
 
   let submissions: SubmissionRecord[] = [];
   if (assignIds.length > 0) {

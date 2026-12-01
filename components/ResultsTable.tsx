@@ -22,8 +22,10 @@ import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
 import { QuestionFigure } from './QuestionFigure';
 import {
+  OPEN_CLASS_FILTER_ID,
   computeEssayTotal,
   computeFinalScore,
+  getSubmissionDisplayStudent,
   getSubmissionViolationSummary,
   gradeObjectiveQuestions,
   preserveSubmissionAntiCheat,
@@ -165,14 +167,22 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const filteredSubmissions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return submissions.filter((sub) => {
-      const clsId = sub.students?.class_id || sub.exam_assignments?.class_id;
+      const clsId =
+        sub.students?.class_id ||
+        sub.exam_assignments?.class_id ||
+        (sub.exam_assignments?.is_open_class || !sub.student_id
+          ? OPEN_CLASS_FILTER_ID
+          : '');
       if (selectedClassFilter !== 'ALL' && clsId !== selectedClassFilter) {
         return false;
       }
       if (!q) return true;
-      const name = (sub.students?.full_name || '').toLowerCase();
-      const sbd = (sub.students?.student_code || '').toLowerCase();
-      return name.includes(q) || sbd.includes(q);
+      const disp = getSubmissionDisplayStudent(sub);
+      return (
+        disp.fullName.toLowerCase().includes(q) ||
+        disp.studentCode.toLowerCase().includes(q) ||
+        disp.className.toLowerCase().includes(q)
+      );
     });
   }, [submissions, selectedClassFilter, searchQuery]);
 
@@ -554,7 +564,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   };
 
   const handleUnlockSubmission = async (sub: SubmissionRecord) => {
-    const studentName = sub.students?.full_name || 'học sinh này';
+    const studentName = getSubmissionDisplayStudent(sub).fullName;
     if (
       !window.confirm(
         `Mở khóa bài thi cho "${studentName}" làm lại từ đầu?\nBài làm cũ (đang bị khóa) sẽ được reset, giữ nguyên ghi nhận lịch sử vi phạm.`
@@ -588,6 +598,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
     const summaryRows = filteredSubmissions.map((sub, idx) => {
       const s = sub.auto_score;
+      const disp = getSubmissionDisplayStudent(sub);
       const violation = getSubmissionViolationSummary(sub);
       const statusCell = violation.statusLabel;
 
@@ -602,9 +613,10 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
       return {
         STT: idx + 1,
-        'Số báo danh': sub.students?.student_code || '',
-        'Họ và tên': sub.students?.full_name || '',
-        Lớp: sub.students?.classes?.name || '',
+        'Số báo danh': disp.studentCode,
+        'Họ và tên': disp.fullName,
+        Lớp: disp.className,
+        'Lượt làm': `Lần ${violation.attemptNumber}`,
         'Thời gian nộp': sub.submitted_at
           ? new Date(sub.submitted_at).toLocaleString('vi-VN')
           : '',
@@ -614,7 +626,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         'Phần IV (Tự luận)': s?.essay_score ?? 0,
         'Điểm gốc': violation.rawScore,
         'Tổng điểm': sub.final_score ?? violation.finalScore,
-        'Trạng thái / Vi phạm': statusCell,
+        'Ghi chú / Trạng thái': statusCell,
         'Số lần vi phạm quy chế': violation.violationHistoryCount,
         'Nhận xét tự luận': essayComments,
       };
@@ -622,11 +634,14 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
     const essayDetailRows: Array<Record<string, unknown>> = [];
     filteredSubmissions.forEach((sub) => {
+      const disp = getSubmissionDisplayStudent(sub);
+      const violation = getSubmissionViolationSummary(sub);
       Object.values(sub.auto_score?.essay_grading || {}).forEach((g) => {
         essayDetailRows.push({
-          'Số báo danh': sub.students?.student_code || '',
-          'Họ và tên': sub.students?.full_name || '',
-          Lớp: sub.students?.classes?.name || '',
+          'Số báo danh': disp.studentCode,
+          'Họ và tên': disp.fullName,
+          Lớp: disp.className,
+          'Ghi chú / Trạng thái': violation.statusLabel,
           'Câu tự luận': `Câu ${g.question_number}`,
           'Điểm AI': g.score,
           'Điểm GV chốt': g.teacher_adjusted_score ?? g.score,
@@ -772,7 +787,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           <option value="ALL">Tất cả các lớp</option>
           {classes.map((cls) => (
             <option key={cls.id} value={cls.id}>
-              Lớp {cls.name}
+              {cls.id === OPEN_CLASS_FILTER_ID ? cls.name : `Lớp ${cls.name}`}
             </option>
           ))}
         </select>
@@ -828,7 +843,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                     Tổng điểm
                   </th>
                   <th className="px-3 py-3 text-left text-xs font-semibold text-slate-600">
-                    Trạng thái / Vi phạm
+                    Ghi chú / Trạng thái
                   </th>
                   <th className="px-3 py-3 text-center text-xs font-semibold text-slate-600">
                     Trạng thái bài
@@ -841,6 +856,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
               <tbody className="divide-y divide-slate-100 bg-white">
                 {filteredSubmissions.map((sub, idx) => {
                   const s = sub.auto_score;
+                  const disp = getSubmissionDisplayStudent(sub);
                   const violation = getSubmissionViolationSummary(sub);
                   const isLockedState =
                     sub.status === 'disqualified_cooldown' ||
@@ -849,13 +865,13 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                     <tr key={sub.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-3 text-slate-500">{idx + 1}</td>
                       <td className="px-3 py-3 font-mono text-xs font-semibold text-blue-700">
-                        {sub.students?.student_code || '—'}
+                        {disp.studentCode}
                       </td>
                       <td className="px-3 py-3 font-medium text-slate-900">
-                        {sub.students?.full_name || 'Học sinh'}
+                        <span>{disp.fullName}</span>
                       </td>
                       <td className="px-3 py-3 text-xs text-slate-700">
-                        {sub.students?.classes?.name || '—'}
+                        {disp.className}
                       </td>
                       <td className="px-3 py-3 text-right font-mono text-xs">
                         {s?.mc_score ?? 0}
@@ -879,9 +895,15 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                       </td>
                       <td className="px-3 py-3 text-left">
                         {violation.displayCategory === 'valid' ? (
-                          <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                            {violation.statusLabel}
-                          </span>
+                          violation.isSecondOpenAttempt ? (
+                            <span className="inline-flex items-center rounded-full bg-purple-100 border border-purple-300 px-2.5 py-0.5 text-[11px] font-bold text-purple-800">
+                              {violation.statusLabel}
+                            </span>
+                          ) : (
+                            <span className="inline-flex rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                              {violation.statusLabel}
+                            </span>
+                          )
                         ) : violation.displayCategory === 'retake_valid' ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-semibold text-blue-800">
                             <ShieldAlert className="h-3 w-3 shrink-0" />
@@ -998,13 +1020,18 @@ export function ResultsTable({ examId }: ResultsTableProps) {
             {/* Modal Header */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
               <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  {activeSubmission.students?.full_name} — SBD:{' '}
-                  <span className="font-mono text-blue-700">
-                    {activeSubmission.students?.student_code}
-                  </span>{' '}
-                  (Lớp {activeSubmission.students?.classes?.name})
-                </h2>
+                {(() => {
+                  const modalDisp = getSubmissionDisplayStudent(activeSubmission);
+                  return (
+                    <h2 className="text-base font-bold text-slate-900">
+                      {modalDisp.fullName} —{' '}
+                      <span className="font-mono text-blue-700">
+                        {modalDisp.studentCode}
+                      </span>{' '}
+                      ({modalDisp.isOpenStudent ? modalDisp.className : `Lớp ${modalDisp.className}`})
+                    </h2>
+                  );
+                })()}
                 <p className="text-xs text-slate-600">
                   Tổng điểm hiện tại:{' '}
                   <span className="font-bold text-blue-700 text-sm">
@@ -1017,12 +1044,16 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                 </p>
                 {(() => {
                   const modalViolation = getSubmissionViolationSummary(activeSubmission);
-                  if (modalViolation.displayCategory === 'valid') return null;
+                  if (modalViolation.displayCategory === 'valid' && !modalViolation.isSecondOpenAttempt) {
+                    return null;
+                  }
                   return (
                     <p
                       className={`mt-1 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${
                         modalViolation.violationStatus === 'violated'
                           ? 'bg-red-100 text-red-700'
+                          : modalViolation.displayCategory === 'valid' && modalViolation.isSecondOpenAttempt
+                          ? 'bg-purple-100 text-purple-800 border border-purple-200'
                           : modalViolation.displayCategory === 'retake_valid'
                           ? 'bg-blue-100 text-blue-800'
                           : 'bg-amber-100 text-amber-800'
@@ -1030,7 +1061,9 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                     >
                       <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                       <span>
-                        {modalViolation.statusLabel} • Điểm gốc: {modalViolation.rawScore}đ → Sau xử lý: {activeSubmission.final_score}đ
+                        {modalViolation.statusLabel}
+                        {modalViolation.violationStatus !== 'valid' &&
+                          ` • Điểm gốc: ${modalViolation.rawScore}đ → Sau xử lý: ${activeSubmission.final_score}đ`}
                       </span>
                     </p>
                   );

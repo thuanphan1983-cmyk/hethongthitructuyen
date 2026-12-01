@@ -16,6 +16,7 @@ import {
   KeyRound,
   MessageSquareShare,
   Link2,
+  Users,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import {
@@ -52,6 +53,8 @@ export function ExamAssign() {
   // Form states
   const [selectedExamId, setSelectedExamId] = useState('');
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
+  const [openClassSelected, setOpenClassSelected] = useState(false);
+  const [openClassAllowRetake, setOpenClassAllowRetake] = useState(true);
   const [durationMinutes, setDurationMinutes] = useState(45);
   const [startTime, setStartTime] = useState(() => toLocalDateTimeInput(new Date()));
   const [endTime, setEndTime] = useState(() =>
@@ -116,8 +119,11 @@ export function ExamAssign() {
       setFeedback({ type: 'error', text: 'Vui lòng chọn đề thi cần giao.' });
       return;
     }
-    if (selectedClassIds.length === 0) {
-      setFeedback({ type: 'error', text: 'Vui lòng chọn ít nhất một lớp học.' });
+    if (!openClassSelected && selectedClassIds.length === 0) {
+      setFeedback({
+        type: 'error',
+        text: 'Vui lòng chọn ít nhất một lớp học hoặc bật "Lớp tự do (Không cần danh sách sẵn)".',
+      });
       return;
     }
 
@@ -135,25 +141,47 @@ export function ExamAssign() {
     setFeedback(null);
 
     try {
-      const rows = selectedClassIds.map((classId) => ({
-        exam_id: selectedExamId,
-        class_id: classId,
-        start_time: startIso,
-        end_time: endIso,
-        duration_minutes: Math.max(1, Number(durationMinutes) || 45),
-        shuffle_questions: shuffleQuestions,
-        shuffle_options: shuffleOptions,
-        require_access_code: requireAccessCode,
-      }));
+      const duration = Math.max(1, Number(durationMinutes) || 45);
+      const rows = [
+        ...selectedClassIds.map((classId) => ({
+          exam_id: selectedExamId,
+          class_id: classId,
+          is_open_class: false,
+          max_attempts: 1,
+          start_time: startIso,
+          end_time: endIso,
+          duration_minutes: duration,
+          shuffle_questions: shuffleQuestions,
+          shuffle_options: shuffleOptions,
+          require_access_code: requireAccessCode,
+        })),
+        ...(openClassSelected
+          ? [
+              {
+                exam_id: selectedExamId,
+                class_id: null,
+                is_open_class: true,
+                max_attempts: openClassAllowRetake ? 2 : 1,
+                start_time: startIso,
+                end_time: endIso,
+                duration_minutes: duration,
+                shuffle_questions: shuffleQuestions,
+                shuffle_options: shuffleOptions,
+                require_access_code: false,
+              },
+            ]
+          : []),
+      ];
 
       const savedAssignments = await upsertAssignments(db, rows);
 
       setRecentLinks(savedAssignments);
       setFeedback({
         type: 'success',
-        text: `Đã giao đề và mở ${savedAssignments.length} link phòng thi riêng cho từng lớp thành công.`,
+        text: `Đã giao đề và mở ${savedAssignments.length} link phòng thi thành công.`,
       });
       setSelectedClassIds([]);
+      setOpenClassSelected(false);
       await loadData();
     } catch (err) {
       setFeedback({
@@ -247,10 +275,16 @@ export function ExamAssign() {
           </div>
 
           {/* Chọn lớp */}
-          <div className="space-y-2">
+          <div className="space-y-3">
             <div className="flex items-center justify-between">
               <label className="block text-sm font-semibold text-slate-800">
-                2. Chọn lớp áp dụng ({selectedClassIds.length} lớp đã chọn)
+                2. Chọn lớp áp dụng (
+                {openClassSelected && selectedClassIds.length > 0
+                  ? `Lớp tự do + ${selectedClassIds.length} lớp`
+                  : openClassSelected
+                  ? 'Lớp tự do'
+                  : `${selectedClassIds.length} lớp đã chọn`}
+                )
               </label>
               {classes.length > 0 && (
                 <button
@@ -264,42 +298,73 @@ export function ExamAssign() {
                   }
                   className="text-xs font-semibold text-blue-600 hover:underline"
                 >
-                  {selectedClassIds.length === classes.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                  {selectedClassIds.length === classes.length ? 'Bỏ chọn tất cả' : 'Chọn tất cả lớp cố định'}
                 </button>
               )}
             </div>
 
-            {classes.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-300 p-4 text-xs text-slate-500">
-                Chưa có lớp học nào.{' '}
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setOpenClassSelected((prev) => !prev)}
+                className={`inline-flex items-center gap-2 rounded-lg border-2 px-3.5 py-2 text-xs font-bold transition-all ${
+                  openClassSelected
+                    ? 'border-indigo-600 bg-indigo-50 text-indigo-800 shadow-sm'
+                    : 'border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50/70'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>Lớp tự do (Không cần danh sách sẵn)</span>
+              </button>
+
+              {classes.map((cls) => {
+                const checked = selectedClassIds.includes(cls.id);
+                return (
+                  <label
+                    key={cls.id}
+                    className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${
+                      checked
+                        ? 'border-blue-500 bg-blue-50 text-blue-800'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleClass(cls.id)}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>Lớp {cls.name}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            {openClassSelected && (
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5 space-y-2">
+                <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-indigo-950 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={openClassAllowRetake}
+                    onChange={(e) => setOpenClassAllowRetake(e.target.checked)}
+                    className="h-4 w-4 rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>Cho phép thí sinh tự do làm lại tối đa 2 lần</span>
+                </label>
+                <p className="text-[11px] text-indigo-800 leading-relaxed">
+                  Thí sinh chỉ cần mở link để tự nhập Họ tên và Lớp/Đơn vị. Nếu làm lại lượt thứ 2, hệ thống tự động đảo lại đề (nếu bật) và gắn nhãn <strong>Làm lần 2</strong> trên bảng điểm.
+                </p>
+              </div>
+            )}
+
+            {classes.length === 0 && !openClassSelected && (
+              <p className="text-xs text-slate-500">
+                Chưa có lớp cố định — bạn có thể chọn ngay <strong>Lớp tự do</strong> ở trên hoặc{' '}
                 <Link href="/admin/classes" className="text-blue-600 font-semibold underline">
                   Tạo lớp học
                 </Link>
-              </div>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {classes.map((cls) => {
-                  const checked = selectedClassIds.includes(cls.id);
-                  return (
-                    <label
-                      key={cls.id}
-                      className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${
-                        checked
-                          ? 'border-blue-500 bg-blue-50 text-blue-800'
-                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleClass(cls.id)}
-                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                      />
-                      <span>Lớp {cls.name}</span>
-                    </label>
-                  );
-                })}
-              </div>
+                .
+              </p>
             )}
           </div>
         </div>
@@ -414,7 +479,11 @@ export function ExamAssign() {
         <div className="flex justify-end">
           <button
             type="submit"
-            disabled={submitting || exams.length === 0 || classes.length === 0}
+            disabled={
+              submitting ||
+              exams.length === 0 ||
+              (!openClassSelected && selectedClassIds.length === 0)
+            }
             className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60"
           >
             {submitting ? (
@@ -444,10 +513,13 @@ export function ExamAssign() {
 
           <div className="space-y-2.5">
             {recentLinks.map((assign) => {
-              const clsName =
-                assign.classes?.name ||
-                classes.find((c) => c.id === assign.class_id)?.name ||
-                'Lớp';
+              const clsName = assign.is_open_class
+                ? 'Lớp tự do (Thí sinh tự nhập tên)'
+                : `Lớp ${
+                    assign.classes?.name ||
+                    classes.find((c) => c.id === assign.class_id)?.name ||
+                    'Lớp'
+                  }`;
               const examTitle =
                 assign.exams?.title ||
                 exams.find((e) => e.id === assign.exam_id)?.title ||
@@ -461,13 +533,22 @@ export function ExamAssign() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2">
-                      <span className="rounded-md bg-blue-50 px-2.5 py-0.5 font-bold text-blue-700">
-                        Lớp {clsName}
+                      <span
+                        className={`rounded-md px-2.5 py-0.5 font-bold ${
+                          assign.is_open_class
+                            ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                            : 'bg-blue-50 text-blue-700'
+                        }`}
+                      >
+                        {clsName}
                       </span>
                       <span className="font-semibold text-slate-800">{examTitle}</span>
                     </div>
                     <span className="text-slate-500">
                       Thời lượng: {assign.duration_minutes} phút
+                      {assign.is_open_class
+                        ? ` • Tối đa ${assign.max_attempts ?? 2} lượt`
+                        : ''}
                     </span>
                   </div>
 
@@ -582,9 +663,16 @@ export function ExamAssign() {
                         </span>
                       </td>
                       <td className="px-3 py-3">
-                        <span className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">
-                          {item.classes?.name || '—'}
-                        </span>
+                        {item.is_open_class ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-2.5 py-1 text-xs font-bold text-indigo-700">
+                            <Users className="h-3 w-3" />
+                            <span>Lớp tự do</span>
+                          </span>
+                        ) : (
+                          <span className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">
+                            {item.classes?.name || '—'}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-slate-700">
                         <span className="inline-flex items-center gap-1">
@@ -597,6 +685,11 @@ export function ExamAssign() {
                         <div>Đóng: {new Date(item.end_time).toLocaleString('vi-VN')}</div>
                       </td>
                       <td className="px-3 py-3 text-xs text-slate-600 space-y-1">
+                        {item.is_open_class && (
+                          <div className="inline-block mr-1 rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-700">
+                            Tối đa {item.max_attempts ?? 2} lượt
+                          </div>
+                        )}
                         {item.shuffle_questions && (
                           <div className="inline-block mr-1 rounded bg-slate-100 px-1.5 py-0.5">
                             Đảo câu
@@ -612,7 +705,8 @@ export function ExamAssign() {
                             Cần mã PIN
                           </div>
                         )}
-                        {!item.shuffle_questions &&
+                        {!item.is_open_class &&
+                          !item.shuffle_questions &&
                           !item.shuffle_options &&
                           !item.require_access_code && <span>Mặc định</span>}
                       </td>

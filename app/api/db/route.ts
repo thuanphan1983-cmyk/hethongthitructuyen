@@ -12,6 +12,7 @@ import {
   deleteExamNeon,
   deleteStudentNeon,
   fetchDashboardDataNeon,
+  getOpenClassSubmissionsNeon,
   getStudentSubmissionNeon,
   getTeacherByIdNeon,
   listAssignmentsWithDetailsNeon,
@@ -22,6 +23,7 @@ import {
   listStudentsByClassNeon,
   loadExamRoomBundleNeon,
   saveExamWithQuestionsNeon,
+  startOpenClassAttemptNeon,
   startRetakeSubmissionNeon,
   unlockSubmissionForRetakeNeon,
   updateSubmissionScoreNeon,
@@ -68,9 +70,25 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
   loadExamRoomBundle: (p) => loadExamRoomBundleNeon(String(p?.examIdOrAssignId || '')),
   getStudentSubmission: (p) =>
     getStudentSubmissionNeon(String(p?.assignmentId || ''), String(p?.studentId || '')),
+  getOpenClassSubmissions: (p) =>
+    getOpenClassSubmissionsNeon(
+      String(p?.assignmentId || ''),
+      String(p?.customStudentName || '')
+    ),
+  startOpenClassAttempt: (p) =>
+    startOpenClassAttemptNeon({
+      assignmentId: String(p?.assignmentId || ''),
+      customStudentName: String(p?.customStudentName || ''),
+      customClassName: p?.customClassName ? String(p.customClassName) : null,
+      attemptNumber: p?.attemptNumber ? Number(p.attemptNumber) : 1,
+    }),
   upsertSubmission: (p) => upsertSubmissionNeon(p?.payload),
   startRetakeSubmission: (p) =>
-    startRetakeSubmissionNeon(String(p?.assignmentId || ''), String(p?.studentId || '')),
+    startRetakeSubmissionNeon(
+      String(p?.assignmentId || ''),
+      p?.studentId ? String(p.studentId) : null,
+      p?.submissionId ? String(p.submissionId) : undefined
+    ),
   unlockSubmissionForRetake: (p, session) =>
     unlockSubmissionForRetakeNeon(String(p?.submissionId || ''), session!.teacherId),
   updateSubmissionScore: (p, session) =>
@@ -82,6 +100,8 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
 const PUBLIC_STUDENT_ACTIONS = new Set([
   'loadExamRoomBundle',
   'getStudentSubmission',
+  'getOpenClassSubmissions',
+  'startOpenClassAttempt',
   'upsertSubmission',
   'startRetakeSubmission',
 ]);

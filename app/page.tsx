@@ -134,7 +134,9 @@ export default function HomePage() {
       for (const row of data.openAssignments as ExamAssignmentRecord[]) {
         if (!row.exams) continue;
         const existing = groupedMap.get(row.exam_id);
-        const className = row.classes?.name || 'Lớp học';
+        const className = row.is_open_class
+          ? 'Lớp tự do'
+          : row.classes?.name || 'Lớp học';
         if (existing) {
           if (!existing.classNames.includes(className)) {
             existing.classNames.push(className);
