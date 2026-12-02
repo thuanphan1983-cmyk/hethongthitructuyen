@@ -192,6 +192,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   systemInstruction: string;
   responseSchema?: Schema;
   temperature?: number;
+  maxOutputTokens?: number;
   modelChain?: readonly GeminiModelCandidate[];
   firstChunkTimeoutMs?: number;
   totalBudgetMs?: number;
@@ -262,7 +263,8 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     try {
       const requestConfig = {
         systemInstruction: params.systemInstruction,
-        temperature: params.temperature ?? 0.2,
+        temperature: params.temperature ?? 0.1,
+        maxOutputTokens: params.maxOutputTokens ?? 16_384,
         responseMimeType: 'application/json' as const,
         ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
         ...(thinkingConfig ? { thinkingConfig } : {}),
@@ -274,23 +276,72 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       };
 
       let rawText = '';
+      const streamedChunks: string[] = [];
+
       if (typeof params.ai.models.generateContentStream === 'function') {
-        const stream = await params.ai.models.generateContentStream({
-          model,
-          contents: [{ role: 'user', parts: cleanParts }],
-          config: requestConfig,
-        });
-        const chunks: string[] = [];
-        for await (const chunk of stream) {
+        try {
+          const stream = await params.ai.models.generateContentStream({
+            model,
+            contents: [{ role: 'user', parts: cleanParts }],
+            config: requestConfig,
+          });
+          for await (const chunk of stream) {
+            if (firstChunkTimer) {
+              clearTimeout(firstChunkTimer);
+              firstChunkTimer = null;
+            }
+            if (chunk?.text) {
+              streamedChunks.push(chunk.text);
+            }
+          }
+          rawText = streamedChunks.join('');
+        } catch (streamErr) {
           if (firstChunkTimer) {
             clearTimeout(firstChunkTimer);
             firstChunkTimer = null;
           }
-          if (chunk?.text) {
-            chunks.push(chunk.text);
+          const streamErrMsg =
+            streamErr instanceof Error ? streamErr.message : String(streamErr || '');
+          const partialStreamText = streamedChunks.join('');
+
+          const isStreamTruncated =
+            !controller.signal.aborted &&
+            !isAuthErrorMessage(streamErrMsg, streamErr) &&
+            /incomplete json segment|response body is empty|terminated|premature close|unexpected end/i.test(
+              streamErrMsg
+            );
+
+          if (isStreamTruncated) {
+            let recovered = false;
+            if (
+              deadlineAt - Date.now() > 4_000 &&
+              typeof params.ai.models.generateContent === 'function'
+            ) {
+              try {
+                const unaryResp = await params.ai.models.generateContent({
+                  model,
+                  contents: [{ role: 'user', parts: cleanParts }],
+                  config: requestConfig,
+                });
+                rawText = unaryResp.text || '';
+                recovered = Boolean(rawText);
+              } catch {
+                // Nếu non-stream cũng gặp lỗi, chuyển sang cứu phần stream đã nhận
+              }
+            }
+
+            if (!recovered && partialStreamText.trim().length > 40) {
+              rawText = partialStreamText;
+              recovered = true;
+            }
+
+            if (!recovered) {
+              throw streamErr;
+            }
+          } else {
+            throw streamErr;
           }
         }
-        rawText = chunks.join('');
       } else {
         const response = await params.ai.models.generateContent({
           model,
@@ -304,7 +355,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         throw new Error(`Model ${model} returned empty response text.`);
       }
 
-      const data = safeParseGeminiJson<T>(rawText);
+      const data = safeParseJson<T>(rawText);
       const usedLabel = thinkingConfig
         ? thinkingLevel
           ? `${model} (thinking ${String(thinkingLevel).toLowerCase()})`
@@ -1121,35 +1172,171 @@ function sanitizeDeepStrings<T>(input: T): T {
   return input;
 }
 
-export function safeParseGeminiJson<T>(rawText: string): T {
-  // Gỡ toàn bộ markdown code fence thừa (```json ... ``` hoặc ```)
-  let cleaned = (rawText || '')
+function tryParseJsonCandidate<T>(candidate: string): T | null {
+  try {
+    return JSON.parse(candidate) as T;
+  } catch {
+    try {
+      return JSON.parse(repairJsonBackslashes(candidate)) as T;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Tự động vá chuỗi JSON bị cắt ngang ở phần tử cuối cùng do vượt token hoặc ngắt kết nối:
+ * tìm dấu đóng ngoặc `}` hoàn chỉnh gần nhất của câu hỏi trước đó, cắt bỏ phần tử dở dang
+ * và đóng đủ ngoặc `]` / `}` hợp lệ để cứu toàn bộ câu hỏi đã sinh thành công.
+ */
+export function repairTruncatedJson(rawText: string): string {
+  const stripped = (rawText || '')
     .replace(/```(?:json)?\s*/gi, '')
     .replace(/```/g, '')
     .trim();
 
-  // Cắt phần ngoài cặp ngoặc nhọn nếu mô hình thêm văn bản thừa
-  const firstBrace = cleaned.indexOf('{');
-  const lastBrace = cleaned.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace > firstBrace) {
-    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
-  }
+  const firstObj = stripped.indexOf('{');
+  const firstArr = stripped.indexOf('[');
+  const startIdx =
+    firstObj !== -1 && (firstArr === -1 || firstObj < firstArr)
+      ? firstObj
+      : firstArr;
+  if (startIdx === -1) return stripped;
 
-  try {
-    const parsed = JSON.parse(cleaned) as T;
-    return sanitizeDeepStrings(parsed);
-  } catch {
-    try {
-      const repaired = repairJsonBackslashes(cleaned);
-      const parsed = JSON.parse(repaired) as T;
-      return sanitizeDeepStrings(parsed);
-    } catch {
-      throw new GeminiApiError(
-        'Dữ liệu AI trả về không phải JSON hợp lệ sau khi làm sạch. Vui lòng thử phân tích lại.',
-        502
-      );
+  const text = stripped.slice(startIdx);
+  const stack: Array<'{' | '['> = [];
+  let inString = false;
+  let escaped = false;
+
+  const shallowArrayItemCloses: Array<{ endIdx: number; openStack: Array<'{' | '['> }> = [];
+  const allClosePoints: Array<{ endIdx: number; openStack: Array<'{' | '['> }> = [];
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+
+    if (ch === '{' || ch === '[') {
+      stack.push(ch);
+      continue;
+    }
+
+    if (ch === '}') {
+      if (stack.length > 0 && stack[stack.length - 1] === '{') {
+        stack.pop();
+        if (stack.length === 0) {
+          return text.slice(0, i + 1);
+        }
+        const snap = [...stack];
+        if (snap[snap.length - 1] === '[' && snap.length <= 2) {
+          shallowArrayItemCloses.push({ endIdx: i, openStack: snap });
+        }
+        allClosePoints.push({ endIdx: i, openStack: snap });
+      }
+      continue;
+    }
+
+    if (ch === ']') {
+      if (stack.length > 0 && stack[stack.length - 1] === '[') {
+        stack.pop();
+        if (stack.length === 0) {
+          return text.slice(0, i + 1);
+        }
+        allClosePoints.push({ endIdx: i, openStack: [...stack] });
+      }
     }
   }
+
+  const closeWithStack = (prefix: string, openStack: Array<'{' | '['>): string | null => {
+    const cleanPrefix = prefix.replace(/,\s*$/, '').trimEnd();
+    const closing = [...openStack]
+      .reverse()
+      .map((br) => (br === '{' ? '}' : ']'))
+      .join('');
+    const candidate = `${cleanPrefix}${closing}`;
+    if (tryParseJsonCandidate(candidate) !== null) {
+      return candidate;
+    }
+    return null;
+  };
+
+  for (let idx = shallowArrayItemCloses.length - 1; idx >= 0; idx -= 1) {
+    const point = shallowArrayItemCloses[idx];
+    const repaired = closeWithStack(text.slice(0, point.endIdx + 1), point.openStack);
+    if (repaired) return repaired;
+  }
+
+  for (let idx = allClosePoints.length - 1; idx >= 0; idx -= 1) {
+    const point = allClosePoints[idx];
+    const repaired = closeWithStack(text.slice(0, point.endIdx + 1), point.openStack);
+    if (repaired) return repaired;
+  }
+
+  // Dự phòng cuối: đóng chuỗi đang mở nếu có và đóng ngoặc còn lại
+  let fallback = text;
+  if (inString) {
+    fallback += escaped ? '\\"' : '"';
+  }
+  const simpleClosing = [...stack]
+    .reverse()
+    .map((br) => (br === '{' ? '}' : ']'))
+    .join('');
+  return `${fallback.replace(/,\s*$/, '')}${simpleClosing}`;
+}
+
+export function safeParseJson<T>(rawText: string): T {
+  const stripped = (rawText || '')
+    .replace(/```(?:json)?\s*/gi, '')
+    .replace(/```/g, '')
+    .trim();
+
+  const firstObj = stripped.indexOf('{');
+  const firstArr = stripped.indexOf('[');
+  const startIdx =
+    firstObj !== -1 && (firstArr === -1 || firstObj < firstArr)
+      ? firstObj
+      : firstArr;
+
+  const fromStart = startIdx !== -1 ? stripped.slice(startIdx) : stripped;
+
+  const lastObj = fromStart.lastIndexOf('}');
+  const lastArr = fromStart.lastIndexOf(']');
+  const endIdx = Math.max(lastObj, lastArr);
+  const clipped = endIdx > 0 ? fromStart.slice(0, endIdx + 1) : fromStart;
+
+  const direct = tryParseJsonCandidate<T>(clipped) ?? tryParseJsonCandidate<T>(fromStart);
+  if (direct !== null) {
+    return sanitizeDeepStrings(direct);
+  }
+
+  const repairedJson = repairTruncatedJson(fromStart);
+  const repaired = tryParseJsonCandidate<T>(repairedJson);
+  if (repaired !== null) {
+    return sanitizeDeepStrings(repaired);
+  }
+
+  throw new GeminiApiError(
+    'Dữ liệu AI trả về không phải JSON hợp lệ sau khi làm sạch. Vui lòng thử phân tích lại.',
+    502
+  );
+}
+
+export function safeParseGeminiJson<T>(rawText: string): T {
+  return safeParseJson<T>(rawText);
 }
 
 export function sanitizeSvgMarkup(rawSvg: unknown): string | undefined {
@@ -1611,8 +1798,18 @@ export const EXPLICIT_SOLUTION_AND_VERIFICATION_RULES = `QUY TẮC BẮT BUỘC 
    - Phần III (Trả lời ngắn): "correct_answer" CHỈ xuất ra CON SỐ CỤ THỂ DUY NHẤT (VD: "12,5" hoặc "-3"), tuyệt đối KHÔNG kèm đơn vị, tên biến hay lời giải thích; kèm dạng viết số tương đương (dấu chấm/phẩy/phân số) trong "accepted_variants".
    - Phần IV (Tự luận / HSG): Chia rõ từng ý nhỏ kèm thang điểm chi tiết tới 0.25 điểm trong "rubric" (tổng điểm các bước bằng đúng points) và bắt buộc có dòng kết luận "**Vậy ...**" in đậm ở cuối "solution".`;
 
+export const CONCISE_MATRIX_SOLUTION_RULES = `QUY TẮC TỐI ƯU ĐỘ DÀI LỜI GIẢI TRONG JSON (BẮT BUỘC ĐỂ KHÔNG CẮT NGANG TOKEN):
+1. SÚC TÍCH — ĐI THẲNG VÀO CÔNG THỨC & KẾT QUẢ (3–5 DÒNG/CÂU):
+   - Trường "step_by_step_solution" CHỈ viết ngắn gọn 3–5 dòng/câu: nêu ĐKXĐ (nếu có), công thức/phép biến đổi mấu chốt và GIÁ TRỊ CỤ THỂ CUỐI CÙNG (tránh dài dòng rườm rà; giáo viên sẽ dùng nút "Giải lại chuyên sâu (Pro)" riêng khi muốn xem lời giải chi tiết hơn).
+   - Trường "verification_check" CHỈ viết 1 dòng cực ngắn xác nhận đã thử lại số/đáp án khớp 100%.
+2. ĐỊNH DẠNG CHỐT ĐÁP ÁN CHUẨN:
+   - Phần I (Trắc nghiệm): "correct_answer" CHỈ ghi 1 ký tự A, B, C hoặc D; "explanation" ngắn gọn 2–4 dòng, chốt "Chọn ...".
+   - Phần II (Đúng/Sai): "explanation" chốt rõ từng ý "a) Đúng/Sai", "b) Đúng/Sai", "c) Đúng/Sai", "d) Đúng/Sai" thật ngắn gọn (1 dòng mỗi ý), khớp tuyệt đối với is_true.
+   - Phần III (Trả lời ngắn): "correct_answer" CHỈ xuất CON SỐ DUY NHẤT (VD: "12,5" hoặc "-3"), không kèm đơn vị; "explanation" ngắn gọn 2–4 dòng.
+   - Phần IV (Tự luận): "solution" trình bày đủ các ý chính súc tích, kết thúc bằng dòng in đậm "**Vậy ...**"; "rubric" chia bước đến 0.25 điểm có tổng bằng đúng points.`;
+
 const HIGH_DIFFICULTY_EXAM_RE =
-  /(?:học\s*sinh\s*giỏi|\bhsg\b|vận\s*dụng\s*cao|\bvdc\b|(?:trường|lớp|đề|thi|môn|toán)\s*chuyên(?!\s*đề)\b|\bchuyên\s*(?:toán|lý|hóa|sinh|tin|anh)\b|olympic|kỳ\s*thi\s*chọn\s*đội\s*tuyển)/i;
+  /(?:học\s*sinh\s*giỏi|\bhsg\b|(?:trường|lớp|đề|thi|môn|toán)\s*chuyên(?!\s*đề)\b|\bchuyên\s*(?:toán|lý|hóa|sinh|tin|anh)\b|olympic|kỳ\s*thi\s*chọn\s*đội\s*tuyển)/i;
 
 const HIGH_DIFFICULTY_TOPIC_RE =
   /(?:vận\s*dụng\s*cao|\bvdc\b|học\s*sinh\s*giỏi|\bhsg\b|bất\s*đẳng\s*thức|giá\s*trị\s*lớn\s*nhất|giá\s*trị\s*nhỏ\s*nhất|\bgtln\b|\bgtnn\b|tìm\s*(?:tất\s*cả\s*)?(?:các\s*)?(?:giá\s*trị\s*(?:nguyên\s*)?(?:của\s*)?)?tham\s*số|\btham\s*số\s*[a-z]\b|cực\s*trị.*(?:không\s*gian|hình|tham\s*số)|khoảng\s*cách\s*giữa\s*hai\s*đường\s*thẳng\s*chéo\s*nhau|thể\s*tích.*(?:lớn\s*nhất|nhỏ\s*nhất|tham\s*số)|nghiệm\s*nguyên|phương\s*trình\s*hàm|dãy\s*số\s*truy\s*hồi|(?:tổ\s*hợp|xác\s*suất).*(?:khó|chia\s*hết|ít\s*nhất|không\s*quá|vận\s*dụng))/i;
@@ -1625,6 +1822,7 @@ export interface DifficultyRoutingInput {
   startQuestionNumber?: number;
   count?: number;
   totalInSection?: number;
+  levelSlots?: CognitiveLevel[];
   questionPrompts?: string[];
   extraText?: string;
   forceDeepReasoning?: boolean;
@@ -1641,8 +1839,8 @@ export interface DifficultyRoutingDecision {
 
 /**
  * Phân luồng độ khó thông minh:
- * - Đề HSG / Chuyên / Vận dụng cao (VDC) hoặc câu khó cuối phần -> gemini-2.5-pro (fallback gemini-2.5-flash thinkingBudget 8192).
- * - Câu Nhận biết / Thông hiểu cơ bản -> chuỗi nhanh Flash / Flash-Lite tránh timeout.
+ * - Đề HSG / Chuyên / Olympic hoặc câu lẻ / nhóm nhỏ <= 2 câu mức VDC -> chuỗi suy luận sâu.
+ * - Các đợt sinh cuốn chiếu 3–12 câu của đề kiểm tra chuẩn -> chuỗi nhanh Flash/Flash-Lite (4–6 giây/đợt), tránh quá thời gian và tràn token.
  */
 export function detectSmartDifficultyRouting(
   input: DifficultyRoutingInput
@@ -1662,7 +1860,7 @@ export function detectSmartDifficultyRouting(
     .trim();
 
   if (examContextText && HIGH_DIFFICULTY_EXAM_RE.test(examContextText)) {
-    reasons.push('exam_level_hsg_chuyen_vdc');
+    reasons.push('exam_level_hsg_chuyen');
   }
 
   const startNum = Math.max(1, input.startQuestionNumber ?? 1);
@@ -1674,30 +1872,36 @@ export function detectSmartDifficultyRouting(
       : undefined;
 
   const isSingleQuestion = count === 1;
+  const isSmallBatch = count <= 2;
+
+  if (isSmallBatch && Array.isArray(input.levelSlots) && input.levelSlots.includes('VDC')) {
+    reasons.push('small_batch_vdc');
+  }
+
   const topicCheckText = [
     ...(input.questionPrompts || []),
-    isSingleQuestion || !totalInSection || totalInSection <= 4 ? input.promptText || '' : '',
+    isSmallBatch || !totalInSection || totalInSection <= 3 ? input.promptText || '' : '',
   ]
     .join(' ')
     .trim();
 
-  if (topicCheckText && HIGH_DIFFICULTY_TOPIC_RE.test(topicCheckText)) {
+  if (isSmallBatch && topicCheckText && HIGH_DIFFICULTY_TOPIC_RE.test(topicCheckText)) {
     reasons.push('complex_math_topic');
   }
 
-  if (input.part) {
+  if (input.part && isSmallBatch) {
     if (totalInSection) {
       if (input.part === 'multiple_choice') {
         if (
-          (totalInSection >= 8 && startNum > Math.ceil(totalInSection * 0.6)) ||
-          (isSingleQuestion && endNum >= Math.max(8, totalInSection - 2))
+          (totalInSection >= 8 && startNum > Math.ceil(totalInSection * 0.75)) ||
+          (isSingleQuestion && endNum >= Math.max(8, totalInSection - 1))
         ) {
           reasons.push('end_of_mc_section');
         }
       } else if (input.part === 'true_false') {
         if (
           (totalInSection >= 3 && startNum >= Math.ceil(totalInSection * 0.5) + 1) ||
-          (totalInSection === 2 && startNum >= 2)
+          (totalInSection === 2 && isSingleQuestion && startNum >= 2)
         ) {
           reasons.push('end_of_tf_section');
         }
@@ -2467,7 +2671,8 @@ QUY TẮC:
 
 function getSectionJsonTemplate(
   part: ExamMatrixPartKey,
-  deepReasoning = false
+  deepReasoning = false,
+  conciseMode = false
 ): string {
   if (part === 'multiple_choice') {
     return `{
@@ -2481,11 +2686,17 @@ function getSectionJsonTemplate(
       "function_graph": null,
       "svg_code": null,
       "step_by_step_solution": "${
-        deepReasoning
+        conciseMode
+          ? 'Giải súc tích 3-5 dòng: nêu ĐKXĐ, công thức/biến đổi trọng tâm và đáp số cụ thể.'
+          : deepReasoning
           ? 'Giải tường minh TỪNG BƯỚC: nêu ĐKXĐ, từng phép biến đổi đại số/đạo hàm/hình học/BĐT, dấu bằng xảy ra khi nào và tính ra giá trị cụ thể (cấm viết chung chung bỏ bước).'
           : 'Giải chi tiết từng bước từ đầu đến cuối, nêu ĐKXĐ, không bỏ bước biến đổi trung gian.'
       }",
-      "verification_check": "Thay ngược kết quả vừa tính vào giả thiết đề bài (Back-Substitution Check), xác nhận chỉ có duy nhất 1 phương án đúng, không phụ thuộc hình thiếu.",
+      "verification_check": "${
+        conciseMode
+          ? 'Thay ngược kiểm tra 1 dòng xác nhận đáp án đúng duy nhất.'
+          : 'Thay ngược kết quả vừa tính vào giả thiết đề bài (Back-Substitution Check), xác nhận chỉ có duy nhất 1 phương án đúng, không phụ thuộc hình thiếu.'
+      }",
       "options": [
         { "label": "A", "text": "..." },
         { "label": "B", "text": "..." },
@@ -2494,7 +2705,9 @@ function getSectionJsonTemplate(
       ],
       "correct_answer": "A",
       "explanation": "${
-        deepReasoning
+        conciseMode
+          ? 'Lời giải súc tích 2-4 dòng đi thẳng vào công thức và chốt phương án (VD: Chọn A.).'
+          : deepReasoning
           ? 'Lời giải chi tiết đầy đủ các bước biến đổi và kết luận chốt đáp án (VD: Chọn A.).'
           : 'Lời giải chi tiết từng bước rõ ràng và chốt phương án chọn.'
       }"
@@ -2513,15 +2726,23 @@ function getSectionJsonTemplate(
       "variation_table": null,
       "function_graph": null,
       "svg_code": null,
-      "step_by_step_solution": "Tính toán và chứng minh tường minh từng ý a, b, c, d với con số/biểu thức cụ thể, kiểm tra kỹ dấu >, >=, biên và ĐKXĐ.",
-      "verification_check": "Thay số kiểm chứng lại từng ý a, b, c, d trước khi chốt Đúng/Sai.",
+      "step_by_step_solution": "${
+        conciseMode
+          ? 'Súc tích 3-5 dòng nêu công thức/kết quả tính cho từng ý a, b, c, d.'
+          : 'Tính toán và chứng minh tường minh từng ý a, b, c, d với con số/biểu thức cụ thể, kiểm tra kỹ dấu >, >=, biên và ĐKXĐ.'
+      }",
+      "verification_check": "${
+        conciseMode
+          ? 'Kiểm tra nhanh từng ý a, b, c, d khớp is_true.'
+          : 'Thay số kiểm chứng lại từng ý a, b, c, d trước khi chốt Đúng/Sai.'
+      }",
       "statements": [
         { "label": "a", "text": "Mệnh đề a...", "is_true": true },
         { "label": "b", "text": "Mệnh đề b...", "is_true": false },
         { "label": "c", "text": "Mệnh đề c...", "is_true": true },
         { "label": "d", "text": "Mệnh đề d...", "is_true": false }
       ],
-      "explanation": "Chốt rõ từng ý a) Đúng/Sai, b) Đúng/Sai, c) Đúng/Sai, d) Đúng/Sai kèm giá trị cụ thể vừa tính."
+      "explanation": "Chốt ngắn gọn từng ý: a) Đúng/Sai..., b) Đúng/Sai..., c) Đúng/Sai..., d) Đúng/Sai..."
     }
   ]
 }`;
@@ -2537,11 +2758,23 @@ function getSectionJsonTemplate(
       "variation_table": null,
       "function_graph": null,
       "svg_code": null,
-      "step_by_step_solution": "Giải từng bước tường minh từ ĐKXĐ đến từng phép biến đổi trung gian và quy tắc làm tròn số chuẩn.",
-      "verification_check": "Thay ngược đáp số vào giả thiết đề bài kiểm chứng 100%, xác nhận correct_answer chỉ là 1 con số duy nhất không kèm đơn vị.",
+      "step_by_step_solution": "${
+        conciseMode
+          ? 'Giải súc tích 3-5 dòng đi thẳng vào công thức, ĐKXĐ và con số đáp án cuối.'
+          : 'Giải từng bước tường minh từ ĐKXĐ đến từng phép biến đổi trung gian và quy tắc làm tròn số chuẩn.'
+      }",
+      "verification_check": "${
+        conciseMode
+          ? 'Xác nhận 1 dòng đáp số khớp giả thiết.'
+          : 'Thay ngược đáp số vào giả thiết đề bài kiểm chứng 100%, xác nhận correct_answer chỉ là 1 con số duy nhất không kèm đơn vị.'
+      }",
       "correct_answer": "12,5",
       "accepted_variants": ["12.5", "25/2"],
-      "explanation": "Lời giải chi tiết từng bước dẫn tới con số đáp án."
+      "explanation": "${
+        conciseMode
+          ? 'Lời giải súc tích 2-4 dòng dẫn ra con số đáp án.'
+          : 'Lời giải chi tiết từng bước dẫn tới con số đáp án.'
+      }"
     }
   ]
 }`;
@@ -2556,9 +2789,21 @@ function getSectionJsonTemplate(
       "variation_table": null,
       "function_graph": null,
       "svg_code": null,
-      "step_by_step_solution": "Giải nháp tường minh mọi phép biến đổi đại số/hình học, điều kiện dấu bằng và tính ra đáp số cuối cùng.",
-      "verification_check": "Thay ngược kết quả vào giả thiết kiểm chứng 100% và kiểm tra tổng điểm rubric bằng đúng points.",
-      "solution": "Lời giải mẫu chi tiết từng ý (cấm viết chung chung), có dòng **Vậy ...** in đậm kết luận ở cuối.",
+      "step_by_step_solution": "${
+        conciseMode
+          ? 'Nháp súc tích 3-5 dòng nêu công thức trọng tâm và đáp số cuối cùng.'
+          : 'Giải nháp tường minh mọi phép biến đổi đại số/hình học, điều kiện dấu bằng và tính ra đáp số cuối cùng.'
+      }",
+      "verification_check": "${
+        conciseMode
+          ? 'Kiểm tra đáp số và tổng điểm rubric bằng đúng points.'
+          : 'Thay ngược kết quả vào giả thiết kiểm chứng 100% và kiểm tra tổng điểm rubric bằng đúng points.'
+      }",
+      "solution": "${
+        conciseMode
+          ? 'Lời giải chuẩn súc tích theo từng bước chấm, kết thúc bằng **Vậy ...**.'
+          : 'Lời giải mẫu chi tiết từng ý (cấm viết chung chung), có dòng **Vậy ...** in đậm kết luận ở cuối.'
+      }",
       "rubric": [
         { "step": "Ý 1 - Bước 1", "description": "Nêu điều kiện / thiết lập bài toán", "points": 0.25 },
         { "step": "Ý 1 - Bước 2", "description": "Biến đổi trung gian", "points": 0.5 },
@@ -2760,7 +3005,6 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
       params.sectionInstruction,
       params.matrixSummary,
       params.promptText,
-      levelAssignmentText,
     ]
       .filter(Boolean)
       .join('\n'),
@@ -2768,8 +3012,14 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
     startQuestionNumber: startNum,
     count: params.count,
     totalInSection: params.totalInSection,
+    levelSlots: resolvedLevelSlots,
     standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
   });
+
+  const conciseMode = params.count > 1;
+  const solutionRules = conciseMode
+    ? CONCISE_MATRIX_SOLUTION_RULES
+    : EXPLICIT_SOLUTION_AND_VERIFICATION_RULES;
 
   const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT.
 
@@ -2777,7 +3027,7 @@ NHIỆM VỤ: Biên soạn ĐÚNG ${params.count} câu hỏi cho ${EXAM_PART_NAM
 
 ${STRICT_MATH_QUALITY_RULES}
 
-${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+${solutionRules}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
@@ -2788,7 +3038,7 @@ ${VISUAL_JSON_SCHEMA_NOTE}
 - Chỉ đặt trường "svg_code" với hình học (khi cần hình minh họa); Bảng biến thiên dùng "variation_table"; Đồ thị hàm số dùng "function_graph". KHÔNG sinh <br>, <img> hay ASCII art.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU:
-${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
+${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
 
   const userPromptSections = [
     `ĐỀ THI: ${params.examTitle} (${params.examDescription})`,
@@ -2807,14 +3057,15 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
     ...(params.extraParts || []),
   ];
 
-  const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
+  let { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
     { questions?: unknown[]; [key: string]: unknown } | unknown[]
   >({
     ai,
     parts: requestParts,
     systemInstruction,
     modelChain: routing.modelChain,
-    temperature: 0.15,
+    temperature: 0.1,
+    maxOutputTokens: 16_384,
     firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
     totalBudgetMs: routing.totalBudgetMs,
   });
@@ -2832,6 +3083,65 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
       (q as { cognitive_level?: CognitiveLevel }).cognitive_level ||
       'TH',
   })) as ParsedExamData[ExamMatrixPartKey];
+
+  // Nếu JSON bị cắt ngắn và hàm repair đã cứu được phần đầu (< count) -> sinh bù phần đuôi còn thiếu
+  if (questions.length < params.count) {
+    try {
+      const missingCount = params.count - questions.length;
+      const missingStart = startNum + questions.length;
+      const missingSlots = resolvedLevelSlots.slice(questions.length);
+      const existingTopics = questions
+        .map((q) => String((q as { prompt?: string }).prompt || '').replace(/\s+/g, ' ').trim().slice(0, 90))
+        .filter(Boolean);
+
+      const topUpPrompt = [
+        `CẦN SINH BÙ ĐÚNG ${missingCount} CÂU CÒN THIẾU (question_number từ ${missingStart} đến ${missingStart + missingCount - 1}, points mặc định ${params.pointsPerQuestion}) cho ${EXAM_PART_NAME_MAP[params.part]}.`,
+        `MỨC ĐỘ BẮT BUỘC:\n${missingSlots.map((lv, i) => `Câu ${missingStart + i}: [${lv}] ${COGNITIVE_LEVEL_LABEL_VI[lv]}`).join('; ')}`,
+        existingTopics.length > 0
+          ? `TRÁNH TRÙNG CÁC CÂU ĐÃ SINH:\n- ${existingTopics.join('\n- ')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const topUpRes = await generateStructuredJsonWithFallback<
+        { questions?: unknown[]; [key: string]: unknown } | unknown[]
+      >({
+        ai,
+        parts: [{ text: topUpPrompt }, ...(params.extraParts || [])],
+        systemInstruction,
+        modelChain: routing.modelChain,
+        temperature: 0.1,
+        maxOutputTokens: 16_384,
+        firstChunkTimeoutMs: 14_000,
+        totalBudgetMs: 26_000,
+      });
+
+      const toppedQuestions = normalizeSectionQuestions({
+        part: params.part,
+        rawSection: topUpRes.data,
+        startNum: missingStart,
+        examTitle: params.examTitle,
+        examDescription: params.examDescription,
+      }).map((q, idx) => ({
+        ...q,
+        cognitive_level:
+          missingSlots[idx] ||
+          (q as { cognitive_level?: CognitiveLevel }).cognitive_level ||
+          'TH',
+      })) as ParsedExamData[ExamMatrixPartKey];
+
+      if (toppedQuestions.length > 0) {
+        questions = [
+          ...questions,
+          ...toppedQuestions.slice(0, missingCount),
+        ] as ParsedExamData[ExamMatrixPartKey];
+        modelUsed = topUpRes.modelUsed || modelUsed;
+      }
+    } catch {
+      // Giữ toàn bộ các câu đã cứu thành công
+    }
+  }
 
   // Kiểm soát an toàn: nếu có câu nhắc "như hình vẽ / đồ thị / BBT dưới đây" mà lại trống dữ liệu hình -> sửa tức thì
   const orphanIndices = questions
@@ -2912,6 +3222,219 @@ Hãy biên soạn lại ĐÚNG ${orphanIndices.length} câu hỏi này ở cùng
     part: params.part,
     questions,
     modelUsed,
+  };
+}
+
+export interface ExamBundleSectionSpec {
+  part: ExamMatrixPartKey;
+  count: number;
+  startQuestionNumber?: number;
+  totalInSection?: number;
+  pointsPerQuestion: number;
+  sectionInstruction: string;
+  levelSlots?: CognitiveLevel[];
+}
+
+/**
+ * Sinh gộp gọn nhiều phần nhỏ liên tiếp trong 1 đợt (VD: Đợt 2 = Phần II Đúng/Sai + Phần III Trả lời ngắn)
+ * với lời giải súc tích 3–5 dòng/câu, maxOutputTokens = 16384 và tự động bù phần thiếu nếu JSON bị cắt.
+ */
+export async function generateExamBundleFromMatrixWithGemini(params: {
+  sections: ExamBundleSectionSpec[];
+  examTitle: string;
+  examDescription: string;
+  matrixSummary: string;
+  promptText: string;
+  avoidTopics?: string[];
+  extraParts?: Part[];
+  apiKey?: string;
+}): Promise<{
+  sections: Partial<Record<ExamMatrixPartKey, ParsedExamData[ExamMatrixPartKey]>>;
+  modelUsed: string;
+}> {
+  const validSpecs = (params.sections || []).filter((s) => s.count > 0);
+  if (validSpecs.length === 0) {
+    return { sections: {}, modelUsed: GEMINI_MATRIX_MODEL_CHAIN[0] };
+  }
+
+  if (validSpecs.length === 1) {
+    const single = validSpecs[0];
+    const res = await generateExamSectionFromMatrixWithGemini({
+      part: single.part,
+      count: single.count,
+      startQuestionNumber: single.startQuestionNumber,
+      totalInSection: single.totalInSection,
+      pointsPerQuestion: single.pointsPerQuestion,
+      examTitle: params.examTitle,
+      examDescription: params.examDescription,
+      matrixSummary: params.matrixSummary,
+      sectionInstruction: single.sectionInstruction,
+      levelSlots: single.levelSlots,
+      promptText: params.promptText,
+      avoidTopics: params.avoidTopics,
+      extraParts: params.extraParts,
+      apiKey: params.apiKey,
+    });
+    return {
+      sections: { [single.part]: res.questions },
+      modelUsed: res.modelUsed,
+    };
+  }
+
+  const ai = getGeminiClient(params.apiKey);
+  const resolvedSpecs = validSpecs.map((spec) => {
+    const startNum = Math.max(1, spec.startQuestionNumber ?? 1);
+    const resolvedSlots =
+      spec.levelSlots && spec.levelSlots.length > 0
+        ? normalizeSectionLevelSlots(spec.levelSlots, spec.count, spec.part)
+        : normalizeSectionLevelSlots(undefined, spec.count, spec.part);
+    return { ...spec, startNum, resolvedSlots };
+  });
+
+  const schemaExamples = resolvedSpecs
+    .map((spec) => {
+      const inner = getSectionJsonTemplate(spec.part, false, true);
+      const qBlock = inner.replace(/^\s*\{\s*"questions"\s*:\s*/i, '').replace(/\s*\}\s*$/, '');
+      return `  "${spec.part}": ${qBlock.replace(/\n/g, '\n  ')}`;
+    })
+    .join(',\n');
+
+  const taskSummary = resolvedSpecs
+    .map(
+      (s) =>
+        `- Key "${s.part}" (${EXAM_PART_NAME_MAP[s.part]}): ĐÚNG ${s.count} câu (question_number ${s.startNum}..${s.startNum + s.count - 1}, points=${s.pointsPerQuestion})`
+    )
+    .join('\n');
+
+  const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT.
+
+NHIỆM VỤ: Biên soạn đồng thời các phần sau trong cùng một JSON gọn nhẹ:
+${taskSummary}
+
+${STRICT_MATH_QUALITY_RULES}
+
+${CONCISE_MATRIX_SOLUTION_RULES}
+
+${VISUAL_JSON_SCHEMA_NOTE}
+
+ĐỊNH DẠNG CHUẨN KATEX & WEB:
+- Bọc công thức trong $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).
+- Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, bảng thống kê dạng BẢNG NGANG Markdown, dùng \`variation_table\`/\`function_graph\`/\`svg_code\` chuẩn SGK.
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU:
+{
+${schemaExamples}
+}`;
+
+  const specDetails = resolvedSpecs
+    .map((s) => {
+      const levels = s.resolvedSlots
+        .map((lv, idx) => `Câu ${s.startNum + idx}: [${lv}] ${COGNITIVE_LEVEL_LABEL_VI[lv]}`)
+        .join('; ');
+      return [
+        `[${s.part}] ${EXAM_PART_NAME_MAP[s.part]} — ${s.count} câu (points=${s.pointsPerQuestion})`,
+        `Phân công mức độ: ${levels}`,
+        s.sectionInstruction ? `Yêu cầu chi tiết phần này: ${s.sectionInstruction}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    })
+    .join('\n\n');
+
+  const userPromptSections = [
+    `ĐỀ THI: ${params.examTitle} (${params.examDescription})`,
+    specDetails,
+    params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary}` : '',
+    params.promptText ? `YÊU CẦU GỐC TỪ GIÁO VIÊN:\n${params.promptText}` : '',
+    params.avoidTopics && params.avoidTopics.length > 0
+      ? `TRÁNH TRÙNG LẶP NỘI DUNG VỚI CÁC CÂU ĐÃ TẠO:\n- ${params.avoidTopics.join('\n- ')}`
+      : '',
+  ].filter(Boolean);
+
+  const requestParts: Part[] = [
+    { text: userPromptSections.join('\n\n') },
+    ...(params.extraParts || []),
+  ];
+
+  const { data: rawBundle, modelUsed: initialModelUsed } = await generateStructuredJsonWithFallback<
+    Record<string, unknown>
+  >({
+    ai,
+    parts: requestParts,
+    systemInstruction,
+    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    temperature: 0.1,
+    maxOutputTokens: 16_384,
+    firstChunkTimeoutMs: 18_000,
+    totalBudgetMs: 48_000,
+  });
+
+  let finalModelUsed = initialModelUsed;
+  const outputSections: Partial<Record<ExamMatrixPartKey, ParsedExamData[ExamMatrixPartKey]>> = {};
+
+  for (const spec of resolvedSpecs) {
+    const rawArr = rawBundle && typeof rawBundle === 'object' ? rawBundle[spec.part] : undefined;
+    let normalizedList = normalizeSectionQuestions({
+      part: spec.part,
+      rawSection: Array.isArray(rawArr) ? rawArr : { [spec.part]: rawArr },
+      startNum: spec.startNum,
+      examTitle: params.examTitle,
+      examDescription: params.examDescription,
+    }).map((q, idx) => ({
+      ...q,
+      cognitive_level:
+        spec.resolvedSlots[idx] ||
+        (q as { cognitive_level?: CognitiveLevel }).cognitive_level ||
+        'TH',
+    })) as ParsedExamData[ExamMatrixPartKey];
+
+    // Nếu thiếu câu (hoặc JSON cắt ngang phần sau trong đợt), tự động bù đúng phần thiếu
+    if (normalizedList.length < spec.count) {
+      const missingCount = spec.count - normalizedList.length;
+      const missingStart = spec.startNum + normalizedList.length;
+      const missingSlots = spec.resolvedSlots.slice(normalizedList.length);
+      const topUpRes = await generateExamSectionFromMatrixWithGemini({
+        part: spec.part,
+        count: missingCount,
+        startQuestionNumber: missingStart,
+        totalInSection: spec.totalInSection,
+        pointsPerQuestion: spec.pointsPerQuestion,
+        examTitle: params.examTitle,
+        examDescription: params.examDescription,
+        matrixSummary: params.matrixSummary,
+        sectionInstruction: spec.sectionInstruction,
+        levelSlots: missingSlots,
+        promptText: params.promptText,
+        avoidTopics: [
+          ...(params.avoidTopics || []),
+          ...normalizedList
+            .map((q) => String((q as { prompt?: string }).prompt || '').slice(0, 90))
+            .filter(Boolean),
+        ],
+        extraParts: params.extraParts,
+        apiKey: params.apiKey,
+      });
+      finalModelUsed = topUpRes.modelUsed || finalModelUsed;
+      normalizedList = [
+        ...normalizedList,
+        ...topUpRes.questions.slice(0, missingCount),
+      ] as ParsedExamData[ExamMatrixPartKey];
+    }
+
+    outputSections[spec.part] = normalizedList.slice(0, spec.count).map((q) => {
+      if (!hasOrphanedVisualReference(q as Parameters<typeof hasOrphanedVisualReference>[0])) {
+        return q;
+      }
+      return {
+        ...q,
+        prompt: (q.prompt || '').replace(ORPHAN_FIGURE_REF_RE, '').replace(/\s{2,}/g, ' ').trim(),
+      };
+    }) as ParsedExamData[ExamMatrixPartKey];
+  }
+
+  return {
+    sections: outputSections,
+    modelUsed: finalModelUsed,
   };
 }
 
@@ -3018,6 +3541,11 @@ export async function generateSimilarExamSectionWithGemini(params: {
 - Bảo toàn 100% đơn vị kiến thức, chủ đề chuyên môn, mức độ nhận thức (Nhận biết / Thông hiểu / Vận dụng / Vận dụng cao) và thang điểm (points) tại đúng từng vị trí câu hỏi gốc.
 - ĐỔI MỚI cách đặt câu hỏi, bối cảnh bài toán thực tế, góc nhìn toán học hoặc dạng biểu diễn tương đương, đồng thời thay mới hoàn toàn số liệu/hệ số để tạo mã đề độc lập hoàn toàn.`;
 
+  const conciseMode = count >= 2;
+  const solutionRules = conciseMode
+    ? CONCISE_MATRIX_SOLUTION_RULES
+    : EXPLICIT_SOLUTION_AND_VERIFICATION_RULES;
+
   const systemInstruction = `Bạn là chuyên gia Toán học biên soạn mã đề thi tương tự chuẩn Bộ GD&ĐT Việt Nam.
 
 NHIỆM VỤ: Tạo ĐÚNG ${count} câu hỏi MỚI tương ứng 1-1 với ${count} câu hỏi gốc bên dưới thuộc ${EXAM_PART_NAME_MAP[params.part]} (đánh số từ ${startNum} đến ${startNum + count - 1}) cho "${params.examTitle}" (mã đề thứ ${params.variantIndex}/${params.totalVariants} sinh từ đề gốc "${params.sourceTitle}").
@@ -3026,7 +3554,7 @@ ${modeRule}
 
 ${STRICT_MATH_QUALITY_RULES}
 
-${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+${solutionRules}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
@@ -3041,7 +3569,7 @@ QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ (ĐẶC BIỆT QUAN TRỌNG V�
 4. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU SAU:
-${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
+${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
 
   const runBatch = async (
     slice: SimilarSourceQuestionInput[],
@@ -3106,7 +3634,8 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
       parts: [{ text: userPrompt }, ...imageParts],
       systemInstruction,
       modelChain: routing.modelChain,
-      temperature: 0.2,
+      temperature: 0.1,
+      maxOutputTokens: 16_384,
       firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
       totalBudgetMs: routing.totalBudgetMs,
     });
@@ -3789,7 +4318,7 @@ NHIỆM VỤ: Dựa vào mô tả yêu cầu hoặc bảng Ma trận / Bản đ�
 
 ${STRICT_MATH_QUALITY_RULES}
 
-${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+${CONCISE_MATRIX_SOLUTION_RULES}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
@@ -3811,6 +4340,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
     systemInstruction,
     modelChain: routing.modelChain,
     temperature: 0.1,
+    maxOutputTokens: 16_384,
     firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
     totalBudgetMs: routing.totalBudgetMs,
   });

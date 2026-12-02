@@ -3,8 +3,10 @@ import mammoth from 'mammoth';
 import type { Part } from '@google/genai';
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
 import {
+  ExamBundleSectionSpec,
   ExamMatrixPartKey,
   GeminiApiError,
+  generateExamBundleFromMatrixWithGemini,
   generateExamFromMatrixWithGemini,
   generateExamSectionFromMatrixWithGemini,
   normalizeCognitiveLevel,
@@ -206,6 +208,7 @@ export async function POST(request: NextRequest) {
     let extractedMatrixText = '';
     let avoidTopics: string[] = [];
     let levelSlots: CognitiveLevel[] | undefined = undefined;
+    let bundleSections: ExamBundleSectionSpec[] = [];
     let currentQuestionPrompt = '';
     let matrixContext = '';
     let questionNumber = 1;
@@ -255,6 +258,15 @@ export async function POST(request: NextRequest) {
         matrixContext?: string;
         avoidTopics?: string[];
         levelSlots?: string[];
+        bundle?: Array<{
+          part?: ExamMatrixPartKey;
+          count?: number;
+          startQuestionNumber?: number;
+          totalInSection?: number;
+          pointsPerQuestion?: number;
+          sectionInstruction?: string;
+          levelSlots?: string[];
+        }>;
       };
       mode = typeof body.mode === 'string' ? body.mode.trim() : '';
       promptText = typeof body.promptText === 'string' ? body.promptText.trim() : '';
@@ -298,6 +310,31 @@ export async function POST(request: NextRequest) {
           levelSlots = parsedSlots;
         }
       }
+      if (Array.isArray(body.bundle)) {
+        bundleSections = body.bundle
+          .filter((b) => b && b.part && VALID_PART_KEYS.has(b.part))
+          .map((b) => {
+            const slots = Array.isArray(b.levelSlots)
+              ? b.levelSlots
+                  .map((s) => normalizeCognitiveLevel(s))
+                  .filter((lv): lv is CognitiveLevel => Boolean(lv))
+              : undefined;
+            return {
+              part: b.part as ExamMatrixPartKey,
+              count: Math.max(1, Math.min(15, Math.round(Number(b.count) || 1))),
+              startQuestionNumber: Math.max(1, Math.round(Number(b.startQuestionNumber) || 1)),
+              totalInSection:
+                Number(b.totalInSection) > 0
+                  ? Math.max(1, Math.round(Number(b.totalInSection)))
+                  : undefined,
+              pointsPerQuestion:
+                Number(b.pointsPerQuestion) > 0 ? Number(b.pointsPerQuestion) : 0.5,
+              sectionInstruction:
+                typeof b.sectionInstruction === 'string' ? b.sectionInstruction.trim() : '',
+              ...(slots && slots.length > 0 ? { levelSlots: slots } : {}),
+            };
+          });
+      }
     }
 
     const auth = await authenticateTeacherAiRequest(request, bodyApiKey);
@@ -335,7 +372,37 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // ==================== MODE 2: SINH 1 PHẦN CỤ THỂ (NHANH 3-5 GIÂY) ====================
+    // ==================== MODE 2B: SINH GỘP NHIỀU PHẦN NHỎ TRONG 1 ĐỢT (VD: ĐỢT 2 = PHẦN II & III) ====================
+    if (mode === 'section_bundle') {
+      if (bundleSections.length === 0) {
+        return NextResponse.json(
+          { error: 'Thiếu danh sách phần câu hỏi cần biên soạn.' },
+          { status: 400 }
+        );
+      }
+      const extraParts: Part[] = extractedMatrixText.trim()
+        ? [{ text: `CHI TIẾT TỆP MA TRẬN GỐC:\n${extractedMatrixText}` }]
+        : [];
+      const result = await generateExamBundleFromMatrixWithGemini({
+        sections: bundleSections,
+        examTitle: examTitle || customTitle || 'Đề kiểm tra Toán',
+        examDescription,
+        matrixSummary,
+        promptText,
+        avoidTopics,
+        extraParts,
+        apiKey: auth.clientApiKey,
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: 'section_bundle',
+        sections: result.sections,
+        modelUsed: result.modelUsed,
+      });
+    }
+
+    // ==================== MODE 2: SINH 1 PHẦN CỤ THỂ (NHANH 4-6 GIÂY) ====================
     if (mode === 'section') {
       const extraParts: Part[] = extractedMatrixText.trim()
         ? [{ text: `CHI TIẾT TỆP MA TRẬN GỐC:\n${extractedMatrixText}` }]

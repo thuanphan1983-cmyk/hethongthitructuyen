@@ -466,8 +466,9 @@ export default function CreateExamPage() {
       const plan = planPayload.plan;
       const extractedMatrixText = planPayload.extractedMatrixText || '';
 
-      // Chia nhỏ từng phần để giữ tốc độ NB/TH (2-4s) và tự động phân luồng Pro cho cụm câu khó cuối phần
-      const jobs: Array<{
+      // Chia luồng sinh đề thành các đợt gọn nhẹ (tối đa 6–12 câu/đợt):
+      // Đợt 1: Phần I (TNKQ, tối đa 12 câu) · Đợt 2: Phần II (Đúng/Sai) + Phần III (Trả lời ngắn) · Đợt 3: Phần IV (Tự luận)
+      type ChunkItemSpec = {
         part: PartKey;
         count: number;
         startNumber: number;
@@ -475,41 +476,101 @@ export default function CreateExamPage() {
         pointsPerQuestion: number;
         sectionInstruction: string;
         levelSlots?: Array<'NB' | 'TH' | 'VD' | 'VDC'>;
-        partOrdinal: number;
-      }> = [];
-
-      const maxBatchByPart: Record<PartKey, number> = {
-        multiple_choice: 8,
-        true_false: 2,
-        short_answer: 2,
-        essay: 2,
+      };
+      type ChunkWave = {
+        mode: 'section' | 'section_bundle';
+        statusText: string;
+        chipLabel: string;
+        items: ChunkItemSpec[];
       };
 
-      plan.sections.forEach((sec, secIdx) => {
-        const totalForPart = Math.max(0, sec.count);
-        if (totalForPart === 0) return;
-        const maxPerBatch = maxBatchByPart[sec.part] ?? 6;
+      const waves: ChunkWave[] = [];
+      const secByPart = new Map<PartKey, SectionPlan>();
+      plan.sections.forEach((sec) => {
+        if (sec.count > 0) secByPart.set(sec.part, sec);
+      });
+
+      const pushSinglePartWaves = (
+        sec: SectionPlan | undefined,
+        maxPerBatch: number,
+        waveTitle: string
+      ) => {
+        if (!sec || sec.count <= 0) return;
         let offset = 0;
-        while (offset < totalForPart) {
-          const batchCount = Math.min(maxPerBatch, totalForPart - offset);
+        let subIdx = 1;
+        const totalBatches = Math.ceil(sec.count / maxPerBatch);
+        while (offset < sec.count) {
+          const batchCount = Math.min(maxPerBatch, sec.count - offset);
           const sliceSlots = Array.isArray(sec.level_slots)
             ? sec.level_slots.slice(offset, offset + batchCount)
             : undefined;
-          jobs.push({
-            part: sec.part,
-            count: batchCount,
-            startNumber: offset + 1,
-            totalInSection: totalForPart,
-            pointsPerQuestion: sec.points_per_question,
-            sectionInstruction: sec.section_instruction,
-            levelSlots: sliceSlots,
-            partOrdinal: secIdx + 1,
+          const suffix = totalBatches > 1 ? ` (nhóm ${subIdx}/${totalBatches})` : '';
+          waves.push({
+            mode: 'section',
+            statusText: `Đang biên soạn ${waveTitle}${suffix}...`,
+            chipLabel: `${PART_DISPLAY[sec.part]} (${batchCount} câu)`,
+            items: [
+              {
+                part: sec.part,
+                count: batchCount,
+                startNumber: offset + 1,
+                totalInSection: sec.count,
+                pointsPerQuestion: sec.points_per_question,
+                sectionInstruction: sec.section_instruction,
+                levelSlots: sliceSlots,
+              },
+            ],
           });
           offset += batchCount;
+          subIdx += 1;
         }
-      });
+      };
 
-      const totalSteps = Math.max(1, jobs.length);
+      // Đợt 1: Phần I (Trắc nghiệm nhiều lựa chọn, tối đa 12 câu/đợt)
+      pushSinglePartWaves(secByPart.get('multiple_choice'), 12, 'Phần I (TNKQ)');
+
+      // Đợt 2: Phần II (Đúng/Sai) + Phần III (Trả lời ngắn)
+      const tfSec = secByPart.get('true_false');
+      const saSec = secByPart.get('short_answer');
+      if (tfSec && saSec && tfSec.count + saSec.count <= 10) {
+        waves.push({
+          mode: 'section_bundle',
+          statusText: 'Đang biên soạn Phần II & III (Đúng/Sai & Trả lời ngắn)...',
+          chipLabel: `Phần II & III (${tfSec.count + saSec.count} câu)`,
+          items: [
+            {
+              part: 'true_false',
+              count: tfSec.count,
+              startNumber: 1,
+              totalInSection: tfSec.count,
+              pointsPerQuestion: tfSec.points_per_question,
+              sectionInstruction: tfSec.section_instruction,
+              levelSlots: Array.isArray(tfSec.level_slots)
+                ? tfSec.level_slots.slice(0, tfSec.count)
+                : undefined,
+            },
+            {
+              part: 'short_answer',
+              count: saSec.count,
+              startNumber: 1,
+              totalInSection: saSec.count,
+              pointsPerQuestion: saSec.points_per_question,
+              sectionInstruction: saSec.section_instruction,
+              levelSlots: Array.isArray(saSec.level_slots)
+                ? saSec.level_slots.slice(0, saSec.count)
+                : undefined,
+            },
+          ],
+        });
+      } else {
+        pushSinglePartWaves(tfSec, 6, 'Phần II (Đúng/Sai)');
+        pushSinglePartWaves(saSec, 8, 'Phần III (Trả lời ngắn)');
+      }
+
+      // Đợt 3: Phần IV (Tự luận)
+      pushSinglePartWaves(secByPart.get('essay'), 6, 'Phần IV (Tự luận)');
+
+      const totalSteps = Math.max(1, waves.length);
       const accumulatedExam: ParsedExamData = {
         title: matrixTitle.trim() || plan.title,
         description: plan.description,
@@ -526,67 +587,18 @@ export default function CreateExamPage() {
       const generatedTopics: string[] = [];
       let lastModelUsed = planPayload.modelUsed || 'gemini-3.5-flash-lite';
 
-      for (let i = 0; i < jobs.length; i += 1) {
-        const job = jobs[i];
-        const stepTitle = `Phần ${i + 1}/${totalSteps}: ${PART_DISPLAY[job.part]} (${job.count} câu)`;
-        setMatrixStatus(`Đang biên soạn ${stepTitle}...`);
-        setMatrixProgress({
-          currentStep: i + 1,
-          totalSteps,
-          percent: Math.min(95, Math.round((i / totalSteps) * 85) + 12),
-          completedLabels: [...completedLabels],
-        });
-
-        const sectionPayload = await callWithOverloadRetry<{
-          questions?: ParsedExamData[PartKey];
-          modelUsed?: string;
-          error?: string;
-        }>(
-          () =>
-            fetch('/api/exams/generate-from-matrix', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
-              },
-              body: JSON.stringify({
-                mode: 'section',
-                part: job.part,
-                count: job.count,
-                startQuestionNumber: job.startNumber,
-                totalInSection: job.totalInSection,
-                pointsPerQuestion: job.pointsPerQuestion,
-                examTitle: accumulatedExam.title,
-                examDescription: accumulatedExam.description,
-                matrixSummary: plan.matrix_summary,
-                sectionInstruction: job.sectionInstruction,
-                ...(job.levelSlots && job.levelSlots.length > 0
-                  ? { levelSlots: job.levelSlots }
-                  : {}),
-                promptText: trimmedPrompt,
-                extractedMatrixText,
-                avoidTopics: generatedTopics.slice(-24),
-                geminiApiKey: savedKey || undefined,
-              }),
-            }),
-          `Đang thử lại ${stepTitle} bằng model dự phòng (gemini-3.5-flash-lite)...`
-        );
-
-        const rawQs = Array.isArray(sectionPayload.questions)
-          ? sectionPayload.questions
-          : [];
-
-        if (job.part === 'multiple_choice') {
+      const appendQuestionsToExam = (part: PartKey, rawQs: unknown[]) => {
+        if (part === 'multiple_choice') {
           accumulatedExam.multiple_choice = [
             ...accumulatedExam.multiple_choice,
             ...(rawQs as ParsedExamData['multiple_choice']),
           ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
-        } else if (job.part === 'true_false') {
+        } else if (part === 'true_false') {
           accumulatedExam.true_false = [
             ...accumulatedExam.true_false,
             ...(rawQs as ParsedExamData['true_false']),
           ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
-        } else if (job.part === 'short_answer') {
+        } else if (part === 'short_answer') {
           accumulatedExam.short_answer = [
             ...accumulatedExam.short_answer,
             ...(rawQs as ParsedExamData['short_answer']),
@@ -605,13 +617,119 @@ export default function CreateExamPage() {
             .slice(0, 90);
           if (snippet) generatedTopics.push(snippet);
         });
+      };
 
-        if (sectionPayload.modelUsed) {
-          lastModelUsed = sectionPayload.modelUsed;
+      for (let i = 0; i < waves.length; i += 1) {
+        const wave = waves[i];
+        setMatrixStatus(`Đợt ${i + 1}/${totalSteps}: ${wave.statusText.replace(/^Đang biên soạn /, '')}`);
+        setMatrixProgress({
+          currentStep: i + 1,
+          totalSteps,
+          percent: Math.min(95, Math.round((i / totalSteps) * 85) + 12),
+          completedLabels: [...completedLabels],
+        });
+
+        if (wave.mode === 'section_bundle') {
+          const bundlePayload = await callWithOverloadRetry<{
+            sections?: Partial<Record<PartKey, ParsedExamData[PartKey]>>;
+            modelUsed?: string;
+            error?: string;
+          }>(
+            () =>
+              fetch('/api/exams/generate-from-matrix', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+                },
+                body: JSON.stringify({
+                  mode: 'section_bundle',
+                  examTitle: accumulatedExam.title,
+                  examDescription: accumulatedExam.description,
+                  matrixSummary: plan.matrix_summary,
+                  promptText: trimmedPrompt,
+                  extractedMatrixText,
+                  avoidTopics: generatedTopics.slice(-24),
+                  geminiApiKey: savedKey || undefined,
+                  bundle: wave.items.map((item) => ({
+                    part: item.part,
+                    count: item.count,
+                    startQuestionNumber: item.startNumber,
+                    totalInSection: item.totalInSection,
+                    pointsPerQuestion: item.pointsPerQuestion,
+                    sectionInstruction: item.sectionInstruction,
+                    ...(item.levelSlots && item.levelSlots.length > 0
+                      ? { levelSlots: item.levelSlots }
+                      : {}),
+                  })),
+                }),
+              }),
+            `Đang thử lại ${wave.chipLabel} bằng model dự phòng (gemini-3.5-flash-lite)...`
+          );
+
+          let waveTotalQs = 0;
+          wave.items.forEach((item) => {
+            const rawQs = Array.isArray(bundlePayload.sections?.[item.part])
+              ? (bundlePayload.sections?.[item.part] as unknown[])
+              : [];
+            waveTotalQs += rawQs.length;
+            appendQuestionsToExam(item.part, rawQs);
+          });
+          if (bundlePayload.modelUsed) {
+            lastModelUsed = bundlePayload.modelUsed;
+          }
+          completedLabels.push(`Phần II & III (${waveTotalQs} câu)`);
+        } else {
+          const job = wave.items[0];
+          const sectionPayload = await callWithOverloadRetry<{
+            questions?: ParsedExamData[PartKey];
+            modelUsed?: string;
+            error?: string;
+          }>(
+            () =>
+              fetch('/api/exams/generate-from-matrix', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+                },
+                body: JSON.stringify({
+                  mode: 'section',
+                  part: job.part,
+                  count: job.count,
+                  startQuestionNumber: job.startNumber,
+                  totalInSection: job.totalInSection,
+                  pointsPerQuestion: job.pointsPerQuestion,
+                  examTitle: accumulatedExam.title,
+                  examDescription: accumulatedExam.description,
+                  matrixSummary: plan.matrix_summary,
+                  sectionInstruction: job.sectionInstruction,
+                  ...(job.levelSlots && job.levelSlots.length > 0
+                    ? { levelSlots: job.levelSlots }
+                    : {}),
+                  promptText: trimmedPrompt,
+                  extractedMatrixText,
+                  avoidTopics: generatedTopics.slice(-24),
+                  geminiApiKey: savedKey || undefined,
+                }),
+              }),
+            `Đang thử lại ${wave.chipLabel} bằng model dự phòng (gemini-3.5-flash-lite)...`
+          );
+
+          const rawQs = Array.isArray(sectionPayload.questions)
+            ? sectionPayload.questions
+            : [];
+          appendQuestionsToExam(job.part, rawQs);
+          if (sectionPayload.modelUsed) {
+            lastModelUsed = sectionPayload.modelUsed;
+          }
+          completedLabels.push(`${PART_DISPLAY[job.part]} (${rawQs.length} câu)`);
         }
 
-        completedLabels.push(`${PART_DISPLAY[job.part]} (${rawQs.length} câu)`);
         setExamData({ ...accumulatedExam });
+        if (i < waves.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
       }
 
       setMatrixProgress({
