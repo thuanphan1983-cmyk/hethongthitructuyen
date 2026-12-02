@@ -16,6 +16,7 @@ import {
   buildSimilarExamTitles,
   examQuestionsToParsedData,
   parseSimilarTitleTemplate,
+  serializeQuestionForAi,
 } from '@/lib/examMapper';
 import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
 import type { ExamRecord, ParsedExamData, QuestionPart, TeacherSession } from '@/lib/types';
@@ -129,7 +130,13 @@ export function SimilarExamModal({
         }
 
         const figs = rows.filter(
-          (r) => Boolean(r.content?.figure_url || r.content?.figure_svg)
+          (r) =>
+            Boolean(
+              r.content?.figure_url ||
+                r.content?.figure_svg ||
+                r.content?.variation_table ||
+                r.content?.function_graph
+            )
         ).length;
         setSourceFigureCount(figs);
         setSourceParsed(parsed);
@@ -226,28 +233,11 @@ export function SimilarExamModal({
       if (!list || list.length === 0) continue;
       const totalBatchesInPart = Math.ceil(list.length / cfg.maxBatchSize);
       for (let offset = 0, bIdx = 0; offset < list.length; offset += cfg.maxBatchSize, bIdx += 1) {
-        const slice = list.slice(offset, offset + cfg.maxBatchSize).map((q, qIdx) => {
-          const base = {
-            question_number: offset + qIdx + 1,
-            points: Number(q.points) || 0.25,
-            prompt: q.prompt,
-            has_original_figure: Boolean(q.figure_url || q.figure_svg),
-          } as Record<string, unknown>;
-
-          if ('options' in q) {
-            base.options = q.options;
-            base.correct_answer = q.correct_answer;
-          } else if ('statements' in q) {
-            base.statements = q.statements;
-          } else if ('accepted_variants' in q) {
-            base.correct_answer = q.correct_answer;
-            base.accepted_variants = q.accepted_variants;
-          } else if ('rubric' in q) {
-            base.solution = q.solution;
-            base.rubric = q.rubric;
-          }
-          return base;
-        });
+        const slice = list
+          .slice(offset, offset + cfg.maxBatchSize)
+          .map((q, qIdx) =>
+            serializeQuestionForAi(q, offset + qIdx + 1) as unknown as Record<string, unknown>
+          );
 
         batchJobs.push({
           part: cfg.part,
@@ -531,8 +521,8 @@ export function SimilarExamModal({
                   )}
                 </div>
                 {sourceFigureCount > 0 && (
-                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
-                    Lưu ý: Đề gốc có <strong>{sourceFigureCount} câu</strong> chứa hình ảnh minh họa. AI sẽ tự động chuyển hóa thành đề bài đầy đủ dữ kiện công thức / tọa độ / bảng Markdown để học sinh giải độc lập không bị thiếu hình.
+                  <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                    Đề gốc có <strong>{sourceFigureCount} câu</strong> chứa hình ảnh minh họa. Hệ thống sẽ tự động vẽ lại Đồ thị hàm số, Bảng biến thiên và Hình học minh họa (SVG) tương ứng với số liệu mới của từng đề.
                   </p>
                 )}
               </div>

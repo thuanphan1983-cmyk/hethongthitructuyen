@@ -1992,6 +1992,10 @@ export interface SimilarSourceQuestionInput {
   cognitive_level?: CognitiveLevel;
   prompt: string;
   has_original_figure?: boolean;
+  image_url?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
+  svg_code?: string;
   options?: Array<{ label: string; text: string }>;
   statements?: Array<{ label: string; text: string; is_true: boolean }>;
   correct_answer?: string;
@@ -2326,6 +2330,67 @@ Hãy biên soạn lại ĐÚNG ${orphanIndices.length} câu hỏi này ở cùng
   };
 }
 
+async function resolveSourceImageParts(
+  slice: SimilarSourceQuestionInput[],
+  sliceStartNum: number
+): Promise<{
+  imageParts: Part[];
+  imageRefByQuestionNum: Map<number, string>;
+  imagePartByQuestionNum: Map<number, Part[]>;
+}> {
+  const imageParts: Part[] = [];
+  const imageRefByQuestionNum = new Map<number, string>();
+  const imagePartByQuestionNum = new Map<number, Part[]>();
+  let attachedCount = 0;
+
+  for (let idx = 0; idx < slice.length; idx += 1) {
+    if (attachedCount >= 6) break;
+    const rawUrl = (slice[idx]?.image_url || '').trim();
+    if (!rawUrl) continue;
+
+    const qNum = sliceStartNum + idx;
+    let inlinePart: { data: string; mimeType: string } | null = null;
+
+    const dataMatch = rawUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,(.+)$/i);
+    if (dataMatch) {
+      inlinePart = {
+        mimeType: dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase(),
+        data: dataMatch[2],
+      };
+    } else if (/^https?:\/\//i.test(rawUrl)) {
+      try {
+        const res = await fetch(rawUrl, { signal: AbortSignal.timeout(4500) });
+        if (res.ok) {
+          const contentType = (res.headers.get('content-type') || '').toLowerCase();
+          if (contentType.startsWith('image/')) {
+            const buf = Buffer.from(await res.arrayBuffer());
+            if (buf.byteLength > 0 && buf.byteLength <= 1_800_000) {
+              const mimeType = contentType.split(';')[0].trim();
+              inlinePart = {
+                mimeType: mimeType === 'image/jpg' ? 'image/jpeg' : mimeType,
+                data: buf.toString('base64'),
+              };
+            }
+          }
+        }
+      } catch {
+        // Bỏ qua lỗi mạng khi tải ảnh tham chiếu, vẫn tiếp tục sinh theo ngữ cảnh văn bản
+      }
+    }
+
+    if (inlinePart) {
+      const refLabel = `[Hình ảnh minh họa gốc của Câu ${qNum}]`;
+      const partsForQ: Part[] = [{ text: refLabel }, { inlineData: inlinePart }];
+      imageParts.push(...partsForQ);
+      imageRefByQuestionNum.set(qNum, refLabel);
+      imagePartByQuestionNum.set(qNum, partsForQ);
+      attachedCount += 1;
+    }
+  }
+
+  return { imageParts, imageRefByQuestionNum, imagePartByQuestionNum };
+}
+
 export async function generateSimilarExamSectionWithGemini(params: {
   part: ExamMatrixPartKey;
   variationMode: SimilarVariationMode;
@@ -2380,9 +2445,13 @@ ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
-QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ:
-1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc bảng NGANG 2-3 HÀNG (ngăn cách mỗi hàng bằng \\n), thay TOÀN BỘ các con số bên trong bảng và tính lại đáp án theo bảng mới.
-2. CÂU GỐC CÓ HÌNH VẼ / ĐỒ THỊ / BBT (has_original_figure = true hoặc có cụm "như hình vẽ"): PHẢI điền dữ liệu hình mới tương ứng vào \`variation_table\`, \`function_graph\` hoặc \`svg_code\`, HOẶC viết lại đề bài tự giải hoàn chỉnh bằng công thức/giả thiết rõ ràng (tuyệt đối không để câu nhắc "như hình vẽ" mà trống dữ liệu).
+QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ (ĐẶC BIỆT QUAN TRỌNG VỚI CÂU CÓ HÌNH VẼ):
+1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu thống kê/mẫu số liệu ghép nhóm dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc BẢNG NẰM NGANG 2-3 HÀNG (Hàng 1 là nhóm/khoảng hoặc giá trị, Hàng 2 là tần số, ngăn cách mỗi hàng bằng \\n), thay TOÀN BỘ các con số bên trong bảng và tính lại đáp án theo bảng mới.
+2. BẮT BUỘC VẼ LẠI HÌNH MINH HỌA MỚI KHI \`has_original_figure = true\` (KHÔNG ĐƯỢC CHUYỂN THÀNH CÂU THUẦN CHỮ BỎ HÌNH):
+   - Quan sát kỹ hình ảnh đính kèm (\`attached_image_ref\`) hoặc dữ liệu hình gốc (\`source_variation_table\`, \`source_function_graph\`, \`source_svg_code\`) để nhận diện đúng loại hình vẽ của câu gốc, sau đó BẮT BUỘC xuất dữ liệu hình MỚI khớp 100% với số liệu/hàm số/đáp án MỚI:
+     + Nếu câu gốc là **Bảng biến thiên / Bảng xét dấu**: BẮT BUỘC xuất \`"variation_table"\` mới (\`x_values\`, \`y_prime_signs\`, \`y_values\`, \`asymptotes\`) để vẽ bảng biến thiên mới có mũi tên chéo lên/xuống chuẩn SGK (KHÔNG thay bằng chữ hay bảng Markdown).
+     + Nếu câu gốc là **Đồ thị hàm số**: BẮT BUỘC xuất \`"function_graph"\` mới (\`expression\`, \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\`, \`oblique_asymptote\`, và \`key_points\` gồm tọa độ cực trị/giao trục mới kèm \`"dashed_to_axes": true\`) khớp tuyệt đối với hàm số mới và đáp án mới.
+     + Nếu câu gốc là **Hình học không gian (chóp, lăng trụ, nón, trụ, cầu...), Hình học phẳng hoặc Mô hình thực tế**: BẮT BUỘC tự vẽ lại \`"svg_code"\` mới (\`<svg viewBox="0 0 360 260" xmlns="http://www.w3.org/2000/svg">...</svg>\`) sắc nét: nét nhìn thấy \`#0f172a\` \`stroke-width="1.8"\`, nét khuất \`stroke-dasharray="5,4"\`, đầy đủ nhãn đỉnh in nghiêng (\`font-style="italic"\`) và số đo/tham số mới đặt phía ngoài hình!
 3. ĐÚNG / SAI (nếu là Phần II): Thay đổi cân bằng & ngẫu nhiên tổ hợp Đúng/Sai giữa các mệnh đề a, b, c, d thay vì lặp máy móc chuỗi Đúng/Sai giống y câu gốc, và kiểm chứng riêng rẽ từng mệnh đề.
 4. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <br> hay <img>.
 
@@ -2393,29 +2462,51 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
     slice: SimilarSourceQuestionInput[],
     sliceStartNum: number
   ): Promise<{ qs: ParsedExamData[ExamMatrixPartKey]; modelUsed: string }> => {
-    const compactSources = slice.map((q, idx) => ({
-      target_question_number: sliceStartNum + idx,
-      points: Number(q.points) > 0 ? Number(q.points) : 0.25,
-      ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
-      prompt: q.prompt,
-      has_original_figure: Boolean(q.has_original_figure),
-      has_markdown_table: hasQuestionTable(q.prompt),
-      ...(q.options ? { source_options: q.options, source_correct_answer: q.correct_answer } : {}),
-      ...(q.statements ? { source_statements: q.statements } : {}),
-      ...(q.correct_answer !== undefined && !q.options
-        ? {
-            source_correct_answer: q.correct_answer,
-            ...(q.accepted_variants?.length ? { source_accepted_variants: q.accepted_variants } : {}),
-          }
-        : {}),
-      ...(q.solution ? { source_solution_ref: q.solution.slice(0, 500) } : {}),
-      ...(q.rubric?.length ? { source_rubric: q.rubric } : {}),
-    }));
+    const { imageParts, imageRefByQuestionNum, imagePartByQuestionNum } =
+      await resolveSourceImageParts(slice, sliceStartNum);
+
+    const compactSources = slice.map((q, idx) => {
+      const qNum = sliceStartNum + idx;
+      const attachedImageRef = imageRefByQuestionNum.get(qNum);
+      const hasOriginalFigure = Boolean(
+        q.has_original_figure ||
+          q.image_url ||
+          q.variation_table ||
+          q.function_graph ||
+          q.svg_code
+      );
+
+      return {
+        target_question_number: qNum,
+        points: Number(q.points) > 0 ? Number(q.points) : 0.25,
+        ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
+        prompt: q.prompt,
+        has_original_figure: hasOriginalFigure,
+        ...(attachedImageRef ? { attached_image_ref: attachedImageRef } : {}),
+        ...(q.variation_table ? { source_variation_table: q.variation_table } : {}),
+        ...(q.function_graph ? { source_function_graph: q.function_graph } : {}),
+        ...(q.svg_code ? { source_svg_code: q.svg_code.slice(0, 3500) } : {}),
+        has_markdown_table: hasQuestionTable(q.prompt),
+        ...(q.options ? { source_options: q.options, source_correct_answer: q.correct_answer } : {}),
+        ...(q.statements ? { source_statements: q.statements } : {}),
+        ...(q.correct_answer !== undefined && !q.options
+          ? {
+              source_correct_answer: q.correct_answer,
+              ...(q.accepted_variants?.length ? { source_accepted_variants: q.accepted_variants } : {}),
+            }
+          : {}),
+        ...(q.solution ? { source_solution_ref: q.solution.slice(0, 500) } : {}),
+        ...(q.rubric?.length ? { source_rubric: q.rubric } : {}),
+      };
+    });
 
     const userPrompt = [
       `ĐỀ MỚI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
       `BIÊN SOẠN ĐÚNG ${slice.length} CÂU (question_number từ ${sliceStartNum} đến ${sliceStartNum + slice.length - 1}) TƯƠNG ỨNG VỚI DANH SÁCH CÂU GỐC SAU:`,
       JSON.stringify(compactSources, null, 2),
+      imageParts.length > 0
+        ? 'LƯU Ý: Đã đính kèm hình ảnh minh họa gốc ngay bên dưới cho từng câu có attached_image_ref. BẮT BUỘC nhận diện dạng hình (đồ thị, BBT, hay hình học) và sinh mới `variation_table` / `function_graph` / `svg_code` tương ứng với số liệu mới.'
+        : '',
       params.avoidTopics && params.avoidTopics.length > 0
         ? `CÁC CÂU/BIỂU THỨC ĐÃ SINH Ở ĐỀ TRƯỚC HOẶC PHẦN TRƯỚC (TUYỆT ĐỐI TRÁNH TRÙNG LẶP SỐ LIỆU):\n- ${params.avoidTopics.join('\n- ')}`
         : '',
@@ -2427,7 +2518,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
       { questions?: unknown[]; [key: string]: unknown } | unknown[]
     >({
       ai,
-      parts: [{ text: userPrompt }],
+      parts: [{ text: userPrompt }, ...imageParts],
       systemInstruction,
       modelChain: routing.modelChain,
       temperature: 0.2,
@@ -2442,6 +2533,98 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
       examTitle: params.examTitle,
       examDescription: params.examDescription,
     });
+
+    // Tự động kiểm tra và bổ sung hình vẽ SVG nếu câu gốc có hình mà AI bỏ quên trường hình vẽ mới
+    const missingFigureIndices = slice
+      .map((srcQ, idx) => {
+        const hadFigure = Boolean(
+          srcQ.has_original_figure ||
+            srcQ.image_url ||
+            srcQ.variation_table ||
+            srcQ.function_graph ||
+            srcQ.svg_code
+        );
+        const generated = qs[idx] as
+          | {
+              figure_svg?: string;
+              variation_table?: VariationTableData;
+              function_graph?: FunctionGraphData;
+            }
+          | undefined;
+        const hasNewFigure = Boolean(
+          generated?.figure_svg || generated?.variation_table || generated?.function_graph
+        );
+        return hadFigure && generated && !hasNewFigure ? idx : -1;
+      })
+      .filter((idx) => idx >= 0);
+
+    if (missingFigureIndices.length > 0) {
+      try {
+        const repairPayloads = missingFigureIndices.map((idx) => {
+          const qNum = sliceStartNum + idx;
+          return {
+            target_question_number: qNum,
+            source_question: compactSources[idx],
+            generated_question_missing_figure: qs[idx],
+          };
+        });
+        const repairImageParts: Part[] = [];
+        missingFigureIndices.forEach((idx) => {
+          const p = imagePartByQuestionNum.get(sliceStartNum + idx);
+          if (p) repairImageParts.push(...p);
+        });
+
+        const repairText = `Các câu hỏi tương tự dưới đây được sinh từ câu gốc CÓ HÌNH ẢNH MINH HỌA, nhưng kết quả vừa rồi bị thiếu dữ liệu vẽ hình mới (\`variation_table\`, \`function_graph\`, hoặc \`svg_code\` đều rỗng).
+Hãy trả về ĐÚNG ${missingFigureIndices.length} câu hỏi này ở JSON \`"questions"\`, GIỮ NGUYÊN nội dung/số liệu/đáp án mới (hoặc đồng bộ nhẹ để khớp hình), và BẮT BUỘC điền ĐẦY ĐỦ:
+- \`variation_table\` (nếu câu gốc là Bảng biến thiên / Bảng xét dấu)
+- \`function_graph\` (nếu câu gốc là Đồ thị hàm số)
+- \`svg_code\` (nếu câu gốc là Hình học không gian / Hình phẳng / Mô hình thực tế — đầy đủ nét liền, nét khuất stroke-dasharray="5,4", nhãn đỉnh in nghiêng và số đo mới):
+
+${JSON.stringify(repairPayloads, null, 2)}`;
+
+        const repaired = await generateStructuredJsonWithFallback<
+          { questions?: unknown[]; [key: string]: unknown } | unknown[]
+        >({
+          ai,
+          parts: [{ text: repairText }, ...repairImageParts],
+          systemInstruction,
+          modelChain: routing.modelChain,
+          temperature: 0.15,
+          firstChunkTimeoutMs: 14_000,
+          totalBudgetMs: 28_000,
+        });
+
+        const repairedList = normalizeSectionQuestions({
+          part: params.part,
+          rawSection: repaired.data,
+          startNum: sliceStartNum,
+          examTitle: params.examTitle,
+          examDescription: params.examDescription,
+        });
+
+        missingFigureIndices.forEach((origIdx, rIdx) => {
+          const candidate = repairedList[rIdx] as
+            | (ParsedExamData[ExamMatrixPartKey][number] & {
+                figure_svg?: string;
+                variation_table?: VariationTableData;
+                function_graph?: FunctionGraphData;
+              })
+            | undefined;
+          if (
+            candidate &&
+            (candidate.figure_svg || candidate.variation_table || candidate.function_graph)
+          ) {
+            qs[origIdx] = {
+              ...candidate,
+              question_number: sliceStartNum + origIdx,
+            } as ParsedExamData[ExamMatrixPartKey][number];
+          }
+        });
+      } catch {
+        // Nếu gọi bổ sung thất bại, vẫn giữ câu vừa tạo thay vì làm gián đoạn toàn bộ lô đề
+      }
+    }
+
     return { qs, modelUsed };
   };
 
@@ -2465,12 +2648,15 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
   const finalized = trimmed.map((item, idx) => {
     const src = params.sourceQuestions[idx];
     const targetPoints = Number(src?.points) > 0 ? Number(src.points) : Number(item.points) || 0.25;
+    const cognitiveLevel =
+      src?.cognitive_level || (item as { cognitive_level?: CognitiveLevel }).cognitive_level;
     if (params.part === 'essay') {
       const essayItem = item as ParsedExamData['essay'][number];
       return {
         ...essayItem,
         question_number: startNum + idx,
         points: targetPoints,
+        ...(cognitiveLevel ? { cognitive_level: cognitiveLevel } : {}),
         rubric: alignEssayRubricPoints(essayItem.rubric || [], targetPoints),
       };
     }
@@ -2478,6 +2664,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
       ...item,
       question_number: startNum + idx,
       points: targetPoints,
+      ...(cognitiveLevel ? { cognitive_level: cognitiveLevel } : {}),
     };
   }) as ParsedExamData[ExamMatrixPartKey];
 

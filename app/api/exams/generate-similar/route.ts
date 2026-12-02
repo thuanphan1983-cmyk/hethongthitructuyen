@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
+import { sanitizeAiSourceQuestion, VALID_QUESTION_PARTS } from '@/lib/examMapper';
 import {
   ExamMatrixPartKey,
   GeminiApiError,
@@ -12,82 +13,11 @@ export const maxDuration = 60;
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-const VALID_PARTS = new Set<ExamMatrixPartKey>([
-  'multiple_choice',
-  'true_false',
-  'short_answer',
-  'essay',
-]);
-
 function normalizeSourceQuestions(raw: unknown): SimilarSourceQuestionInput[] {
   if (!Array.isArray(raw)) return [];
-  const items: SimilarSourceQuestionInput[] = [];
-
-  raw.forEach((entry, idx) => {
-    if (!entry || typeof entry !== 'object') return;
-    const obj = entry as Record<string, unknown>;
-    const prompt = typeof obj.prompt === 'string' ? obj.prompt.trim() : '';
-    if (!prompt) return;
-
-    const points = Number(obj.points) > 0 ? Number(obj.points) : 0.25;
-    const item: SimilarSourceQuestionInput = {
-      question_number: Number(obj.question_number) || idx + 1,
-      points,
-      prompt,
-      has_original_figure: Boolean(obj.has_original_figure),
-    };
-
-    if (Array.isArray(obj.options)) {
-      item.options = obj.options.slice(0, 4).map((o, optIdx) => {
-        const optObj = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
-        return {
-          label: String(optObj.label || ['A', 'B', 'C', 'D'][optIdx] || 'A'),
-          text: String(optObj.text || ''),
-        };
-      });
-    }
-
-    if (Array.isArray(obj.statements)) {
-      item.statements = obj.statements.slice(0, 4).map((s, sIdx) => {
-        const stObj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
-        return {
-          label: String(stObj.label || ['a', 'b', 'c', 'd'][sIdx] || 'a'),
-          text: String(stObj.text || ''),
-          is_true: Boolean(stObj.is_true),
-        };
-      });
-    }
-
-    if (typeof obj.correct_answer === 'string') {
-      item.correct_answer = obj.correct_answer.trim();
-    }
-
-    if (Array.isArray(obj.accepted_variants)) {
-      item.accepted_variants = obj.accepted_variants
-        .map((v) => String(v).trim())
-        .filter(Boolean)
-        .slice(0, 10);
-    }
-
-    if (typeof obj.solution === 'string' && obj.solution.trim()) {
-      item.solution = obj.solution.trim().slice(0, 1200);
-    }
-
-    if (Array.isArray(obj.rubric)) {
-      item.rubric = obj.rubric.slice(0, 12).map((r, rIdx) => {
-        const rObj = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
-        return {
-          step: String(rObj.step || `Bước ${rIdx + 1}`),
-          description: String(rObj.description || ''),
-          points: Number(rObj.points) >= 0 ? Number(rObj.points) : 0.25,
-        };
-      });
-    }
-
-    items.push(item);
-  });
-
-  return items;
+  return raw
+    .map((entry, idx) => sanitizeAiSourceQuestion(entry, idx))
+    .filter((item): item is SimilarSourceQuestionInput => item !== null);
 }
 
 export async function POST(request: NextRequest) {
@@ -113,7 +43,7 @@ export async function POST(request: NextRequest) {
       return auth.response;
     }
 
-    if (!body.part || !VALID_PARTS.has(body.part)) {
+    if (!body.part || !VALID_QUESTION_PARTS.has(body.part)) {
       return NextResponse.json(
         { error: 'Thiếu hoặc sai loại phần câu hỏi (multiple_choice / true_false / short_answer / essay).' },
         { status: 400 }

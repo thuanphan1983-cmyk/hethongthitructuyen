@@ -51,6 +51,10 @@ export interface AiSourceQuestionPayload {
   cognitive_level?: CognitiveLevel;
   prompt: string;
   has_original_figure?: boolean;
+  image_url?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
+  svg_code?: string;
   options?: Array<{ label: string; text: string }>;
   statements?: Array<{ label: string; text: string; is_true: boolean }>;
   correct_answer?: string;
@@ -66,9 +70,20 @@ export const VALID_QUESTION_PARTS = new Set<QuestionPart>([
   'essay',
 ]);
 
+function normalizeForwardedImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) && trimmed.length <= 450_000) {
+    return trimmed;
+  }
+  return undefined;
+}
+
 /**
- * Đóng gói câu hỏi từ giao diện (ParsedExamData item) sang payload gọn nhẹ gửi lên AI
- * (loại bỏ base64 figure_url/SVG để tránh phình request).
+ * Đóng gói câu hỏi từ giao diện (ParsedExamData item) sang payload gửi lên AI
+ * (giữ dữ liệu vẽ hình / ảnh gốc gọn nhẹ trong giới hạn serverless payload).
  */
 export function serializeQuestionForAi(
   q:
@@ -78,6 +93,12 @@ export function serializeQuestionForAi(
     | ParsedExamData['essay'][number],
   questionNumber: number
 ): AiSourceQuestionPayload {
+  const imageUrl = normalizeForwardedImageUrl(q.figure_url);
+  const svgCode =
+    !q.variation_table && !q.function_graph && typeof q.figure_svg === 'string' && q.figure_svg.trim()
+      ? q.figure_svg.trim().slice(0, 8000)
+      : undefined;
+
   const base: AiSourceQuestionPayload = {
     question_number: questionNumber,
     points: Number(q.points) > 0 ? Number(q.points) : 0.25,
@@ -86,6 +107,10 @@ export function serializeQuestionForAi(
     has_original_figure: Boolean(
       q.figure_url || q.figure_svg || q.variation_table || q.function_graph
     ),
+    ...(imageUrl ? { image_url: imageUrl } : {}),
+    ...(q.variation_table ? { variation_table: q.variation_table } : {}),
+    ...(q.function_graph ? { function_graph: q.function_graph } : {}),
+    ...(svgCode ? { svg_code: svgCode } : {}),
   };
 
   if ('options' in q) {
@@ -117,6 +142,22 @@ export function sanitizeAiSourceQuestion(
   if (!prompt) return null;
 
   const points = Number(obj.points) > 0 ? Number(obj.points) : 0.25;
+  const imageUrl = normalizeForwardedImageUrl(obj.image_url ?? obj.figure_url);
+  const rawSvg =
+    typeof obj.svg_code === 'string' && obj.svg_code.trim()
+      ? obj.svg_code.trim().slice(0, 12_000)
+      : typeof obj.figure_svg === 'string' && obj.figure_svg.trim()
+      ? obj.figure_svg.trim().slice(0, 12_000)
+      : undefined;
+  const variationTable =
+    obj.variation_table && typeof obj.variation_table === 'object' && !Array.isArray(obj.variation_table)
+      ? (obj.variation_table as VariationTableData)
+      : undefined;
+  const functionGraph =
+    obj.function_graph && typeof obj.function_graph === 'object' && !Array.isArray(obj.function_graph)
+      ? (obj.function_graph as FunctionGraphData)
+      : undefined;
+
   const item: AiSourceQuestionPayload = {
     question_number: Number(obj.question_number) || fallbackIndex + 1,
     points,
@@ -125,7 +166,13 @@ export function sanitizeAiSourceQuestion(
       ? { cognitive_level: obj.cognitive_level as CognitiveLevel }
       : {}),
     prompt,
-    has_original_figure: Boolean(obj.has_original_figure),
+    has_original_figure: Boolean(
+      obj.has_original_figure || imageUrl || rawSvg || variationTable || functionGraph
+    ),
+    ...(imageUrl ? { image_url: imageUrl } : {}),
+    ...(variationTable ? { variation_table: variationTable } : {}),
+    ...(functionGraph ? { function_graph: functionGraph } : {}),
+    ...(rawSvg ? { svg_code: rawSvg } : {}),
   };
 
   if (Array.isArray(obj.options)) {
