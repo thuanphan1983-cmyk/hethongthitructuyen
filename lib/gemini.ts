@@ -1,4 +1,4 @@
-import { GoogleGenAI, Part, Schema, Type } from '@google/genai';
+import { GoogleGenAI, Part, Schema, ThinkingLevel, Type } from '@google/genai';
 import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
@@ -13,6 +13,7 @@ import type {
 export interface GeminiModelAttempt {
   model: string;
   thinkingBudget?: number;
+  thinkingLevel?: ThinkingLevel;
 }
 
 export type GeminiModelCandidate = string | GeminiModelAttempt;
@@ -32,6 +33,9 @@ export const GEMINI_MATRIX_MODEL_CHAIN = [
 
 export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-pro' },
+  { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.HIGH },
+  { model: 'gemini-3.6-flash', thinkingLevel: ThinkingLevel.HIGH },
+  { model: 'gemini-3.8-flash' },
   { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
 ] as const;
 
@@ -197,7 +201,16 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     const model = typeof candidate === 'string' ? candidate : candidate.model;
     const thinkingBudget =
       typeof candidate === 'string' ? undefined : candidate.thinkingBudget;
+    const thinkingLevel =
+      typeof candidate === 'string' ? undefined : candidate.thinkingLevel;
     const isFlashLite = model.toLowerCase().includes('flash-lite');
+    const thinkingConfig = !isFlashLite
+      ? thinkingLevel
+        ? { thinkingLevel }
+        : typeof thinkingBudget === 'number' && thinkingBudget > 0
+        ? { thinkingBudget }
+        : undefined
+      : undefined;
     const isLastModel = i === models.length - 1;
     const remainingMs = deadlineAt - Date.now();
 
@@ -238,9 +251,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         temperature: params.temperature ?? 0.2,
         responseMimeType: 'application/json' as const,
         ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
-        ...(!isFlashLite && typeof thinkingBudget === 'number' && thinkingBudget > 0
-          ? { thinkingConfig: { thinkingBudget } }
-          : {}),
+        ...(thinkingConfig ? { thinkingConfig } : {}),
         abortSignal: controller.signal,
         httpOptions: {
           timeout: overallMs,
@@ -280,10 +291,11 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       }
 
       const data = safeParseGeminiJson<T>(rawText);
-      const usedLabel =
-        !isFlashLite && typeof thinkingBudget === 'number' && thinkingBudget > 0
-          ? `${model} (thinking ${thinkingBudget})`
-          : model;
+      const usedLabel = thinkingConfig
+        ? thinkingLevel
+          ? `${model} (thinking ${String(thinkingLevel).toLowerCase()})`
+          : `${model} (thinking ${thinkingBudget})`
+        : model;
       return { data, modelUsed: usedLabel };
     } catch (error) {
       lastError = error;
