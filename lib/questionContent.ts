@@ -221,7 +221,11 @@ export function normalizeQuestionContent(
   const rawLines = withRealBreaks.split('\n');
   const normalizedLines: string[] = [];
   for (const line of rawLines) {
-    normalizedLines.push(...splitInlineGluedTableLines(line));
+    const cleanedDividerLine = line.replace(
+      /^(\s*\|(?:\s*:?-{2,}:?\s*\|)+)\s*[:.]+\s*$/,
+      '$1'
+    );
+    normalizedLines.push(...splitInlineGluedTableLines(cleanedDividerLine));
   }
   return normalizedLines
     .join('\n')
