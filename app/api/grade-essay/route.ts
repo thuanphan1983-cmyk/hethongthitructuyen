@@ -113,7 +113,7 @@ export async function POST(request: NextRequest) {
         {
           code: 'MISSING_TEACHER_GEMINI_KEY',
           error:
-            'Tài khoản giáo viên chưa lưu Google Gemini API Key cá nhân. Vui lòng bấm "Cài đặt API Key" để dán mã AIzaSy... miễn phí từ Google AI Studio.',
+            'Tài khoản giáo viên chưa lưu Google Gemini API Key cá nhân. Vui lòng bấm "Cài đặt API Key" để dán mã AIzaSy... hoặc AQ.... miễn phí từ Google AI Studio.',
         },
         { status: 400 }
       );

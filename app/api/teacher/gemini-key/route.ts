@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ADMIN_COOKIE_NAME, getAdminSessionFromToken } from '@/lib/adminAuth';
 import {
+  GEMINI_KEY_FORMAT_ERROR,
   classifyGeminiKeyTestError,
   isValidGeminiKeyFormat,
   verifyGeminiKeyWithFlashLite,
@@ -65,17 +66,16 @@ export async function POST(request: NextRequest) {
 
     if (!apiKey) {
       return NextResponse.json(
-        { error: 'Vui lòng dán mã Gemini API Key (bắt đầu bằng AIzaSy...).' },
+        {
+          error: 'Vui lòng dán mã Gemini API Key (bắt đầu bằng AIzaSy... hoặc AQ....).',
+        },
         { status: 400 }
       );
     }
 
     if (!isValidGeminiKeyFormat(apiKey)) {
       return NextResponse.json(
-        {
-          error:
-            'Định dạng mã API Key chưa đúng (mã hợp lệ của Google AI Studio thường bắt đầu bằng "AIzaSy..." và dài khoảng 39 ký tự).',
-        },
+        { error: GEMINI_KEY_FORMAT_ERROR },
         { status: 400 }
       );
     }

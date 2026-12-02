@@ -27,6 +27,10 @@ export const GEMINI_GUIDE_STEPS = [
         Chọn dự án mặc định (hoặc bấm <strong>&ldquo;Create API key in new project&rdquo;</strong>), sau đó bấm nút <strong>Copy</strong> (Sao chép) đoạn mã bắt đầu bằng chữ{' '}
         <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-indigo-700 border border-indigo-200">
           AIzaSy...
+        </code>{' '}
+        hoặc{' '}
+        <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-indigo-700 border border-indigo-200">
+          AQ....
         </code>
         .
       </>

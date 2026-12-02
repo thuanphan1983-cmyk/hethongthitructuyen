@@ -4,6 +4,7 @@ import {
   createTeacherSessionToken,
 } from '@/lib/adminAuth';
 import {
+  GEMINI_KEY_FORMAT_ERROR,
   classifyGeminiKeyTestError,
   isValidGeminiKeyFormat,
   verifyGeminiKeyWithFlashLite,
@@ -70,16 +71,16 @@ export async function POST(request: NextRequest) {
     }
     if (!geminiApiKey) {
       return NextResponse.json(
-        { error: 'Vui lòng nhập Google Gemini API Key cá nhân (bắt đầu bằng AIzaSy...).' },
+        {
+          error:
+            'Vui lòng nhập Google Gemini API Key cá nhân (bắt đầu bằng AIzaSy... hoặc AQ....).',
+        },
         { status: 400 }
       );
     }
     if (!isValidGeminiKeyFormat(geminiApiKey)) {
       return NextResponse.json(
-        {
-          error:
-            'Định dạng Google Gemini API Key chưa đúng (thường bắt đầu bằng "AIzaSy..." và dài khoảng 39 ký tự).',
-        },
+        { error: GEMINI_KEY_FORMAT_ERROR },
         { status: 400 }
       );
     }

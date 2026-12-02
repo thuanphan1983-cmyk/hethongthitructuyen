@@ -163,7 +163,7 @@ export function RegenerateQuestionModal({
                 type="password"
                 value={clientGeminiKey}
                 onChange={(e) => setClientGeminiKey(e.target.value)}
-                placeholder="Dán khóa AIzaSy... từ Google AI Studio"
+                placeholder="Dán khóa AIzaSy... hoặc AQ.... từ Google AI Studio"
                 className="w-full rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-mono text-slate-900 focus:border-indigo-500 focus:outline-none"
               />
             </div>

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { GeminiKeyGuide } from '@/components/GeminiKeyGuide';
 import { saveGeminiKey } from '@/lib/geminiClientKey';
+import { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat } from '@/lib/geminiKeyFormat';
 
 function RegisterForm() {
   const searchParams = useSearchParams();
@@ -65,7 +66,11 @@ function RegisterForm() {
       return;
     }
     if (!geminiApiKey.trim()) {
-      setError('Vui lòng dán Google Gemini API Key cá nhân (bắt đầu bằng AIzaSy...).');
+      setError('Vui lòng dán Google Gemini API Key cá nhân (bắt đầu bằng AIzaSy... hoặc AQ....).');
+      return;
+    }
+    if (!isValidGeminiKeyFormat(geminiApiKey)) {
+      setError(GEMINI_KEY_FORMAT_ERROR);
       return;
     }
 
@@ -283,7 +288,7 @@ function RegisterForm() {
                     value={geminiApiKey}
                     onChange={(e) => setGeminiApiKey(e.target.value)}
                     autoComplete="off"
-                    placeholder="Dán mã AIzaSy... lấy từ Google AI Studio"
+                    placeholder="Dán mã AIzaSy... hoặc AQ.... lấy từ Google AI Studio"
                     className="w-full rounded-xl border border-slate-300 bg-white pl-9 pr-10 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                   />
                   <button

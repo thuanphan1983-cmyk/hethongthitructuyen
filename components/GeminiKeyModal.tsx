@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { GeminiKeyGuide } from './GeminiKeyGuide';
 import { clearSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat } from '@/lib/geminiKeyFormat';
 import type { TeacherSession } from '@/lib/types';
 
 interface GeminiKeyModalProps {
@@ -60,7 +61,13 @@ export function GeminiKeyModal({
     e.preventDefault();
     const cleaned = apiKeyInput.trim();
     if (!cleaned) {
-      setError('Vui lòng dán mã Google Gemini API Key (bắt đầu bằng AIzaSy...) vào ô nhập.');
+      setError(
+        'Vui lòng dán mã Google Gemini API Key (bắt đầu bằng AIzaSy... hoặc AQ....) vào ô nhập.'
+      );
+      return;
+    }
+    if (!isValidGeminiKeyFormat(cleaned)) {
+      setError(GEMINI_KEY_FORMAT_ERROR);
       return;
     }
 
@@ -88,7 +95,7 @@ export function GeminiKeyModal({
       await onUpdated();
       setApiKeyInput('');
       setSuccessMsg(
-        `Đã kiểm tra thành công với gemini-3.5-flash-lite và lưu riêng vào hồ sơ (${data.maskedKey || 'AIzaSy••••'}).`
+        `Đã kiểm tra thành công với gemini-3.5-flash-lite và lưu riêng vào hồ sơ (${data.maskedKey || '••••••'}).`
       );
     } catch (err) {
       setError(
@@ -216,7 +223,7 @@ export function GeminiKeyModal({
                   type={showKey ? 'text' : 'password'}
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder="Dán mã AIzaSy... tại đây"
+                  placeholder="Dán mã AIzaSy... hoặc AQ.... tại đây"
                   autoComplete="off"
                   className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-10 py-2.5 text-sm font-mono text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                 />

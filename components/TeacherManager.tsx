@@ -47,8 +47,8 @@ function buildInviteZaloMessage(code: string, origin: string): string {
     `- Mở Google AI Studio: https://aistudio.google.com/app/apikey`,
     `1. Đăng nhập bằng tài khoản Gmail cá nhân.`,
     `2. Bấm nút xanh "Create API key" ở góc trên bên phải.`,
-    `3. Chọn dự án mặc định -> bấm Copy đoạn mã bắt đầu bằng AIzaSy...`,
-    `4. Quay lại link đăng ký ở trên, điền thông tin & dán mã AIzaSy... là sử dụng được ngay!`,
+    `3. Chọn dự án mặc định -> bấm Copy đoạn mã API Key (bắt đầu bằng AIzaSy... hoặc AQ....)`,
+    `4. Quay lại link đăng ký ở trên, điền thông tin & dán mã API Key là sử dụng được ngay!`,
   ].join('\n');
 }
 

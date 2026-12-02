@@ -28,6 +28,7 @@ import { useSupabase } from '@/components/SupabaseProvider';
 import { fetchDashboardData } from '@/lib/db';
 import { SUPABASE_SCHEMA_SQL } from '@/lib/schemaSql';
 import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat } from '@/lib/geminiKeyFormat';
 import { seedFullDemoWorkspace } from '@/lib/sampleData';
 import type { ExamAssignmentRecord } from '@/lib/types';
 
@@ -102,6 +103,7 @@ export default function HomePage() {
   // Quick Gemini Key
   const [quickGeminiKey, setQuickGeminiKey] = useState('');
   const [geminiSaved, setGeminiSaved] = useState(false);
+  const [quickGeminiError, setQuickGeminiError] = useState<string | null>(null);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -252,7 +254,13 @@ export default function HomePage() {
 
   const handleSaveQuickGemini = (e: React.FormEvent) => {
     e.preventDefault();
-    saveGeminiKey(quickGeminiKey, teacherSession?.teacherId);
+    const cleaned = quickGeminiKey.trim();
+    if (cleaned && !isValidGeminiKeyFormat(cleaned)) {
+      setQuickGeminiError(GEMINI_KEY_FORMAT_ERROR);
+      return;
+    }
+    setQuickGeminiError(null);
+    saveGeminiKey(cleaned, teacherSession?.teacherId);
     setGeminiSaved(true);
     setTimeout(() => setGeminiSaved(false), 2500);
   };
@@ -491,10 +499,16 @@ export default function HomePage() {
                 <input
                   type="password"
                   value={quickGeminiKey}
-                  onChange={(e) => setQuickGeminiKey(e.target.value)}
-                  placeholder="AIzaSy..."
+                  onChange={(e) => {
+                    setQuickGeminiKey(e.target.value);
+                    if (quickGeminiError) setQuickGeminiError(null);
+                  }}
+                  placeholder="AIzaSy... hoặc AQ...."
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono focus:border-indigo-500 focus:outline-none"
                 />
+                {quickGeminiError && (
+                  <p className="text-[11px] font-medium text-red-700">{quickGeminiError}</p>
+                )}
                 <button
                   type="submit"
                   className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
