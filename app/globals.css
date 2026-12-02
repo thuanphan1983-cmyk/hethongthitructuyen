@@ -39,17 +39,17 @@
   min-width: 100%;
   border-collapse: collapse;
   background-color: #ffffff;
-  font-size: 0.875rem;
-  line-height: 1.5;
+  font-size: 0.8125rem;
+  line-height: 1.35;
 }
 
 .math-prose th,
 .math-prose td {
   border: 1px solid #cbd5e1;
-  padding: 0.55rem 0.85rem;
+  padding: 0.3rem 0.55rem;
   text-align: center;
   vertical-align: middle;
-  min-width: 3.75rem;
+  min-width: 2.75rem;
 }
 
 .math-prose th {

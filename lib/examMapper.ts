@@ -1,14 +1,54 @@
 import type {
+  CognitiveLevel,
   EssayRubricStep,
+  ExamQuestionContent,
   ExamQuestionRecord,
   ExamRecord,
+  FunctionGraphData,
   ParsedExamData,
   QuestionPart,
+  VariationTableData,
 } from './types';
+import {
+  renderFunctionGraphSvg,
+  renderVariationTableSvg,
+} from './mathSvgRenderer';
+
+const VALID_COGNITIVE_LEVELS = new Set<CognitiveLevel>(['NB', 'TH', 'VD', 'VDC']);
+
+export function extractQuestionContentExtras(
+  content?: Partial<ExamQuestionContent> | null
+): {
+  figure_svg?: string;
+  figure_url?: string;
+  cognitive_level?: CognitiveLevel;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
+} {
+  if (!content) return {};
+  const compiledSvg =
+    content.figure_svg ||
+    (content.variation_table ? renderVariationTableSvg(content.variation_table) : '') ||
+    (content.function_graph ? renderFunctionGraphSvg(content.function_graph) : '') ||
+    undefined;
+
+  const rawLevel = content.cognitive_level;
+  const cognitive_level =
+    rawLevel && VALID_COGNITIVE_LEVELS.has(rawLevel) ? rawLevel : undefined;
+
+  return {
+    ...(compiledSvg ? { figure_svg: compiledSvg } : {}),
+    ...(content.figure_url ? { figure_url: content.figure_url } : {}),
+    ...(cognitive_level ? { cognitive_level } : {}),
+    ...(content.variation_table ? { variation_table: content.variation_table } : {}),
+    ...(content.function_graph ? { function_graph: content.function_graph } : {}),
+  };
+}
 
 export interface AiSourceQuestionPayload {
   question_number: number;
   points: number;
+  cognitive_level?: CognitiveLevel;
   prompt: string;
   has_original_figure?: boolean;
   options?: Array<{ label: string; text: string }>;
@@ -41,8 +81,11 @@ export function serializeQuestionForAi(
   const base: AiSourceQuestionPayload = {
     question_number: questionNumber,
     points: Number(q.points) > 0 ? Number(q.points) : 0.25,
+    ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
     prompt: q.prompt,
-    has_original_figure: Boolean(q.figure_url || q.figure_svg),
+    has_original_figure: Boolean(
+      q.figure_url || q.figure_svg || q.variation_table || q.function_graph
+    ),
   };
 
   if ('options' in q) {
@@ -77,6 +120,10 @@ export function sanitizeAiSourceQuestion(
   const item: AiSourceQuestionPayload = {
     question_number: Number(obj.question_number) || fallbackIndex + 1,
     points,
+    ...(typeof obj.cognitive_level === 'string' &&
+    VALID_COGNITIVE_LEVELS.has(obj.cognitive_level as CognitiveLevel)
+      ? { cognitive_level: obj.cognitive_level as CognitiveLevel }
+      : {}),
     prompt,
     has_original_figure: Boolean(obj.has_original_figure),
   };
@@ -148,8 +195,7 @@ export function examQuestionsToParsedData(
         question_number: idx + 1,
         points: Number(q.points) || 0.25,
         prompt: q.content?.prompt || '',
-        ...(q.content?.figure_svg ? { figure_svg: q.content.figure_svg } : {}),
-        ...(q.content?.figure_url ? { figure_url: q.content.figure_url } : {}),
+        ...extractQuestionContentExtras(q.content),
         options: q.content?.options || [
           { label: 'A', text: '' },
           { label: 'B', text: '' },
@@ -165,8 +211,7 @@ export function examQuestionsToParsedData(
         question_number: idx + 1,
         points: Number(q.points) || 1.0,
         prompt: q.content?.prompt || '',
-        ...(q.content?.figure_svg ? { figure_svg: q.content.figure_svg } : {}),
-        ...(q.content?.figure_url ? { figure_url: q.content.figure_url } : {}),
+        ...extractQuestionContentExtras(q.content),
         statements: (q.content?.statements || []).map((st) => ({
           label: st.label,
           text: st.text,
@@ -180,8 +225,7 @@ export function examQuestionsToParsedData(
         question_number: idx + 1,
         points: Number(q.points) || 0.5,
         prompt: q.content?.prompt || '',
-        ...(q.content?.figure_svg ? { figure_svg: q.content.figure_svg } : {}),
-        ...(q.content?.figure_url ? { figure_url: q.content.figure_url } : {}),
+        ...extractQuestionContentExtras(q.content),
         correct_answer: q.answer?.correct || '',
         accepted_variants: q.answer?.accepted_variants || [],
         explanation: q.answer?.explanation || '',
@@ -192,8 +236,7 @@ export function examQuestionsToParsedData(
         question_number: idx + 1,
         points: Number(q.points) || 1.0,
         prompt: q.content?.prompt || '',
-        ...(q.content?.figure_svg ? { figure_svg: q.content.figure_svg } : {}),
-        ...(q.content?.figure_url ? { figure_url: q.content.figure_url } : {}),
+        ...extractQuestionContentExtras(q.content),
         solution: q.answer?.solution || '',
         rubric: q.answer?.rubric || [],
       })),

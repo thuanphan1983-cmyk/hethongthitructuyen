@@ -7,9 +7,11 @@ import {
   GeminiApiError,
   generateExamFromMatrixWithGemini,
   generateExamSectionFromMatrixWithGemini,
+  normalizeCognitiveLevel,
   planExamMatrixWithGemini,
   regenerateSingleQuestionFromMatrixWithGemini,
 } from '@/lib/gemini';
+import type { CognitiveLevel } from '@/lib/types';
 
 export const maxDuration = 60;
 export const runtime = 'nodejs';
@@ -203,6 +205,7 @@ export async function POST(request: NextRequest) {
     let sectionInstruction = '';
     let extractedMatrixText = '';
     let avoidTopics: string[] = [];
+    let levelSlots: CognitiveLevel[] | undefined = undefined;
     let currentQuestionPrompt = '';
     let matrixContext = '';
     let questionNumber = 1;
@@ -251,6 +254,7 @@ export async function POST(request: NextRequest) {
         currentQuestionPrompt?: string;
         matrixContext?: string;
         avoidTopics?: string[];
+        levelSlots?: string[];
       };
       mode = typeof body.mode === 'string' ? body.mode.trim() : '';
       promptText = typeof body.promptText === 'string' ? body.promptText.trim() : '';
@@ -286,6 +290,14 @@ export async function POST(request: NextRequest) {
       avoidTopics = Array.isArray(body.avoidTopics)
         ? body.avoidTopics.map((t) => String(t).trim()).filter(Boolean).slice(0, 30)
         : [];
+      if (Array.isArray(body.levelSlots)) {
+        const parsedSlots = body.levelSlots
+          .map((s) => normalizeCognitiveLevel(s))
+          .filter((lv): lv is CognitiveLevel => Boolean(lv));
+        if (parsedSlots.length > 0) {
+          levelSlots = parsedSlots;
+        }
+      }
     }
 
     const auth = await authenticateTeacherAiRequest(request, bodyApiKey);
@@ -338,6 +350,7 @@ export async function POST(request: NextRequest) {
         examDescription,
         matrixSummary,
         sectionInstruction,
+        levelSlots,
         promptText,
         avoidTopics,
         extraParts,

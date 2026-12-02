@@ -313,7 +313,7 @@ export function SimilarExamModal({
           short_answer: [],
           essay: [],
         };
-        let lastModelUsed = 'gemini-2.5-flash';
+        let lastModelUsed = 'gemini-3.5-flash-lite';
 
         for (let bIdx = 0; bIdx < batchJobs.length; bIdx += 1) {
           if (controller.signal.aborted) {

@@ -4,10 +4,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { hasQuestionTable } from '@/lib/questionContent';
+import {
+  renderFunctionGraphSvg,
+  renderVariationTableSvg,
+} from '@/lib/mathSvgRenderer';
+import type { FunctionGraphData, VariationTableData } from '@/lib/types';
+import { FunctionGraphSVG, VariationTableSVG } from '@/components/MathVisualSvg';
 
 interface QuestionFigureProps {
   figureUrl?: string | null;
   figureSvg?: string | null;
+  variationTable?: VariationTableData | null;
+  functionGraph?: FunctionGraphData | null;
   questionPrompt?: string | null;
   alt?: string;
   className?: string;
@@ -166,6 +174,8 @@ export function FigureLightboxModal({
 export function QuestionFigure({
   figureUrl,
   figureSvg,
+  variationTable,
+  functionGraph,
   questionPrompt,
   alt = 'Hình vẽ minh họa câu hỏi',
   className = '',
@@ -174,6 +184,13 @@ export function QuestionFigure({
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const safeSvg = useMemo(() => sanitizeClientSvg(figureSvg), [figureSvg]);
+  const structuredSvg = useMemo(() => {
+    if (safeSvg) return null;
+    if (variationTable) return sanitizeClientSvg(renderVariationTableSvg(variationTable));
+    if (functionGraph) return sanitizeClientSvg(renderFunctionGraphSvg(functionGraph));
+    return null;
+  }, [safeSvg, variationTable, functionGraph]);
+  const activeSvg = safeSvg || structuredSvg;
   const promptAlreadyHasTable = useMemo(
     () => hasQuestionTable(questionPrompt),
     [questionPrompt]
@@ -181,7 +198,7 @@ export function QuestionFigure({
   const normalizedUrl = (figureUrl || '').trim();
   const showImage = Boolean(normalizedUrl) && !imgFailed && !promptAlreadyHasTable;
 
-  if (!showImage && !safeSvg) {
+  if (!showImage && !activeSvg && !variationTable && !functionGraph) {
     return null;
   }
 
@@ -210,12 +227,16 @@ export function QuestionFigure({
             onError={() => setImgFailed(true)}
             className="question-figure-img rounded"
           />
-        ) : (
+        ) : safeSvg ? (
           <div
             className="question-figure-svg w-full overflow-x-auto"
-            dangerouslySetInnerHTML={{ __html: safeSvg! }}
+            dangerouslySetInnerHTML={{ __html: safeSvg }}
           />
-        )}
+        ) : variationTable ? (
+          <VariationTableSVG data={variationTable} />
+        ) : functionGraph ? (
+          <FunctionGraphSVG data={functionGraph} />
+        ) : null}
         <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
           <ZoomIn className="h-3 w-3" />
           <span>Phóng to</span>
@@ -225,7 +246,7 @@ export function QuestionFigure({
       {lightboxOpen && (
         <FigureLightboxModal
           imageUrl={showImage ? normalizedUrl : undefined}
-          svgHtml={!showImage ? safeSvg : undefined}
+          svgHtml={!showImage ? activeSvg : undefined}
           alt={alt}
           onClose={() => setLightboxOpen(false)}
         />

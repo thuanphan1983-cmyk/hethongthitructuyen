@@ -308,7 +308,132 @@ export function parseHtmlTable(tableHtml: string): ParsedTableModel | null {
     }
   }
 
-  return rows.length > 0 ? { rows } : null;
+  return rows.length > 0 ? transposeVerticalStatsTableIfNeeded({ rows }) : null;
+}
+
+const VARIATION_HEADER_CELL_RE = /^(?:x|y'|y|f'\(x\)|f\(x\)|g'\(x\)|g\(x\))$/i;
+const STATS_HEADER_KEYWORDS_RE =
+  /(nhóm|khoảng|lớp|giá\s*trị|tần\s*số|tần\s*suất|số\s*học\s*sinh|số\s*người|số\s*lần|số\s*ngày|cân\s*nặng|chiều\s*cao|điểm|thời\s*gian|quãng\s*đường|tuổi|doanh\s*thu|năng\s*suất|thu\s*nhập|nhiệt\s*độ|lượng\s*mưa|mức)/i;
+const INTERVAL_CELL_RE =
+  /(?:\[|\\left\[)\s*-?\d+(?:[.,]\d+)?\s*[;,]\s*-?\d+(?:[.,]\d+)?\s*(?:\)|\]|\\right\)|\\right\])/;
+
+/**
+ * Chuyển đổi bảng thống kê / mẫu số liệu ghép nhóm bị sinh theo dạng dọc (2-3 cột, nhiều hàng)
+ * sang bảng ngang gọn gàng (2-3 hàng, nhiều cột) để tiết kiệm giấy in.
+ */
+export function transposeVerticalStatsTableIfNeeded(
+  table: ParsedTableModel
+): ParsedTableModel {
+  const { rows } = table;
+  if (rows.length < 4 || rows.length > 10) return table;
+
+  const colCount = rows[0]?.cells.length ?? 0;
+  if (colCount < 2 || colCount > 3) return table;
+
+  const isUniformSimpleGrid = rows.every(
+    (r) =>
+      r.cells.length === colCount &&
+      r.cells.every((c) => c.colSpan === 1 && c.rowSpan === 1)
+  );
+  if (!isUniformSimpleGrid) return table;
+
+  // Không đụng bảng biến thiên / bảng xét dấu (chữ x, y', y ở cột đầu)
+  const firstColTexts = rows.map((r) => r.cells[0].content.replace(/\$+/g, '').trim());
+  if (firstColTexts.some((t) => VARIATION_HEADER_CELL_RE.test(t))) {
+    return table;
+  }
+
+  const allCellsCompact = rows.every((r) =>
+    r.cells.every((c) => c.content.replace(/\$+/g, '').trim().length <= 36)
+  );
+  if (!allCellsCompact) return table;
+
+  const headerJoined = rows[0].cells.map((c) => c.content).join(' ');
+  const hasStatsHeader = STATS_HEADER_KEYWORDS_RE.test(headerJoined);
+  const bodyIntervalMatches = rows
+    .slice(1)
+    .filter((r) => INTERVAL_CELL_RE.test(r.cells[0].content)).length;
+  const hasIntervalColumn = bodyIntervalMatches >= Math.max(2, rows.length - 2);
+
+  if (!hasStatsHeader && !hasIntervalColumn) return table;
+
+  const transposedRows: ParsedTableRow[] = [];
+  for (let c = 0; c < colCount; c += 1) {
+    transposedRows.push({
+      inHeader: c === 0,
+      cells: rows.map((r, rIdx) => ({
+        isHeader: c === 0 || rIdx === 0,
+        colSpan: 1,
+        rowSpan: 1,
+        content: r.cells[c].content,
+      })),
+    });
+  }
+
+  return { rows: transposedRows };
+}
+
+function serializeParsedTableToMarkdown(table: ParsedTableModel): string {
+  const colCount = table.rows[0]?.cells.length ?? 0;
+  if (colCount === 0) return '';
+  const formatRow = (row: ParsedTableRow) =>
+    `| ${row.cells.map((c) => c.content.replace(/\|/g, '\\|').trim() || ' ').join(' | ')} |`;
+  const lines: string[] = [formatRow(table.rows[0])];
+  lines.push(`| ${Array.from({ length: colCount }, () => ':---:').join(' | ')} |`);
+  for (let i = 1; i < table.rows.length; i += 1) {
+    lines.push(formatRow(table.rows[i]));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Chuyển trực tiếp bảng thống kê dạng dọc thành Markdown bảng ngang trong văn bản câu hỏi.
+ */
+export function transposeVerticalStatsMarkdownInText(rawInput: string): string {
+  if (!rawInput || typeof rawInput !== 'string') return '';
+  const lines = rawInput.split('\n');
+  const outLines: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const nextLine = lines[i + 1];
+    const startsDivider =
+      isMarkdownPipeRow(line) &&
+      typeof nextLine === 'string' &&
+      MARKDOWN_DIVIDER_RE.test(nextLine);
+    const startsPipes = isMarkdownPipeRow(line) && isMarkdownPipeRow(nextLine);
+
+    if (startsDivider || startsPipes) {
+      const tableLines: string[] = [line];
+      let j = i + 1;
+      while (j < lines.length) {
+        const candidate = lines[j];
+        if (
+          isMarkdownPipeRow(candidate) ||
+          (j === i + 1 && MARKDOWN_DIVIDER_RE.test(candidate))
+        ) {
+          tableLines.push(candidate);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      const parsed = parseMarkdownTable(tableLines);
+      if (parsed && parsed.rows.length !== tableLines.filter((l) => !MARKDOWN_DIVIDER_RE.test(l)).length) {
+        outLines.push(serializeParsedTableToMarkdown(parsed));
+      } else {
+        outLines.push(...tableLines);
+      }
+      i = j;
+      continue;
+    }
+
+    outLines.push(line);
+    i += 1;
+  }
+
+  return outLines.join('\n');
 }
 
 /**
@@ -393,7 +518,7 @@ export function parseMarkdownTable(lines: string[]): ParsedTableModel | null {
     });
   });
 
-  return rows.length > 0 ? { rows } : null;
+  return rows.length > 0 ? transposeVerticalStatsTableIfNeeded({ rows }) : null;
 }
 
 function splitProseSegmentIntoMarkdownTables(segment: string): ContentBlock[] {

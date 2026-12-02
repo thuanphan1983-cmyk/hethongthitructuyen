@@ -5,7 +5,137 @@ import { ChevronDown, FileDown, Loader2 } from 'lucide-react';
 import { listExamQuestions, type DatabaseHandle } from '@/lib/db';
 import { examQuestionsToParsedData } from '@/lib/examMapper';
 import { buildSafeDocxFilename, type DocxExportMode } from '@/lib/examDocxExporter';
+import { sanitizeClientSvg } from '@/components/QuestionFigure';
+import {
+  renderFunctionGraphSvg,
+  renderVariationTableSvg,
+} from '@/lib/mathSvgRenderer';
 import type { ExamRecord, ParsedExamData } from '@/lib/types';
+
+const PNG_300DPI_SCALE = 3.125; // 300 DPI / 96 CSS DPI
+const MAX_RASTER_DIM_PX = 2400;
+
+function extractSvgViewportSize(svgMarkup: string): { width: number; height: number } {
+  const vbMatch = svgMarkup.match(
+    /\bviewBox\s*=\s*["']\s*[+-]?\d*\.?\d+\s+[+-]?\d*\.?\d+\s+(\d*\.?\d+)\s+(\d*\.?\d+)\s*["']/i
+  );
+  if (vbMatch) {
+    const w = parseFloat(vbMatch[1]);
+    const h = parseFloat(vbMatch[2]);
+    if (Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0) {
+      return { width: w, height: h };
+    }
+  }
+  const wMatch = svgMarkup.match(/\bwidth\s*=\s*["']\s*(\d+(?:\.\d+)?)/i);
+  const hMatch = svgMarkup.match(/\bheight\s*=\s*["']\s*(\d+(?:\.\d+)?)/i);
+  const w = wMatch ? parseFloat(wMatch[1]) : 560;
+  const h = hMatch ? parseFloat(hMatch[1]) : 260;
+  return {
+    width: Number.isFinite(w) && w > 0 ? w : 560,
+    height: Number.isFinite(h) && h > 0 ? h : 260,
+  };
+}
+
+async function rasterizeSvgTo300DpiPngDataUrl(rawSvg: string): Promise<string | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return null;
+  }
+  const safeSvg = sanitizeClientSvg(rawSvg);
+  if (!safeSvg) return null;
+
+  const { width, height } = extractSvgViewportSize(safeSvg);
+  const normalizedSvg = safeSvg.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
+    let nextAttrs = attrs
+      .replace(/\swidth\s*=\s*["'][^"']*["']/gi, '')
+      .replace(/\sheight\s*=\s*["'][^"']*["']/gi, '');
+    if (!/\bxmlns\s*=/i.test(nextAttrs)) {
+      nextAttrs += ' xmlns="http://www.w3.org/2000/svg"';
+    }
+    return `<svg${nextAttrs} width="${width}" height="${height}">`;
+  });
+
+  const blob = new Blob([normalizedSvg], { type: 'image/svg+xml;charset=utf-8' });
+  const objectUrl = URL.createObjectURL(blob);
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = (err) => reject(err);
+      el.src = objectUrl;
+    });
+
+    const cappedScale = Math.min(
+      PNG_300DPI_SCALE,
+      MAX_RASTER_DIM_PX / Math.max(1, width),
+      MAX_RASTER_DIM_PX / Math.max(1, height)
+    );
+    const outW = Math.max(1, Math.round(width * cappedScale));
+    const outH = Math.max(1, Math.round(height * cappedScale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.drawImage(img, 0, 0, outW, outH);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function enrichExamWithRasterizedPngs(
+  sourceExam: ParsedExamData
+): Promise<ParsedExamData> {
+  const convertQuestion = async <
+    T extends {
+      figure_url?: string;
+      figure_svg?: string;
+      variation_table?: ParsedExamData['multiple_choice'][number]['variation_table'];
+      function_graph?: ParsedExamData['multiple_choice'][number]['function_graph'];
+    }
+  >(
+    q: T
+  ): Promise<T> => {
+    const existingUrl = q.figure_url?.trim();
+    const resolvedSvg =
+      q.figure_svg?.trim() ||
+      (q.variation_table ? renderVariationTableSvg(q.variation_table) : '') ||
+      (q.function_graph ? renderFunctionGraphSvg(q.function_graph) : '');
+
+    if (existingUrl || !resolvedSvg) {
+      return resolvedSvg && !q.figure_svg ? { ...q, figure_svg: resolvedSvg } : q;
+    }
+
+    const pngDataUrl = await rasterizeSvgTo300DpiPngDataUrl(resolvedSvg);
+    return {
+      ...q,
+      figure_svg: resolvedSvg,
+      ...(pngDataUrl ? { figure_url: pngDataUrl } : {}),
+    };
+  };
+
+  const [multiple_choice, true_false, short_answer, essay] = await Promise.all([
+    Promise.all(sourceExam.multiple_choice.map(convertQuestion)),
+    Promise.all(sourceExam.true_false.map(convertQuestion)),
+    Promise.all(sourceExam.short_answer.map(convertQuestion)),
+    Promise.all(sourceExam.essay.map(convertQuestion)),
+  ]);
+
+  return {
+    ...sourceExam,
+    multiple_choice,
+    true_false,
+    short_answer,
+    essay,
+  };
+}
 
 interface ExportWordButtonProps {
   exam?: ParsedExamData;
@@ -95,10 +225,14 @@ export function ExportWordButton({
       let payloadExam = exam;
       const targetExamId = examRecord?.id;
 
-      // Nếu không ở Neon (hoặc chưa truyền sẵn ParsedExamData) thì nạp câu hỏi từ DB client
-      if (!payloadExam && examRecord && db !== 'neon') {
+      // Nạp đầy đủ câu hỏi (gồm figure_svg / variation_table / function_graph) để rasterize 300 DPI PNG
+      if (!payloadExam && examRecord) {
         const rows = await listExamQuestions(db ?? null, examRecord.id);
         payloadExam = examQuestionsToParsedData(examRecord, rows);
+      }
+
+      if (payloadExam) {
+        payloadExam = await enrichExamWithRasterizedPngs(payloadExam);
       }
 
       const response = await fetch('/api/exams/export-docx', {

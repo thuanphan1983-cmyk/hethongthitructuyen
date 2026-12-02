@@ -1,5 +1,35 @@
 export type QuestionPart = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
 
+export type CognitiveLevel = 'NB' | 'TH' | 'VD' | 'VDC';
+
+export interface VariationTableData {
+  x_values: string[];
+  y_prime_signs: string[];
+  y_values: string[];
+  asymptotes?: string[];
+  y_prime_label?: string;
+  y_label?: string;
+}
+
+export interface FunctionGraphKeyPoint {
+  x: number;
+  y: number;
+  label?: string;
+  dashed_to_axes?: boolean;
+}
+
+export interface FunctionGraphData {
+  expression: string;
+  x_min?: number;
+  x_max?: number;
+  y_min?: number;
+  y_max?: number;
+  asymptotes_x?: number[];
+  asymptotes_y?: number[];
+  oblique_asymptote?: string;
+  key_points?: FunctionGraphKeyPoint[];
+}
+
 export interface MultipleChoiceOption {
   label: 'A' | 'B' | 'C' | 'D';
   text: string;
@@ -21,9 +51,12 @@ export interface MultipleChoiceQuestionInput {
   id?: string;
   question_number: number;
   points: number;
+  cognitive_level?: CognitiveLevel;
   prompt: string;
   figure_svg?: string;
   figure_url?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
@@ -37,9 +70,12 @@ export interface TrueFalseQuestionInput {
   id?: string;
   question_number: number;
   points: number;
+  cognitive_level?: CognitiveLevel;
   prompt: string;
   figure_svg?: string;
   figure_url?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
@@ -52,9 +88,12 @@ export interface ShortAnswerQuestionInput {
   id?: string;
   question_number: number;
   points: number;
+  cognitive_level?: CognitiveLevel;
   prompt: string;
   figure_svg?: string;
   figure_url?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
@@ -68,9 +107,12 @@ export interface EssayQuestionInput {
   id?: string;
   question_number: number;
   points: number;
+  cognitive_level?: CognitiveLevel;
   prompt: string;
   figure_svg?: string;
   figure_url?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
@@ -139,8 +181,11 @@ export interface ExamRecord {
 
 export interface ExamQuestionContent {
   prompt: string;
+  cognitive_level?: CognitiveLevel;
   figure_svg?: string;
   figure_url?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
   options?: MultipleChoiceOption[];
   statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string }>;
 }

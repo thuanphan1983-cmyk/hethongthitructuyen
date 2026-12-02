@@ -865,9 +865,18 @@ export async function saveExamWithQuestionsNeon(
   };
 
   const questionRows: QuestionInsert[] = [];
-  const figureFields = (q: { figure_svg?: string; figure_url?: string }) => ({
+  const figureFields = (q: {
+    figure_svg?: string;
+    figure_url?: string;
+    cognitive_level?: 'NB' | 'TH' | 'VD' | 'VDC';
+    variation_table?: ExamQuestionRecord['content']['variation_table'];
+    function_graph?: ExamQuestionRecord['content']['function_graph'];
+  }) => ({
     ...(q.figure_svg ? { figure_svg: q.figure_svg } : {}),
     ...(q.figure_url ? { figure_url: q.figure_url } : {}),
+    ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
+    ...(q.variation_table ? { variation_table: q.variation_table } : {}),
+    ...(q.function_graph ? { function_graph: q.function_graph } : {}),
   });
 
   examData.multiple_choice.forEach((q, idx) => {

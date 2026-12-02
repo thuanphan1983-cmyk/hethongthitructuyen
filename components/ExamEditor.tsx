@@ -34,14 +34,52 @@ import {
 import { ExportWordButton } from './ExportWordButton';
 import type { RenderedExamPage } from '@/lib/pdfClient';
 import type {
+  CognitiveLevel,
   EssayQuestionInput,
+  FunctionGraphData,
   MultipleChoiceQuestionInput,
   ParsedExamData,
   ShortAnswerQuestionInput,
   TrueFalseQuestionInput,
+  VariationTableData,
 } from '@/lib/types';
 
 type ExamPartKey = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
+
+const COGNITIVE_BADGE_CONFIG: Record<
+  CognitiveLevel,
+  { title: string; className: string }
+> = {
+  NB: {
+    title: 'Mức độ nhận thức: Nhận biết',
+    className: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  },
+  TH: {
+    title: 'Mức độ nhận thức: Thông hiểu',
+    className: 'border-sky-200 bg-sky-50 text-sky-700',
+  },
+  VD: {
+    title: 'Mức độ nhận thức: Vận dụng',
+    className: 'border-amber-200 bg-amber-50 text-amber-800',
+  },
+  VDC: {
+    title: 'Mức độ nhận thức: Vận dụng cao',
+    className: 'border-rose-200 bg-rose-50 text-rose-700',
+  },
+};
+
+function renderCognitiveBadge(level?: CognitiveLevel) {
+  if (!level || !(level in COGNITIVE_BADGE_CONFIG)) return null;
+  const cfg = COGNITIVE_BADGE_CONFIG[level];
+  return (
+    <span
+      title={cfg.title}
+      className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tracking-tight ${cfg.className}`}
+    >
+      {level}
+    </span>
+  );
+}
 
 interface ExamEditorProps {
   exam: ParsedExamData;
@@ -116,10 +154,21 @@ export function ExamEditor({
   const renderQuestionFigureWithRecrop = (
     part: ExamPartKey,
     index: number,
-    q: { prompt?: string; figure_url?: string; figure_svg?: string },
+    q: {
+      prompt?: string;
+      figure_url?: string;
+      figure_svg?: string;
+      variation_table?: VariationTableData;
+      function_graph?: FunctionGraphData;
+    },
     alt: string
   ) => {
-    if (hasQuestionTable(q.prompt) && !(q.figure_svg || '').trim()) {
+    if (
+      hasQuestionTable(q.prompt) &&
+      !(q.figure_svg || '').trim() &&
+      !q.variation_table &&
+      !q.function_graph
+    ) {
       return null;
     }
 
@@ -128,6 +177,8 @@ export function ExamEditor({
         <QuestionFigure
           figureUrl={q.figure_url}
           figureSvg={q.figure_svg}
+          variationTable={q.variation_table}
+          functionGraph={q.function_graph}
           questionPrompt={q.prompt}
           alt={alt}
         />
@@ -330,7 +381,7 @@ export function ExamEditor({
 
       setRegenerateNotice({
         type: 'success',
-        text: `Đã giải lại chuyên sâu ${partLabelMap[part]} — Câu ${index + 1} (${modelUsed || 'gemini-2.5-pro'})${answerHint}.`,
+        text: `Đã giải lại chuyên sâu ${partLabelMap[part]} — Câu ${index + 1} (${modelUsed || 'gemini-3.8-flash'})${answerHint}.`,
       });
     } catch (err) {
       setRegenerateNotice({
@@ -356,7 +407,7 @@ export function ExamEditor({
           type="button"
           onClick={() => void handleDeepSolveQuestion(part, index)}
           disabled={anyBusy}
-          title="Gọi riêng gemini-2.5-pro suy luận sâu từng bước và kiểm chứng lại đáp án chuẩn cho câu này"
+          title="Gọi model suy luận chuyên sâu từng bước và kiểm chứng lại đáp án chuẩn cho câu này"
           className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60 transition-colors"
         >
           {isDeepBusy ? (
@@ -364,7 +415,7 @@ export function ExamEditor({
           ) : (
             <BrainCircuit className="h-3.5 w-3.5" />
           )}
-          <span>{isDeepBusy ? 'Đang giải Pro...' : 'Giải lại chuyên sâu (Pro)'}</span>
+          <span>{isDeepBusy ? 'Đang giải chuyên sâu...' : 'Giải lại chuyên sâu'}</span>
         </button>
         <button
           type="button"
@@ -394,7 +445,7 @@ export function ExamEditor({
         <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/95 px-3 py-2 text-xs font-medium text-amber-900 animate-pulse">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-700 shrink-0" />
           <span>
-            Model chuyên sâu (gemini-2.5-pro) đang giải từng bước, thay số kiểm chứng ngược &amp; cập nhật đáp án...
+            Model suy luận chuyên sâu đang giải từng bước, thay số kiểm chứng ngược &amp; cập nhật đáp án...
           </span>
         </div>
       );
@@ -649,6 +700,7 @@ export function ExamEditor({
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderRegenerateButton('multiple_choice', idx)}
+                {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                   {q.points} đ
                 </span>
@@ -830,6 +882,7 @@ export function ExamEditor({
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderRegenerateButton('true_false', idx)}
+                {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                   {q.points} đ
                 </span>
@@ -1001,6 +1054,7 @@ export function ExamEditor({
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderRegenerateButton('short_answer', idx)}
+                {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                   {q.points} đ
                 </span>
@@ -1160,6 +1214,7 @@ export function ExamEditor({
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderRegenerateButton('essay', idx)}
+                {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
                   {q.points} đ
                 </span>

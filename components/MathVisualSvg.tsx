@@ -1,0 +1,44 @@
+'use client';
+
+import React, { useMemo } from 'react';
+import {
+  renderFunctionGraphSvg,
+  renderVariationTableSvg,
+} from '@/lib/mathSvgRenderer';
+import type { FunctionGraphData, VariationTableData } from '@/lib/types';
+
+interface VariationTableSVGProps {
+  data: VariationTableData;
+  className?: string;
+}
+
+export function VariationTableSVG({ data, className = '' }: VariationTableSVGProps) {
+  const svgMarkup = useMemo(() => renderVariationTableSvg(data), [data]);
+
+  if (!svgMarkup) return null;
+
+  return (
+    <div
+      className={`question-figure-svg w-full overflow-x-auto ${className}`}
+      dangerouslySetInnerHTML={{ __html: svgMarkup }}
+    />
+  );
+}
+
+interface FunctionGraphSVGProps {
+  data: FunctionGraphData;
+  className?: string;
+}
+
+export function FunctionGraphSVG({ data, className = '' }: FunctionGraphSVGProps) {
+  const svgMarkup = useMemo(() => renderFunctionGraphSvg(data), [data]);
+
+  if (!svgMarkup) return null;
+
+  return (
+    <div
+      className={`question-figure-svg w-full overflow-x-auto ${className}`}
+      dangerouslySetInnerHTML={{ __html: svgMarkup }}
+    />
+  );
+}

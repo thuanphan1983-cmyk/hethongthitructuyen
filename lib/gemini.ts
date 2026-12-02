@@ -3,11 +3,19 @@ import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
   normalizeQuestionContent,
+  transposeVerticalStatsMarkdownInText,
 } from './questionContent';
+import {
+  renderFunctionGraphSvg,
+  renderVariationTableSvg,
+} from './mathSvgRenderer';
 import type {
+  CognitiveLevel,
   EssayQuestionGrade,
   EssayRubricStep,
+  FunctionGraphData,
   ParsedExamData,
+  VariationTableData,
 } from './types';
 
 export interface GeminiModelAttempt {
@@ -37,7 +45,6 @@ export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-3.8-flash' },
   { model: 'gemini-3.6-flash' },
   { model: 'gemini-2.5-pro' },
-  { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
   { model: 'gemini-3.5-flash-lite' },
 ] as const;
 
@@ -930,16 +937,159 @@ function normalizeBboxArray(raw: unknown): number[] | undefined {
   return [ymin, xmin, ymax, xmax];
 }
 
+export function normalizeCognitiveLevel(raw: unknown): CognitiveLevel | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().toUpperCase();
+  if (v === 'NB' || v === 'TH' || v === 'VD' || v === 'VDC') {
+    return v;
+  }
+  const lower = raw.trim().toLowerCase();
+  if (lower.includes('nhận biết') || lower === 'biet') return 'NB';
+  if (lower.includes('thông hiểu') || lower === 'hieu') return 'TH';
+  if (lower.includes('vận dụng cao') || lower.includes('rất cao')) return 'VDC';
+  if (lower.includes('vận dụng')) return 'VD';
+  return undefined;
+}
+
+export function normalizeVariationTableData(raw: unknown): VariationTableData | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const xRaw = Array.isArray(obj.x_values) ? obj.x_values : null;
+  const ypRaw = Array.isArray(obj.y_prime_signs) ? obj.y_prime_signs : null;
+  const yRaw = Array.isArray(obj.y_values) ? obj.y_values : null;
+  if (!xRaw || !ypRaw || !yRaw || xRaw.length < 3 || yRaw.length < 3) {
+    return undefined;
+  }
+
+  const x_values = xRaw.map((v) => String(v ?? '').trim());
+  const y_prime_signs = ypRaw.map((v) => String(v ?? '').trim());
+  const y_values = yRaw.map((v) => String(v ?? '').trim());
+  const asymptotes = Array.isArray(obj.asymptotes)
+    ? obj.asymptotes.map((v) => String(v ?? '').trim()).filter(Boolean)
+    : undefined;
+
+  const data: VariationTableData = {
+    x_values,
+    y_prime_signs,
+    y_values,
+    ...(asymptotes && asymptotes.length > 0 ? { asymptotes } : {}),
+    ...(typeof obj.x_label === 'string' && obj.x_label.trim()
+      ? { x_label: obj.x_label.trim() }
+      : {}),
+    ...(typeof obj.y_prime_label === 'string' && obj.y_prime_label.trim()
+      ? { y_prime_label: obj.y_prime_label.trim() }
+      : {}),
+    ...(typeof obj.y_label === 'string' && obj.y_label.trim()
+      ? { y_label: obj.y_label.trim() }
+      : {}),
+  };
+
+  // Kiểm thử tạo SVG ngay để đảm bảo dữ liệu hợp lệ
+  return renderVariationTableSvg(data) ? data : undefined;
+}
+
+export function normalizeFunctionGraphData(raw: unknown): FunctionGraphData | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const obj = raw as Record<string, unknown>;
+  const expression = typeof obj.expression === 'string' ? obj.expression.trim() : '';
+  if (!expression) return undefined;
+
+  const parseBound = (val: unknown, fallback: number) => {
+    const num = Number(val);
+    return Number.isFinite(num) ? num : fallback;
+  };
+
+  let x_min = parseBound(obj.x_min, -4);
+  let x_max = parseBound(obj.x_max, 4);
+  if (x_min >= x_max) {
+    x_min = -4;
+    x_max = 4;
+  }
+
+  let y_min = parseBound(obj.y_min, -4);
+  let y_max = parseBound(obj.y_max, 5);
+  if (y_min >= y_max) {
+    y_min = -4;
+    y_max = 5;
+  }
+
+  const asymptotes_x = Array.isArray(obj.asymptotes_x)
+    ? obj.asymptotes_x.map(Number).filter((n) => Number.isFinite(n))
+    : undefined;
+  const asymptotes_y = Array.isArray(obj.asymptotes_y)
+    ? obj.asymptotes_y.map(Number).filter((n) => Number.isFinite(n))
+    : undefined;
+
+  let oblique_asymptote: string | undefined;
+  if (typeof obj.oblique_asymptote === 'string' && obj.oblique_asymptote.trim()) {
+    oblique_asymptote = obj.oblique_asymptote.trim();
+  } else if (obj.oblique_asymptote && typeof obj.oblique_asymptote === 'object') {
+    const oa = obj.oblique_asymptote as Record<string, unknown>;
+    if (typeof oa.expression === 'string' && oa.expression.trim()) {
+      oblique_asymptote = oa.expression.trim();
+    } else {
+      const a = Number(oa.a);
+      const b = Number(oa.b ?? 0);
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        oblique_asymptote = b >= 0 ? `${a}*x + ${b}` : `${a}*x - ${Math.abs(b)}`;
+      }
+    }
+  }
+
+  const key_points = Array.isArray(obj.key_points)
+    ? obj.key_points
+        .map((kp) => {
+          if (!kp || typeof kp !== 'object') return null;
+          const k = kp as Record<string, unknown>;
+          const x = Number(k.x);
+          const y = Number(k.y);
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+          return {
+            x,
+            y,
+            ...(typeof k.label === 'string' && k.label.trim()
+              ? { label: k.label.trim() }
+              : {}),
+            ...(typeof k.dashed_to_axes === 'boolean'
+              ? { dashed_to_axes: k.dashed_to_axes }
+              : {}),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : undefined;
+
+  const data: FunctionGraphData = {
+    expression,
+    x_min,
+    x_max,
+    y_min,
+    y_max,
+    ...(asymptotes_x && asymptotes_x.length > 0 ? { asymptotes_x } : {}),
+    ...(asymptotes_y && asymptotes_y.length > 0 ? { asymptotes_y } : {}),
+    ...(oblique_asymptote ? { oblique_asymptote } : {}),
+    ...(key_points && key_points.length > 0 ? { key_points } : {}),
+  };
+
+  return renderFunctionGraphSvg(data) ? data : undefined;
+}
+
 export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string): ParsedExamData {
   const cleanPromptPrefix = (text: string) =>
-    normalizeQuestionContent(text || '')
-      .replace(/<svg\b[\s\S]*?<\/svg>/gi, '')
-      .replace(/^\s*(?:\*{0,2})Câu\s+\d+\s*[:.]\s*(?:\*{0,2})\s*/i, '')
-      .trim();
+    transposeVerticalStatsMarkdownInText(
+      normalizeQuestionContent(text || '')
+        .replace(/<svg\b[\s\S]*?<\/svg>/gi, '')
+        .replace(/^\s*(?:\*{0,2})Câu\s+\d+\s*[:.]\s*(?:\*{0,2})\s*/i, '')
+        .trim()
+    );
 
   const buildFigureFields = (
     q: {
       figure_url?: unknown;
+      figure_svg?: unknown;
+      svg_code?: unknown;
+      variation_table?: unknown;
+      function_graph?: unknown;
+      cognitive_level?: unknown;
       source_image_ref?: unknown;
       figure_page?: unknown;
       figure_bbox?: unknown;
@@ -953,6 +1103,18 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
       Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.trunc(parsedPage) : undefined;
     const rawBbox = normalizeBboxArray(q.figure_bbox);
 
+    const variation_table = normalizeVariationTableData(q.variation_table);
+    const function_graph = normalizeFunctionGraphData(q.function_graph);
+    const rawSvg = sanitizeSvgMarkup(q.figure_svg ?? q.svg_code);
+
+    const figure_svg =
+      (variation_table ? renderVariationTableSvg(variation_table) : '') ||
+      (function_graph ? renderFunctionGraphSvg(function_graph) : '') ||
+      rawSvg ||
+      undefined;
+
+    const cognitive_level = normalizeCognitiveLevel(q.cognitive_level);
+
     // Chống lặp 2 lần: nếu câu hỏi chỉ có bảng số liệu HTML/Markdown (không phải đồ thị/BBT/hình học),
     // KHÔNG giữ tọa độ cắt ảnh của bảng đó nữa.
     const shouldDropTableBbox =
@@ -961,6 +1123,10 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
 
     return {
       ...(figure_url ? { figure_url } : {}),
+      ...(figure_svg ? { figure_svg } : {}),
+      ...(variation_table ? { variation_table } : {}),
+      ...(function_graph ? { function_graph } : {}),
+      ...(cognitive_level ? { cognitive_level } : {}),
       ...(source_image_ref ? { source_image_ref } : {}),
       ...(figure_page && figure_bbox ? { figure_page } : {}),
       ...(figure_bbox ? { figure_bbox } : {}),
@@ -1439,6 +1605,7 @@ export interface MatrixSectionPlan {
   count: number;
   points_per_question: number;
   section_instruction: string;
+  level_slots?: CognitiveLevel[];
 }
 
 export interface ExamMatrixPlan {
@@ -1448,19 +1615,92 @@ export interface ExamMatrixPlan {
   sections: MatrixSectionPlan[];
 }
 
+export function normalizeSectionLevelSlots(
+  rawSlots: unknown,
+  count: number,
+  part: ExamMatrixPartKey
+): CognitiveLevel[] {
+  const safeCount = Math.max(0, Math.round(count));
+  if (safeCount === 0) return [];
+
+  const parsed: CognitiveLevel[] = Array.isArray(rawSlots)
+    ? rawSlots
+        .map((entry) => normalizeCognitiveLevel(entry))
+        .filter((lv): lv is CognitiveLevel => Boolean(lv))
+    : [];
+
+  if (parsed.length >= safeCount) {
+    return parsed.slice(0, safeCount);
+  }
+
+  // Phân bổ dự phòng chuẩn Bộ GD&ĐT nếu AI không xuất đủ level_slots
+  if (parsed.length > 0) {
+    const out = [...parsed];
+    while (out.length < safeCount) {
+      out.push(out[out.length - 1]);
+    }
+    return out;
+  }
+
+  if (part === 'multiple_choice') {
+    const nbCount = Math.max(1, Math.round(safeCount * 0.45));
+    const thCount = Math.max(1, Math.round(safeCount * 0.35));
+    const vdcCount = safeCount >= 8 ? Math.max(1, Math.floor(safeCount * 0.1)) : 0;
+    const vdCount = Math.max(0, safeCount - nbCount - thCount - vdcCount);
+    return [
+      ...Array<CognitiveLevel>(nbCount).fill('NB'),
+      ...Array<CognitiveLevel>(thCount).fill('TH'),
+      ...Array<CognitiveLevel>(vdCount).fill('VD'),
+      ...Array<CognitiveLevel>(vdcCount).fill('VDC'),
+    ].slice(0, safeCount);
+  }
+
+  if (part === 'true_false') {
+    return Array.from({ length: safeCount }, (_, idx) =>
+      idx === safeCount - 1 && safeCount >= 2 ? 'VD' : 'TH'
+    );
+  }
+
+  if (part === 'short_answer') {
+    return Array.from({ length: safeCount }, (_, idx) => {
+      if (safeCount === 1) return 'VD';
+      if (idx === safeCount - 1) return 'VDC';
+      if (idx === 0) return 'TH';
+      return 'VD';
+    });
+  }
+
+  // essay
+  return Array.from({ length: safeCount }, (_, idx) => {
+    if (idx === safeCount - 1) return safeCount >= 2 ? 'VDC' : 'VD';
+    if (idx === 0) return 'TH';
+    return 'VD';
+  });
+}
+
 const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHIÊM NGẶT (BẮT BUỘC TUÂN THỦ 100%):
-1. KHÔNG RA CÂU HỎI PHỤ THUỘC HÌNH VẼ THIẾU DỮ LIỆU:
-   - Tuyệt đối KHÔNG ra các câu dạng "Cho đồ thị hàm số như hình vẽ bên dưới...", "Cho bảng biến thiên như hình vẽ...", "Quan sát hình bên..." khi không có ảnh.
-   - BẮT BUỘC cung cấp đầy đủ hàm số cụ thể (VD: $y = x^3 - 3x + 1$), tọa độ điểm, hoặc giả thiết hình học bằng lời văn rõ ràng, đầy đủ (hoặc bảng số liệu/bảng giá trị dạng Markdown chuẩn) để học sinh tự giải được 100%.
+1. KHÔNG RA CÂU HỎI PHỤ THUỘC HÌNH VẼ THIẾU DỮ LIỆU & ĐỒNG BỘ HÌNH MINH HỌA CHUẨN SGK:
+   - Tuyệt đối KHÔNG viết "như hình vẽ dưới đây", "như bảng biến thiên dưới đây", "cho đồ thị như hình bên" nếu KHÔNG sinh kèm dữ liệu hình trong \`variation_table\`, \`function_graph\` hoặc \`svg_code\`.
+   - Nếu câu hỏi dùng **Bảng biến thiên / Bảng xét dấu**: BẮT BUỘC điền dữ liệu vào trường \`variation_table\` thay cho bảng Markdown text thô.
+   - Nếu câu hỏi **nhận dạng đồ thị hàm số**: BẮT BUỘC điền trường \`function_graph\` (biểu thức JS/Toán hợp lệ như \`x^3 - 3*x + 1\` hoặc \`(2*x - 1)/(x + 1)\`, miền x_min..x_max, y_min..y_max, tiệm cận và key_points).
+   - Nếu câu hỏi **Hình học không gian / Hình học phẳng cần hình minh họa**: có thể điền \`svg_code\` là mã \`<svg viewBox="0 0 360 260" ...>...</svg>\` thuần nét liền \`#0f172a\` \`stroke-width="1.8"\`, nét khuất \`stroke-dasharray="5,4"\`, nhãn chữ cái in nghiêng ngoài hình (KHÔNG dùng \`<foreignObject>\` hay \`<script>\`). Nếu không cần hình vẽ trực quan, cung cấp đầy đủ giả thiết bằng lời văn rõ ràng.
 2. ĐIỀU KIỆN XÁC ĐỊNH & TÍNH DUY NHẤT CỦA ĐÁP ÁN:
    - Mọi phương trình, bất phương trình, hàm số, bài toán thực tế đều phải có điều kiện xác định chặt chẽ.
    - Với Trắc nghiệm 4 lựa chọn (A, B, C, D): chỉ được phép có DUY NHẤT 1 phương án đúng; 3 phương án nhiễu phải sai rõ ràng về bản chất toán học (không mập mờ, không làm tròn gây trùng hoặc gần trùng đáp án).
-3. SỐ LIỆU CHUẨN ĐẸP & CHƯƠNG TRÌNH GDPT 2018 (KẾT NỐI TRI THỨC VỚI CUỘC SỐNG):
+3. BẢNG THỐNG KÊ / MẪU SỐ LIỆU GHÉP NHÓM DẠNG NGANG TIẾT KIỆM GIẤY:
+   - Bảng số liệu thống kê (nhóm/khoảng, giá trị, tần số...) BẮT BUỘC viết theo **BẢNG NGANG 2-3 HÀNG** (Hàng 1 là tên các nhóm/khoảng hoặc giá trị x_i; Hàng 2 là tần số n_i tương ứng), tuyệt đối KHÔNG kẻ bảng dọc 2 cột dài tốn giấy.
+4. SỐ LIỆU CHUẨN ĐẸP & CHƯƠNG TRÌNH GDPT 2018 (KẾT NỐI TRI THỨC VỚI CUỘC SỐNG):
    - Ưu tiên chọn tham số/tần số đối xứng hoặc đẹp sao cho nghiệm, số trung bình, kết quả là số nguyên hoặc số thập phân hữu hạn chính xác.
-   - Khi tính nháp các bài có tổng nhiều số hạng (như bảng tần số, phương sai, kỳ vọng, tích phân từng phần), PHẢI tính và viết rõ từng tích trung gian rồi cộng lần lượt (tuyệt đối không cộng nhẩm tắt dẫn đến sai số học).
-   - Nếu là bài toán thực tế có làm tròn số ở Phần III (Trả lời ngắn), PHẢI ghi rõ quy tắc làm tròn ngay cuối đề bài (VD: "làm tròn kết quả đến hàng phần mười" hoặc "đến hàng phần trăm").
-4. BÁM SÁT ĐÚNG PHÂN PHỐI CHƯƠNG TRÌNH HỌC KỲ 1 / HỌC KỲ 2:
+   - Khi tính nháp các bài có tổng nhiều số hạng (như bảng tần số, phương sai, kỳ vọng, tích phân từng phần), PHẢI tính và viết rõ từng tích trung gian rồi cộng lần lượt.
+   - Nếu là bài toán thực tế có làm tròn số ở Phần III (Trả lời ngắn), PHẢI ghi rõ quy tắc làm tròn ngay cuối đề bài.
+5. BÁM SÁT ĐÚNG PHÂN PHỐI CHƯƠNG TRÌNH HỌC KỲ 1 / HỌC KỲ 2:
    - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).`;
+
+const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
+- \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
+- \`"variation_table"\`: dùng khi câu có Bảng biến thiên / Xét dấu: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\` (với tiệm cận đứng tại x0, đặt \`||\` vào vị trí giữa trong \`y_prime_signs\` và ngăn cách 2 giá trị giới hạn tại x0 bằng \`"||"\` trong \`y_values\` hoặc liệt kê \`asymptotes: ["1"]\`). Tuyệt đối KHÔNG dùng bảng Markdown thô cho BBT!
+- \`"function_graph"\`: dùng khi câu cần vẽ đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4 }, { "x": 1, "y": 0 }] }\`.
+- \`"svg_code"\`: chỉ dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 360 260\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle>\`, \`<text>\` (không \`<foreignObject>\`, nét khuất dùng \`stroke-dasharray="5,4"\`).`;
 
 function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unknown>> {
   return (list || []).map((item) => {
@@ -1494,10 +1734,12 @@ function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unkn
       typeof obj.solution === 'string' && obj.solution.trim()
         ? obj.solution
         : stepSolution;
+    const cognitiveLevel = normalizeCognitiveLevel(obj.cognitive_level);
 
     return {
       ...obj,
       prompt: promptText,
+      ...(cognitiveLevel ? { cognitive_level: cognitiveLevel } : {}),
       ...(combinedScratchpad ? { scratchpad_calculation: combinedScratchpad } : {}),
       ...(explanation ? { explanation } : {}),
       ...(solution ? { solution } : {}),
@@ -1523,31 +1765,36 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
       "part": "multiple_choice",
       "count": 12,
       "points_per_question": 0.25,
-      "section_instruction": "Chi tiết chủ đề & mức độ từng câu cho phần này (đảm bảo câu hỏi tự giải bằng văn bản/công thức/bảng, đúng học kỳ)"
+      "level_slots": ["NB", "NB", "NB", "NB", "NB", "NB", "TH", "TH", "TH", "TH", "VD", "VD"],
+      "section_instruction": "Chi tiết chủ đề & mức độ từng câu theo đúng level_slots (ghi rõ câu nào cần vẽ đồ thị/BBT/hình học, câu nào bảng thống kê ngang, đúng học kỳ)"
     },
     {
       "part": "true_false",
       "count": 2,
       "points_per_question": 1.0,
+      "level_slots": ["TH", "VD"],
       "section_instruction": "..."
     },
     {
       "part": "short_answer",
       "count": 4,
       "points_per_question": 0.5,
+      "level_slots": ["TH", "VD", "VD", "VDC"],
       "section_instruction": "..."
     },
     {
       "part": "essay",
       "count": 3,
       "points_per_question": 1.0,
+      "level_slots": ["TH", "VD", "VDC"],
       "section_instruction": "..."
     }
   ]
 }
 QUY TẮC:
 - Trường "part" chỉ nhận 1 trong 4 giá trị: "multiple_choice", "true_false", "short_answer", "essay".
-- Nếu đề KHÔNG có phần nào (VD: Đề thi Tốt nghiệp THPT không có Tự luận), đặt count = 0 cho phần đó.
+- Trường "level_slots" BẮT BUỘC có độ dài bằng ĐÚNG "count", chỉ dùng 4 mã "NB" (Nhận biết), "TH" (Thông hiểu), "VD" (Vận dụng), "VDC" (Vận dụng cao), phản ánh CHÍNH XÁC số lượng/tỷ lệ NB-TH-VD-VDC trong ma trận/mô tả của giáo viên!
+- Nếu đề KHÔNG có phần nào (VD: Đề thi Tốt nghiệp THPT không có Tự luận), đặt count = 0 và level_slots = [] cho phần đó.
 - Nếu người dùng không nêu số câu cụ thể, tự phân bổ cấu trúc chuẩn 10 điểm theo thời lượng (45p: 8 TN + 2 Đ/S + 2 TLN + 2 Tự luận; 90p: 12 TN + 2 Đ/S + 4 TLN + 3 Tự luận).
 - Đảm bảo đúng phạm vi Học kỳ 1 / Học kỳ 2 theo yêu cầu, không đưa kiến thức vượt cấp hoặc kỳ sau vào ma trận.`;
 
@@ -1584,16 +1831,41 @@ QUY TẮC:
         count,
         points_per_question: pts,
         section_instruction: String(found?.section_instruction || '').trim(),
+        level_slots: normalizeSectionLevelSlots(found?.level_slots, count, partKey),
       };
     })
     .filter((s) => s.count > 0);
 
   if (normalizedSections.length === 0) {
     normalizedSections.push(
-      { part: 'multiple_choice', count: 12, points_per_question: 0.25, section_instruction: '' },
-      { part: 'true_false', count: 2, points_per_question: 1.0, section_instruction: '' },
-      { part: 'short_answer', count: 4, points_per_question: 0.5, section_instruction: '' },
-      { part: 'essay', count: 3, points_per_question: 1.0, section_instruction: '' }
+      {
+        part: 'multiple_choice',
+        count: 12,
+        points_per_question: 0.25,
+        section_instruction: '',
+        level_slots: normalizeSectionLevelSlots(undefined, 12, 'multiple_choice'),
+      },
+      {
+        part: 'true_false',
+        count: 2,
+        points_per_question: 1.0,
+        section_instruction: '',
+        level_slots: normalizeSectionLevelSlots(undefined, 2, 'true_false'),
+      },
+      {
+        part: 'short_answer',
+        count: 4,
+        points_per_question: 0.5,
+        section_instruction: '',
+        level_slots: normalizeSectionLevelSlots(undefined, 4, 'short_answer'),
+      },
+      {
+        part: 'essay',
+        count: 3,
+        points_per_question: 1.0,
+        section_instruction: '',
+        level_slots: normalizeSectionLevelSlots(undefined, 3, 'essay'),
+      }
     );
   }
 
@@ -1618,7 +1890,11 @@ function getSectionJsonTemplate(
     {
       "question_number": 1,
       "points": 0.25,
+      "cognitive_level": "NB",
       "question_text": "Nội dung đề bài chặt chẽ, đầy đủ dữ kiện, bọc công thức trong $...$ (không ghi Câu 1:)",
+      "variation_table": null,
+      "function_graph": null,
+      "svg_code": null,
       "step_by_step_solution": "${
         deepReasoning
           ? 'Giải tường minh TỪNG BƯỚC: nêu ĐKXĐ, từng phép biến đổi đại số/đạo hàm/hình học/BĐT, dấu bằng xảy ra khi nào và tính ra giá trị cụ thể (cấm viết chung chung bỏ bước).'
@@ -1647,7 +1923,11 @@ function getSectionJsonTemplate(
     {
       "question_number": 1,
       "points": 1.0,
-      "question_text": "Nội dung dẫn chung chặt chẽ, đầy đủ hàm số/giả thiết (không tham chiếu hình vẽ thiếu)...",
+      "cognitive_level": "TH",
+      "question_text": "Nội dung dẫn chung chặt chẽ, đầy đủ hàm số/giả thiết...",
+      "variation_table": null,
+      "function_graph": null,
+      "svg_code": null,
       "step_by_step_solution": "Tính toán và chứng minh tường minh từng ý a, b, c, d với con số/biểu thức cụ thể, kiểm tra kỹ dấu >, >=, biên và ĐKXĐ.",
       "verification_check": "Thay số kiểm chứng lại từng ý a, b, c, d trước khi chốt Đúng/Sai.",
       "statements": [
@@ -1667,7 +1947,11 @@ function getSectionJsonTemplate(
     {
       "question_number": 1,
       "points": 0.5,
+      "cognitive_level": "VD",
       "question_text": "Nội dung câu hỏi (ghi rõ quy tắc làm tròn nếu kết quả thập phân, không chèn Đáp số: ....)",
+      "variation_table": null,
+      "function_graph": null,
+      "svg_code": null,
       "step_by_step_solution": "Giải từng bước tường minh từ ĐKXĐ đến từng phép biến đổi trung gian và quy tắc làm tròn số chuẩn.",
       "verification_check": "Thay ngược đáp số vào giả thiết đề bài kiểm chứng 100%, xác nhận correct_answer chỉ là 1 con số duy nhất không kèm đơn vị.",
       "correct_answer": "12,5",
@@ -1682,7 +1966,11 @@ function getSectionJsonTemplate(
     {
       "question_number": 1,
       "points": 1.0,
+      "cognitive_level": "VD",
       "question_text": "Nội dung câu tự luận chặt chẽ, đầy đủ giả thiết...",
+      "variation_table": null,
+      "function_graph": null,
+      "svg_code": null,
       "step_by_step_solution": "Giải nháp tường minh mọi phép biến đổi đại số/hình học, điều kiện dấu bằng và tính ra đáp số cuối cùng.",
       "verification_check": "Thay ngược kết quả vào giả thiết kiểm chứng 100% và kiểm tra tổng điểm rubric bằng đúng points.",
       "solution": "Lời giải mẫu chi tiết từng ý (cấm viết chung chung), có dòng **Vậy ...** in đậm kết luận ở cuối.",
@@ -1701,6 +1989,7 @@ export type SimilarVariationMode = 'numbers_and_expressions' | 'equivalent_matri
 export interface SimilarSourceQuestionInput {
   question_number: number;
   points: number;
+  cognitive_level?: CognitiveLevel;
   prompt: string;
   has_original_figure?: boolean;
   options?: Array<{ label: string; text: string }>;
@@ -1726,6 +2015,30 @@ function extractSectionQuestionsArray(rawSection: unknown, part: ExamMatrixPartK
     if (Array.isArray(obj[part])) return obj[part] as unknown[];
   }
   return [];
+}
+
+const COGNITIVE_LEVEL_LABEL_VI: Record<CognitiveLevel, string> = {
+  NB: 'Nhận biết',
+  TH: 'Thông hiểu',
+  VD: 'Vận dụng',
+  VDC: 'Vận dụng cao',
+};
+
+const ORPHAN_FIGURE_REF_RE =
+  /(?:như\s+hình\s+vẽ(?:\s+(?:bên\s+)?dưới(?:\s+đây)?|\s+bên)?|hình\s+vẽ\s+(?:dưới\s+đây|bên\s+dưới)|như\s+đồ\s+thị\s+(?:dưới\s+đây|bên\s+dưới|bên)|đồ\s+thị\s+hàm\s+số\s+như\s+hình(?:\s+vẽ)?(?:\s+(?:bên|dưới\s+đây))?|bảng\s+biến\s+thiên\s+(?:như\s+hình|dưới\s+đây|bên\s+dưới)|bảng\s+xét\s+dấu\s+(?:như\s+hình|dưới\s+đây|bên\s+dưới)|quan\s+sát\s+hình\s+bên)/i;
+
+function hasOrphanedVisualReference(q: {
+  prompt?: string;
+  figure_svg?: string;
+  figure_url?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
+}): boolean {
+  if (!q.prompt) return false;
+  if (q.figure_svg || q.figure_url || q.variation_table || q.function_graph) {
+    return false;
+  }
+  return ORPHAN_FIGURE_REF_RE.test(q.prompt);
 }
 
 function normalizeSectionQuestions(params: {
@@ -1767,7 +2080,7 @@ function normalizeSectionQuestions(params: {
     delete rest.figure_page;
     delete rest.figure_bbox;
     delete rest.figure_url;
-    delete rest.figure_svg;
+    delete rest.svg_code;
     return {
       ...rest,
       question_number: params.startNum + idx,
@@ -1827,6 +2140,7 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
   examDescription: string;
   matrixSummary: string;
   sectionInstruction: string;
+  levelSlots?: CognitiveLevel[];
   promptText: string;
   avoidTopics?: string[];
   extraParts?: Part[];
@@ -1838,11 +2152,27 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
 }> {
   const ai = getGeminiClient(params.apiKey);
   const startNum = Math.max(1, params.startQuestionNumber ?? 1);
+  const resolvedLevelSlots =
+    params.levelSlots && params.levelSlots.length > 0
+      ? normalizeSectionLevelSlots(params.levelSlots, params.count, params.part)
+      : normalizeSectionLevelSlots(undefined, params.count, params.part);
+
+  const levelAssignmentText = resolvedLevelSlots
+    .map(
+      (lv, idx) =>
+        `Câu ${startNum + idx}: [${lv}] ${COGNITIVE_LEVEL_LABEL_VI[lv]}`
+    )
+    .join('; ');
 
   const routing = detectSmartDifficultyRouting({
     examTitle: params.examTitle,
     examDescription: params.examDescription,
-    promptText: [params.sectionInstruction, params.matrixSummary, params.promptText]
+    promptText: [
+      params.sectionInstruction,
+      params.matrixSummary,
+      params.promptText,
+      levelAssignmentText,
+    ]
       .filter(Boolean)
       .join('\n'),
     part: params.part,
@@ -1860,11 +2190,13 @@ ${STRICT_MATH_QUALITY_RULES}
 
 ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 
+${VISUAL_JSON_SCHEMA_NOTE}
+
 ĐỊNH DẠNG CHUẨN KATEX & WEB:
 - Mọi công thức Toán bọc bằng $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).
 - Không ghi tiền tố "Câu X:" ở đầu "question_text"; không chèn dòng "Đáp số: ..." vào câu trả lời ngắn.
-- Bảng số liệu viết chuẩn Markdown | Cột 1 | Cột 2 | với hàng phân cách | --- | --- | và \\n giữa mỗi hàng.
-- Tuyệt đối KHÔNG sinh <svg>, ASCII art, <br> hay <img>.
+- Bảng số liệu thống kê/mẫu số liệu ghép nhóm viết dạng BẢNG NGANG 2-3 HÀNG bằng Markdown | Nhóm | ... |\\n| :---: | ... |\\n| Tần số | ... |.
+- Chỉ đặt trường "svg_code" với hình học (khi cần hình minh họa); Bảng biến thiên dùng "variation_table"; Đồ thị hàm số dùng "function_graph". KHÔNG sinh <br>, <img> hay ASCII art.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU:
 ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
@@ -1872,6 +2204,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
   const userPromptSections = [
     `ĐỀ THI: ${params.examTitle} (${params.examDescription})`,
     `CẦN BIÊN SOẠN ĐÚNG ${params.count} CÂU CHO: ${EXAM_PART_NAME_MAP[params.part]} (question_number từ ${startNum} đến ${startNum + params.count - 1}, points mặc định ${params.pointsPerQuestion}).`,
+    `PHÂN CÔNG MỨC ĐỘ TƯ DUY TỪNG CÂU BẮT BUỘC (KHỚP 100% MA TRẬN — điền đúng mã NB/TH/VD/VDC vào trường "cognitive_level"):\n${levelAssignmentText}`,
     params.sectionInstruction ? `PHÂN BỔ CHUYÊN ĐỀ & MỨC ĐỘ PHẦN NÀY:\n${params.sectionInstruction}` : '',
     params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary}` : '',
     params.promptText ? `YÊU CẦU GỐC TỪ GIÁO VIÊN:\n${params.promptText}` : '',
@@ -1892,18 +2225,99 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
     parts: requestParts,
     systemInstruction,
     modelChain: routing.modelChain,
-    temperature: 0.1,
+    temperature: 0.15,
     firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
     totalBudgetMs: routing.totalBudgetMs,
   });
 
-  const questions = normalizeSectionQuestions({
+  let questions = normalizeSectionQuestions({
     part: params.part,
     rawSection,
     startNum,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
-  });
+  }).map((q, idx) => ({
+    ...q,
+    cognitive_level:
+      resolvedLevelSlots[idx] ||
+      (q as { cognitive_level?: CognitiveLevel }).cognitive_level ||
+      'TH',
+  })) as ParsedExamData[ExamMatrixPartKey];
+
+  // Kiểm soát an toàn: nếu có câu nhắc "như hình vẽ / đồ thị / BBT dưới đây" mà lại trống dữ liệu hình -> sửa tức thì
+  const orphanIndices = questions
+    .map((q, idx) =>
+      hasOrphanedVisualReference(q as Parameters<typeof hasOrphanedVisualReference>[0])
+        ? idx
+        : -1
+    )
+    .filter((idx) => idx >= 0);
+
+  if (orphanIndices.length > 0) {
+    try {
+      const brokenItems = orphanIndices.map((idx) => ({
+        question_number: startNum + idx,
+        cognitive_level: resolvedLevelSlots[idx] || 'TH',
+        prompt: questions[idx].prompt,
+      }));
+      const repairPrompt = `Các câu hỏi sau đang nhắc tới hình vẽ / đồ thị / bảng biến thiên nhưng bị thiếu dữ liệu "variation_table", "function_graph" hoặc "svg_code":
+${JSON.stringify(brokenItems, null, 2)}
+
+Hãy biên soạn lại ĐÚNG ${orphanIndices.length} câu hỏi này ở cùng mức độ và dạng toán (giữ nguyên question_number, cognitive_level, points = ${params.pointsPerQuestion}) sao cho:
+- Nếu cần BBT -> BẮT BUỘC điền đầy đủ object "variation_table".
+- Nếu cần đồ thị -> BẮT BUỘC điền đầy đủ object "function_graph" (expression, x_min, x_max, y_min, y_max, key_points...).
+- Nếu cần hình học -> BẮT BUỘC điền "svg_code" (<svg viewBox="0 0 360 260" ...>...</svg>), hoặc viết lại đề bài đầy đủ giả thiết bằng văn bản/công thức KHÔNG phụ thuộc hình vẽ.`;
+
+      const repaired = await generateStructuredJsonWithFallback<
+        { questions?: unknown[]; [key: string]: unknown } | unknown[]
+      >({
+        ai,
+        parts: [{ text: repairPrompt }],
+        systemInstruction,
+        modelChain: routing.modelChain,
+        temperature: 0.15,
+        firstChunkTimeoutMs: 12_000,
+        totalBudgetMs: 25_000,
+      });
+
+      const repairedList = normalizeSectionQuestions({
+        part: params.part,
+        rawSection: repaired.data,
+        startNum,
+        examTitle: params.examTitle,
+        examDescription: params.examDescription,
+      });
+
+      orphanIndices.forEach((origIdx, rIdx) => {
+        const candidate = repairedList[rIdx];
+        if (
+          candidate &&
+          !hasOrphanedVisualReference(
+            candidate as Parameters<typeof hasOrphanedVisualReference>[0]
+          )
+        ) {
+          questions[origIdx] = {
+            ...candidate,
+            question_number: startNum + origIdx,
+            cognitive_level: resolvedLevelSlots[origIdx] || 'TH',
+          } as ParsedExamData[ExamMatrixPartKey][number];
+        }
+      });
+    } catch {
+      // Nếu lỗi sửa hình, rơi xuống lớp lọc văn bản an toàn bên dưới
+    }
+
+    // Chốt chặn cuối: không bao giờ để sót cụm tham chiếu hình vẽ rỗng
+    questions = questions.map((q) => {
+      if (!hasOrphanedVisualReference(q as Parameters<typeof hasOrphanedVisualReference>[0])) {
+        return q;
+      }
+      return {
+        ...q,
+        prompt: (q.prompt || '').replace(ORPHAN_FIGURE_REF_RE, '').replace(/\s{2,}/g, ' ').trim(),
+      };
+    }) as ParsedExamData[ExamMatrixPartKey];
+  }
 
   return {
     part: params.part,
@@ -1964,11 +2378,13 @@ ${STRICT_MATH_QUALITY_RULES}
 
 ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 
+${VISUAL_JSON_SCHEMA_NOTE}
+
 QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ:
-1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc cột và hàng phân cách "| --- | --- |" (ngăn cách mỗi hàng bằng \\n), nhưng PHẢI THAY TOÀN BỘ các con số bên trong bảng và tính lại toàn bộ đáp án theo bảng mới.
-2. CÂU GỐC CÓ HÌNH VẼ / ĐỒ THỊ (has_original_figure = true hoặc có cụm "như hình vẽ"): Tuyệt đối KHÔNG giữ lại tham chiếu hình vẽ bị thiếu. BẮT BUỘC chuyển sang đề bài tự giải hoàn chỉnh bằng công thức hàm số cụ thể, tọa độ điểm, giả thiết hình học rõ ràng bằng chữ hoặc bảng biến thiên/bảng giá trị Markdown.
+1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc bảng NGANG 2-3 HÀNG (ngăn cách mỗi hàng bằng \\n), thay TOÀN BỘ các con số bên trong bảng và tính lại đáp án theo bảng mới.
+2. CÂU GỐC CÓ HÌNH VẼ / ĐỒ THỊ / BBT (has_original_figure = true hoặc có cụm "như hình vẽ"): PHẢI điền dữ liệu hình mới tương ứng vào \`variation_table\`, \`function_graph\` hoặc \`svg_code\`, HOẶC viết lại đề bài tự giải hoàn chỉnh bằng công thức/giả thiết rõ ràng (tuyệt đối không để câu nhắc "như hình vẽ" mà trống dữ liệu).
 3. ĐÚNG / SAI (nếu là Phần II): Thay đổi cân bằng & ngẫu nhiên tổ hợp Đúng/Sai giữa các mệnh đề a, b, c, d thay vì lặp máy móc chuỗi Đúng/Sai giống y câu gốc, và kiểm chứng riêng rẽ từng mệnh đề.
-4. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <svg>, <br> hay <img>.
+4. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU SAU:
 ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
@@ -1980,6 +2396,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
     const compactSources = slice.map((q, idx) => ({
       target_question_number: sliceStartNum + idx,
       points: Number(q.points) > 0 ? Number(q.points) : 0.25,
+      ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
       prompt: q.prompt,
       has_original_figure: Boolean(q.has_original_figure),
       has_markdown_table: hasQuestionTable(q.prompt),
@@ -2154,11 +2571,13 @@ ${STRICT_MATH_QUALITY_RULES}
 
 ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 
+${VISUAL_JSON_SCHEMA_NOTE}
+
 ĐỊNH DẠNG KATEX & WEB:
-- Không ghi tiền tố "Câu ${targetNum}:" ở đầu "question_text", không chèn "Đáp số: ...". Nếu câu cũ có hình vẽ bị thiếu (has_original_figure = true) thì tự chuyển sang hàm số/tọa độ/giả thiết rõ ràng bằng chữ hoặc bảng Markdown để học sinh tự giải 100%.
+- Không ghi tiền tố "Câu ${targetNum}:" ở đầu "question_text", không chèn "Đáp số: ...". Nếu câu cũ có hình vẽ (has_original_figure = true) thì điền dữ liệu hình mới vào \`variation_table\`, \`function_graph\` hoặc \`svg_code\`, HOẶC viết đề tự giải hoàn chỉnh bằng công thức/giả thiết văn bản.
 - Mọi công thức Toán bọc trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...).
-- Bảng số liệu Markdown chuẩn: | Cột 1 | Cột 2 | và hàng phân cách | --- | --- | (ngăn cách hàng bằng \\n).
-- Tuyệt đối không sinh <svg>, <br> hay <img>.
+- Bảng số liệu thống kê viết dạng BẢNG NGANG 2-3 HÀNG chuẩn Markdown: | Nhóm | ... |\\n| :---: | ... |\\n| Tần số | ... |.
+- Chỉ dùng \`svg_code\` cho hình học; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU:
 ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
@@ -2166,6 +2585,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
   const compactSource = {
     question_number: targetNum,
     points: targetPoints,
+    ...(srcQ.cognitive_level ? { cognitive_level: srcQ.cognitive_level } : {}),
     prompt: srcQ.prompt,
     has_original_figure: Boolean(srcQ.has_original_figure),
     has_markdown_table: hasTable,
@@ -2599,16 +3019,18 @@ ${STRICT_MATH_QUALITY_RULES}
 
 ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 
-ĐỊNH DẠNG: Bọc công thức toán bằng \`$...$\` hoặc \`$$...$$\` (escape chuẩn JSON \`\\\\frac\`, \`\\\\sqrt\`...), KHÔNG ghi "Câu 1:", bảng số liệu viết Markdown \`| Cột 1 | Cột 2 |\` với \`| --- | --- |\` và \`\\n\`, TUYỆT ĐỐI không sinh \`<svg>\`, ASCII art, \`<br>\` hay \`<img>\`.
+${VISUAL_JSON_SCHEMA_NOTE}
+
+ĐỊNH DẠNG: Bọc công thức toán bằng \`$...$\` hoặc \`$$...$$\`, KHÔNG ghi "Câu 1:", bảng thống kê viết BẢNG NGANG 2-3 HÀNG Markdown \`| Nhóm | ... |\`, dùng \`variation_table\` cho BBT, \`function_graph\` cho đồ thị, \`svg_code\` cho hình học, KHÔNG sinh \`<br>\` hay \`<img>\`.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
 {
   "title": "...",
   "description": "...",
-  "multiple_choice": [{ "question_number": 1, "points": 0.25, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
-  "true_false": [{ "question_number": 1, "points": 1.0, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
-  "short_answer": [{ "question_number": 1, "points": 0.5, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "12,5", "accepted_variants": ["12.5"], "explanation": "..." }],
-  "essay": [{ "question_number": 1, "points": 1.0, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5},{"step":"Bước 2","description":"...","points":0.5}] }]
+  "multiple_choice": [{ "question_number": 1, "points": 0.25, "cognitive_level": "NB", "question_text": "...", "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
+  "true_false": [{ "question_number": 1, "points": 1.0, "cognitive_level": "TH", "question_text": "...", "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
+  "short_answer": [{ "question_number": 1, "points": 0.5, "cognitive_level": "VD", "question_text": "...", "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "12,5", "accepted_variants": ["12.5"], "explanation": "..." }],
+  "essay": [{ "question_number": 1, "points": 1.0, "cognitive_level": "VD", "question_text": "...", "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5},{"step":"Bước 2","description":"...","points":0.5}] }]
 }`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({

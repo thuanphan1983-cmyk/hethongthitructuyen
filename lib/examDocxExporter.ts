@@ -608,10 +608,10 @@ function buildWordTableFromModel(
         alignment: cell.isHeader || isVariation ? AlignmentType.CENTER : AlignmentType.START,
         baseStyle: {
           bold: cell.isHeader && !isVariation,
-          size: 22, // 11pt gọn gàng trong ô bảng
+          size: 21, // 10.5pt gọn gàng trong ô bảng
         },
-        before: 20,
-        after: 20,
+        before: 12,
+        after: 12,
       });
 
       const cellBorders = isVariation
@@ -634,10 +634,10 @@ function buildWordTableFromModel(
         rowSpan: cell.rowSpan > 1 ? cell.rowSpan : undefined,
         verticalAlign: VerticalAlign.CENTER,
         margins: {
-          top: 60,
-          bottom: 60,
-          left: 90,
-          right: 90,
+          top: 35,
+          bottom: 35,
+          left: 65,
+          right: 65,
         },
         borders: cellBorders,
         ...(cell.isHeader && !isVariation ? { shading: { fill: 'F1F5F9' } } : {}),
@@ -727,7 +727,9 @@ function buildQuestionContentElements(
   const trimmedSvg = (figureSvg || '').trim();
   const showUrl =
     Boolean(trimmedUrl) &&
-    (!hasQuestionTable(rawPrompt) || mentionsStandaloneVisualFigure(rawPrompt));
+    (Boolean(trimmedSvg) ||
+      !hasQuestionTable(rawPrompt) ||
+      mentionsStandaloneVisualFigure(rawPrompt));
 
   const imgKey = showUrl ? trimmedUrl : trimmedSvg;
   const loadedFigure = imgKey ? imageCache.get(imgKey) : null;

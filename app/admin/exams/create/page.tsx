@@ -261,6 +261,7 @@ export default function CreateExamPage() {
       count: number;
       points_per_question: number;
       section_instruction: string;
+      level_slots?: Array<'NB' | 'TH' | 'VD' | 'VDC'>;
     }
     interface MatrixPlan {
       title: string;
@@ -391,6 +392,7 @@ export default function CreateExamPage() {
         totalInSection: number;
         pointsPerQuestion: number;
         sectionInstruction: string;
+        levelSlots?: Array<'NB' | 'TH' | 'VD' | 'VDC'>;
         partOrdinal: number;
       }> = [];
 
@@ -408,6 +410,9 @@ export default function CreateExamPage() {
         let offset = 0;
         while (offset < totalForPart) {
           const batchCount = Math.min(maxPerBatch, totalForPart - offset);
+          const sliceSlots = Array.isArray(sec.level_slots)
+            ? sec.level_slots.slice(offset, offset + batchCount)
+            : undefined;
           jobs.push({
             part: sec.part,
             count: batchCount,
@@ -415,6 +420,7 @@ export default function CreateExamPage() {
             totalInSection: totalForPart,
             pointsPerQuestion: sec.points_per_question,
             sectionInstruction: sec.section_instruction,
+            levelSlots: sliceSlots,
             partOrdinal: secIdx + 1,
           });
           offset += batchCount;
@@ -436,7 +442,7 @@ export default function CreateExamPage() {
 
       const completedLabels: string[] = [];
       const generatedTopics: string[] = [];
-      let lastModelUsed = planPayload.modelUsed || 'gemini-2.5-flash';
+      let lastModelUsed = planPayload.modelUsed || 'gemini-3.5-flash-lite';
 
       for (let i = 0; i < jobs.length; i += 1) {
         const job = jobs[i];
@@ -472,6 +478,9 @@ export default function CreateExamPage() {
                 examDescription: accumulatedExam.description,
                 matrixSummary: plan.matrix_summary,
                 sectionInstruction: job.sectionInstruction,
+                ...(job.levelSlots && job.levelSlots.length > 0
+                  ? { levelSlots: job.levelSlots }
+                  : {}),
                 promptText: trimmedPrompt,
                 extractedMatrixText,
                 avoidTopics: generatedTopics.slice(-24),
