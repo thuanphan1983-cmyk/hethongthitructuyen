@@ -19,7 +19,6 @@ export interface GeminiModelAttempt {
 export type GeminiModelCandidate = string | GeminiModelAttempt;
 
 export const GEMINI_FREE_MODEL_CHAIN = [
-  'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
   'gemini-3.8-flash',
@@ -27,21 +26,25 @@ export const GEMINI_FREE_MODEL_CHAIN = [
 ] as const;
 
 export const GEMINI_MATRIX_MODEL_CHAIN = [
-  'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
 ] as const;
 
 export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
-  { model: 'gemini-2.5-pro' },
-  { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.HIGH },
-  { model: 'gemini-3.6-flash', thinkingLevel: ThinkingLevel.HIGH },
+  { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.MEDIUM },
+  { model: 'gemini-3.6-flash', thinkingLevel: ThinkingLevel.MEDIUM },
   { model: 'gemini-3.8-flash' },
+  { model: 'gemini-3.6-flash' },
+  { model: 'gemini-2.5-pro' },
   { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
+  { model: 'gemini-3.5-flash-lite' },
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
   'gemini-3.5-flash-lite',
-  'gemini-2.5-flash',
+  'gemini-3.6-flash',
+  'gemini-3.8-flash',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -1229,8 +1232,8 @@ export function detectSmartDifficultyRouting(
       useDeepReasoning: true,
       reasons,
       modelChain: GEMINI_DEEP_REASONING_CHAIN,
-      firstChunkTimeoutMs: 32_000,
-      totalBudgetMs: 56_000,
+      firstChunkTimeoutMs: 20_000,
+      totalBudgetMs: 55_000,
     };
   }
 
