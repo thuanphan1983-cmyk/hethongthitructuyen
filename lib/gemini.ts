@@ -1177,7 +1177,8 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
    - Mọi phương trình, bất phương trình, hàm số, bài toán thực tế đều phải có điều kiện xác định chặt chẽ.
    - Với Trắc nghiệm 4 lựa chọn (A, B, C, D): chỉ được phép có DUY NHẤT 1 phương án đúng; 3 phương án nhiễu phải sai rõ ràng về bản chất toán học (không mập mờ, không làm tròn gây trùng hoặc gần trùng đáp án).
 3. SỐ LIỆU CHUẨN ĐẸP & CHƯƠNG TRÌNH GDPT 2018 (KẾT NỐI TRI THỨC VỚI CUỘC SỐNG):
-   - Ưu tiên chọn tham số sao cho nghiệm/kết quả là số nguyên hoặc phân số tối giản đẹp.
+   - Ưu tiên chọn tham số/tần số đối xứng hoặc đẹp sao cho nghiệm, số trung bình, kết quả là số nguyên hoặc số thập phân hữu hạn chính xác.
+   - Khi tính nháp các bài có tổng nhiều số hạng (như bảng tần số, phương sai, kỳ vọng, tích phân từng phần), PHẢI tính và viết rõ từng tích trung gian rồi cộng lần lượt (tuyệt đối không cộng nhẩm tắt dẫn đến sai số học).
    - Nếu là bài toán thực tế có làm tròn số ở Phần III (Trả lời ngắn), PHẢI ghi rõ quy tắc làm tròn ngay cuối đề bài (VD: "làm tròn kết quả đến hàng phần mười" hoặc "đến hàng phần trăm").
 4. BÁM SÁT ĐÚNG PHÂN PHỐI CHƯƠNG TRÌNH HỌC KỲ 1 / HỌC KỲ 2:
    - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).`;
