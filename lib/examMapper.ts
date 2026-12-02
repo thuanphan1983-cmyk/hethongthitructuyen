@@ -1,8 +1,135 @@
 import type {
+  EssayRubricStep,
   ExamQuestionRecord,
   ExamRecord,
   ParsedExamData,
+  QuestionPart,
 } from './types';
+
+export interface AiSourceQuestionPayload {
+  question_number: number;
+  points: number;
+  prompt: string;
+  has_original_figure?: boolean;
+  options?: Array<{ label: string; text: string }>;
+  statements?: Array<{ label: string; text: string; is_true: boolean }>;
+  correct_answer?: string;
+  accepted_variants?: string[];
+  solution?: string;
+  rubric?: EssayRubricStep[];
+}
+
+export const VALID_QUESTION_PARTS = new Set<QuestionPart>([
+  'multiple_choice',
+  'true_false',
+  'short_answer',
+  'essay',
+]);
+
+/**
+ * Đóng gói câu hỏi từ giao diện (ParsedExamData item) sang payload gọn nhẹ gửi lên AI
+ * (loại bỏ base64 figure_url/SVG để tránh phình request).
+ */
+export function serializeQuestionForAi(
+  q:
+    | ParsedExamData['multiple_choice'][number]
+    | ParsedExamData['true_false'][number]
+    | ParsedExamData['short_answer'][number]
+    | ParsedExamData['essay'][number],
+  questionNumber: number
+): AiSourceQuestionPayload {
+  const base: AiSourceQuestionPayload = {
+    question_number: questionNumber,
+    points: Number(q.points) > 0 ? Number(q.points) : 0.25,
+    prompt: q.prompt,
+    has_original_figure: Boolean(q.figure_url || q.figure_svg),
+  };
+
+  if ('options' in q) {
+    base.options = q.options;
+    base.correct_answer = q.correct_answer;
+  } else if ('statements' in q) {
+    base.statements = q.statements;
+  } else if ('accepted_variants' in q) {
+    base.correct_answer = q.correct_answer;
+    base.accepted_variants = q.accepted_variants;
+  } else if ('rubric' in q) {
+    base.solution = q.solution;
+    base.rubric = q.rubric;
+  }
+
+  return base;
+}
+
+/**
+ * Chuẩn hóa & làm sạch một câu hỏi nguồn nhận từ JSON request ở server API.
+ */
+export function sanitizeAiSourceQuestion(
+  entry: unknown,
+  fallbackIndex = 0
+): AiSourceQuestionPayload | null {
+  if (!entry || typeof entry !== 'object') return null;
+  const obj = entry as Record<string, unknown>;
+  const prompt = typeof obj.prompt === 'string' ? obj.prompt.trim() : '';
+  if (!prompt) return null;
+
+  const points = Number(obj.points) > 0 ? Number(obj.points) : 0.25;
+  const item: AiSourceQuestionPayload = {
+    question_number: Number(obj.question_number) || fallbackIndex + 1,
+    points,
+    prompt,
+    has_original_figure: Boolean(obj.has_original_figure),
+  };
+
+  if (Array.isArray(obj.options)) {
+    item.options = obj.options.slice(0, 4).map((o, optIdx) => {
+      const optObj = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
+      return {
+        label: String(optObj.label || ['A', 'B', 'C', 'D'][optIdx] || 'A'),
+        text: String(optObj.text || ''),
+      };
+    });
+  }
+
+  if (Array.isArray(obj.statements)) {
+    item.statements = obj.statements.slice(0, 4).map((s, sIdx) => {
+      const stObj = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+      return {
+        label: String(stObj.label || ['a', 'b', 'c', 'd'][sIdx] || 'a'),
+        text: String(stObj.text || ''),
+        is_true: Boolean(stObj.is_true),
+      };
+    });
+  }
+
+  if (typeof obj.correct_answer === 'string') {
+    item.correct_answer = obj.correct_answer.trim();
+  }
+
+  if (Array.isArray(obj.accepted_variants)) {
+    item.accepted_variants = obj.accepted_variants
+      .map((v) => String(v).trim())
+      .filter(Boolean)
+      .slice(0, 10);
+  }
+
+  if (typeof obj.solution === 'string' && obj.solution.trim()) {
+    item.solution = obj.solution.trim().slice(0, 1200);
+  }
+
+  if (Array.isArray(obj.rubric)) {
+    item.rubric = obj.rubric.slice(0, 12).map((r, rIdx) => {
+      const rObj = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+      return {
+        step: String(rObj.step || `Bước ${rIdx + 1}`),
+        description: String(rObj.description || ''),
+        points: Number(rObj.points) >= 0 ? Number(rObj.points) : 0.25,
+      };
+    });
+  }
+
+  return item;
+}
 
 /**
  * Chuyển đổi một ExamRecord và danh sách ExamQuestionRecord từ database

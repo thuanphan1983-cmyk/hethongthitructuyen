@@ -1757,6 +1757,162 @@ ${getSectionJsonTemplate(params.part)}`;
   };
 }
 
+export type SingleQuestionRegenerateMode =
+  | 'keep_type_new_numbers'
+  | 'custom_description';
+
+function enforceSingleQuestionPoints<T extends { question_number: number; points: number }>(
+  part: ExamMatrixPartKey,
+  item: T,
+  questionNumber: number,
+  targetPoints: number
+): T {
+  if (part === 'essay') {
+    const essayItem = item as unknown as ParsedExamData['essay'][number];
+    return {
+      ...essayItem,
+      question_number: questionNumber,
+      points: targetPoints,
+      rubric: alignEssayRubricPoints(essayItem.rubric || [], targetPoints),
+    } as unknown as T;
+  }
+  return {
+    ...item,
+    question_number: questionNumber,
+    points: targetPoints,
+  };
+}
+
+export async function regenerateSingleQuestionWithGemini(params: {
+  part: ExamMatrixPartKey;
+  mode: SingleQuestionRegenerateMode;
+  questionNumber: number;
+  points: number;
+  examTitle: string;
+  examDescription: string;
+  currentQuestion: SimilarSourceQuestionInput;
+  customInstruction?: string;
+  matrixContext?: string;
+  avoidTopics?: string[];
+  apiKey?: string;
+}): Promise<{
+  part: ExamMatrixPartKey;
+  question: ParsedExamData[ExamMatrixPartKey][number];
+  modelUsed: string;
+}> {
+  const ai = getGeminiClient(params.apiKey);
+  const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
+  const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
+  const srcQ = params.currentQuestion;
+  const hasTable = hasQuestionTable(srcQ.prompt);
+
+  const modeInstruction =
+    params.mode === 'custom_description'
+      ? `CHẾ ĐỘ ĐỔI CÂU 2 — THEO MÔ TẢ CỤ THỂ CỦA GIÁO VIÊN:
+- BẮT BUỘC biên soạn 01 câu hỏi MỚI đáp ứng chính xác yêu cầu/mô tả của giáo viên dưới đây:
+  "${(params.customInstruction || '').trim()}"
+- Vẫn BẮT BUỘC giữ đúng định dạng loại câu hỏi của ${EXAM_PART_NAME_MAP[params.part]} và giữ đúng thang điểm points = ${targetPoints}.`
+      : `CHẾ ĐỘ ĐỔI CÂU 1 — GIỮ NGUYÊN DẠNG TOÁN & MỨC ĐỘ, CHỈ THAY SỐ LIỆU MỚI:
+- Phân tích câu hỏi hiện tại: giữ nguyên 100% dạng toán, phương pháp giải, cấu trúc câu hỏi, mức độ nhận thức (NB/TH/VD/VDC) và thang điểm points = ${targetPoints}.
+- PHẢI THAY ĐỔI HOÀN TOÀN 100% số liệu, hệ số, hằng số, hàm số, tham số và kết quả sang một bộ số mới ĐẸP và CHÍNH XÁC (tuyệt đối KHÔNG giữ lại số liệu cũ).
+- Nếu câu hiện tại có bảng số liệu dạng Markdown ("| ... |"), bắt buộc giữ nguyên cấu trúc cột và hàng phân cách "| --- | --- |" (xuống dòng \\n giữa mỗi hàng), nhưng thay mới toàn bộ các số bên trong và tính lại đáp án theo bảng mới.`;
+
+  const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán học Việt Nam chuẩn chương trình GDPT 2018 & Bộ GD&ĐT.
+
+NHIỆM VỤ: Tạo DUY NHẤT 01 câu hỏi thay thế cho Câu số ${targetNum} (${targetPoints} điểm) thuộc ${EXAM_PART_NAME_MAP[params.part]} trong đề "${params.examTitle}".
+
+${modeInstruction}
+
+${STRICT_MATH_QUALITY_RULES}
+
+QUY TRÌNH TỰ GIẢI NHÁP & KIỂM CHỨNG BẮT BUỘC:
+1) "question_number": ${targetNum}, "points": ${targetPoints}
+2) "question_text": Đề bài hoàn chỉnh, chặt chẽ (KHÔNG ghi tiền tố "Câu ${targetNum}:", KHÔNG chèn dòng "Đáp số: ..."). Nếu câu cũ có hình vẽ bị thiếu (has_original_figure = true) thì tự chuyển sang hàm số/tọa độ/giả thiết rõ ràng bằng chữ hoặc bảng Markdown để học sinh tự giải 100%.
+3) "step_by_step_solution": BẮT BUỘC giải nháp từng bước chi tiết, kiểm tra điều kiện xác định và đối chiếu số liệu đẹp trước khi chốt đáp án.
+4) "verification_check": Xác nhận ngắn gọn đáp án là duy nhất, không mâu thuẫn, không phụ thuộc hình thiếu, bảng Markdown chuẩn (nếu có).
+5) "correct_answer" / "statements" / "solution"+"rubric": CHỈ CHỐT sau bước 3–4 (nếu là Tự luận thì tổng điểm rubric PHẢI bằng đúng ${targetPoints}).
+
+ĐỊNH DẠNG KATEX & WEB:
+- Mọi công thức Toán bọc trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...).
+- Bảng số liệu Markdown chuẩn: | Cột 1 | Cột 2 | và hàng phân cách | --- | --- | (ngăn cách hàng bằng \\n).
+- Tuyệt đối không sinh <svg>, <br> hay <img>.
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU:
+${getSectionJsonTemplate(params.part)}`;
+
+  const compactSource = {
+    question_number: targetNum,
+    points: targetPoints,
+    prompt: srcQ.prompt,
+    has_original_figure: Boolean(srcQ.has_original_figure),
+    has_markdown_table: hasTable,
+    ...(srcQ.options ? { current_options: srcQ.options, current_correct_answer: srcQ.correct_answer } : {}),
+    ...(srcQ.statements ? { current_statements: srcQ.statements } : {}),
+    ...(srcQ.correct_answer !== undefined && !srcQ.options
+      ? {
+          current_correct_answer: srcQ.correct_answer,
+          ...(srcQ.accepted_variants?.length ? { current_accepted_variants: srcQ.accepted_variants } : {}),
+        }
+      : {}),
+    ...(srcQ.solution ? { current_solution_ref: srcQ.solution.slice(0, 500) } : {}),
+    ...(srcQ.rubric?.length ? { current_rubric: srcQ.rubric } : {}),
+  };
+
+  const userPrompt = [
+    `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+    params.matrixContext ? `NGỮ CẢNH MA TRẬN / CHỦ ĐỀ: ${params.matrixContext}` : '',
+    params.mode === 'custom_description'
+      ? `YÊU CẦU ĐỔI CÂU TỪ GIÁO VIÊN:\n${(params.customInstruction || '').trim()}`
+      : '',
+    `CÂU HỎI HIỆN TẠI CẦN ĐỔI (vị trí Câu ${targetNum}, ${targetPoints} điểm):\n${JSON.stringify(compactSource, null, 2)}`,
+    params.avoidTopics && params.avoidTopics.length > 0
+      ? `TRÁNH TRÙNG LẶP VỚI CÁC CÂU KHÁC TRONG ĐỀ:\n- ${params.avoidTopics.join('\n- ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
+    { questions?: unknown[]; [key: string]: unknown } | unknown[]
+  >({
+    ai,
+    parts: [{ text: userPrompt }],
+    systemInstruction,
+    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    temperature: 0.15,
+    firstChunkTimeoutMs: 14_000,
+    totalBudgetMs: 45_000,
+  });
+
+  const normalized = normalizeSectionQuestions({
+    part: params.part,
+    rawSection,
+    startNum: targetNum,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+  });
+
+  if (!normalized || normalized.length === 0) {
+    throw new GeminiApiError(
+      'AI chưa trả về câu hỏi thay thế hợp lệ. Vui lòng thử lại.',
+      500
+    );
+  }
+
+  const fixedQuestion = enforceSingleQuestionPoints(
+    params.part,
+    normalized[0] as { question_number: number; points: number },
+    targetNum,
+    targetPoints
+  ) as ParsedExamData[ExamMatrixPartKey][number];
+
+  return {
+    part: params.part,
+    question: fixedQuestion,
+    modelUsed,
+  };
+}
+
 export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   part: ExamMatrixPartKey;
   questionNumber: number;
@@ -1772,39 +1928,22 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   question: ParsedExamData[ExamMatrixPartKey][number];
   modelUsed: string;
 }> {
-  const replaceGuidance = [
-    params.matrixContext ? `Bối cảnh ma trận/yêu cầu gốc: ${params.matrixContext}` : '',
-    `CÂU HỎI HIỆN TẠI CẦN ĐỔI SANG MỘT CÂU MỚI TƯƠNG ĐƯƠNG CÙNG CHỦ ĐỀ & MỨC ĐỘ (tuyệt đối tạo bài toán mới hoàn toàn, KHÔNG lặp lại số liệu hoặc lời văn cũ):\n"${params.currentQuestionPrompt}"`,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-
-  const res = await generateExamSectionFromMatrixWithGemini({
+  return regenerateSingleQuestionWithGemini({
     part: params.part,
-    count: 1,
-    startQuestionNumber: params.questionNumber,
-    pointsPerQuestion: params.points > 0 ? params.points : 0.25,
+    mode: 'keep_type_new_numbers',
+    questionNumber: params.questionNumber,
+    points: params.points,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
-    matrixSummary: params.matrixContext || '',
-    sectionInstruction: replaceGuidance,
-    promptText: '',
-    avoidTopics: [
-      ...(params.currentQuestionPrompt ? [params.currentQuestionPrompt.slice(0, 140)] : []),
-      ...(params.avoidTopics || []),
-    ],
+    currentQuestion: {
+      question_number: params.questionNumber,
+      points: params.points,
+      prompt: params.currentQuestionPrompt,
+    },
+    matrixContext: params.matrixContext,
+    avoidTopics: params.avoidTopics,
     apiKey: params.apiKey,
   });
-
-  if (!res.questions || res.questions.length === 0) {
-    throw new GeminiApiError('AI chưa trả về câu hỏi thay thế hợp lệ. Vui lòng bấm thử lại.', 500);
-  }
-
-  return {
-    part: params.part,
-    question: res.questions[0],
-    modelUsed: res.modelUsed,
-  };
 }
 
 export async function generateExamFromMatrixWithGemini(params: {

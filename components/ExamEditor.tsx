@@ -15,6 +15,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
+import { serializeQuestionForAi } from '@/lib/examMapper';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import {
   MathRenderer,
@@ -25,6 +26,10 @@ import {
 import { QuestionFigure } from './QuestionFigure';
 import { FigureEditorControl } from './FigureEditorControl';
 import { ManualFigureCropModal } from './ManualFigureCropModal';
+import {
+  RegenerateQuestionModal,
+  type RegenerateOptionMode,
+} from './RegenerateQuestionModal';
 import { ExportWordButton } from './ExportWordButton';
 import type { RenderedExamPage } from '@/lib/pdfClient';
 import type {
@@ -61,6 +66,10 @@ export function ExamEditor({
   const { teacherSession } = useSupabase();
   const [previewOnly, setPreviewOnly] = useState(false);
   const [regeneratingKey, setRegeneratingKey] = useState<string | null>(null);
+  const [regenerateTarget, setRegenerateTarget] = useState<{
+    part: ExamPartKey;
+    index: number;
+  } | null>(null);
   const [regenerateNotice, setRegenerateNotice] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -143,17 +152,26 @@ export function ExamEditor({
     essay: 'Phần IV',
   };
 
-  const handleRegenerateQuestion = async (part: ExamPartKey, index: number) => {
+  const handleRegenerateQuestion = async (
+    part: ExamPartKey,
+    index: number,
+    options: {
+      mode: RegenerateOptionMode;
+      customInstruction?: string;
+      apiKey?: string;
+    }
+  ) => {
     const key = `${part}-${index}`;
     const list = exam[part];
     const targetQ = list[index];
     if (!targetQ || regeneratingKey) return;
 
+    setRegenerateTarget(null);
     setRegeneratingKey(key);
     setRegenerateNotice(null);
 
     try {
-      const savedKey = getSavedGeminiKey(teacherSession?.teacherId);
+      const savedKey = (options.apiKey || getSavedGeminiKey(teacherSession?.teacherId)).trim();
       const avoidTopics = list
         .filter((_, idx) => idx !== index)
         .map((item) => item.prompt.replace(/\s+/g, ' ').trim().slice(0, 100))
@@ -161,20 +179,21 @@ export function ExamEditor({
         .slice(0, 15);
 
       const doFetch = () =>
-        fetch('/api/exams/generate-from-matrix', {
+        fetch('/api/exams/regenerate-question', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
           },
           body: JSON.stringify({
-            mode: 'regenerate_question',
             part,
+            mode: options.mode,
+            customInstruction: options.customInstruction,
             questionNumber: index + 1,
             points: targetQ.points,
             examTitle: exam.title,
             examDescription: exam.description,
-            currentQuestionPrompt: targetQ.prompt,
+            currentQuestion: serializeQuestionForAi(targetQ, index + 1),
             matrixContext: matrixContext || exam.description || exam.title,
             avoidTopics,
             geminiApiKey: savedKey || undefined,
@@ -205,10 +224,7 @@ export function ExamEditor({
       nextList[index] = {
         ...replacementQ,
         question_number: index + 1,
-        points:
-          part === 'essay'
-            ? Number(replacementQ.points) || targetQ.points
-            : targetQ.points,
+        points: targetQ.points,
       };
       onChange({
         ...exam,
@@ -216,7 +232,10 @@ export function ExamEditor({
       });
       setRegenerateNotice({
         type: 'success',
-        text: `Đã tạo lại ${partLabelMap[part]} — Câu ${index + 1} bằng câu tương đương mới.`,
+        text:
+          options.mode === 'custom_description'
+            ? `Đã đổi ${partLabelMap[part]} — Câu ${index + 1} theo mô tả yêu cầu của bạn (${targetQ.points} đ).`
+            : `Đã thay số liệu mới cho ${partLabelMap[part]} — Câu ${index + 1} (${targetQ.points} đ).`,
       });
     } catch (err) {
       setRegenerateNotice({
@@ -237,9 +256,12 @@ export function ExamEditor({
     return (
       <button
         type="button"
-        onClick={() => handleRegenerateQuestion(part, index)}
+        onClick={() => {
+          setRegenerateNotice(null);
+          setRegenerateTarget({ part, index });
+        }}
         disabled={Boolean(regeneratingKey)}
-        title="Đổi câu khác (Tạo lại câu này bằng AI trong ~2 giây)"
+        title="Mở tùy chọn đổi câu này (thay số liệu mới hoặc đổi theo mô tả)"
         className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 transition-colors"
       >
         {isBusy ? (
@@ -251,6 +273,20 @@ export function ExamEditor({
       </button>
     );
   };
+
+  const renderRegeneratingBanner = (part: ExamPartKey, index: number) => {
+    if (regeneratingKey !== `${part}-${index}`) return null;
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/90 px-3 py-2 text-xs font-medium text-indigo-800 animate-pulse">
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600 shrink-0" />
+        <span>AI đang biên soạn, giải nháp &amp; kiểm chứng câu hỏi thay thế...</span>
+      </div>
+    );
+  };
+
+  const activeRegenerateQuestion = regenerateTarget
+    ? exam[regenerateTarget.part][regenerateTarget.index]
+    : undefined;
 
   const activeCropQuestion = cropTarget
     ? exam[cropTarget.part][cropTarget.index]
@@ -512,6 +548,8 @@ export function ExamEditor({
               </div>
             </div>
 
+            {renderRegeneratingBanner('multiple_choice', idx)}
+
             {renderQuestionFigureWithRecrop(
               'multiple_choice',
               idx,
@@ -690,6 +728,8 @@ export function ExamEditor({
               </div>
             </div>
 
+            {renderRegeneratingBanner('true_false', idx)}
+
             {renderQuestionFigureWithRecrop(
               'true_false',
               idx,
@@ -859,6 +899,8 @@ export function ExamEditor({
               </div>
             </div>
 
+            {renderRegeneratingBanner('short_answer', idx)}
+
             {renderQuestionFigureWithRecrop(
               'short_answer',
               idx,
@@ -1015,6 +1057,8 @@ export function ExamEditor({
                 )}
               </div>
             </div>
+
+            {renderRegeneratingBanner('essay', idx)}
 
             {renderQuestionFigureWithRecrop(
               'essay',
@@ -1177,6 +1221,20 @@ export function ExamEditor({
           </div>
         ))}
       </section>
+
+      <RegenerateQuestionModal
+        isOpen={Boolean(regenerateTarget)}
+        part={regenerateTarget?.part || null}
+        questionNumber={regenerateTarget ? regenerateTarget.index + 1 : 1}
+        points={activeRegenerateQuestion ? Number(activeRegenerateQuestion.points) || 0.25 : 0.25}
+        currentPrompt={activeRegenerateQuestion?.prompt || ''}
+        teacherSession={teacherSession}
+        onClose={() => setRegenerateTarget(null)}
+        onSubmit={(options) => {
+          if (!regenerateTarget) return;
+          void handleRegenerateQuestion(regenerateTarget.part, regenerateTarget.index, options);
+        }}
+      />
 
       <ManualFigureCropModal
         isOpen={Boolean(cropTarget)}
