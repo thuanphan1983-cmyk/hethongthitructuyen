@@ -20,6 +20,7 @@ import { convertLatexToWordMathComponent } from './latexToOmml';
 import {
   getOptionColumnCount,
   hasQuestionTable,
+  isVariationTableModel,
   mentionsStandaloneVisualFigure,
   normalizeQuestionContent,
   splitContentIntoBlocks,
@@ -684,7 +685,11 @@ function buildQuestionContentElements(
   imageCache: Map<string, LoadedDocxImage | null>
 ): Array<Paragraph | Table> {
   const cleanedPrompt = stripLeadingQuestionLabel(rawPrompt || '');
-  const blocks = splitContentIntoBlocks(cleanedPrompt);
+  const hasVisualFigure = Boolean((figureUrl || '').trim() || (figureSvg || '').trim());
+  const rawBlocks = splitContentIntoBlocks(cleanedPrompt);
+  const blocks = hasVisualFigure
+    ? rawBlocks.filter((b) => !(b.type === 'table' && isVariationTableModel(b.table)))
+    : rawBlocks;
   const elements: Array<Paragraph | Table> = [];
   const labelRun = makeTextRun(`Câu ${questionNumber}: `, { bold: true });
 

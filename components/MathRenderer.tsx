@@ -8,6 +8,7 @@ import {
   getOptionColumnCount,
   getVisibleTextLength,
   hasQuestionTable,
+  isVariationTableModel,
   normalizeQuestionContent,
   parseHtmlTable,
   parseMarkdownTable,
@@ -190,12 +191,14 @@ interface MathRendererProps {
   content: string;
   className?: string;
   inline?: boolean;
+  stripVariationTables?: boolean;
 }
 
 export function MathRenderer({
   content,
   className = '',
   inline = false,
+  stripVariationTables = false,
 }: MathRendererProps) {
   const blocks = useMemo(() => {
     const normalized = normalizeQuestionContent(content || '', {
@@ -204,8 +207,14 @@ export function MathRenderer({
     if (inline) {
       return [{ type: 'prose' as const, content: normalized }];
     }
-    return splitContentIntoBlocks(normalized);
-  }, [content, inline]);
+    const parsedBlocks = splitContentIntoBlocks(normalized);
+    if (!stripVariationTables) {
+      return parsedBlocks;
+    }
+    return parsedBlocks.filter(
+      (b) => !(b.type === 'table' && isVariationTableModel(b.table))
+    );
+  }, [content, inline, stripVariationTables]);
 
   const Wrapper = inline ? 'span' : 'div';
 
@@ -281,13 +290,14 @@ export function MathRenderer({
  */
 export function renderQuestionContent(
   text: string,
-  options?: { className?: string; inline?: boolean }
+  options?: { className?: string; inline?: boolean; stripVariationTables?: boolean }
 ): React.ReactElement {
   return (
     <MathRenderer
       content={text}
       className={options?.className}
       inline={options?.inline}
+      stripVariationTables={options?.stripVariationTables}
     />
   );
 }

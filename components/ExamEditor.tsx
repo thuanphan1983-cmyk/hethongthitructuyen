@@ -703,6 +703,9 @@ export function ExamEditor({
               <div className="flex-1">
                 {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
                   className: 'text-sm text-slate-900',
+                  stripVariationTables: Boolean(
+                    q.variation_table || q.figure_svg || q.figure_url
+                  ),
                 })}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
@@ -885,6 +888,9 @@ export function ExamEditor({
               <div className="flex-1">
                 {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
                   className: 'text-sm text-slate-900',
+                  stripVariationTables: Boolean(
+                    q.variation_table || q.figure_svg || q.figure_url
+                  ),
                 })}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
@@ -1057,6 +1063,9 @@ export function ExamEditor({
               <div className="flex-1">
                 {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
                   className: 'text-sm text-slate-900',
+                  stripVariationTables: Boolean(
+                    q.variation_table || q.figure_svg || q.figure_url
+                  ),
                 })}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
@@ -1217,6 +1226,9 @@ export function ExamEditor({
               <div className="flex-1">
                 {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
                   className: 'text-sm text-slate-900',
+                  stripVariationTables: Boolean(
+                    q.variation_table || q.figure_svg || q.figure_url
+                  ),
                 })}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">

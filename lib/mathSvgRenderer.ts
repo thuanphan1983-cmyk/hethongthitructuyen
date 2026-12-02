@@ -852,3 +852,404 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
   ${elements.join('\n  ')}
 </svg>`;
 }
+
+function readBalancedGroup(
+  str: string,
+  startIdx: number,
+  openCh = '{',
+  closeCh = '}'
+): { content: string; endIdx: number } | null {
+  if (str[startIdx] !== openCh) return null;
+  let depth = 0;
+  for (let i = startIdx; i < str.length; i += 1) {
+    if (str[i] === openCh) depth += 1;
+    else if (str[i] === closeCh) {
+      depth -= 1;
+      if (depth === 0) {
+        return { content: str.slice(startIdx + 1, i), endIdx: i + 1 };
+      }
+    }
+  }
+  return null;
+}
+
+function replaceLatexFractions(input: string): string {
+  let out = input;
+  const cmdRe = /\\(?:d|t)?frac\s*\{/;
+  for (let guard = 0; guard < 12; guard += 1) {
+    const match = cmdRe.exec(out);
+    if (!match) break;
+    const braceStart = match.index + match[0].length - 1;
+    const numGroup = readBalancedGroup(out, braceStart);
+    if (!numGroup) break;
+    let cursor = numGroup.endIdx;
+    while (cursor < out.length && /\s/.test(out[cursor])) cursor += 1;
+    const denGroup = readBalancedGroup(out, cursor);
+    if (!denGroup) break;
+    const replacement = `((${numGroup.content})/(${denGroup.content}))`;
+    out = out.slice(0, match.index) + replacement + out.slice(denGroup.endIdx);
+  }
+  return out;
+}
+
+function replaceLatexSqrtAndLog(input: string): string {
+  let out = input;
+  // \sqrt[n]{u} and \sqrt{u}
+  for (let guard = 0; guard < 8; guard += 1) {
+    const m = /\\sqrt\s*(\[[^\]]+\])?\s*\{/.exec(out);
+    if (!m) break;
+    const braceStart = m.index + m[0].length - 1;
+    const inner = readBalancedGroup(out, braceStart);
+    if (!inner) break;
+    let replacement = `sqrt(${inner.content})`;
+    if (m[1]) {
+      const rootExp = m[1].slice(1, -1).trim();
+      replacement = `((${inner.content})^(1/(${rootExp})))`;
+    }
+    out = out.slice(0, m.index) + replacement + out.slice(inner.endIdx);
+  }
+  // \log_{b} or \log_2
+  out = out.replace(
+    /\\log_\{([^{}]+)\}\s*\(([^)]+)\)/g,
+    '(ln($2)/ln($1))'
+  );
+  out = out.replace(
+    /\\log_([0-9]+)\s*\(([^)]+)\)/g,
+    '(ln($2)/ln($1))'
+  );
+  out = out.replace(
+    /\\log_([0-9]+)\s*([a-zA-Z0-9]+)/g,
+    '(ln($2)/ln($1))'
+  );
+  return out;
+}
+
+const KNOWN_MATH_IDENTIFIERS = new Set([
+  'x',
+  'pi',
+  'e',
+  'sin',
+  'cos',
+  'tan',
+  'sqrt',
+  'abs',
+  'ln',
+  'log',
+  'log2',
+  'log10',
+  'exp',
+]);
+
+/**
+ * Chuyển biểu thức LaTeX hàm số một biến y = f(x) sang biểu thức có thể vẽ bằng evaluateMathExpression.
+ * Trả về null nếu biểu thức chứa tham số tự do (m, a, b...) hoặc không thể tính giá trị theo x.
+ */
+export function latexToPlottableExpression(rawFormula: string): string | null {
+  if (!rawFormula || typeof rawFormula !== 'string') return null;
+  let cleaned = rawFormula
+    .trim()
+    .replace(/^\$+|\$+$/g, '')
+    .replace(/^\\\(|\\\)$/g, '')
+    .replace(/^\\\[|\\\]$/g, '')
+    .replace(/\\displaystyle/g, '')
+    .replace(/\\limits/g, '')
+    .trim();
+
+  if (!cleaned) return null;
+
+  // Tách vế phải nếu có dạng y = ... hoặc f(x) = ...
+  if (cleaned.includes('=')) {
+    const eqParts = cleaned.split('=');
+    if (eqParts.length !== 2) return null;
+    const lhs = eqParts[0].replace(/\s+/g, '');
+    if (!/^(?:y|[fghpqr]\(x\))$/i.test(lhs)) return null;
+    cleaned = eqParts[1].trim();
+  }
+
+  // Bỏ các điểm/tọa độ/mô tả đơn thuần không có biểu thức theo x
+  if (!/[xX]/.test(cleaned)) return null;
+  if (/[<>≤≥≠∈⊂∪∩]|\\le|\\ge|\\ne|\\in/.test(cleaned)) return null;
+
+  // Chuẩn hóa số thập phân kiểu Việt 1,5 -> 1.5 trước khi chuyển
+  cleaned = cleaned.replace(/(\d),(\d)/g, '$1.$2');
+  cleaned = cleaned
+    .replace(/\\left\s*\|/g, 'abs(')
+    .replace(/\\right\s*\|/g, ')')
+    .replace(/\\left\s*\(/g, '(')
+    .replace(/\\right\s*\)/g, ')')
+    .replace(/\\left\s*\[/g, '(')
+    .replace(/\\right\s*\]/g, ')')
+    .replace(/\\cdot/g, '*')
+    .replace(/\\times/g, '*')
+    .replace(/\\div/g, '/')
+    .replace(/\\pi\b/g, 'pi')
+    .replace(/\\ln\b/g, 'ln')
+    .replace(/\\sin\b/g, 'sin')
+    .replace(/\\cos\b/g, 'cos')
+    .replace(/\\tan\b/g, 'tan');
+
+  cleaned = replaceLatexFractions(cleaned);
+  cleaned = replaceLatexSqrtAndLog(cleaned);
+
+  // Thay dấu giá trị tuyệt đối |...| còn lại
+  cleaned = cleaned.replace(/\|([^|]+)\|/g, 'abs($1)');
+
+  // Chuyển ngoặc nhọn { ... } thành ( ... )
+  cleaned = cleaned.replace(/\{/g, '(').replace(/\}/g, ')');
+  // Gắn ngoặc cho hàm lượng giác/log thiếu ngoặc như sin x -> sin(x), ln x -> ln(x)
+  cleaned = cleaned.replace(
+    /\b(sin|cos|tan|ln|log|sqrt|exp)\s+([a-zA-Z0-9.]+)/g,
+    '$1($2)'
+  );
+  // Chỉ giữ chữ x thường cho biến
+  cleaned = cleaned.replace(/\bX\b/g, 'x');
+
+  // Loại bỏ nếu còn lệnh backslash chưa hỗ trợ hoặc ký tự lạ
+  if (/\\/.test(cleaned)) return null;
+  if (!/^[0-9a-zA-Z_+\-*/^().\s]+$/.test(cleaned)) return null;
+
+  // Kiểm tra không chứa tham số chưa biết (chỉ cho phép x, pi, e và các hàm chuẩn)
+  const ids = cleaned.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) || [];
+  if (ids.some((id) => !KNOWN_MATH_IDENTIFIERS.has(id.toLowerCase()))) {
+    return null;
+  }
+
+  // Kiểm tra khả năng tính giá trị thực tế
+  const probeXs = [-3.7, -2.3, -1.3, -0.4, 0.4, 1.3, 2.3, 3.7];
+  let finiteCount = 0;
+  for (const px of probeXs) {
+    const val = evaluateMathExpression(cleaned, px);
+    if (val !== null && Number.isFinite(val)) {
+      finiteCount += 1;
+    }
+  }
+  return finiteCount >= 3 ? cleaned.replace(/\s+/g, ' ').trim() : null;
+}
+
+/**
+ * Suy luận thông số FunctionGraphData (miền vẽ, tiệm cận, điểm cực trị/đặc biệt) từ biểu thức hàm số.
+ */
+export function buildFunctionGraphDataFromExpression(expr: string): FunctionGraphData | null {
+  if (!expr) return null;
+
+  const sampleXs: number[] = [];
+  const sampleYs: Array<number | null> = [];
+  for (let x = -5.5; x <= 5.5001; x += 0.05) {
+    const rx = Math.round(x * 100) / 100;
+    sampleXs.push(rx);
+    const val = evaluateMathExpression(expr, rx);
+    sampleYs.push(val !== null && Number.isFinite(val) ? val : null);
+  }
+
+  const validYs = sampleYs.filter((v): v is number => v !== null && Math.abs(v) < 50);
+  if (validYs.length < 15) return null;
+
+  // Phát hiện tiệm cận đứng (nơi hàm nhảy vọt trái dấu hoặc mất xác định)
+  const asymptotesX: number[] = [];
+  for (let i = 1; i < sampleXs.length - 1; i += 1) {
+    const yPrev = sampleYs[i - 1];
+    const yCur = sampleYs[i];
+    const yNext = sampleYs[i + 1];
+    const isPoleJump =
+      (yPrev !== null &&
+        yNext !== null &&
+        Math.abs(yNext - yPrev) > 18 &&
+        yPrev * yNext < 0) ||
+      (yCur === null && yPrev !== null && yNext !== null && Math.abs(yPrev) > 4 && Math.abs(yNext) > 4);
+    if (isPoleJump) {
+      const candidate = Math.round(sampleXs[i] * 4) / 4;
+      if (!asymptotesX.some((ax) => Math.abs(ax - candidate) < 0.25)) {
+        asymptotesX.push(candidate);
+      }
+    }
+  }
+
+  // Phát hiện tiệm cận ngang / tiệm cận xiên (nếu có tiệm cận đứng)
+  const asymptotesY: number[] = [];
+  let obliqueAsymptote: string | undefined;
+  const fPos = evaluateMathExpression(expr, 500);
+  const fNeg = evaluateMathExpression(expr, -500);
+  if (
+    fPos !== null &&
+    fNeg !== null &&
+    Number.isFinite(fPos) &&
+    Number.isFinite(fNeg)
+  ) {
+    if (Math.abs(fPos - fNeg) < 0.05 && Math.abs(fPos) < 20) {
+      asymptotesY.push(Math.round(fPos * 100) / 100);
+    } else if (asymptotesX.length > 0) {
+      const aPos = fPos / 500;
+      const aNeg = fNeg / -500;
+      if (Math.abs(aPos - aNeg) < 0.05 && Math.abs(aPos) > 0.05 && Math.abs(aPos) < 10) {
+        const aRound = Math.round(aPos * 4) / 4;
+        const bPos = fPos - aRound * 500;
+        const bNeg = fNeg - aRound * -500;
+        if (Math.abs(bPos - bNeg) < 0.1 && Math.abs(bPos) < 15) {
+          const bRound = Math.round(bPos * 4) / 4;
+          obliqueAsymptote =
+            bRound === 0
+              ? `${aRound}*x`
+              : bRound > 0
+              ? `${aRound}*x + ${bRound}`
+              : `${aRound}*x - ${Math.abs(bRound)}`;
+        }
+      }
+    }
+  }
+
+  // Tìm các điểm cực trị địa phương & giao điểm trục tung
+  const keyPoints: FunctionGraphData['key_points'] = [];
+  for (let i = 2; i < sampleXs.length - 2; i += 1) {
+    const xCur = sampleXs[i];
+    if (asymptotesX.some((ax) => Math.abs(ax - xCur) < 0.35)) continue;
+    const y0 = sampleYs[i - 1];
+    const y1 = sampleYs[i];
+    const y2 = sampleYs[i + 1];
+    if (y0 === null || y1 === null || y2 === null) continue;
+    if (Math.abs(y1) > 12 || Math.abs(y1 - y0) > 4 || Math.abs(y2 - y1) > 4) continue;
+    const isPeak = y1 > y0 && y1 >= y2;
+    const isValley = y1 < y0 && y1 <= y2;
+    if (isPeak || isValley) {
+      const rx = Math.round(xCur * 4) / 4;
+      const ryExact = evaluateMathExpression(expr, rx);
+      const ry =
+        ryExact !== null && Number.isFinite(ryExact)
+          ? Math.round(ryExact * 100) / 100
+          : Math.round(y1 * 100) / 100;
+      if (!keyPoints.some((kp) => Math.abs(kp.x - rx) < 0.25)) {
+        keyPoints.push({ x: rx, y: ry, dashed_to_axes: true });
+      }
+    }
+  }
+
+  // Giao trục Oy (0, f(0)) nếu không trùng điểm đã thêm
+  const yAt0 = evaluateMathExpression(expr, 0);
+  if (
+    yAt0 !== null &&
+    Number.isFinite(yAt0) &&
+    Math.abs(yAt0) <= 8 &&
+    !asymptotesX.some((ax) => Math.abs(ax) < 0.1) &&
+    !keyPoints.some((kp) => Math.abs(kp.x) < 0.1) &&
+    Math.abs(yAt0) > 0.05 &&
+    keyPoints.length < 4
+  ) {
+    keyPoints.push({ x: 0, y: Math.round(yAt0 * 100) / 100, dashed_to_axes: false });
+  }
+
+  const trimmedKeyPoints = keyPoints.slice(0, 4);
+
+  // Tính khung nhìn cân đối quanh cực trị và tiệm cận
+  const importantXs = [
+    ...trimmedKeyPoints.map((kp) => kp.x),
+    ...asymptotesX,
+  ];
+  const minImportantX = importantXs.length > 0 ? Math.min(-2, ...importantXs) : -2;
+  const maxImportantX = importantXs.length > 0 ? Math.max(2, ...importantXs) : 2;
+  const xMin = Math.max(-6, Math.min(-3, Math.floor(minImportantX) - 2));
+  const xMax = Math.min(6, Math.max(3, Math.ceil(maxImportantX) + 2));
+
+  const windowYs: number[] = [];
+  for (let i = 0; i < sampleXs.length; i += 1) {
+    if (sampleXs[i] >= xMin && sampleXs[i] <= xMax) {
+      const v = sampleYs[i];
+      if (v !== null && Math.abs(v) <= 10) {
+        windowYs.push(v);
+      }
+    }
+  }
+  const focusYs = [
+    ...trimmedKeyPoints.map((kp) => kp.y),
+    ...asymptotesY,
+    ...(windowYs.length > 0 ? windowYs : [0]),
+  ];
+  const rawYMin = Math.min(-2, ...focusYs);
+  const rawYMax = Math.max(2, ...focusYs);
+  const yMin = Math.max(-9, Math.min(-3, Math.floor(rawYMin) - 1));
+  const yMax = Math.min(9, Math.max(4, Math.ceil(rawYMax) + 1));
+
+  const graphData: FunctionGraphData = {
+    expression: expr,
+    x_min: xMin,
+    x_max: xMax,
+    y_min: yMin,
+    y_max: yMax,
+    ...(asymptotesX.length > 0 ? { asymptotes_x: asymptotesX } : {}),
+    ...(asymptotesY.length > 0 ? { asymptotes_y: asymptotesY } : {}),
+    ...(obliqueAsymptote ? { oblique_asymptote: obliqueAsymptote } : {}),
+    ...(trimmedKeyPoints.length > 0 ? { key_points: trimmedKeyPoints } : {}),
+  };
+
+  return renderFunctionGraphSvg(graphData) ? graphData : null;
+}
+
+const GRAPH_CONTEXT_HINT_RE =
+  /(?:đồ\s*thị|đường\s*cong|hình\s*vẽ|hình\s*bên|như\s*hình|bên\s*dưới)/i;
+
+/**
+ * Dự phòng tự động ở Backend: nếu câu hỏi nhắc tới đồ thị / hình vẽ / nhận dạng đường cong
+ * nhưng AI để trống function_graph và svg_code, tự động trích công thức hàm số từ đề bài hoặc phương án đúng
+ * để dựng FunctionGraphData và SVG hoàn chỉnh.
+ */
+export function extractAutoFallbackFunctionGraph(input: {
+  prompt?: string;
+  options?: Array<{ label: string; text: string }>;
+  correct_answer?: string;
+  explanation?: string;
+  solution?: string;
+}): { function_graph: FunctionGraphData; figure_svg: string } | null {
+  const promptText = (input.prompt || '').trim();
+  if (!promptText || !GRAPH_CONTEXT_HINT_RE.test(promptText)) {
+    return null;
+  }
+
+  // Không tự vẽ đồ thị nếu đề bài là câu hình học thuần túy không phải đồ thị hàm số
+  const isPureGeometryWithoutGraph =
+    /(?:hình\s*chóp|lăng\s*trụ|hình\s*hộp|hình\s*nón|hình\s*trụ|mặt\s*cầu|tứ\s*diện)/i.test(promptText) &&
+    !/đồ\s*thị/i.test(promptText);
+  if (isPureGeometryWithoutGraph) {
+    return null;
+  }
+
+  const collectCandidates = (text: string): string[] => {
+    if (!text) return [];
+    const candidates: string[] = [];
+    const mathSegmentRe = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$[^$]+\$)/g;
+    let m: RegExpExecArray | null;
+    while ((m = mathSegmentRe.exec(text)) !== null) {
+      candidates.push(m[0]);
+    }
+    const eqMatches = text.match(/(?:y|f\(x\)|g\(x\))\s*=\s*[^.,;\n$]+/gi) || [];
+    candidates.push(...eqMatches);
+    return candidates;
+  };
+
+  const orderedTexts: string[] = [promptText];
+  if (Array.isArray(input.options) && input.options.length > 0) {
+    const correctOpt = input.options.find(
+      (o) => String(o.label).toUpperCase() === String(input.correct_answer || '').toUpperCase()
+    );
+    if (correctOpt?.text) orderedTexts.push(correctOpt.text);
+    for (const opt of input.options) {
+      if (opt !== correctOpt && opt.text) {
+        orderedTexts.push(opt.text);
+      }
+    }
+  }
+  if (input.explanation) orderedTexts.push(input.explanation);
+  if (input.solution) orderedTexts.push(input.solution);
+
+  for (const sourceText of orderedTexts) {
+    for (const candidate of collectCandidates(sourceText)) {
+      const expr = latexToPlottableExpression(candidate);
+      if (!expr) continue;
+      const graphData = buildFunctionGraphDataFromExpression(expr);
+      if (!graphData) continue;
+      const svg = renderFunctionGraphSvg(graphData);
+      if (svg) {
+        return { function_graph: graphData, figure_svg: svg };
+      }
+    }
+  }
+
+  return null;
+}

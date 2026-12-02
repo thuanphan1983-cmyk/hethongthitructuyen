@@ -580,6 +580,90 @@ function splitProseSegmentIntoMarkdownTables(segment: string): ContentBlock[] {
   return blocks;
 }
 
+/**
+ * Kiểm tra mô hình bảng có phải là Bảng biến thiên / Bảng xét dấu (chứa y', f'(x), ↗, ↘, ±∞) hay không.
+ */
+export function isVariationTableModel(table: ParsedTableModel): boolean {
+  const rows = table?.rows || [];
+  if (rows.length < 2 || rows.length > 6) return false;
+
+  const firstColCells = rows.map((r) =>
+    (r.cells[0]?.content || '').replace(/\$+/g, '').replace(/\s+/g, '').trim()
+  );
+  const hasDerivativeRow = firstColCells.some((c) =>
+    /^(?:y'|f'\(x\)|g'\(x\)|h'\(x\)|v'\(t\)|y'\(x\))$/i.test(c)
+  );
+  if (hasDerivativeRow) return true;
+
+  const startsWithX = /^(?:x|t)$/i.test(firstColCells[0] || '');
+  if (!startsWithX) return false;
+
+  const allText = rows.flatMap((r) => r.cells.map((c) => c.content || '')).join(' ');
+  return /(?:\\nearrow|\\searrow|\\uparrow|\\downarrow|↗|↘|\\infty|∞|\|\|)/i.test(allText);
+}
+
+/**
+ * Loại bỏ các bảng biến thiên / bảng xét dấu viết bằng Markdown hoặc HTML thừa ra khỏi văn bản câu hỏi
+ * khi câu hỏi đã có ảnh SVG bảng biến thiên chuẩn SGK bên dưới.
+ */
+export function stripVariationMarkdownTablesFromText(rawInput: string): string {
+  if (!rawInput || typeof rawInput !== 'string') return '';
+
+  // 1. Lọc bỏ HTML <table> nếu là bảng biến thiên
+  let text = rawInput.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (htmlTbl) => {
+    const parsed = parseHtmlTable(htmlTbl);
+    return parsed && isVariationTableModel(parsed) ? '' : htmlTbl;
+  });
+
+  // 2. Lọc bỏ Markdown table nếu là bảng biến thiên
+  const lines = text.split('\n');
+  const outLines: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const nextLine = lines[i + 1];
+    const startsDivider =
+      isMarkdownPipeRow(line) &&
+      typeof nextLine === 'string' &&
+      MARKDOWN_DIVIDER_RE.test(nextLine);
+    const startsPipes = isMarkdownPipeRow(line) && isMarkdownPipeRow(nextLine);
+
+    if (startsDivider || startsPipes) {
+      const tableLines: string[] = [line];
+      let j = i + 1;
+      while (j < lines.length) {
+        const candidate = lines[j];
+        if (
+          isMarkdownPipeRow(candidate) ||
+          (j === i + 1 && MARKDOWN_DIVIDER_RE.test(candidate))
+        ) {
+          tableLines.push(candidate);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      const parsed = parseMarkdownTable(tableLines);
+      if (parsed && isVariationTableModel(parsed)) {
+        i = j;
+        continue;
+      }
+      outLines.push(...tableLines);
+      i = j;
+      continue;
+    }
+
+    outLines.push(line);
+    i += 1;
+  }
+
+  return outLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export function splitContentIntoBlocks(rawInput?: string | null): ContentBlock[] {
   const normalized = normalizeQuestionContent(rawInput);
   if (!normalized) return [];
@@ -617,6 +701,13 @@ export function splitContentIntoBlocks(rawInput?: string | null): ContentBlock[]
 export function hasQuestionTable(rawInput?: string | null): boolean {
   if (!rawInput || typeof rawInput !== 'string') return false;
   return splitContentIntoBlocks(rawInput).some((block) => block.type === 'table');
+}
+
+export function hasNonVariationQuestionTable(rawInput?: string | null): boolean {
+  if (!rawInput || typeof rawInput !== 'string') return false;
+  return splitContentIntoBlocks(rawInput).some(
+    (block) => block.type === 'table' && !isVariationTableModel(block.table)
+  );
 }
 
 /**

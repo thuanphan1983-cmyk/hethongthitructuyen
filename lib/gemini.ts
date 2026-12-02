@@ -3,9 +3,11 @@ import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
   normalizeQuestionContent,
+  stripVariationMarkdownTablesFromText,
   transposeVerticalStatsMarkdownInText,
 } from './questionContent';
 import {
+  extractAutoFallbackFunctionGraph,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
 } from './mathSvgRenderer';
@@ -1094,7 +1096,13 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
       figure_page?: unknown;
       figure_bbox?: unknown;
     },
-    cleanedPrompt: string
+    cleanedPrompt: string,
+    fallbackContext?: {
+      options?: Array<{ label: string; text: string }>;
+      correct_answer?: string;
+      explanation?: string;
+      solution?: string;
+    }
   ) => {
     const figure_url = normalizeOptionalString(q.figure_url);
     const source_image_ref = normalizeOptionalString(q.source_image_ref);
@@ -1104,70 +1112,106 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     const rawBbox = normalizeBboxArray(q.figure_bbox);
 
     const variation_table = normalizeVariationTableData(q.variation_table);
-    const function_graph = normalizeFunctionGraphData(q.function_graph);
+    let function_graph = normalizeFunctionGraphData(q.function_graph);
     const rawSvg = sanitizeSvgMarkup(q.figure_svg ?? q.svg_code);
 
-    const figure_svg =
+    let figure_svg =
       (variation_table ? renderVariationTableSvg(variation_table) : '') ||
       (function_graph ? renderFunctionGraphSvg(function_graph) : '') ||
       rawSvg ||
       undefined;
 
+    // Auto-Fallback Parser: nếu câu hỏi nhắc tới "đồ thị" / "hình vẽ" / "đường cong"
+    // mà AI bỏ quên function_graph & svg_code, tự động trích xuất công thức từ đề/đáp án để dựng đồ thị SVG
+    if (!figure_svg && !figure_url && !variation_table && !function_graph) {
+      const autoFallback = extractAutoFallbackFunctionGraph({
+        prompt: cleanedPrompt,
+        options: fallbackContext?.options,
+        correct_answer: fallbackContext?.correct_answer,
+        explanation: fallbackContext?.explanation,
+        solution: fallbackContext?.solution,
+      });
+      if (autoFallback) {
+        function_graph = autoFallback.function_graph;
+        figure_svg = autoFallback.figure_svg;
+      }
+    }
+
     const cognitive_level = normalizeCognitiveLevel(q.cognitive_level);
+    const finalPrompt =
+      variation_table || figure_svg || figure_url
+        ? stripVariationMarkdownTablesFromText(cleanedPrompt) || cleanedPrompt
+        : cleanedPrompt;
 
     // Chống lặp 2 lần: nếu câu hỏi chỉ có bảng số liệu HTML/Markdown (không phải đồ thị/BBT/hình học),
     // KHÔNG giữ tọa độ cắt ảnh của bảng đó nữa.
     const shouldDropTableBbox =
-      hasQuestionTable(cleanedPrompt) && !mentionsStandaloneVisualFigure(cleanedPrompt);
+      hasQuestionTable(finalPrompt) && !mentionsStandaloneVisualFigure(finalPrompt);
     const figure_bbox = shouldDropTableBbox ? undefined : rawBbox;
 
     return {
-      ...(figure_url ? { figure_url } : {}),
-      ...(figure_svg ? { figure_svg } : {}),
-      ...(variation_table ? { variation_table } : {}),
-      ...(function_graph ? { function_graph } : {}),
-      ...(cognitive_level ? { cognitive_level } : {}),
-      ...(source_image_ref ? { source_image_ref } : {}),
-      ...(figure_page && figure_bbox ? { figure_page } : {}),
-      ...(figure_bbox ? { figure_bbox } : {}),
+      finalPrompt,
+      figureProps: {
+        ...(figure_url ? { figure_url } : {}),
+        ...(figure_svg ? { figure_svg } : {}),
+        ...(variation_table ? { variation_table } : {}),
+        ...(function_graph ? { function_graph } : {}),
+        ...(cognitive_level ? { cognitive_level } : {}),
+        ...(source_image_ref ? { source_image_ref } : {}),
+        ...(figure_page && figure_bbox ? { figure_page } : {}),
+        ...(figure_bbox ? { figure_bbox } : {}),
+      },
     };
   };
 
   const multiple_choice = (raw.multiple_choice || []).map((q, idx) => {
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
     const cleanedPrompt = cleanPromptPrefix(q.prompt);
+    const normalizedOptions = (['A', 'B', 'C', 'D'] as const).map((label, optIdx) => {
+      const found =
+        q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[optIdx];
+      const rawOptText = normalizeQuestionContent(found?.text || '')
+        .replace(/^\s*[A-D]\s*[.:)]\s*/i, '')
+        .trim();
+      return {
+        label,
+        text: rawOptText,
+      };
+    });
+    const correctAnswer = (['A', 'B', 'C', 'D'].includes(String(q.correct_answer).toUpperCase())
+      ? String(q.correct_answer).toUpperCase()
+      : 'A') as 'A' | 'B' | 'C' | 'D';
+    const explanation = normalizeQuestionContent(q.explanation || '').trim();
+    const { finalPrompt, figureProps } = buildFigureFields(q, cleanedPrompt, {
+      options: normalizedOptions,
+      correct_answer: correctAnswer,
+      explanation,
+    });
+
     return {
       question_number: Number(q.question_number) || idx + 1,
       points: Number(q.points) > 0 ? Number(q.points) : 0.25,
-      prompt: cleanedPrompt,
-      ...buildFigureFields(q, cleanedPrompt),
+      prompt: finalPrompt,
+      ...figureProps,
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
-      options: (['A', 'B', 'C', 'D'] as const).map((label, optIdx) => {
-        const found =
-          q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[optIdx];
-        const rawOptText = normalizeQuestionContent(found?.text || '')
-          .replace(/^\s*[A-D]\s*[.:)]\s*/i, '')
-          .trim();
-        return {
-          label,
-          text: rawOptText,
-        };
-      }),
-      correct_answer: (['A', 'B', 'C', 'D'].includes(String(q.correct_answer).toUpperCase())
-        ? String(q.correct_answer).toUpperCase()
-        : 'A') as 'A' | 'B' | 'C' | 'D',
-      explanation: normalizeQuestionContent(q.explanation || '').trim(),
+      options: normalizedOptions,
+      correct_answer: correctAnswer,
+      explanation,
     };
   });
 
   const true_false = (raw.true_false || []).map((q, idx) => {
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
     const cleanedPrompt = cleanPromptPrefix(q.prompt);
+    const explanation = normalizeQuestionContent(q.explanation || '').trim();
+    const { finalPrompt, figureProps } = buildFigureFields(q, cleanedPrompt, {
+      explanation,
+    });
     return {
       question_number: Number(q.question_number) || idx + 1,
       points: Number(q.points) > 0 ? Number(q.points) : 1.0,
-      prompt: cleanedPrompt,
-      ...buildFigureFields(q, cleanedPrompt),
+      prompt: finalPrompt,
+      ...figureProps,
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
       statements: (['a', 'b', 'c', 'd'] as const).map((label, sIdx) => {
         const found =
@@ -1182,7 +1226,7 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
           is_true: Boolean(found?.is_true),
         };
       }),
-      explanation: normalizeQuestionContent(q.explanation || '').trim(),
+      explanation,
     };
   });
 
@@ -1219,15 +1263,20 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     }
     variantSet.delete(cleanedCorrect);
 
+    const explanation = normalizeQuestionContent(q.explanation || '').trim();
+    const { finalPrompt, figureProps } = buildFigureFields(q, cleanedPrompt, {
+      explanation,
+    });
+
     return {
       question_number: Number(q.question_number) || idx + 1,
       points: Number(q.points) > 0 ? Number(q.points) : 0.5,
-      prompt: cleanedPrompt,
-      ...buildFigureFields(q, cleanedPrompt),
+      prompt: finalPrompt,
+      ...figureProps,
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
       correct_answer: cleanedCorrect,
       accepted_variants: Array.from(variantSet),
-      explanation: normalizeQuestionContent(q.explanation || '').trim(),
+      explanation,
     };
   });
 
@@ -1241,14 +1290,18 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     const points = sumRubric > 0 ? Math.round(sumRubric * 100) / 100 : Number(q.points) || 1.0;
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
     const cleanedPrompt = cleanPromptPrefix(q.prompt);
+    const solution = normalizeQuestionContent(q.solution || '').trim();
+    const { finalPrompt, figureProps } = buildFigureFields(q, cleanedPrompt, {
+      solution,
+    });
 
     return {
       question_number: Number(q.question_number) || idx + 1,
       points,
-      prompt: cleanedPrompt,
-      ...buildFigureFields(q, cleanedPrompt),
+      prompt: finalPrompt,
+      ...figureProps,
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
-      solution: normalizeQuestionContent(q.solution || '').trim(),
+      solution,
       rubric:
         rubric.length > 0
           ? rubric
@@ -1679,11 +1732,11 @@ export function normalizeSectionLevelSlots(
 }
 
 const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHIÊM NGẶT (BẮT BUỘC TUÂN THỦ 100%):
-1. KHÔNG RA CÂU HỎI PHỤ THUỘC HÌNH VẼ THIẾU DỮ LIỆU & ĐỒNG BỘ HÌNH MINH HỌA CHUẨN SGK:
-   - Tuyệt đối KHÔNG viết "như hình vẽ dưới đây", "như bảng biến thiên dưới đây", "cho đồ thị như hình bên" nếu KHÔNG sinh kèm dữ liệu hình trong \`variation_table\`, \`function_graph\` hoặc \`svg_code\`.
-   - Nếu câu hỏi dùng **Bảng biến thiên / Bảng xét dấu**: BẮT BUỘC điền dữ liệu vào trường \`variation_table\` thay cho bảng Markdown text thô.
-   - Nếu câu hỏi **nhận dạng đồ thị hàm số**: BẮT BUỘC điền trường \`function_graph\` (biểu thức JS/Toán hợp lệ như \`x^3 - 3*x + 1\` hoặc \`(2*x - 1)/(x + 1)\`, miền x_min..x_max, y_min..y_max, tiệm cận và key_points).
-   - Nếu câu hỏi **Hình học không gian / Hình học phẳng cần hình minh họa**: có thể điền \`svg_code\` là mã \`<svg viewBox="0 0 360 260" ...>...</svg>\` thuần nét liền \`#0f172a\` \`stroke-width="1.8"\`, nét khuất \`stroke-dasharray="5,4"\`, nhãn chữ cái in nghiêng ngoài hình (KHÔNG dùng \`<foreignObject>\` hay \`<script>\`). Nếu không cần hình vẽ trực quan, cung cấp đầy đủ giả thiết bằng lời văn rõ ràng.
+1. KHÔNG RA CÂU HỎI PHỤ THUỘC HÌNH VẼ THIẾU DỮ LIỆU, CẤM LẶP BẢNG MARKDOWN & ĐỒNG BỘ HÌNH SVG CHUẨN SGK:
+   - Tuyệt đối KHÔNG viết "như hình vẽ dưới đây", "như bảng biến thiên dưới đây", "đồ thị", "đường cong" nếu KHÔNG sinh kèm dữ liệu hình trong \`variation_table\`, \`function_graph\` hoặc \`svg_code\`.
+   - **Nếu câu hỏi dùng Bảng biến thiên / Bảng xét dấu:** BẮT BUỘC điền dữ liệu vào trường \`variation_table\`. **NGHIÊM CẤM chèn thêm bảng Markdown \`| x | ... |\`, bảng HTML hay ký tự mũi tên text vào trong trường \`question_text\`** khi đã dùng \`variation_table\` (chỉ viết phần lời dẫn câu hỏi trong \`question_text\`).
+   - **Nếu câu hỏi nhắc đến "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc câu nhận diện đồ thị hàm số:** BẮT BUỘC điền ĐẦY ĐỦ trường \`function_graph\` (gồm \`expression\` chuẩn toán như \`x^3 - 3*x + 2\` hoặc \`(2*x - 1)/(x + 1)\`, miền \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\` và danh sách \`key_points\` để gióng nét đứt tọa độ). Không bao giờ để \`function_graph = null\` khi câu hỏi có nhắc đồ thị/đường cong!
+   - **Nếu câu hỏi Hình học không gian / Hình học phẳng cần hình minh họa:** điền \`svg_code\` là mã \`<svg viewBox="0 0 360 260" ...>...</svg>\` thuần nét liền \`#0f172a\` \`stroke-width="1.8"\`, nét khuất \`stroke-dasharray="5,4"\`, nhãn chữ cái in nghiêng ngoài hình (KHÔNG dùng \`<foreignObject>\` hay \`<script>\`).
 2. ĐIỀU KIỆN XÁC ĐỊNH & TÍNH DUY NHẤT CỦA ĐÁP ÁN:
    - Mọi phương trình, bất phương trình, hàm số, bài toán thực tế đều phải có điều kiện xác định chặt chẽ.
    - Với Trắc nghiệm 4 lựa chọn (A, B, C, D): chỉ được phép có DUY NHẤT 1 phương án đúng; 3 phương án nhiễu phải sai rõ ràng về bản chất toán học (không mập mờ, không làm tròn gây trùng hoặc gần trùng đáp án).
@@ -1698,9 +1751,9 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
 
 const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
-- \`"variation_table"\`: dùng khi câu có Bảng biến thiên / Xét dấu: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\` (với tiệm cận đứng tại x0, đặt \`||\` vào vị trí giữa trong \`y_prime_signs\` và ngăn cách 2 giá trị giới hạn tại x0 bằng \`"||"\` trong \`y_values\` hoặc liệt kê \`asymptotes: ["1"]\`). Tuyệt đối KHÔNG dùng bảng Markdown thô cho BBT!
-- \`"function_graph"\`: dùng khi câu cần vẽ đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4 }, { "x": 1, "y": 0 }] }\`.
-- \`"svg_code"\`: chỉ dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 360 260\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle>\`, \`<text>\` (không \`<foreignObject>\`, nét khuất dùng \`stroke-dasharray="5,4"\`).`;
+- \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
+- \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\`.
+- \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 360 260\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle>\`, \`<text>\` (không \`<foreignObject>\`, nét khuất dùng \`stroke-dasharray="5,4"\`).`;
 
 function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unknown>> {
   return (list || []).map((item) => {
@@ -2029,7 +2082,7 @@ const COGNITIVE_LEVEL_LABEL_VI: Record<CognitiveLevel, string> = {
 };
 
 const ORPHAN_FIGURE_REF_RE =
-  /(?:như\s+hình\s+vẽ(?:\s+(?:bên\s+)?dưới(?:\s+đây)?|\s+bên)?|hình\s+vẽ\s+(?:dưới\s+đây|bên\s+dưới)|như\s+đồ\s+thị\s+(?:dưới\s+đây|bên\s+dưới|bên)|đồ\s+thị\s+hàm\s+số\s+như\s+hình(?:\s+vẽ)?(?:\s+(?:bên|dưới\s+đây))?|bảng\s+biến\s+thiên\s+(?:như\s+hình|dưới\s+đây|bên\s+dưới)|bảng\s+xét\s+dấu\s+(?:như\s+hình|dưới\s+đây|bên\s+dưới)|quan\s+sát\s+hình\s+bên)/i;
+  /(?:như\s+hình\s+vẽ(?:\s+(?:bên\s+)?dưới(?:\s+đây)?|\s+bên)?|hình\s+vẽ\s+(?:dưới\s+đây|bên\s+dưới|bên)|như\s+đồ\s*thị(?:\s+(?:dưới\s+đây|bên\s+dưới|bên))?|đồ\s*thị\s+(?:trong|ở)\s+hình|đồ\s*thị\s+hàm\s+số\s+(?:như|ở|trong)\s+hình|đường\s+cong\s+(?:trong|ở)\s+hình|bảng\s+biến\s+thiên\s+(?:như\s+hình|dưới\s+đây|bên\s+dưới|bên)|bảng\s+xét\s+dấu\s+(?:như\s+hình|dưới\s+đây|bên\s+dưới|bên)|quan\s+sát\s+hình\s+bên)/i;
 
 function hasOrphanedVisualReference(q: {
   prompt?: string;

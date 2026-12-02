@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
-import { hasQuestionTable } from '@/lib/questionContent';
+import { hasNonVariationQuestionTable } from '@/lib/questionContent';
 import {
   renderFunctionGraphSvg,
   renderVariationTableSvg,
@@ -192,7 +192,7 @@ export function QuestionFigure({
   }, [safeSvg, variationTable, functionGraph]);
   const activeSvg = safeSvg || structuredSvg;
   const promptAlreadyHasTable = useMemo(
-    () => hasQuestionTable(questionPrompt),
+    () => hasNonVariationQuestionTable(questionPrompt),
     [questionPrompt]
   );
   const normalizedUrl = (figureUrl || '').trim();
