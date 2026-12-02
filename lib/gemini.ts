@@ -70,7 +70,7 @@ export class GeminiApiError extends Error {
   }
 }
 
-function isRateLimitOrOverloadMessage(msg: string): boolean {
+export function isRateLimitOrOverloadMessage(msg: string): boolean {
   const lower = msg.toLowerCase();
   return (
     /(?:\b(?:429|503)\b|"code"\s*:\s*(?:429|503)\b)/i.test(msg) ||
@@ -84,7 +84,7 @@ function isRateLimitOrOverloadMessage(msg: string): boolean {
   );
 }
 
-function isAuthErrorMessage(msg: string, errorObj?: unknown): boolean {
+export function isAuthErrorMessage(msg: string, errorObj?: unknown): boolean {
   if (isRateLimitOrOverloadMessage(msg)) {
     return false;
   }
@@ -117,7 +117,7 @@ function isTimeoutErrorMessage(msg: string): boolean {
   );
 }
 
-function isModelNotFoundOrDeprecatedError(msg: string, errorObj?: unknown): boolean {
+export function isModelNotFoundOrDeprecatedError(msg: string, errorObj?: unknown): boolean {
   const status =
     errorObj && typeof errorObj === 'object' && 'status' in errorObj
       ? Number((errorObj as { status?: unknown }).status)
@@ -136,7 +136,7 @@ function isModelNotFoundOrDeprecatedError(msg: string, errorObj?: unknown): bool
   );
 }
 
-function shouldFallbackModel(error: unknown): boolean {
+export function shouldFallbackModel(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error || '');
   if (isAuthErrorMessage(msg, error)) {
     return false;
@@ -164,7 +164,7 @@ function shouldFallbackModel(error: unknown): boolean {
   );
 }
 
-function sanitizeParts(rawParts: Part[]): Part[] {
+export function sanitizeParts(rawParts: Part[]): Part[] {
   return (rawParts || []).filter((part) => {
     if (!part || typeof part !== 'object') return false;
     if ('text' in part) {
@@ -2281,7 +2281,7 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
 5. BÁM SÁT ĐÚNG PHÂN PHỐI CHƯƠNG TRÌNH HỌC KỲ 1 / HỌC KỲ 2:
    - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).`;
 
-const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
+export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
 - \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
 - \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\`.
@@ -2589,7 +2589,7 @@ export interface SimilarSourceQuestionInput {
   rubric?: EssayRubricStep[];
 }
 
-const EXAM_PART_NAME_MAP: Record<ExamMatrixPartKey, string> = {
+export const EXAM_PART_NAME_MAP: Record<ExamMatrixPartKey, string> = {
   multiple_choice: 'Phần I — Trắc nghiệm nhiều lựa chọn (4 phương án A, B, C, D)',
   true_false: 'Phần II — Trắc nghiệm Đúng / Sai (mỗi câu gồm 4 mệnh đề a, b, c, d)',
   short_answer: 'Phần III — Câu hỏi Trả lời ngắn (đáp số số học duy nhất)',
@@ -2677,7 +2677,7 @@ function normalizeSectionQuestions(params: {
   }) as ParsedExamData[ExamMatrixPartKey];
 }
 
-function alignEssayRubricPoints(
+export function alignEssayRubricPoints(
   rubric: EssayRubricStep[],
   targetPoints: number
 ): EssayRubricStep[] {
@@ -3264,7 +3264,7 @@ export type SingleQuestionRegenerateMode =
   | 'keep_type_new_numbers'
   | 'custom_description';
 
-function enforceSingleQuestionPoints<T extends { question_number: number; points: number }>(
+export function enforceSingleQuestionPoints<T extends { question_number: number; points: number }>(
   part: ExamMatrixPartKey,
   item: T,
   questionNumber: number,

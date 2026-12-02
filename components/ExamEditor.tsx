@@ -363,7 +363,7 @@ export function ExamEditor({
     try {
       const savedKey = getSavedGeminiKey(teacherSession?.teacherId).trim();
       const { question: solvedRaw, modelUsed } = await postAiQuestionAction(
-        '/api/exams/solve-question',
+        '/api/exams/solve-hsg-question',
         {
           part,
           questionNumber: index + 1,
@@ -404,7 +404,7 @@ export function ExamEditor({
 
       setRegenerateNotice({
         type: 'success',
-        text: `Đã giải lại chuyên sâu ${partLabelMap[part]} — Câu ${index + 1} (${modelUsed || 'gemini-3.8-flash'})${answerHint}.`,
+        text: `Đã giải lại chuyên sâu bằng Python & Gemini (${modelUsed || 'gemini-2.5-pro (Python)'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`,
       });
     } catch (err) {
       setRegenerateNotice({
@@ -438,7 +438,7 @@ export function ExamEditor({
           ) : (
             <BrainCircuit className="h-3.5 w-3.5" />
           )}
-          <span>{isDeepBusy ? 'Đang giải chuyên sâu...' : 'Giải lại chuyên sâu'}</span>
+          <span>{isDeepBusy ? 'Đang giải Python (Pro)...' : 'Giải lại chuyên sâu (Pro)'}</span>
         </button>
         <button
           type="button"

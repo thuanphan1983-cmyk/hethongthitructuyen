@@ -6,6 +6,24 @@ export type ExamParseMode = 'extract_with_answers' | 'extract_and_solve';
 
 export type AnswerSource = 'file' | 'ai';
 
+export type HsgExamLevel = 'HSG Cấp Trường/Huyện' | 'HSG Cấp Tỉnh' | 'Ôn thi Chuyên';
+
+export interface HsgBlueprintSlot {
+  question_number: number;
+  points: number;
+  topic: string;
+  difficulty_note: string;
+  needs_figure?: boolean;
+}
+
+export interface HsgExamPlan {
+  title: string;
+  description: string;
+  total_points: number;
+  level: HsgExamLevel;
+  slots: HsgBlueprintSlot[];
+}
+
 export interface VariationTableData {
   x_values: string[];
   y_prime_signs: string[];

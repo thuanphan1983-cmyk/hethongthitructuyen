@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
+import { HsgExamCreator } from '@/components/HsgExamCreator';
 import { ExportWordButton } from '@/components/ExportWordButton';
 import { useSupabase } from '@/components/SupabaseProvider';
 import { examQuestionsToParsedData } from '@/lib/examMapper';
@@ -84,7 +85,9 @@ export default function CreateExamPage() {
     openGeminiKeyModal,
   } = useSupabase();
 
+  const [examTrack, setExamTrack] = useState<'standard2018' | 'hsg'>('standard2018');
   const [createMode, setCreateMode] = useState<'upload' | 'matrix'>('upload');
+  const [hsgSourceFilename, setHsgSourceFilename] = useState<string | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
@@ -674,6 +677,7 @@ export default function CreateExamPage() {
         sourceFilename:
           selectedFile?.name ||
           matrixFile?.name ||
+          hsgSourceFilename ||
           (generatedModelInfo ? 'AI-Matrix-Generated' : null),
       });
 
@@ -795,36 +799,88 @@ export default function CreateExamPage() {
           </div>
         )}
 
-        {/* 2 Tabs chuyển đổi chế độ tạo đề */}
-        <div className="inline-flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5">
+        {/* Thanh chuyển mục chính: Đề kiểm tra định kỳ chuẩn 2018 vs Đề Học sinh giỏi (HSG) */}
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-xs">
           <button
             type="button"
-            onClick={() => setCreateMode('upload')}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition-all ${
-              createMode === 'upload'
-                ? 'bg-white text-blue-700 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            onClick={() => setExamTrack('standard2018')}
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold transition-all ${
+              examTrack === 'standard2018'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
             }`}
           >
-            <FileUp className="h-4 w-4" />
-            <span>Tải file đề có sẵn (.pdf, .docx, ảnh)</span>
+            <FileSpreadsheet className="h-4 w-4" />
+            <span>Đề kiểm tra định kỳ chuẩn 2018</span>
           </button>
           <button
             type="button"
-            onClick={() => setCreateMode('matrix')}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition-all ${
-              createMode === 'matrix'
-                ? 'bg-white text-indigo-700 shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
+            onClick={() => setExamTrack('hsg')}
+            className={`flex-1 sm:flex-none inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold transition-all ${
+              examTrack === 'hsg'
+                ? 'bg-amber-600 text-white shadow-sm'
+                : 'text-slate-600 hover:bg-amber-50 hover:text-amber-800'
             }`}
           >
-            <Wand2 className="h-4 w-4" />
-            <span>Sinh đề theo Mô tả / Ma trận chuẩn BGD</span>
+            <Sparkles className="h-4 w-4" />
+            <span>Đề Học sinh giỏi (HSG)</span>
           </button>
         </div>
 
+        {/* MỤC RIÊNG: ĐỀ HỌC SINH GIỎI (HSG) */}
+        {examTrack === 'hsg' && (
+          <HsgExamCreator
+            clientGeminiKey={clientGeminiKey}
+            onExamStart={() => {
+              setSavedExamId(null);
+              setSaveMessage(null);
+              setEditingExamId(null);
+              setGeneratedModelInfo(null);
+            }}
+            onExamUpdate={(nextExam, nextPages, sourceName) => {
+              setExamData(nextExam);
+              if (nextPages) {
+                setSourcePages(nextPages);
+              }
+              if (sourceName !== undefined) {
+                setHsgSourceFilename(sourceName);
+              }
+            }}
+          />
+        )}
+
+        {/* MỤC ĐỀ KIỂM TRA ĐỊNH KỲ CHUẨN 2018: 2 Tabs */}
+        {examTrack === 'standard2018' && (
+          <div className="inline-flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-slate-100/80 p-1.5">
+            <button
+              type="button"
+              onClick={() => setCreateMode('upload')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition-all ${
+                createMode === 'upload'
+                  ? 'bg-white text-blue-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <FileUp className="h-4 w-4" />
+              <span>Tải file đề có sẵn (.pdf, .docx, ảnh)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateMode('matrix')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-semibold transition-all ${
+                createMode === 'matrix'
+                  ? 'bg-white text-indigo-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Wand2 className="h-4 w-4" />
+              <span>Sinh đề theo Mô tả / Ma trận chuẩn BGD</span>
+            </button>
+          </div>
+        )}
+
         {/* Tab 1: Upload Zone */}
-        {createMode === 'upload' && (
+        {examTrack === 'standard2018' && createMode === 'upload' && (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
             {/* Tùy chọn 2 chế độ bóc tách file */}
             <div className="space-y-2.5">
@@ -994,7 +1050,7 @@ export default function CreateExamPage() {
         )}
 
         {/* Tab 2: Sinh đề theo Mô tả / Ma trận chuẩn BGD */}
-        {createMode === 'matrix' && (
+        {examTrack === 'standard2018' && createMode === 'matrix' && (
           <div className="rounded-2xl border border-indigo-200 bg-white p-6 shadow-sm space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>

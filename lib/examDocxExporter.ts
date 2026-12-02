@@ -1106,10 +1106,21 @@ function buildAnswersAndSolutionsChildren(
   }
 
   if (exam.essay.length > 0) {
+    const isPureEssay =
+      exam.multiple_choice.length === 0 &&
+      exam.true_false.length === 0 &&
+      exam.short_answer.length === 0;
     children.push(
       new Paragraph({
         ...defaultParagraphProps({ before: 100, after: 40, keepNext: true }),
-        children: [makeTextRun('Phần IV. Tự luận (Hướng dẫn giải & Thang điểm Rubric)', { bold: true })],
+        children: [
+          makeTextRun(
+            isPureEssay
+              ? 'HƯỚNG DẪN CHẤM & LỜI GIẢI CHI TIẾT'
+              : 'Phần IV. Tự luận (Hướng dẫn giải & Thang điểm Rubric)',
+            { bold: true }
+          ),
+        ],
       })
     );
     exam.essay.forEach((q, idx) => {
@@ -1348,7 +1359,13 @@ export async function generateExamDocxBuffer(
 
     // PHẦN IV: TỰ LUẬN
     if (exam.essay.length > 0) {
-      docChildren.push(buildSectionHeading('PHẦN IV. Tự luận.'));
+      const isPureEssay =
+        exam.multiple_choice.length === 0 &&
+        exam.true_false.length === 0 &&
+        exam.short_answer.length === 0;
+      docChildren.push(
+        buildSectionHeading(isPureEssay ? 'ĐỀ BÀI CHI TIẾT' : 'PHẦN IV. Tự luận.')
+      );
       exam.essay.forEach((q, idx) => {
         const num = q.question_number || idx + 1;
         const promptWithPoints = `${stripLeadingQuestionLabel(q.prompt || '')}${
@@ -1376,7 +1393,7 @@ export async function generateExamDocxBuffer(
   const marginTwips = convertMillimetersToTwip(MARGIN_MM);
 
   const doc = new Document({
-    creator: 'Hệ Thống Thi Trực Tuyến',
+    creator: 'Tạo đề - Kiểm tra - Chấm tự luận',
     title: exam.title || 'Đề kiểm tra',
     description: exam.description || '',
     styles: {
