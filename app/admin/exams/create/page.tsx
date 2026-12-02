@@ -383,20 +383,28 @@ export default function CreateExamPage() {
       const plan = planPayload.plan;
       const extractedMatrixText = planPayload.extractedMatrixText || '';
 
-      // Chia nhỏ nếu một phần có quá 12 câu để đảm bảo mỗi lượt API chạy chỉ 3-5 giây
+      // Chia nhỏ từng phần để giữ tốc độ NB/TH (2-4s) và tự động phân luồng Pro cho cụm câu khó cuối phần
       const jobs: Array<{
         part: PartKey;
         count: number;
         startNumber: number;
+        totalInSection: number;
         pointsPerQuestion: number;
         sectionInstruction: string;
         partOrdinal: number;
       }> = [];
 
+      const maxBatchByPart: Record<PartKey, number> = {
+        multiple_choice: 8,
+        true_false: 2,
+        short_answer: 2,
+        essay: 2,
+      };
+
       plan.sections.forEach((sec, secIdx) => {
         const totalForPart = Math.max(0, sec.count);
         if (totalForPart === 0) return;
-        const maxPerBatch = 12;
+        const maxPerBatch = maxBatchByPart[sec.part] ?? 6;
         let offset = 0;
         while (offset < totalForPart) {
           const batchCount = Math.min(maxPerBatch, totalForPart - offset);
@@ -404,6 +412,7 @@ export default function CreateExamPage() {
             part: sec.part,
             count: batchCount,
             startNumber: offset + 1,
+            totalInSection: totalForPart,
             pointsPerQuestion: sec.points_per_question,
             sectionInstruction: sec.section_instruction,
             partOrdinal: secIdx + 1,
@@ -457,6 +466,7 @@ export default function CreateExamPage() {
                 part: job.part,
                 count: job.count,
                 startQuestionNumber: job.startNumber,
+                totalInSection: job.totalInSection,
                 pointsPerQuestion: job.pointsPerQuestion,
                 examTitle: accumulatedExam.title,
                 examDescription: accumulatedExam.description,

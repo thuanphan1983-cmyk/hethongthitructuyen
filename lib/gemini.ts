@@ -10,6 +10,13 @@ import type {
   ParsedExamData,
 } from './types';
 
+export interface GeminiModelAttempt {
+  model: string;
+  thinkingBudget?: number;
+}
+
+export type GeminiModelCandidate = string | GeminiModelAttempt;
+
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
@@ -21,6 +28,11 @@ export const GEMINI_FREE_MODEL_CHAIN = [
 export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-3.5-flash-lite',
+] as const;
+
+export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
+  { model: 'gemini-2.5-pro' },
+  { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
@@ -162,7 +174,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   systemInstruction: string;
   responseSchema?: Schema;
   temperature?: number;
-  modelChain?: readonly string[];
+  modelChain?: readonly GeminiModelCandidate[];
   firstChunkTimeoutMs?: number;
   totalBudgetMs?: number;
   overloadRetryDelayMs?: number;
@@ -173,13 +185,19 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   }
 
   let lastError: unknown = null;
-  const models = params.modelChain?.length ? params.modelChain : GEMINI_FREE_MODEL_CHAIN;
+  const models: readonly GeminiModelCandidate[] = params.modelChain?.length
+    ? params.modelChain
+    : GEMINI_FREE_MODEL_CHAIN;
   const deadlineAt = Date.now() + (params.totalBudgetMs ?? 52_000);
   const overloadDelayMs = params.overloadRetryDelayMs ?? 800;
   const firstChunkLimit = params.firstChunkTimeoutMs ?? 20_000;
 
   for (let i = 0; i < models.length; i += 1) {
-    const model = models[i];
+    const candidate = models[i];
+    const model = typeof candidate === 'string' ? candidate : candidate.model;
+    const thinkingBudget =
+      typeof candidate === 'string' ? undefined : candidate.thinkingBudget;
+    const isFlashLite = model.toLowerCase().includes('flash-lite');
     const isLastModel = i === models.length - 1;
     const remainingMs = deadlineAt - Date.now();
 
@@ -220,6 +238,9 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         temperature: params.temperature ?? 0.2,
         responseMimeType: 'application/json' as const,
         ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+        ...(!isFlashLite && typeof thinkingBudget === 'number' && thinkingBudget > 0
+          ? { thinkingConfig: { thinkingBudget } }
+          : {}),
         abortSignal: controller.signal,
         httpOptions: {
           timeout: overallMs,
@@ -259,7 +280,11 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       }
 
       const data = safeParseGeminiJson<T>(rawText);
-      return { data, modelUsed: model };
+      const usedLabel =
+        !isFlashLite && typeof thinkingBudget === 'number' && thinkingBudget > 0
+          ? `${model} (thinking ${thinkingBudget})`
+          : model;
+      return { data, modelUsed: usedLabel };
     } catch (error) {
       lastError = error;
       const errMsg = error instanceof Error ? error.message : String(error || '');
@@ -279,9 +304,10 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         await sleep(Math.min(overloadDelayMs, msLeft - 4000));
       }
 
-      console.info(
-        `[Gemini AI] Chuyển sang model dự phòng ${models[i + 1]}...`
-      );
+      const nextCandidate = models[i + 1];
+      const nextModelName =
+        typeof nextCandidate === 'string' ? nextCandidate : nextCandidate.model;
+      console.info(`[Gemini AI] Chuyển sang model dự phòng ${nextModelName}...`);
     } finally {
       clearTimers();
     }
@@ -410,7 +436,7 @@ function buildExamSchema(includeFigures: boolean): Schema {
           ],
           propertyOrdering: orderWithFigures(
             ['question_number', 'points', 'prompt'],
-            ['options', 'scratchpad_calculation', 'correct_answer', 'explanation']
+            ['options', 'scratchpad_calculation', 'verification_check', 'correct_answer', 'explanation']
           ),
           properties: withFigures({
             question_number: { type: Type.INTEGER },
@@ -437,16 +463,22 @@ function buildExamSchema(includeFigures: boolean): Schema {
             scratchpad_calculation: {
               type: Type.STRING,
               description:
-                'BẮT BUỘC viết trước correct_answer. Nếu tài liệu gốc có sẵn đáp án (bảng đáp án cuối đề, chữ gạch chân/in đậm/tô đỏ/tô vàng, lời giải sẵn) ghi rõ "Theo đáp án gốc: ..." và giữ nguyên đáp án đó. Khi tự giải hoặc tự sinh câu hỏi: giải nháp từng bước (đặt điều kiện xác định, biến đổi đại số/đạo hàm/tích phân, đối chiếu lại với 4 phương án A, B, C, D) rồi mới chốt.',
+                'BẮT BUỘC viết trước correct_answer. Nếu tài liệu gốc có sẵn đáp án (bảng đáp án cuối đề, chữ gạch chân/in đậm/tô đỏ/tô vàng, lời giải sẵn) ghi rõ "Theo đáp án gốc: ..." và giữ nguyên đáp án đó. Khi tự giải hoặc tự sinh câu hỏi: giải chi tiết TỪNG BƯỚC (đặt điều kiện xác định, từng bước biến đổi đại số/đạo hàm/tích phân/hình học, tuyệt đối không viết chung chung bỏ bước) rồi mới chốt.',
+            },
+            verification_check: {
+              type: Type.STRING,
+              description:
+                'Kiểm tra ngược bằng thay số (Back-Substitution Check): thay trực tiếp nghiệm/giá trị vừa tìm được vào giả thiết ban đầu của đề bài để kiểm chứng 100%, xác nhận khớp đúng duy nhất 1 phương án A/B/C/D.',
             },
             correct_answer: {
               type: Type.STRING,
               enum: ['A', 'B', 'C', 'D'],
-              description: 'Đáp án đúng chốt sau bước scratchpad_calculation hoặc lấy chính xác 100% từ đáp án đề gốc.',
+              description: 'Chốt đúng 1 ký tự A, B, C hoặc D khớp tuyệt đối với kết quả vừa tính.',
             },
             explanation: {
               type: Type.STRING,
-              description: 'Lời giải ngắn gọn giải thích vì sao chọn đáp án đó.',
+              description:
+                'Lời giải chi tiết từng bước từ đầu đến cuối (cấm giải chung chung) và chốt phương án đúng ở cuối.',
             },
           }),
         },
@@ -466,7 +498,7 @@ function buildExamSchema(includeFigures: boolean): Schema {
           ],
           propertyOrdering: orderWithFigures(
             ['question_number', 'points', 'prompt'],
-            ['scratchpad_calculation', 'statements', 'explanation']
+            ['scratchpad_calculation', 'verification_check', 'statements', 'explanation']
           ),
           properties: withFigures({
             question_number: { type: Type.INTEGER },
@@ -478,7 +510,12 @@ function buildExamSchema(includeFigures: boolean): Schema {
             scratchpad_calculation: {
               type: Type.STRING,
               description:
-                'BẮT BUỘC viết trước statements. Phân tích tính toán từng ý a, b, c, d, kiểm tra kỹ điều kiện biên, dấu bất đẳng thức và làm tròn số trước khi gán is_true.',
+                'BẮT BUỘC viết trước statements. Giải tường minh từng ý a, b, c, d, tính ra giá trị cụ thể, kiểm tra điều kiện biên và dấu bất đẳng thức.',
+            },
+            verification_check: {
+              type: Type.STRING,
+              description:
+                'Kiểm tra ngược từng mệnh đề a, b, c, d bằng thay số/kiểm chứng phản ví dụ trước khi chốt is_true.',
             },
             statements: {
               type: Type.ARRAY,
@@ -492,7 +529,11 @@ function buildExamSchema(includeFigures: boolean): Schema {
                 },
               },
             },
-            explanation: { type: Type.STRING },
+            explanation: {
+              type: Type.STRING,
+              description:
+                'Chốt rõ từng ý a) Đúng/Sai, b) Đúng/Sai, c) Đúng/Sai, d) Đúng/Sai kèm giá trị tính được cụ thể của từng ý.',
+            },
           }),
         },
       },
@@ -512,7 +553,7 @@ function buildExamSchema(includeFigures: boolean): Schema {
           ],
           propertyOrdering: orderWithFigures(
             ['question_number', 'points', 'prompt'],
-            ['scratchpad_calculation', 'correct_answer', 'accepted_variants', 'explanation']
+            ['scratchpad_calculation', 'verification_check', 'correct_answer', 'accepted_variants', 'explanation']
           ),
           properties: withFigures({
             question_number: { type: Type.INTEGER },
@@ -528,18 +569,27 @@ function buildExamSchema(includeFigures: boolean): Schema {
             scratchpad_calculation: {
               type: Type.STRING,
               description:
-                'BẮT BUỘC viết trước correct_answer. Giải nháp chi tiết từng bước, kiểm tra điều kiện biên và quy tắc làm tròn số theo đúng yêu cầu đề bài.',
+                'BẮT BUỘC viết trước correct_answer. Giải chi tiết từng bước (không bỏ bước), kiểm tra ĐKXĐ và quy tắc làm tròn số theo đúng yêu cầu đề bài.',
+            },
+            verification_check: {
+              type: Type.STRING,
+              description:
+                'Kiểm tra ngược bằng thay số vào giả thiết ban đầu của đề bài và xác nhận đáp số là con số duy nhất không kèm đơn vị.',
             },
             correct_answer: {
               type: Type.STRING,
-              description: 'Giá trị đáp án số học duy nhất, gọn gàng sau khi kiểm chứng và làm tròn đúng chuẩn (ví dụ: 12.5 hoặc -3).',
+              description:
+                'CHỈ xuất ra con số cụ thể duy nhất (VD: "12,5" hoặc "-3"), tuyệt đối KHÔNG kèm đơn vị hay lời giải thích.',
             },
             accepted_variants: {
               type: Type.ARRAY,
               items: { type: Type.STRING },
-              description: 'Các cách viết tương đương chấp nhận được (ví dụ: ["12,5", "25/2"]).',
+              description: 'Các cách viết số tương đương chấp nhận được (ví dụ: ["12.5", "25/2"]).',
             },
-            explanation: { type: Type.STRING },
+            explanation: {
+              type: Type.STRING,
+              description: 'Lời giải chi tiết từng bước dẫn tới đáp số cuối cùng.',
+            },
           }),
         },
       },
@@ -551,7 +601,7 @@ function buildExamSchema(includeFigures: boolean): Schema {
           required: ['question_number', 'points', 'prompt', 'scratchpad_calculation', 'solution', 'rubric'],
           propertyOrdering: orderWithFigures(
             ['question_number', 'points', 'prompt'],
-            ['scratchpad_calculation', 'solution', 'rubric']
+            ['scratchpad_calculation', 'verification_check', 'solution', 'rubric']
           ),
           properties: withFigures({
             question_number: { type: Type.INTEGER },
@@ -562,15 +612,22 @@ function buildExamSchema(includeFigures: boolean): Schema {
             prompt: { type: Type.STRING },
             scratchpad_calculation: {
               type: Type.STRING,
-              description: 'Nháp kiểm chứng phép tính và đáp số trước khi viết lời giải chuẩn.',
+              description:
+                'Giải nháp tường minh từng phép biến đổi, dấu bằng xảy ra khi nào và đáp số cuối trước khi viết lời giải chuẩn.',
+            },
+            verification_check: {
+              type: Type.STRING,
+              description:
+                'Thay ngược nghiệm/giá trị vừa tìm được vào giả thiết ban đầu để kiểm chứng 100% tính đúng đắn.',
             },
             solution: {
               type: Type.STRING,
-              description: 'Lời giải tự luận mẫu chuẩn sư phạm từng bước.',
+              description:
+                'Lời giải tự luận chi tiết từng bước (không viết chung chung), kèm dòng kết luận **Vậy ...** in đậm ở cuối.',
             },
             rubric: {
               type: Type.ARRAY,
-              description: 'Thang điểm chấm từng bước chi tiết (VD: Bước 1: 0.25đ, Bước 2: 0.5đ).',
+              description: 'Thang điểm chấm chi tiết tới 0.25 điểm cho từng bước giải.',
               items: {
                 type: Type.OBJECT,
                 required: ['step', 'description', 'points'],
@@ -948,19 +1005,47 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     };
   });
 
+  const sanitizeShortAnswerValue = (rawVal: unknown): string => {
+    const trimmed = String(rawVal ?? '').trim();
+    if (!trimmed) return '';
+    const latexFracMatch = trimmed.match(
+      /^(?:đáp\s*số\s*[:=]\s*|[a-zA-Z]\s*=\s*)?\$?\s*\\frac\{(-?\d+)\}\{(\d+)\}\s*\$?$/i
+    );
+    if (latexFracMatch) {
+      return `${latexFracMatch[1]}/${latexFracMatch[2]}`;
+    }
+    const pureMatch = trimmed.match(
+      /^(?:đáp\s*số\s*[:=]\s*|kết\s*quả\s*[:=]\s*|[a-zA-Z]\s*=\s*)?\$?\s*(-?\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?)\s*(?:\$|°|\\circ|%|cm|dm|mm|km|m|kg|g|lít|ml|giờ|phút|giây|ngày|năm|tháng|đồng|nghìn\s*đồng|triệu\s*đồng|tỷ\s*đồng|triệu|tỷ|ngàn|cái|chiếc|học\s*sinh|người|độ|rad|đvdt|đvtt)?\s*\$?$/i
+    );
+    if (pureMatch) {
+      return pureMatch[1].replace(/\s+/g, '');
+    }
+    return trimmed.replace(/^\$+|\$+$/g, '').trim();
+  };
+
   const short_answer = (raw.short_answer || []).map((q, idx) => {
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
     const cleanedPrompt = cleanPromptPrefix(q.prompt);
+    const cleanedCorrect = sanitizeShortAnswerValue(q.correct_answer);
+    const baseVariants = Array.isArray(q.accepted_variants)
+      ? q.accepted_variants.map((v) => sanitizeShortAnswerValue(v)).filter(Boolean)
+      : [];
+    const variantSet = new Set<string>(baseVariants);
+    if (cleanedCorrect.includes(',')) {
+      variantSet.add(cleanedCorrect.replace(/,/g, '.'));
+    } else if (cleanedCorrect.includes('.')) {
+      variantSet.add(cleanedCorrect.replace(/\./g, ','));
+    }
+    variantSet.delete(cleanedCorrect);
+
     return {
       question_number: Number(q.question_number) || idx + 1,
       points: Number(q.points) > 0 ? Number(q.points) : 0.5,
       prompt: cleanedPrompt,
       ...buildFigureFields(q, cleanedPrompt),
       ...(scratchpad ? { scratchpad_calculation: scratchpad } : {}),
-      correct_answer: String(q.correct_answer ?? '').trim(),
-      accepted_variants: Array.isArray(q.accepted_variants)
-        ? q.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
-        : [],
+      correct_answer: cleanedCorrect,
+      accepted_variants: Array.from(variantSet),
       explanation: normalizeQuestionContent(q.explanation || '').trim(),
     };
   });
@@ -1000,12 +1085,170 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
   };
 }
 
+export const EXPLICIT_SOLUTION_AND_VERIFICATION_RULES = `QUY TẮC BẮT BUỘC VỀ LỜI GIẢI TƯỜNG MINH & KIỂM CHỨNG ĐÁP ÁN (CẤM GIẢI CHUNG CHUNG):
+1. CẤM VIẾT CHUNG CHUNG / BỎ BƯỚC:
+   - Tuyệt đối KHÔNG dùng các cụm từ né tránh làm tắt như "Giải phương trình trên ta được...", "Tương tự ta tìm được...", "Áp dụng bất đẳng thức ta có kết quả...", "Dễ thấy...", "Biến đổi tương đương thu được..." mà bỏ qua biến đổi trung gian hoặc không ra số cuối.
+   - BẮT BUỘC trình bày tường minh: điều kiện xác định, công thức áp dụng, từng bước biến đổi đại số/hình học, dấu bằng ("=") xảy ra khi nào (với bài GTLN/GTNN/BĐT) và tính ra GIÁ TRỊ CỤ THỂ CUỐI CÙNG.
+2. KIỂM TRA NGƯỢC BẰNG THAY SỐ (BACK-SUBSTITUTION CHECK):
+   - Trước khi xuất đáp án cuối cùng, BẮT BUỘC thay ngược nghiệm/giá trị tham số/đáp số vừa tìm được trở lại giả thiết ban đầu của đề bài ngay trong trường "verification_check" để kiểm chứng 100% tính đúng đắn trước khi chốt "correct_answer".
+3. ĐỊNH DẠNG CHỐT ĐÁP ÁN CHUẨN:
+   - Phần I (Trắc nghiệm 4 lựa chọn): "correct_answer" CHỈ ghi đúng 1 ký tự A, B, C hoặc D khớp tuyệt đối với kết quả vừa tính; cuối "explanation" chốt rõ phương án (VD: "Chọn B.").
+   - Phần II (Đúng/Sai): "explanation" PHẢI chốt rõ từng ý "a) Đúng" / "a) Sai", "b) Đúng" / "b) Sai", "c) Đúng" / "c) Sai", "d) Đúng" / "d) Sai" kèm giá trị tính được của từng ý, khớp tuyệt đối với trường is_true.
+   - Phần III (Trả lời ngắn): "correct_answer" CHỈ xuất ra CON SỐ CỤ THỂ DUY NHẤT (VD: "12,5" hoặc "-3"), tuyệt đối KHÔNG kèm đơn vị, tên biến hay lời giải thích; kèm dạng viết số tương đương (dấu chấm/phẩy/phân số) trong "accepted_variants".
+   - Phần IV (Tự luận / HSG): Chia rõ từng ý nhỏ kèm thang điểm chi tiết tới 0.25 điểm trong "rubric" (tổng điểm các bước bằng đúng points) và bắt buộc có dòng kết luận "**Vậy ...**" in đậm ở cuối "solution".`;
+
+const HIGH_DIFFICULTY_EXAM_RE =
+  /(?:học\s*sinh\s*giỏi|\bhsg\b|vận\s*dụng\s*cao|\bvdc\b|(?:trường|lớp|đề|thi|môn|toán)\s*chuyên(?!\s*đề)\b|\bchuyên\s*(?:toán|lý|hóa|sinh|tin|anh)\b|olympic|kỳ\s*thi\s*chọn\s*đội\s*tuyển)/i;
+
+const HIGH_DIFFICULTY_TOPIC_RE =
+  /(?:vận\s*dụng\s*cao|\bvdc\b|học\s*sinh\s*giỏi|\bhsg\b|bất\s*đẳng\s*thức|giá\s*trị\s*lớn\s*nhất|giá\s*trị\s*nhỏ\s*nhất|\bgtln\b|\bgtnn\b|tìm\s*(?:tất\s*cả\s*)?(?:các\s*)?(?:giá\s*trị\s*(?:nguyên\s*)?(?:của\s*)?)?tham\s*số|\btham\s*số\s*[a-z]\b|cực\s*trị.*(?:không\s*gian|hình|tham\s*số)|khoảng\s*cách\s*giữa\s*hai\s*đường\s*thẳng\s*chéo\s*nhau|thể\s*tích.*(?:lớn\s*nhất|nhỏ\s*nhất|tham\s*số)|nghiệm\s*nguyên|phương\s*trình\s*hàm|dãy\s*số\s*truy\s*hồi|(?:tổ\s*hợp|xác\s*suất).*(?:khó|chia\s*hết|ít\s*nhất|không\s*quá|vận\s*dụng))/i;
+
+export interface DifficultyRoutingInput {
+  examTitle?: string;
+  examDescription?: string;
+  promptText?: string;
+  part?: ExamMatrixPartKey;
+  startQuestionNumber?: number;
+  count?: number;
+  totalInSection?: number;
+  questionPrompts?: string[];
+  extraText?: string;
+  forceDeepReasoning?: boolean;
+  standardModelChain?: readonly GeminiModelCandidate[];
+}
+
+export interface DifficultyRoutingDecision {
+  useDeepReasoning: boolean;
+  reasons: string[];
+  modelChain: readonly GeminiModelCandidate[];
+  firstChunkTimeoutMs: number;
+  totalBudgetMs: number;
+}
+
+/**
+ * Phân luồng độ khó thông minh:
+ * - Đề HSG / Chuyên / Vận dụng cao (VDC) hoặc câu khó cuối phần -> gemini-2.5-pro (fallback gemini-2.5-flash thinkingBudget 8192).
+ * - Câu Nhận biết / Thông hiểu cơ bản -> chuỗi nhanh Flash / Flash-Lite tránh timeout.
+ */
+export function detectSmartDifficultyRouting(
+  input: DifficultyRoutingInput
+): DifficultyRoutingDecision {
+  const reasons: string[] = [];
+
+  if (input.forceDeepReasoning) {
+    reasons.push('force_deep_reasoning');
+  }
+
+  const examContextText = [
+    input.examTitle || '',
+    input.examDescription || '',
+    input.extraText || '',
+  ]
+    .join(' ')
+    .trim();
+
+  if (examContextText && HIGH_DIFFICULTY_EXAM_RE.test(examContextText)) {
+    reasons.push('exam_level_hsg_chuyen_vdc');
+  }
+
+  const startNum = Math.max(1, input.startQuestionNumber ?? 1);
+  const count = Math.max(1, input.count ?? 1);
+  const endNum = startNum + count - 1;
+  const totalInSection =
+    typeof input.totalInSection === 'number' && input.totalInSection > 0
+      ? input.totalInSection
+      : undefined;
+
+  const isSingleQuestion = count === 1;
+  const topicCheckText = [
+    ...(input.questionPrompts || []),
+    isSingleQuestion || !totalInSection || totalInSection <= 4 ? input.promptText || '' : '',
+  ]
+    .join(' ')
+    .trim();
+
+  if (topicCheckText && HIGH_DIFFICULTY_TOPIC_RE.test(topicCheckText)) {
+    reasons.push('complex_math_topic');
+  }
+
+  if (input.part) {
+    if (totalInSection) {
+      if (input.part === 'multiple_choice') {
+        if (
+          (totalInSection >= 8 && startNum > Math.ceil(totalInSection * 0.6)) ||
+          (isSingleQuestion && endNum >= Math.max(8, totalInSection - 2))
+        ) {
+          reasons.push('end_of_mc_section');
+        }
+      } else if (input.part === 'true_false') {
+        if (
+          (totalInSection >= 3 && startNum >= Math.ceil(totalInSection * 0.5) + 1) ||
+          (totalInSection === 2 && startNum >= 2)
+        ) {
+          reasons.push('end_of_tf_section');
+        }
+      } else if (input.part === 'short_answer') {
+        if (
+          (totalInSection >= 3 && startNum >= Math.ceil(totalInSection * 0.5) + 1) ||
+          (totalInSection >= 2 && isSingleQuestion && endNum === totalInSection)
+        ) {
+          reasons.push('end_of_sa_section');
+        }
+      } else if (input.part === 'essay') {
+        if (totalInSection >= 2 && endNum >= totalInSection && startNum >= totalInSection) {
+          reasons.push('end_of_essay_section');
+        }
+      }
+    } else if (isSingleQuestion) {
+      if (
+        (input.part === 'multiple_choice' && endNum >= 10) ||
+        (input.part === 'true_false' && endNum >= 3) ||
+        (input.part === 'short_answer' && endNum >= 3) ||
+        (input.part === 'essay' && endNum >= 2)
+      ) {
+        reasons.push('end_position_single_question');
+      }
+    }
+  }
+
+  const useDeepReasoning = reasons.length > 0;
+  if (useDeepReasoning) {
+    return {
+      useDeepReasoning: true,
+      reasons,
+      modelChain: GEMINI_DEEP_REASONING_CHAIN,
+      firstChunkTimeoutMs: 32_000,
+      totalBudgetMs: 56_000,
+    };
+  }
+
+  return {
+    useDeepReasoning: false,
+    reasons: [],
+    modelChain: input.standardModelChain || GEMINI_MATRIX_MODEL_CHAIN,
+    firstChunkTimeoutMs: 18_000,
+    totalBudgetMs: 48_000,
+  };
+}
+
 export async function parseExamWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
   apiKey?: string;
 }): Promise<ParsedExamData> {
   const ai = getGeminiClient(params.apiKey);
+
+  const textSnippet = params.parts
+    .map((p) => (typeof p.text === 'string' ? p.text : ''))
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 6000);
+
+  const routing = detectSmartDifficultyRouting({
+    examTitle: params.fallbackTitle || '',
+    extraText: textSnippet,
+    standardModelChain: GEMINI_FREE_MODEL_CHAIN,
+  });
 
   const systemInstruction = `Bạn là chuyên gia giáo dục môn Toán cấp THPT tại Việt Nam (chuẩn chương trình Bộ GD&ĐT).
 Nhiệm vụ của bạn:
@@ -1020,11 +1263,8 @@ Nhiệm vụ của bạn:
      + Bảng đáp án / Đáp án ở cuối đề (VD: 1.A, 2.C, bảng P.I/P.II/P.III...) hoặc phần Hướng dẫn giải chi tiết;
      + Đánh dấu phương án đúng ngay trong đề (chữ gạch chân <u>A.</u>, chữ in đậm <strong>A.</strong>, tô chữ màu đỏ/xanh hoặc tô nền vàng highlight trong đề Word/PDF/Ảnh).
      -> NẾU ĐỀ ĐÃ CÓ SẴN ĐÁP ÁN: Bắt buộc lấy đúng 100% theo đáp án của đề gốc, tuyệt đối KHÔNG tự ý đổi đáp án khác! Ghi rõ "Theo đáp án gốc: ..." trong scratchpad_calculation.
-   - Bước B (Giải nháp Chain-of-Thought cho các câu CHƯA có sẵn đáp án):
-     + Với mỗi câu hỏi, BẮT BUỘC hoàn thành giải nháp từng bước trong trường "scratchpad_calculation" TRƯỚC KHI chốt "correct_answer" hoặc "statements": đặt điều kiện xác định, tính đạo hàm/nguyên hàm/tích phân, giải phương trình/bất phương trình, kiểm chứng thử lại nghiệm và đối chiếu khớp với đúng phương án A, B, C, D.
-     + Với Phần II (Đúng/Sai 4 ý a, b, c, d): giải và kiểm tra từng mệnh đề một cách độc lập, soi kỹ dấu >, >=, <, <=, điều kiện biên, tính liên tục/khả vi.
-     + Với Phần III (Trả lời ngắn): tính toán chính xác, đối chiếu đơn vị đo và quy tắc làm tròn số (hàng phần trăm, hàng phần chục, số nguyên...) theo đúng yêu cầu đề bài.
-   - Với Phần IV (Tự luận): viết lời giải chi tiết chuẩn sư phạm và chia thang điểm Rubric từng bước cụ thể (sao cho tổng điểm các bước bằng điểm của câu).
+   - Bước B (Giải chi tiết từng bước & Kiểm chứng ngược cho các câu CHƯA có sẵn đáp án):
+     + ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 4. Định dạng LaTeX & JSON cực kỳ cẩn thận:
    - Bọc mọi biểu thức Toán bằng $...$ (nội tuyến) hoặc $$...$$ (hiển thị riêng dòng).
    - Trong chuỗi JSON trả về, MỌI dấu gạch chéo ngược của LaTeX PHẢI được escape thành hai dấu (ví dụ: "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge") để JSON hợp lệ tuyệt đối.
@@ -1057,6 +1297,9 @@ Nhiệm vụ của bạn:
     parts: params.parts,
     systemInstruction,
     responseSchema: EXAM_EXTRACTION_SCHEMA,
+    modelChain: routing.modelChain,
+    firstChunkTimeoutMs: routing.useDeepReasoning ? routing.firstChunkTimeoutMs : 22_000,
+    totalBudgetMs: routing.useDeepReasoning ? routing.totalBudgetMs : 52_000,
   });
 
   // Giữ tạm mã ảnh DOCX_IMG_k trong options/statements qua bước chuẩn hóa trước khi route upload thành URL thật;
@@ -1071,16 +1314,30 @@ Nhiệm vụ của bạn:
   const restoreDocxTokens = (text: string): string =>
     text.replace(/\[\[__(DOCX_IMG_\d+)__\]\]/gi, '<img src="$1" />');
 
+  const withMergedVerification = <T extends Record<string, unknown>>(q: T): T => {
+    const rawScratch =
+      typeof q.scratchpad_calculation === 'string' ? q.scratchpad_calculation.trim() : '';
+    const rawVerify =
+      typeof q.verification_check === 'string' ? q.verification_check.trim() : '';
+    if (!rawVerify) return q;
+    const combined = [rawScratch, `[Kiểm chứng] ${rawVerify}`].filter(Boolean).join('\n');
+    return {
+      ...q,
+      scratchpad_calculation: combined,
+    };
+  };
+
   const prepped: ParsedExamData = {
     ...parsed,
     multiple_choice: Array.isArray(parsed?.multiple_choice)
       ? parsed.multiple_choice.map((q) => {
+          const merged = withMergedVerification(q as unknown as Record<string, unknown>);
           const fallbackRef =
             !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
               ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
               : undefined;
           return {
-            ...q,
+            ...(merged as unknown as typeof q),
             ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
             ...(Array.isArray(q.options)
               ? {
@@ -1095,12 +1352,13 @@ Nhiệm vụ của bạn:
       : [],
     true_false: Array.isArray(parsed?.true_false)
       ? parsed.true_false.map((q) => {
+          const merged = withMergedVerification(q as unknown as Record<string, unknown>);
           const fallbackRef =
             !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
               ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
               : undefined;
           return {
-            ...q,
+            ...(merged as unknown as typeof q),
             ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
             ...(Array.isArray(q.statements)
               ? {
@@ -1115,20 +1373,26 @@ Nhiệm vụ của bạn:
       : [],
     short_answer: Array.isArray(parsed?.short_answer)
       ? parsed.short_answer.map((q) => {
+          const merged = withMergedVerification(q as unknown as Record<string, unknown>);
           const fallbackRef =
             !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
               ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
               : undefined;
-          return fallbackRef ? { ...q, source_image_ref: fallbackRef } : q;
+          return fallbackRef
+            ? { ...(merged as unknown as typeof q), source_image_ref: fallbackRef }
+            : (merged as unknown as typeof q);
         })
       : [],
     essay: Array.isArray(parsed?.essay)
       ? parsed.essay.map((q) => {
+          const merged = withMergedVerification(q as unknown as Record<string, unknown>);
           const fallbackRef =
             !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
               ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
               : undefined;
-          return fallbackRef ? { ...q, source_image_ref: fallbackRef } : q;
+          return fallbackRef
+            ? { ...(merged as unknown as typeof q), source_image_ref: fallbackRef }
+            : (merged as unknown as typeof q);
         })
       : [],
   };
@@ -1329,7 +1593,10 @@ QUY TẮC:
   };
 }
 
-function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
+function getSectionJsonTemplate(
+  part: ExamMatrixPartKey,
+  deepReasoning = false
+): string {
   if (part === 'multiple_choice') {
     return `{
   "questions": [
@@ -1337,8 +1604,12 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
       "question_number": 1,
       "points": 0.25,
       "question_text": "Nội dung đề bài chặt chẽ, đầy đủ dữ kiện, bọc công thức trong $...$ (không ghi Câu 1:)",
-      "step_by_step_solution": "Giải chi tiết từng bước từ đầu đến cuối, kiểm tra ĐKXĐ, đối chiếu đảm bảo chỉ có duy nhất 1 đáp án đúng (súc tích 2-4 dòng).",
-      "verification_check": "Xác nhận câu hỏi không phụ thuộc hình vẽ bị thiếu, đúng học kỳ và số liệu khớp 100% đáp án chốt.",
+      "step_by_step_solution": "${
+        deepReasoning
+          ? 'Giải tường minh TỪNG BƯỚC: nêu ĐKXĐ, từng phép biến đổi đại số/đạo hàm/hình học/BĐT, dấu bằng xảy ra khi nào và tính ra giá trị cụ thể (cấm viết chung chung bỏ bước).'
+          : 'Giải chi tiết từng bước từ đầu đến cuối, nêu ĐKXĐ, không bỏ bước biến đổi trung gian.'
+      }",
+      "verification_check": "Thay ngược kết quả vừa tính vào giả thiết đề bài (Back-Substitution Check), xác nhận chỉ có duy nhất 1 phương án đúng, không phụ thuộc hình thiếu.",
       "options": [
         { "label": "A", "text": "..." },
         { "label": "B", "text": "..." },
@@ -1346,7 +1617,11 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
         { "label": "D", "text": "..." }
       ],
       "correct_answer": "A",
-      "explanation": "Lời giải súc tích 2-3 dòng nêu công thức cốt lõi và đáp án."
+      "explanation": "${
+        deepReasoning
+          ? 'Lời giải chi tiết đầy đủ các bước biến đổi và kết luận chốt đáp án (VD: Chọn A.).'
+          : 'Lời giải chi tiết từng bước rõ ràng và chốt phương án chọn.'
+      }"
     }
   ]
 }`;
@@ -1358,15 +1633,15 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
       "question_number": 1,
       "points": 1.0,
       "question_text": "Nội dung dẫn chung chặt chẽ, đầy đủ hàm số/giả thiết (không tham chiếu hình vẽ thiếu)...",
-      "step_by_step_solution": "Kiểm chứng tính toán lần lượt từng ý a, b, c, d rõ ràng không mơ hồ (súc tích mỗi ý 1 dòng).",
-      "verification_check": "Xác nhận không phụ thuộc hình vẽ thiếu, đúng học kỳ, mỗi ý Đúng/Sai chuẩn xác 100%.",
+      "step_by_step_solution": "Tính toán và chứng minh tường minh từng ý a, b, c, d với con số/biểu thức cụ thể, kiểm tra kỹ dấu >, >=, biên và ĐKXĐ.",
+      "verification_check": "Thay số kiểm chứng lại từng ý a, b, c, d trước khi chốt Đúng/Sai.",
       "statements": [
         { "label": "a", "text": "Mệnh đề a...", "is_true": true },
         { "label": "b", "text": "Mệnh đề b...", "is_true": false },
         { "label": "c", "text": "Mệnh đề c...", "is_true": true },
         { "label": "d", "text": "Mệnh đề d...", "is_true": false }
       ],
-      "explanation": "Giải thích súc tích mỗi ý 1 dòng."
+      "explanation": "Chốt rõ từng ý a) Đúng/Sai, b) Đúng/Sai, c) Đúng/Sai, d) Đúng/Sai kèm giá trị cụ thể vừa tính."
     }
   ]
 }`;
@@ -1378,11 +1653,11 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
       "question_number": 1,
       "points": 0.5,
       "question_text": "Nội dung câu hỏi (ghi rõ quy tắc làm tròn nếu kết quả thập phân, không chèn Đáp số: ....)",
-      "step_by_step_solution": "Giải chi tiết từng bước, kiểm tra ĐKXĐ và kiểm tra làm tròn đúng chuẩn (2-4 dòng súc tích).",
-      "verification_check": "Xác nhận số liệu đẹp/chính xác, đáp án số học duy nhất khớp 100%.",
-      "correct_answer": "12.5",
-      "accepted_variants": ["12,5", "25/2"],
-      "explanation": "Lời giải súc tích 2-3 dòng ra đáp số."
+      "step_by_step_solution": "Giải từng bước tường minh từ ĐKXĐ đến từng phép biến đổi trung gian và quy tắc làm tròn số chuẩn.",
+      "verification_check": "Thay ngược đáp số vào giả thiết đề bài kiểm chứng 100%, xác nhận correct_answer chỉ là 1 con số duy nhất không kèm đơn vị.",
+      "correct_answer": "12,5",
+      "accepted_variants": ["12.5", "25/2"],
+      "explanation": "Lời giải chi tiết từng bước dẫn tới con số đáp án."
     }
   ]
 }`;
@@ -1393,12 +1668,13 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
       "question_number": 1,
       "points": 1.0,
       "question_text": "Nội dung câu tự luận chặt chẽ, đầy đủ giả thiết...",
-      "step_by_step_solution": "Giải chi tiết từng bước từ đầu đến cuối, kiểm tra ĐKXĐ và đối chiếu nghiệm.",
-      "verification_check": "Xác nhận câu hỏi rõ ràng, đúng học kỳ, tổng điểm Rubric bằng đúng points.",
-      "solution": "Lời giải mẫu sư phạm súc tích, chuẩn xác từng bước.",
+      "step_by_step_solution": "Giải nháp tường minh mọi phép biến đổi đại số/hình học, điều kiện dấu bằng và tính ra đáp số cuối cùng.",
+      "verification_check": "Thay ngược kết quả vào giả thiết kiểm chứng 100% và kiểm tra tổng điểm rubric bằng đúng points.",
+      "solution": "Lời giải mẫu chi tiết từng ý (cấm viết chung chung), có dòng **Vậy ...** in đậm kết luận ở cuối.",
       "rubric": [
-        { "step": "Bước 1", "description": "Đặt điều kiện / thiết lập phương trình", "points": 0.5 },
-        { "step": "Bước 2", "description": "Giải ra kết quả và kết luận", "points": 0.5 }
+        { "step": "Ý 1 - Bước 1", "description": "Nêu điều kiện / thiết lập bài toán", "points": 0.25 },
+        { "step": "Ý 1 - Bước 2", "description": "Biến đổi trung gian", "points": 0.5 },
+        { "step": "Kết luận", "description": "Chốt kết quả cuối cùng", "points": 0.25 }
       ]
     }
   ]
@@ -1530,6 +1806,7 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
   part: ExamMatrixPartKey;
   count: number;
   startQuestionNumber?: number;
+  totalInSection?: number;
   pointsPerQuestion: number;
   examTitle: string;
   examDescription: string;
@@ -1547,18 +1824,26 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
   const ai = getGeminiClient(params.apiKey);
   const startNum = Math.max(1, params.startQuestionNumber ?? 1);
 
+  const routing = detectSmartDifficultyRouting({
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    promptText: [params.sectionInstruction, params.matrixSummary, params.promptText]
+      .filter(Boolean)
+      .join('\n'),
+    part: params.part,
+    startQuestionNumber: startNum,
+    count: params.count,
+    totalInSection: params.totalInSection,
+    standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
+  });
+
   const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT.
 
 NHIỆM VỤ: Biên soạn ĐÚNG ${params.count} câu hỏi cho ${EXAM_PART_NAME_MAP[params.part]} (đánh số từ ${startNum} đến ${startNum + params.count - 1}), mỗi câu khoảng ${params.pointsPerQuestion} điểm.
 
 ${STRICT_MATH_QUALITY_RULES}
 
-CƠ CHẾ TỰ GIẢI NGƯỢC & KIỂM CHỨNG CHÉO TRƯỚC KHI CHỐT ĐÁP ÁN:
-- Với MỖI câu hỏi, bắt buộc viết JSON theo ĐÚNG trình tự 4 bước:
-  1) "question_text": Đề bài đầy đủ, chặt chẽ.
-  2) "step_by_step_solution": Giải chi tiết từng bước từ đầu đến cuối, kiểm tra ĐKXĐ và kiểm tra xem có khả năng xảy ra 2 đáp án đúng hay lỗ hổng logic không (viết súc tích 2–4 dòng cốt lõi để tối ưu tốc độ).
-  3) "verification_check": Xác nhận ngắn gọn rằng câu hỏi không phụ thuộc hình vẽ thiếu dữ liệu, đúng học kỳ, số liệu khớp 100% đáp án.
-  4) "correct_answer" / "statements" / "rubric": CHỈ CHỐT sau khi đã giải và kiểm chứng xong ở bước 2–3.
+${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 
 ĐỊNH DẠNG CHUẨN KATEX & WEB:
 - Mọi công thức Toán bọc bằng $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).
@@ -1567,7 +1852,7 @@ CƠ CHẾ TỰ GIẢI NGƯỢC & KIỂM CHỨNG CHÉO TRƯỚC KHI CHỐT ĐÁP 
 - Tuyệt đối KHÔNG sinh <svg>, ASCII art, <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU:
-${getSectionJsonTemplate(params.part)}`;
+${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
 
   const userPromptSections = [
     `ĐỀ THI: ${params.examTitle} (${params.examDescription})`,
@@ -1591,10 +1876,10 @@ ${getSectionJsonTemplate(params.part)}`;
     ai,
     parts: requestParts,
     systemInstruction,
-    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    modelChain: routing.modelChain,
     temperature: 0.1,
-    firstChunkTimeoutMs: 18_000,
-    totalBudgetMs: 48_000,
+    firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
+    totalBudgetMs: routing.totalBudgetMs,
   });
 
   const questions = normalizeSectionQuestions({
@@ -1621,6 +1906,7 @@ export async function generateSimilarExamSectionWithGemini(params: {
   sourceTitle: string;
   examDescription: string;
   startQuestionNumber?: number;
+  totalInSection?: number;
   sourceQuestions: SimilarSourceQuestionInput[];
   avoidTopics?: string[];
   apiKey?: string;
@@ -1632,6 +1918,17 @@ export async function generateSimilarExamSectionWithGemini(params: {
   const ai = getGeminiClient(params.apiKey);
   const startNum = Math.max(1, params.startQuestionNumber ?? 1);
   const count = params.sourceQuestions.length;
+
+  const routing = detectSmartDifficultyRouting({
+    examTitle: `${params.examTitle} ${params.sourceTitle}`,
+    examDescription: params.examDescription,
+    part: params.part,
+    startQuestionNumber: startNum,
+    count,
+    totalInSection: params.totalInSection,
+    questionPrompts: params.sourceQuestions.map((q) => q.prompt),
+    standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
+  });
 
   const modeRule =
     params.variationMode === 'numbers_and_expressions'
@@ -1650,15 +1947,16 @@ ${modeRule}
 
 ${STRICT_MATH_QUALITY_RULES}
 
+${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+
 QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ:
 1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc cột và hàng phân cách "| --- | --- |" (ngăn cách mỗi hàng bằng \\n), nhưng PHẢI THAY TOÀN BỘ các con số bên trong bảng và tính lại toàn bộ đáp án theo bảng mới.
 2. CÂU GỐC CÓ HÌNH VẼ / ĐỒ THỊ (has_original_figure = true hoặc có cụm "như hình vẽ"): Tuyệt đối KHÔNG giữ lại tham chiếu hình vẽ bị thiếu. BẮT BUỘC chuyển sang đề bài tự giải hoàn chỉnh bằng công thức hàm số cụ thể, tọa độ điểm, giả thiết hình học rõ ràng bằng chữ hoặc bảng biến thiên/bảng giá trị Markdown.
 3. ĐÚNG / SAI (nếu là Phần II): Thay đổi cân bằng & ngẫu nhiên tổ hợp Đúng/Sai giữa các mệnh đề a, b, c, d thay vì lặp máy móc chuỗi Đúng/Sai giống y câu gốc, và kiểm chứng riêng rẽ từng mệnh đề.
-4. TỰ GIẢI NHÁP TRƯỚC KHI CHỐT ĐÁP ÁN: Với mỗi câu hỏi trong JSON, bắt buộc viết lần lượt: "question_number", "points" (giữ đúng điểm câu gốc), "question_text", "step_by_step_solution" (giải chi tiết từng bước để tính kết quả mới chính xác 100%, số liệu đẹp), "verification_check" (xác nhận số liệu mới khác hẳn câu gốc, không phụ thuộc hình thiếu, 1 đáp án duy nhất), rồi mới chốt "options"+"correct_answer" / "statements" / "correct_answer"+"accepted_variants" / "solution"+"rubric" (tổng điểm rubric PHẢI bằng đúng points câu gốc).
-5. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <svg>, <br> hay <img>.
+4. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <svg>, <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU SAU:
-${getSectionJsonTemplate(params.part)}`;
+${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
 
   const runBatch = async (
     slice: SimilarSourceQuestionInput[],
@@ -1699,10 +1997,10 @@ ${getSectionJsonTemplate(params.part)}`;
       ai,
       parts: [{ text: userPrompt }],
       systemInstruction,
-      modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+      modelChain: routing.modelChain,
       temperature: 0.2,
-      firstChunkTimeoutMs: 18_000,
-      totalBudgetMs: 48_000,
+      firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
+      totalBudgetMs: routing.totalBudgetMs,
     });
 
     const qs = normalizeSectionQuestions({
@@ -1788,6 +2086,7 @@ export async function regenerateSingleQuestionWithGemini(params: {
   part: ExamMatrixPartKey;
   mode: SingleQuestionRegenerateMode;
   questionNumber: number;
+  totalInSection?: number;
   points: number;
   examTitle: string;
   examDescription: string;
@@ -1806,6 +2105,18 @@ export async function regenerateSingleQuestionWithGemini(params: {
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const srcQ = params.currentQuestion;
   const hasTable = hasQuestionTable(srcQ.prompt);
+
+  const routing = detectSmartDifficultyRouting({
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    promptText: [params.customInstruction, params.matrixContext].filter(Boolean).join('\n'),
+    part: params.part,
+    startQuestionNumber: targetNum,
+    count: 1,
+    totalInSection: params.totalInSection,
+    questionPrompts: [srcQ.prompt, params.customInstruction || ''].filter(Boolean),
+    standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
+  });
 
   const modeInstruction =
     params.mode === 'custom_description'
@@ -1826,20 +2137,16 @@ ${modeInstruction}
 
 ${STRICT_MATH_QUALITY_RULES}
 
-QUY TRÌNH TỰ GIẢI NHÁP & KIỂM CHỨNG BẮT BUỘC:
-1) "question_number": ${targetNum}, "points": ${targetPoints}
-2) "question_text": Đề bài hoàn chỉnh, chặt chẽ (KHÔNG ghi tiền tố "Câu ${targetNum}:", KHÔNG chèn dòng "Đáp số: ..."). Nếu câu cũ có hình vẽ bị thiếu (has_original_figure = true) thì tự chuyển sang hàm số/tọa độ/giả thiết rõ ràng bằng chữ hoặc bảng Markdown để học sinh tự giải 100%.
-3) "step_by_step_solution": BẮT BUỘC giải nháp từng bước chi tiết, kiểm tra điều kiện xác định và đối chiếu số liệu đẹp trước khi chốt đáp án.
-4) "verification_check": Xác nhận ngắn gọn đáp án là duy nhất, không mâu thuẫn, không phụ thuộc hình thiếu, bảng Markdown chuẩn (nếu có).
-5) "correct_answer" / "statements" / "solution"+"rubric": CHỈ CHỐT sau bước 3–4 (nếu là Tự luận thì tổng điểm rubric PHẢI bằng đúng ${targetPoints}).
+${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 
 ĐỊNH DẠNG KATEX & WEB:
+- Không ghi tiền tố "Câu ${targetNum}:" ở đầu "question_text", không chèn "Đáp số: ...". Nếu câu cũ có hình vẽ bị thiếu (has_original_figure = true) thì tự chuyển sang hàm số/tọa độ/giả thiết rõ ràng bằng chữ hoặc bảng Markdown để học sinh tự giải 100%.
 - Mọi công thức Toán bọc trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...).
 - Bảng số liệu Markdown chuẩn: | Cột 1 | Cột 2 | và hàng phân cách | --- | --- | (ngăn cách hàng bằng \\n).
 - Tuyệt đối không sinh <svg>, <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU:
-${getSectionJsonTemplate(params.part)}`;
+${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
 
   const compactSource = {
     question_number: targetNum,
@@ -1879,10 +2186,10 @@ ${getSectionJsonTemplate(params.part)}`;
     ai,
     parts: [{ text: userPrompt }],
     systemInstruction,
-    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    modelChain: routing.modelChain,
     temperature: 0.15,
-    firstChunkTimeoutMs: 14_000,
-    totalBudgetMs: 45_000,
+    firstChunkTimeoutMs: routing.useDeepReasoning ? routing.firstChunkTimeoutMs : 14_000,
+    totalBudgetMs: routing.useDeepReasoning ? routing.totalBudgetMs : 45_000,
   });
 
   const normalized = normalizeSectionQuestions({
@@ -1947,6 +2254,309 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   });
 }
 
+function getDeepSolveJsonTemplate(part: ExamMatrixPartKey): string {
+  if (part === 'multiple_choice') {
+    return `{
+  "step_by_step_solution": "Giải chi tiết từng bước: nêu ĐKXĐ, biến đổi đại số/hình học từng bước, tính giá trị cụ thể cuối cùng (cấm viết chung chung bỏ bước).",
+  "verification_check": "Kiểm tra ngược bằng thay số (Back-Substitution Check): thay trực tiếp kết quả vừa tìm được ngược lại giả thiết ban đầu của đề và đối chiếu với 4 phương án A, B, C, D.",
+  "correct_answer": "B",
+  "explanation": "Lời giải chi tiết đầy đủ các bước biến đổi và kết luận cuối (VD: Chọn B.)."
+}`;
+  }
+  if (part === 'true_false') {
+    return `{
+  "step_by_step_solution": "Tính toán và chứng minh tường minh từng ý a, b, c, d với con số/biểu thức cụ thể, kiểm tra kỹ dấu biên.",
+  "verification_check": "Thay số kiểm chứng ngược từng ý a, b, c, d trước khi chốt Đúng/Sai.",
+  "statements": [
+    { "label": "a", "is_true": true },
+    { "label": "b", "is_true": false },
+    { "label": "c", "is_true": true },
+    { "label": "d", "is_true": false }
+  ],
+  "explanation": "Chốt rõ từng ý a) Đúng/Sai, b) Đúng/Sai, c) Đúng/Sai, d) Đúng/Sai kèm giá trị tính được của từng ý."
+}`;
+  }
+  if (part === 'short_answer') {
+    return `{
+  "step_by_step_solution": "Giải chi tiết từng bước không bỏ bước, đặt ĐKXĐ, biến đổi trung gian và áp dụng quy tắc làm tròn chuẩn.",
+  "verification_check": "Thay ngược đáp số vào giả thiết đề bài kiểm chứng 100%, xác nhận correct_answer chỉ gồm 1 con số duy nhất không kèm đơn vị.",
+  "correct_answer": "12,5",
+  "accepted_variants": ["12.5", "25/2"],
+  "explanation": "Lời giải chi tiết từng bước dẫn tới con số đáp án."
+}`;
+  }
+  return `{
+  "step_by_step_solution": "Suy luận và giải nháp chi tiết mọi bước, dấu bằng xảy ra khi nào và kiểm chứng kết quả cuối.",
+  "verification_check": "Thay ngược nghiệm/giá trị tham số vào giả thiết ban đầu kiểm chứng 100% và kiểm tra tổng điểm rubric bằng đúng points.",
+  "solution": "Lời giải tự luận chuẩn mực chi tiết từng ý, từng bước biến đổi, có dòng kết luận **Vậy ...** in đậm ở cuối.",
+  "rubric": [
+    { "step": "Ý 1 - Bước 1", "description": "Đặt điều kiện và phân tích bài toán", "points": 0.25 },
+    { "step": "Ý 1 - Bước 2", "description": "Thực hiện biến đổi trung gian", "points": 0.5 },
+    { "step": "Kết luận", "description": "Chốt giá trị/nghiệm cuối cùng", "points": 0.25 }
+  ]
+}`;
+}
+
+/**
+ * Nút "Giải lại chuyên sâu (Pro)": gọi riêng gemini-2.5-pro (fallback gemini-2.5-flash thinkingBudget 8192)
+ * để kiểm tra lại đáp án và viết lời giải chi tiết từng bước mà giữ nguyên nội dung đề bài gốc.
+ */
+export async function solveSingleQuestionProWithGemini(params: {
+  part: ExamMatrixPartKey;
+  questionNumber: number;
+  points: number;
+  examTitle: string;
+  examDescription: string;
+  question: SimilarSourceQuestionInput;
+  extraParts?: Part[];
+  apiKey?: string;
+}): Promise<{
+  part: ExamMatrixPartKey;
+  question: ParsedExamData[ExamMatrixPartKey][number];
+  modelUsed: string;
+}> {
+  const ai = getGeminiClient(params.apiKey);
+  const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
+  const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
+  const q = params.question;
+
+  const routing = detectSmartDifficultyRouting({
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    part: params.part,
+    startQuestionNumber: targetNum,
+    count: 1,
+    questionPrompts: [q.prompt],
+    forceDeepReasoning: true,
+  });
+
+  const systemInstruction = `Bạn là giáo sư chuyên gia giải đề Toán Học sinh giỏi & Vận dụng cao THPT Việt Nam.
+
+NHIỆM VỤ: Giải lại CHUYÊN SÂU từ đầu câu hỏi dưới đây (Câu số ${targetNum}, ${targetPoints} điểm, thuộc ${EXAM_PART_NAME_MAP[params.part]}), tìm ra ĐÁP ÁN CHÍNH XÁC 100% và viết LỜI GIẢI CHI TIẾT TỪNG BƯỚC (tuyệt đối giữ nguyên đề bài, không tự sửa đề).
+
+${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+
+QUY TẮC BỔ SUNG KHI GIẢI LẠI CHUYÊN SÂU:
+- Tuyệt đối không tin mù quáng vào đáp án cũ đang ghi trên đề — hãy tự giải độc lập hoàn toàn từ dữ kiện gốc (và hình vẽ đính kèm nếu có).
+- Trình bày tất cả bước biến đổi trung gian, điều kiện xác định, kiểm tra dấu "=" nếu là cực trị/BĐT, sau đó thay ngược kết quả vào đề trong "verification_check".
+- Mọi công thức Toán bọc trong $...$ hoặc $$...$$ (escape chuẩn JSON \\\\frac, \\\\sqrt...).
+- Với Tự luận: tổng điểm các bước trong "rubric" PHẢI chia nhỏ tới 0.25 điểm và có tổng bằng đúng ${targetPoints}.
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU SAU:
+${getDeepSolveJsonTemplate(params.part)}`;
+
+  const promptDetails = [
+    `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+    `CÂU CẦN GIẢI LẠI CHUYÊN SÂU (Câu ${targetNum} · ${targetPoints} điểm · ${EXAM_PART_NAME_MAP[params.part]}):`,
+    JSON.stringify(
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        ...(q.options ? { options: q.options } : {}),
+        ...(q.statements
+          ? { statements: q.statements.map((s) => ({ label: s.label, text: s.text })) }
+          : {}),
+      },
+      null,
+      2
+    ),
+  ].join('\n\n');
+
+  const requestParts: Part[] = [
+    { text: promptDetails },
+    ...(params.extraParts || []),
+  ];
+
+  const { data: rawSolved, modelUsed } = await generateStructuredJsonWithFallback<
+    Record<string, unknown>
+  >({
+    ai,
+    parts: requestParts,
+    systemInstruction,
+    modelChain: routing.modelChain,
+    temperature: 0.1,
+    firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
+    totalBudgetMs: routing.totalBudgetMs,
+  });
+
+  const stepSolution =
+    typeof rawSolved?.step_by_step_solution === 'string'
+      ? rawSolved.step_by_step_solution.trim()
+      : '';
+  const verificationCheck =
+    typeof rawSolved?.verification_check === 'string'
+      ? rawSolved.verification_check.trim()
+      : '';
+  const combinedScratchpad = [
+    stepSolution,
+    verificationCheck ? `[Kiểm chứng] ${verificationCheck}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const partialRaw: ParsedExamData = {
+    title: params.examTitle,
+    description: params.examDescription,
+    multiple_choice: [],
+    true_false: [],
+    short_answer: [],
+    essay: [],
+  };
+
+  if (params.part === 'multiple_choice') {
+    partialRaw.multiple_choice = [
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        options: (['A', 'B', 'C', 'D'] as const).map((label, idx) => {
+          const found =
+            q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[idx];
+          return { label, text: found?.text || '' };
+        }),
+        ...(combinedScratchpad ? { scratchpad_calculation: combinedScratchpad } : {}),
+        correct_answer: (['A', 'B', 'C', 'D'].includes(
+          String(rawSolved?.correct_answer || '').trim().toUpperCase()
+        )
+          ? String(rawSolved.correct_answer).trim().toUpperCase()
+          : (q.correct_answer as 'A' | 'B' | 'C' | 'D') || 'A') as 'A' | 'B' | 'C' | 'D',
+        explanation:
+          typeof rawSolved?.explanation === 'string' && rawSolved.explanation.trim()
+            ? rawSolved.explanation.trim()
+            : stepSolution,
+      },
+    ];
+  } else if (params.part === 'true_false') {
+    const rawSts = Array.isArray(rawSolved?.statements)
+      ? (rawSolved.statements as Array<Record<string, unknown>>)
+      : [];
+    partialRaw.true_false = [
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        ...(combinedScratchpad ? { scratchpad_calculation: combinedScratchpad } : {}),
+        statements: (['a', 'b', 'c', 'd'] as const).map((label, idx) => {
+          const orig =
+            q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
+            q.statements?.[idx];
+          const solved =
+            rawSts.find((s) => String(s?.label || '').toLowerCase() === label) || rawSts[idx];
+          return {
+            label,
+            text: orig?.text || '',
+            is_true:
+              typeof solved?.is_true === 'boolean'
+                ? solved.is_true
+                : Boolean(orig?.is_true),
+          };
+        }),
+        explanation:
+          typeof rawSolved?.explanation === 'string' && rawSolved.explanation.trim()
+            ? rawSolved.explanation.trim()
+            : stepSolution,
+      },
+    ];
+  } else if (params.part === 'short_answer') {
+    partialRaw.short_answer = [
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        ...(combinedScratchpad ? { scratchpad_calculation: combinedScratchpad } : {}),
+        correct_answer:
+          rawSolved?.correct_answer !== undefined
+            ? String(rawSolved.correct_answer)
+            : q.correct_answer || '',
+        accepted_variants: Array.isArray(rawSolved?.accepted_variants)
+          ? rawSolved.accepted_variants.map((v) => String(v))
+          : q.accepted_variants || [],
+        explanation:
+          typeof rawSolved?.explanation === 'string' && rawSolved.explanation.trim()
+            ? rawSolved.explanation.trim()
+            : stepSolution,
+      },
+    ];
+  } else {
+    const rawRubric = Array.isArray(rawSolved?.rubric)
+      ? (rawSolved.rubric as Array<Record<string, unknown>>)
+      : [];
+    partialRaw.essay = [
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        ...(combinedScratchpad ? { scratchpad_calculation: combinedScratchpad } : {}),
+        solution:
+          typeof rawSolved?.solution === 'string' && rawSolved.solution.trim()
+            ? rawSolved.solution.trim()
+            : stepSolution || q.solution || '',
+        rubric:
+          rawRubric.length > 0
+            ? rawRubric.map((r, rIdx) => ({
+                step: String(r?.step || `Bước ${rIdx + 1}`),
+                description: String(r?.description || ''),
+                points: Number(r?.points) >= 0 ? Number(r.points) : 0.25,
+              }))
+            : q.rubric || [],
+      },
+    ];
+  }
+
+  const normalized = normalizeParsedExam(partialRaw, params.examTitle);
+  const solvedItem = normalized[params.part]?.[0];
+  if (!solvedItem) {
+    throw new GeminiApiError(
+      'AI chưa trả về lời giải hợp lệ cho câu hỏi này. Vui lòng thử lại.',
+      500
+    );
+  }
+
+  // Bảo toàn nguyên văn prompt, lựa chọn và mệnh đề gốc trong trường hợp chữ bị cắt prefix
+  const preservedItem = {
+    ...solvedItem,
+    prompt: q.prompt,
+    ...(params.part === 'multiple_choice' && q.options
+      ? {
+          options: (['A', 'B', 'C', 'D'] as const).map((label, idx) => {
+            const orig =
+              q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[idx];
+            return { label, text: orig?.text || '' };
+          }),
+        }
+      : {}),
+    ...(params.part === 'true_false' && q.statements
+      ? {
+          statements: (['a', 'b', 'c', 'd'] as const).map((label, idx) => {
+            const orig =
+              q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
+              q.statements?.[idx];
+            const solvedSt = (solvedItem as ParsedExamData['true_false'][number]).statements[idx];
+            return {
+              label,
+              text: orig?.text || '',
+              is_true: solvedSt ? Boolean(solvedSt.is_true) : Boolean(orig?.is_true),
+            };
+          }),
+        }
+      : {}),
+  };
+
+  const fixedQuestion = enforceSingleQuestionPoints(
+    params.part,
+    preservedItem as { question_number: number; points: number },
+    targetNum,
+    targetPoints
+  ) as ParsedExamData[ExamMatrixPartKey][number];
+
+  return {
+    part: params.part,
+    question: fixedQuestion,
+    modelUsed,
+  };
+}
+
 export async function generateExamFromMatrixWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
@@ -1954,15 +2564,27 @@ export async function generateExamFromMatrixWithGemini(params: {
 }): Promise<{ exam: ParsedExamData; modelUsed: string }> {
   const ai = getGeminiClient(params.apiKey);
 
+  const textSnippet = params.parts
+    .map((p) => (typeof p.text === 'string' ? p.text : ''))
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 6000);
+
+  const routing = detectSmartDifficultyRouting({
+    examTitle: params.fallbackTitle || '',
+    extraText: textSnippet,
+    standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
+  });
+
   const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán cấp THPT tại Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và chuẩn cấu trúc mới nhất của Bộ GD&ĐT.
 
 NHIỆM VỤ: Dựa vào mô tả yêu cầu hoặc bảng Ma trận / Bản đặc tả đính kèm, hãy BIÊN SOẠN MỚI HOÀN TOÀN một đề thi hoàn chỉnh, chất lượng cao, chính xác 100% về mặt Toán học.
 
 ${STRICT_MATH_QUALITY_RULES}
 
-CƠ CHẾ TỰ GIẢI NGƯỢC & KIỂM CHỨNG CHÉO:
-- Mọi câu hỏi phải đi theo đúng thứ tự: "question_text" -> "step_by_step_solution" -> "verification_check" -> mới chốt "correct_answer" / "statements" / "rubric".
-- ĐỊNH DẠNG: Bọc công thức toán bằng \`$...$\` hoặc \`$$...$$\` (escape chuẩn JSON \`\\\\frac\`, \`\\\\sqrt\`...), KHÔNG ghi "Câu 1:", bảng số liệu viết Markdown \`| Cột 1 | Cột 2 |\` với \`| --- | --- |\` và \`\\n\`, TUYỆT ĐỐI không sinh \`<svg>\`, ASCII art, \`<br>\` hay \`<img>\`.
+${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+
+ĐỊNH DẠNG: Bọc công thức toán bằng \`$...$\` hoặc \`$$...$$\` (escape chuẩn JSON \`\\\\frac\`, \`\\\\sqrt\`...), KHÔNG ghi "Câu 1:", bảng số liệu viết Markdown \`| Cột 1 | Cột 2 |\` với \`| --- | --- |\` và \`\\n\`, TUYỆT ĐỐI không sinh \`<svg>\`, ASCII art, \`<br>\` hay \`<img>\`.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
 {
@@ -1970,18 +2592,18 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
   "description": "...",
   "multiple_choice": [{ "question_number": 1, "points": 0.25, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
   "true_false": [{ "question_number": 1, "points": 1.0, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
-  "short_answer": [{ "question_number": 1, "points": 0.5, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "...", "accepted_variants": ["..."], "explanation": "..." }],
-  "essay": [{ "question_number": 1, "points": 1.0, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }]
+  "short_answer": [{ "question_number": 1, "points": 0.5, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "12,5", "accepted_variants": ["12.5"], "explanation": "..." }],
+  "essay": [{ "question_number": 1, "points": 1.0, "question_text": "...", "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5},{"step":"Bước 2","description":"...","points":0.5}] }]
 }`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,
     parts: params.parts,
     systemInstruction,
-    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    modelChain: routing.modelChain,
     temperature: 0.1,
-    firstChunkTimeoutMs: 18_000,
-    totalBudgetMs: 54_000,
+    firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
+    totalBudgetMs: routing.totalBudgetMs,
   });
 
   const preMapped: ParsedExamData = {

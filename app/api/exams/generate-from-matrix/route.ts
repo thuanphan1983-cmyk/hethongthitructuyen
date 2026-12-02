@@ -195,6 +195,7 @@ export async function POST(request: NextRequest) {
     let sectionPart: ExamMatrixPartKey = 'multiple_choice';
     let sectionCount = 0;
     let startQuestionNumber = 1;
+    let totalInSection: number | undefined = undefined;
     let pointsPerQuestion = 0.25;
     let examTitle = '';
     let examDescription = '';
@@ -238,6 +239,7 @@ export async function POST(request: NextRequest) {
         part?: ExamMatrixPartKey;
         count?: number;
         startQuestionNumber?: number;
+        totalInSection?: number;
         pointsPerQuestion?: number;
         questionNumber?: number;
         points?: number;
@@ -260,6 +262,10 @@ export async function POST(request: NextRequest) {
       }
       sectionCount = Math.max(1, Math.min(25, Math.round(Number(body.count) || 1)));
       startQuestionNumber = Math.max(1, Math.round(Number(body.startQuestionNumber) || 1));
+      totalInSection =
+        Number(body.totalInSection) > 0
+          ? Math.max(1, Math.round(Number(body.totalInSection)))
+          : undefined;
       pointsPerQuestion =
         Number(body.pointsPerQuestion) > 0 ? Number(body.pointsPerQuestion) : 0.25;
       questionNumber = Math.max(1, Math.round(Number(body.questionNumber) || 1));
@@ -326,6 +332,7 @@ export async function POST(request: NextRequest) {
         part: sectionPart,
         count: sectionCount,
         startQuestionNumber,
+        totalInSection,
         pointsPerQuestion,
         examTitle: examTitle || customTitle || 'Đề kiểm tra Toán',
         examDescription,

@@ -101,6 +101,7 @@ export async function POST(request: NextRequest) {
       sourceTitle?: string;
       examDescription?: string;
       startQuestionNumber?: number;
+      totalInSection?: number;
       sourceQuestions?: unknown;
       avoidTopics?: unknown;
       geminiApiKey?: string;
@@ -151,6 +152,10 @@ export async function POST(request: NextRequest) {
       sourceTitle: (typeof body.sourceTitle === 'string' ? body.sourceTitle.trim() : '') || 'Đề gốc',
       examDescription: typeof body.examDescription === 'string' ? body.examDescription.trim() : '',
       startQuestionNumber: Math.max(1, Math.round(Number(body.startQuestionNumber) || 1)),
+      totalInSection:
+        Number(body.totalInSection) > 0
+          ? Math.max(1, Math.round(Number(body.totalInSection)))
+          : undefined,
       sourceQuestions,
       avoidTopics,
       apiKey: auth.clientApiKey,

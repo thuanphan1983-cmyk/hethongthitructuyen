@@ -46,9 +46,9 @@ const PART_CONFIG: Array<{
   maxBatchSize: number;
 }> = [
   { part: 'multiple_choice', label: 'Phần Trắc nghiệm', maxBatchSize: 8 },
-  { part: 'true_false', label: 'Phần Đúng/Sai', maxBatchSize: 3 },
-  { part: 'short_answer', label: 'Phần Trả lời ngắn', maxBatchSize: 5 },
-  { part: 'essay', label: 'Phần Tự luận', maxBatchSize: 3 },
+  { part: 'true_false', label: 'Phần Đúng/Sai', maxBatchSize: 2 },
+  { part: 'short_answer', label: 'Phần Trả lời ngắn', maxBatchSize: 2 },
+  { part: 'essay', label: 'Phần Tự luận', maxBatchSize: 2 },
 ];
 
 export function SimilarExamModal({
@@ -214,6 +214,7 @@ export function SimilarExamModal({
       part: QuestionPart;
       partLabel: string;
       startQuestionNumber: number;
+      totalInSection: number;
       batchOrdinalInPart: number;
       totalBatchesInPart: number;
       questions: Array<Record<string, unknown>>;
@@ -252,6 +253,7 @@ export function SimilarExamModal({
           part: cfg.part,
           partLabel: cfg.label,
           startQuestionNumber: offset + 1,
+          totalInSection: list.length,
           batchOrdinalInPart: bIdx + 1,
           totalBatchesInPart,
           questions: slice,
@@ -347,6 +349,7 @@ export function SimilarExamModal({
                 sourceTitle: sourceExam.title,
                 examDescription: sourceParsed.description,
                 startQuestionNumber: job.startQuestionNumber,
+                totalInSection: job.totalInSection,
                 sourceQuestions: job.questions,
                 avoidTopics: crossVariantAvoidTopics.slice(-28),
                 ...(trimmedKey ? { geminiApiKey: trimmedKey } : {}),

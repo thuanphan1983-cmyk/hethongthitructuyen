@@ -12,6 +12,7 @@ import {
   ListChecks,
   Crop,
   RefreshCw,
+  BrainCircuit,
   AlertCircle,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
@@ -66,6 +67,7 @@ export function ExamEditor({
   const { teacherSession } = useSupabase();
   const [previewOnly, setPreviewOnly] = useState(false);
   const [regeneratingKey, setRegeneratingKey] = useState<string | null>(null);
+  const [deepSolvingKey, setDeepSolvingKey] = useState<string | null>(null);
   const [regenerateTarget, setRegenerateTarget] = useState<{
     part: ExamPartKey;
     index: number;
@@ -152,6 +154,54 @@ export function ExamEditor({
     essay: 'Phần IV',
   };
 
+  const postAiQuestionAction = async (
+    url: string,
+    body: Record<string, unknown>,
+    savedKey: string
+  ): Promise<{
+    question: ParsedExamData[ExamPartKey][number];
+    modelUsed?: string;
+  }> => {
+    const doFetch = () =>
+      fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+        },
+        body: JSON.stringify({
+          ...body,
+          geminiApiKey: savedKey || undefined,
+        }),
+      });
+
+    let response = await doFetch();
+    let payload = (await response.json().catch(() => ({}))) as {
+      question?: ParsedExamData[ExamPartKey][number];
+      modelUsed?: string;
+      error?: string;
+    };
+
+    if ((response.status === 503 || response.status === 429) && !payload.question) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      response = await doFetch();
+      payload = (await response.json().catch(() => ({}))) as {
+        question?: ParsedExamData[ExamPartKey][number];
+        modelUsed?: string;
+        error?: string;
+      };
+    }
+
+    if (!response.ok || !payload.question) {
+      throw new Error(payload.error || `Không thể xử lý yêu cầu AI (HTTP ${response.status}).`);
+    }
+
+    return {
+      question: payload.question,
+      modelUsed: payload.modelUsed,
+    };
+  };
+
   const handleRegenerateQuestion = async (
     part: ExamPartKey,
     index: number,
@@ -164,7 +214,7 @@ export function ExamEditor({
     const key = `${part}-${index}`;
     const list = exam[part];
     const targetQ = list[index];
-    if (!targetQ || regeneratingKey) return;
+    if (!targetQ || regeneratingKey || deepSolvingKey) return;
 
     setRegenerateTarget(null);
     setRegeneratingKey(key);
@@ -178,49 +228,26 @@ export function ExamEditor({
         .filter(Boolean)
         .slice(0, 15);
 
-      const doFetch = () =>
-        fetch('/api/exams/regenerate-question', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
-          },
-          body: JSON.stringify({
-            part,
-            mode: options.mode,
-            customInstruction: options.customInstruction,
-            questionNumber: index + 1,
-            points: targetQ.points,
-            examTitle: exam.title,
-            examDescription: exam.description,
-            currentQuestion: serializeQuestionForAi(targetQ, index + 1),
-            matrixContext: matrixContext || exam.description || exam.title,
-            avoidTopics,
-            geminiApiKey: savedKey || undefined,
-          }),
-        });
-
-      let response = await doFetch();
-      let payload = (await response.json().catch(() => ({}))) as {
-        question?: ParsedExamData[ExamPartKey][number];
-        error?: string;
-      };
-
-      if ((response.status === 503 || response.status === 429) && !payload.question) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        response = await doFetch();
-        payload = (await response.json().catch(() => ({}))) as {
-          question?: ParsedExamData[ExamPartKey][number];
-          error?: string;
-        };
-      }
-
-      if (!response.ok || !payload.question) {
-        throw new Error(payload.error || `Không thể đổi câu hỏi mới (HTTP ${response.status}).`);
-      }
+      const { question: replacementRaw } = await postAiQuestionAction(
+        '/api/exams/regenerate-question',
+        {
+          part,
+          mode: options.mode,
+          customInstruction: options.customInstruction,
+          questionNumber: index + 1,
+          totalInSection: list.length,
+          points: targetQ.points,
+          examTitle: exam.title,
+          examDescription: exam.description,
+          currentQuestion: serializeQuestionForAi(targetQ, index + 1),
+          matrixContext: matrixContext || exam.description || exam.title,
+          avoidTopics,
+        },
+        savedKey
+      );
 
       const nextList = [...list];
-      const replacementQ = payload.question as typeof targetQ;
+      const replacementQ = replacementRaw as typeof targetQ;
       nextList[index] = {
         ...replacementQ,
         question_number: index + 1,
@@ -250,38 +277,137 @@ export function ExamEditor({
     }
   };
 
+  const handleDeepSolveQuestion = async (part: ExamPartKey, index: number) => {
+    const key = `${part}-${index}`;
+    const list = exam[part];
+    const targetQ = list[index];
+    if (!targetQ || regeneratingKey || deepSolvingKey) return;
+
+    setRegenerateTarget(null);
+    setDeepSolvingKey(key);
+    setRegenerateNotice(null);
+
+    try {
+      const savedKey = getSavedGeminiKey(teacherSession?.teacherId).trim();
+      const { question: solvedRaw, modelUsed } = await postAiQuestionAction(
+        '/api/exams/solve-question',
+        {
+          part,
+          questionNumber: index + 1,
+          points: targetQ.points,
+          examTitle: exam.title,
+          examDescription: exam.description,
+          question: serializeQuestionForAi(targetQ, index + 1),
+          figureUrl: targetQ.figure_url,
+          figureSvg: targetQ.figure_svg,
+        },
+        savedKey
+      );
+
+      const nextList = [...list];
+      const solvedQ = solvedRaw as typeof targetQ;
+      nextList[index] = {
+        ...targetQ,
+        ...solvedQ,
+        question_number: index + 1,
+        points: targetQ.points,
+        ...(targetQ.figure_url ? { figure_url: targetQ.figure_url } : {}),
+        ...(targetQ.figure_svg ? { figure_svg: targetQ.figure_svg } : {}),
+        ...(targetQ.figure_page ? { figure_page: targetQ.figure_page } : {}),
+        ...(targetQ.figure_bbox ? { figure_bbox: targetQ.figure_bbox } : {}),
+      };
+      onChange({
+        ...exam,
+        [part]: nextList,
+      });
+
+      const answerHint =
+        part === 'multiple_choice'
+          ? ` — Đáp án chốt: ${(solvedQ as MultipleChoiceQuestionInput).correct_answer}`
+          : part === 'short_answer'
+          ? ` — Đáp số chốt: ${(solvedQ as ShortAnswerQuestionInput).correct_answer}`
+          : '';
+
+      setRegenerateNotice({
+        type: 'success',
+        text: `Đã giải lại chuyên sâu ${partLabelMap[part]} — Câu ${index + 1} (${modelUsed || 'gemini-2.5-pro'})${answerHint}.`,
+      });
+    } catch (err) {
+      setRegenerateNotice({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Không thể giải lại chuyên sâu câu hỏi này. Vui lòng thử lại.',
+      });
+    } finally {
+      setDeepSolvingKey(null);
+    }
+  };
+
   const renderRegenerateButton = (part: ExamPartKey, index: number) => {
     const key = `${part}-${index}`;
-    const isBusy = regeneratingKey === key;
+    const isRegenBusy = regeneratingKey === key;
+    const isDeepBusy = deepSolvingKey === key;
+    const anyBusy = Boolean(regeneratingKey || deepSolvingKey);
     return (
-      <button
-        type="button"
-        onClick={() => {
-          setRegenerateNotice(null);
-          setRegenerateTarget({ part, index });
-        }}
-        disabled={Boolean(regeneratingKey)}
-        title="Mở tùy chọn đổi câu này (thay số liệu mới hoặc đổi theo mô tả)"
-        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 transition-colors"
-      >
-        {isBusy ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : (
-          <RefreshCw className="h-3.5 w-3.5" />
-        )}
-        <span>{isBusy ? 'Đang đổi...' : 'Đổi câu này'}</span>
-      </button>
+      <>
+        <button
+          type="button"
+          onClick={() => void handleDeepSolveQuestion(part, index)}
+          disabled={anyBusy}
+          title="Gọi riêng gemini-2.5-pro suy luận sâu từng bước và kiểm chứng lại đáp án chuẩn cho câu này"
+          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60 transition-colors"
+        >
+          {isDeepBusy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <BrainCircuit className="h-3.5 w-3.5" />
+          )}
+          <span>{isDeepBusy ? 'Đang giải Pro...' : 'Giải lại chuyên sâu (Pro)'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setRegenerateNotice(null);
+            setRegenerateTarget({ part, index });
+          }}
+          disabled={anyBusy}
+          title="Mở tùy chọn đổi câu này (thay số liệu mới hoặc đổi theo mô tả)"
+          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 transition-colors"
+        >
+          {isRegenBusy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5" />
+          )}
+          <span>{isRegenBusy ? 'Đang đổi...' : 'Đổi câu này'}</span>
+        </button>
+      </>
     );
   };
 
   const renderRegeneratingBanner = (part: ExamPartKey, index: number) => {
-    if (regeneratingKey !== `${part}-${index}`) return null;
-    return (
-      <div className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/90 px-3 py-2 text-xs font-medium text-indigo-800 animate-pulse">
-        <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600 shrink-0" />
-        <span>AI đang biên soạn, giải nháp &amp; kiểm chứng câu hỏi thay thế...</span>
-      </div>
-    );
+    const key = `${part}-${index}`;
+    if (deepSolvingKey === key) {
+      return (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/95 px-3 py-2 text-xs font-medium text-amber-900 animate-pulse">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-700 shrink-0" />
+          <span>
+            Model chuyên sâu (gemini-2.5-pro) đang giải từng bước, thay số kiểm chứng ngược &amp; cập nhật đáp án...
+          </span>
+        </div>
+      );
+    }
+    if (regeneratingKey === key) {
+      return (
+        <div className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/90 px-3 py-2 text-xs font-medium text-indigo-800 animate-pulse">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600 shrink-0" />
+          <span>AI đang biên soạn, giải nháp &amp; kiểm chứng câu hỏi thay thế...</span>
+        </div>
+      );
+    }
+    return null;
   };
 
   const activeRegenerateQuestion = regenerateTarget
@@ -521,7 +647,7 @@ export function ExamEditor({
                   className: 'text-sm text-slate-900',
                 })}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderRegenerateButton('multiple_choice', idx)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                   {q.points} đ
@@ -702,7 +828,7 @@ export function ExamEditor({
                   className: 'text-sm text-slate-900',
                 })}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderRegenerateButton('true_false', idx)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                   {q.points} đ
@@ -873,7 +999,7 @@ export function ExamEditor({
                   className: 'text-sm text-slate-900',
                 })}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderRegenerateButton('short_answer', idx)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
                   {q.points} đ
@@ -1032,7 +1158,7 @@ export function ExamEditor({
                   className: 'text-sm text-slate-900',
                 })}
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderRegenerateButton('essay', idx)}
                 <span className="rounded bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
                   {q.points} đ

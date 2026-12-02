@@ -19,6 +19,7 @@ export async function POST(request: NextRequest) {
       mode?: SingleQuestionRegenerateMode;
       customInstruction?: string;
       questionNumber?: number;
+      totalInSection?: number;
       points?: number;
       examTitle?: string;
       examDescription?: string;
@@ -88,6 +89,10 @@ export async function POST(request: NextRequest) {
       part: body.part,
       mode,
       questionNumber,
+      totalInSection:
+        Number(body.totalInSection) > 0
+          ? Math.max(1, Math.round(Number(body.totalInSection)))
+          : undefined,
       points,
       examTitle:
         (typeof body.examTitle === 'string' ? body.examTitle.trim() : '') ||
