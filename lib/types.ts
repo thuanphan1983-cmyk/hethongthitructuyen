@@ -138,6 +138,9 @@ export interface TeacherRecord {
   full_name: string;
   role: TeacherRole;
   is_active: boolean;
+  has_gemini_key?: boolean;
+  gemini_api_key_masked?: string | null;
+  allow_system_key_fallback?: boolean;
   created_at: string;
 }
 
@@ -147,6 +150,10 @@ export interface TeacherSession {
   fullName: string;
   role: TeacherRole;
   exp: number;
+  hasGeminiKey?: boolean;
+  geminiKeyMasked?: string | null;
+  allowSystemKeyFallback?: boolean;
+  serverGeminiConfigured?: boolean;
 }
 
 export interface ClassRecord {

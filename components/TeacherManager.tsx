@@ -40,7 +40,9 @@ export function TeacherManager() {
     username: string;
     password: string;
   } | null>(null);
+  const [knownPasswords, setKnownPasswords] = useState<Record<string, string>>({});
   const [copiedCreds, setCopiedCreds] = useState(false);
+  const [copiedRowId, setCopiedRowId] = useState<string | null>(null);
 
   // Inline reset password
   const [resetId, setResetId] = useState<string | null>(null);
@@ -112,6 +114,7 @@ export function TeacherManager() {
         username: data.teacher.username,
         password,
       });
+      setKnownPasswords((prev) => ({ ...prev, [data.teacher!.id]: password }));
       setNotice(`Đã tạo tài khoản giáo viên "${data.teacher.full_name}" thành công.`);
       setFullName('');
       setUsername('');
@@ -124,19 +127,87 @@ export function TeacherManager() {
     }
   };
 
-  const handleCopyCreds = async () => {
-    if (!createdCreds) return;
+  const buildZaloInviteMessage = (info: {
+    fullName: string;
+    username: string;
+    password?: string;
+  }): string => {
     const loginUrl =
       typeof window !== 'undefined'
         ? `${window.location.origin}/login`
         : 'https://hethongthitructuyen.vercel.app/login';
-    const text = `Tài khoản Giáo viên Hệ thống Thi Trực Tuyến (${createdCreds.fullName}):\n- Link đăng nhập: ${loginUrl}\n- Tên đăng nhập: ${createdCreds.username}\n- Mật khẩu: ${createdCreds.password}`;
+    const passwordLine = info.password
+      ? `- Mật khẩu: ${info.password}`
+      : `- Mật khẩu: (dùng mật khẩu đã cấp; báo lại nếu cần cấp mới)`;
+    return [
+      `Kính gửi thầy/cô ${info.fullName}, thông tin tài khoản Hệ thống Kiểm tra & Chấm tự luận AI:`,
+      `- Link đăng nhập: ${loginUrl}`,
+      `- Tên đăng nhập: ${info.username}`,
+      passwordLine,
+      ``,
+      `Hướng dẫn lấy Google Gemini API Key miễn phí (1 phút):`,
+      `- Link Google AI Studio: https://aistudio.google.com/app/apikey`,
+      `1. Đăng nhập Gmail cá nhân -> bấm nút xanh "Create API key".`,
+      `2. Chọn dự án mặc định -> bấm Copy đoạn mã bắt đầu bằng AIzaSy...`,
+      `3. Đăng nhập web, bấm "Cài đặt API Key" -> dán mã và bấm "Kiểm tra & Lưu Key" là dùng được ngay!`,
+    ].join('\n');
+  };
+
+  const handleCopyCreds = async () => {
+    if (!createdCreds) return;
+    const text = buildZaloInviteMessage(createdCreds);
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCreds(true);
       setTimeout(() => setCopiedCreds(false), 2500);
     } catch {
       // Ignore clipboard failure
+    }
+  };
+
+  const handleCopyRowZaloInvite = async (teacher: TeacherRecord) => {
+    const text = buildZaloInviteMessage({
+      fullName: teacher.full_name,
+      username: teacher.username,
+      password: knownPasswords[teacher.id],
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedRowId(teacher.id);
+      setTimeout(() => setCopiedRowId((curr) => (curr === teacher.id ? null : curr)), 2500);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
+  const handleToggleFallback = async (teacher: TeacherRecord) => {
+    setBusyId(teacher.id);
+    setError(null);
+    setNotice(null);
+    const nextFallback = !Boolean(teacher.allow_system_key_fallback);
+    try {
+      const res = await fetch('/api/admin/teachers', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: teacher.id,
+          allow_system_key_fallback: nextFallback,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      if (!res.ok) {
+        throw new Error(data.error || 'Không thể cập nhật quyền dùng Key dự phòng.');
+      }
+      setNotice(
+        nextFallback
+          ? `Đã cho phép "${teacher.full_name}" dùng tạm API Key dự phòng của hệ thống khi chưa nhập Key riêng.`
+          : `Đã tắt chế độ dùng Key dự phòng hệ thống cho "${teacher.full_name}" (bắt buộc dùng API Key cá nhân).`
+      );
+      await loadTeachers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lỗi cập nhật cấu hình API Key.');
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -185,6 +256,8 @@ export function TeacherManager() {
       if (!res.ok) {
         throw new Error(data.error || 'Không thể đổi mật khẩu.');
       }
+      const newPwd = resetPasswordInput.trim();
+      setKnownPasswords((prev) => ({ ...prev, [teacher.id]: newPwd }));
       setNotice(`Đã cập nhật mật khẩu mới cho "${teacher.full_name}".`);
       setResetId(null);
       setResetPasswordInput('');
@@ -360,7 +433,7 @@ export function TeacherManager() {
             ) : (
               <>
                 <Copy className="h-3.5 w-3.5" />
-                <span>Sao chép thông tin gửi Zalo</span>
+                <span>Copy tin nhắn gửi Zalo</span>
               </>
             )}
           </button>
@@ -408,6 +481,9 @@ export function TeacherManager() {
                   <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600">
                     Trạng thái
                   </th>
+                  <th className="px-4 py-3 text-left text-xs font-semibold text-slate-600">
+                    Gemini API Key
+                  </th>
                   <th className="px-4 py-3 text-right text-xs font-semibold text-slate-600">
                     Thao tác
                   </th>
@@ -450,6 +526,24 @@ export function TeacherManager() {
                           </span>
                         )}
                       </td>
+                      <td className="px-4 py-3">
+                        {t.has_gemini_key ? (
+                          <div className="space-y-0.5">
+                            <span className="inline-flex rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                              Đã kết nối AI
+                            </span>
+                            {t.gemini_api_key_masked && (
+                              <p className="font-mono text-[10px] text-slate-500">
+                                {t.gemini_api_key_masked}
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="inline-flex rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            Chưa nhập Key
+                          </span>
+                        )}
+                      </td>
                       <td className="px-4 py-3 text-right">
                         {isRoot ? (
                           <span className="text-xs text-slate-400 italic">
@@ -457,6 +551,43 @@ export function TeacherManager() {
                           </span>
                         ) : (
                           <div className="flex flex-wrap items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyRowZaloInvite(t)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                              title="Sao chép link đăng nhập, tên tài khoản & hướng dẫn 3 bước lấy Gemini API Key gửi Zalo"
+                            >
+                              {copiedRowId === t.id ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5" />
+                                  <span>Đã copy!</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" />
+                                  <span>Copy tin nhắn gửi Zalo</span>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => handleToggleFallback(t)}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                                t.allow_system_key_fallback
+                                  ? 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                              }`}
+                              title="Cho phép hoặc tắt quyền dùng tạm API Key dự phòng của hệ thống nếu giáo viên chưa nhập Key riêng"
+                            >
+                              <span>
+                                {t.allow_system_key_fallback
+                                  ? 'Key hệ thống: Đang bật'
+                                  : 'Key hệ thống: Tắt'}
+                              </span>
+                            </button>
+
                             {isResetting ? (
                               <div className="inline-flex items-center gap-1.5">
                                 <input

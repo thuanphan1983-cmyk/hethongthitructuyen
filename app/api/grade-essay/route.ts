@@ -11,6 +11,7 @@ import { isNeonConfigured } from '@/lib/neon';
 import {
   getSubmissionWithDetailsNeon,
   getTeacherByIdNeon,
+  getTeacherGeminiKeyNeon,
   listExamQuestionsNeon,
   updateSubmissionScoreNeon,
 } from '@/lib/neonDb';
@@ -80,25 +81,39 @@ export async function POST(request: NextRequest) {
   try {
     const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
     const session = await getAdminSessionFromToken(token);
-    if (session && session.teacherId !== ROOT_TEACHER_ID && isNeonConfigured()) {
-      const dbTeacher = await getTeacherByIdNeon(session.teacherId).catch(() => null);
-      if (!dbTeacher || !dbTeacher.is_active) {
-        return NextResponse.json(
-          { error: 'Tài khoản giáo viên này đã bị khóa.' },
-          { status: 401 }
-        );
+    let sessionDbGeminiKey = '';
+    let allowSystemKeyFallback = false;
+
+    if (session && isNeonConfigured()) {
+      if (session.teacherId !== ROOT_TEACHER_ID) {
+        const dbTeacher = await getTeacherByIdNeon(session.teacherId).catch(() => null);
+        if (!dbTeacher || !dbTeacher.is_active) {
+          return NextResponse.json(
+            { error: 'Tài khoản giáo viên này đã bị khóa.' },
+            { status: 401 }
+          );
+        }
       }
+      const keyInfo = await getTeacherGeminiKeyNeon(session.teacherId).catch(() => ({
+        apiKey: null,
+        allowSystemKeyFallback: false,
+        isActive: true,
+      }));
+      sessionDbGeminiKey = (keyInfo.apiKey || '').trim();
+      allowSystemKeyFallback = keyInfo.allowSystemKeyFallback;
     }
 
     const body = (await request.json()) as DirectGradeRequest;
     const headerApiKey = request.headers.get('x-gemini-api-key')?.trim() || '';
-    const effectiveGeminiKey = headerApiKey || body.geminiApiKey;
+    let effectiveGeminiKey =
+      sessionDbGeminiKey || headerApiKey || (body.geminiApiKey || '').trim();
 
-    if (session?.role === 'teacher' && !effectiveGeminiKey) {
+    if (session?.role === 'teacher' && !effectiveGeminiKey && !allowSystemKeyFallback) {
       return NextResponse.json(
         {
+          code: 'MISSING_TEACHER_GEMINI_KEY',
           error:
-            'Vui lòng dán khóa Gemini API Key cá nhân (tại Trang chủ hoặc Tạo đề AI) để sử dụng hạn mức AI riêng khi chấm bài.',
+            'Tài khoản giáo viên chưa lưu Google Gemini API Key cá nhân. Vui lòng bấm "Cài đặt API Key" để dán mã AIzaSy... miễn phí từ Google AI Studio.',
         },
         { status: 400 }
       );
@@ -190,6 +205,18 @@ export async function POST(request: NextRequest) {
       const targetEssayQuestions = body.questionId
         ? essayQuestions.filter((q) => q.id === body.questionId)
         : essayQuestions;
+
+      // Khi học sinh tự nộp bài (không có session giáo viên), ưu tiên lấy key của giáo viên sở hữu phòng thi
+      if (!effectiveGeminiKey && !session && isNeonConfigured()) {
+        const ownerTeacherId =
+          submission.exam_assignments?.teacher_id || submission.teacher_id || '';
+        if (ownerTeacherId) {
+          const ownerKeyInfo = await getTeacherGeminiKeyNeon(ownerTeacherId).catch(() => null);
+          if (ownerKeyInfo?.apiKey) {
+            effectiveGeminiKey = ownerKeyInfo.apiKey.trim();
+          }
+        }
+      }
 
       const updatedEssayGrading: Record<string, EssayQuestionGrade> = {
         ...(submission.auto_score?.essay_grading || {}),

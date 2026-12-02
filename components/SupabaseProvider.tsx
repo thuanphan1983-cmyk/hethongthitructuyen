@@ -10,6 +10,8 @@ import {
   resolveSupabaseCredentials,
   saveBrowserSupabaseCredentials,
 } from '@/lib/supabase';
+import { getSavedGeminiKey } from '@/lib/geminiClientKey';
+import { GeminiKeyModal } from './GeminiKeyModal';
 import type { TeacherSession } from '@/lib/types';
 
 export type DbProviderKind = 'supabase' | 'neon' | 'local';
@@ -24,6 +26,9 @@ interface SupabaseContextValue {
   configError: string | null;
   teacherSession: TeacherSession | null;
   authLoading: boolean;
+  hasTeacherGeminiKey: boolean;
+  hasEffectiveGeminiKey: boolean;
+  openGeminiKeyModal: (reason?: string) => void;
   refreshTeacherSession: () => Promise<TeacherSession | null>;
   saveQuickCredentials: (url: string, anonKey: string) => void;
   clearQuickCredentials: () => void;
@@ -39,6 +44,9 @@ const SupabaseContext = createContext<SupabaseContextValue>({
   configError: null,
   teacherSession: null,
   authLoading: true,
+  hasTeacherGeminiKey: false,
+  hasEffectiveGeminiKey: false,
+  openGeminiKeyModal: () => {},
   refreshTeacherSession: async () => null,
   saveQuickCredentials: () => {},
   clearQuickCredentials: () => {},
@@ -57,6 +65,9 @@ function buildInitialState(
   SupabaseContextValue,
   | 'teacherSession'
   | 'authLoading'
+  | 'hasTeacherGeminiKey'
+  | 'hasEffectiveGeminiKey'
+  | 'openGeminiKeyModal'
   | 'refreshTeacherSession'
   | 'saveQuickCredentials'
   | 'clearQuickCredentials'
@@ -121,9 +132,16 @@ export function Provider({
   const [blobConfigured, setBlobConfigured] = useState(initialBlobConfigured);
   const [teacherSession, setTeacherSession] = useState<TeacherSession | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [geminiModalOpen, setGeminiModalOpen] = useState(false);
+  const [geminiModalReason, setGeminiModalReason] = useState<string | null>(null);
   const [state, setState] = useState(() =>
     buildInitialState(initialNeonConfigured, initialBlobConfigured)
   );
+
+  const openGeminiKeyModal = useCallback((reason?: string) => {
+    setGeminiModalReason(reason || null);
+    setGeminiModalOpen(true);
+  }, []);
 
   const refreshClient = useCallback(
     (neonOverride?: boolean, blobOverride?: boolean) => {
@@ -211,18 +229,68 @@ export function Provider({
     refreshClient();
   }, [refreshClient]);
 
+  const isExamOrLoginRoute =
+    Boolean(pathname?.startsWith('/exam/')) || pathname === '/login';
+
+  // Tự động nhắc cấu hình API Key nếu tài khoản giáo viên đồng nghiệp đăng nhập lần đầu chưa lưu key
+  useEffect(() => {
+    if (authLoading || isExamOrLoginRoute || !teacherSession) return;
+    if (teacherSession.role === 'teacher' && !teacherSession.hasGeminiKey) {
+      try {
+        const storageFlag = `gemini_key_auto_prompted_${teacherSession.teacherId}`;
+        if (!sessionStorage.getItem(storageFlag)) {
+          sessionStorage.setItem(storageFlag, '1');
+          openGeminiKeyModal(
+            'Tài khoản giáo viên của bạn chưa cấu hình Google Gemini API Key cá nhân. Hãy làm theo 4 bước bên dưới (chỉ 1 phút, miễn phí) để kích hoạt Tạo đề AI & Chấm tự luận AI.'
+          );
+        }
+      } catch {
+        // Ignore sessionStorage error
+      }
+    }
+  }, [authLoading, isExamOrLoginRoute, teacherSession, openGeminiKeyModal]);
+
+  const localSavedKey =
+    typeof window !== 'undefined' ? getSavedGeminiKey(teacherSession?.teacherId) : '';
+  const hasTeacherGeminiKey = Boolean(
+    teacherSession?.hasGeminiKey ||
+      (teacherSession?.role === 'super_admin' && teacherSession?.serverGeminiConfigured)
+  );
+  const hasEffectiveGeminiKey = Boolean(
+    hasTeacherGeminiKey ||
+      Boolean(localSavedKey) ||
+      Boolean(teacherSession?.allowSystemKeyFallback && teacherSession?.serverGeminiConfigured)
+  );
+
   return (
     <SupabaseContext.Provider
       value={{
         ...state,
         teacherSession,
         authLoading,
+        hasTeacherGeminiKey,
+        hasEffectiveGeminiKey,
+        openGeminiKeyModal,
         refreshTeacherSession,
         saveQuickCredentials,
         clearQuickCredentials,
       }}
     >
       {children}
+      {!isExamOrLoginRoute && (
+        <GeminiKeyModal
+          isOpen={geminiModalOpen}
+          reason={geminiModalReason}
+          teacherSession={teacherSession}
+          onClose={() => {
+            setGeminiModalOpen(false);
+            setGeminiModalReason(null);
+          }}
+          onUpdated={async () => {
+            await refreshTeacherSession();
+          }}
+        />
+      )}
     </SupabaseContext.Provider>
   );
 }

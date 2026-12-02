@@ -9,7 +9,12 @@ import {
   verifyAdminPassword,
 } from '@/lib/adminAuth';
 import { isNeonConfigured } from '@/lib/neon';
-import { getTeacherByIdNeon, getTeacherByUsernameNeon } from '@/lib/neonDb';
+import {
+  getTeacherByIdNeon,
+  getTeacherByUsernameNeon,
+  getTeacherGeminiKeyNeon,
+  maskGeminiApiKey,
+} from '@/lib/neonDb';
 import { verifyTeacherPassword } from '@/lib/passwordHash';
 
 export const runtime = 'nodejs';
@@ -20,6 +25,32 @@ export async function GET(request: NextRequest) {
   const session = await getAdminSessionFromToken(token);
   if (!session) {
     return NextResponse.json({ authenticated: false, session: null });
+  }
+
+  const serverGeminiConfigured = Boolean(
+    process.env.GEMINI_API_KEY &&
+      process.env.GEMINI_API_KEY.trim() &&
+      !process.env.GEMINI_API_KEY.includes('your-gemini-api-key')
+  );
+
+  let keyExtras = {
+    hasGeminiKey: false,
+    geminiKeyMasked: null as string | null,
+    allowSystemKeyFallback: false,
+    serverGeminiConfigured,
+  };
+
+  if (isNeonConfigured()) {
+    const keyInfo = await getTeacherGeminiKeyNeon(session.teacherId).catch(() => null);
+    if (keyInfo) {
+      const masked = maskGeminiApiKey(keyInfo.apiKey);
+      keyExtras = {
+        hasGeminiKey: Boolean(masked),
+        geminiKeyMasked: masked,
+        allowSystemKeyFallback: keyInfo.allowSystemKeyFallback,
+        serverGeminiConfigured,
+      };
+    }
   }
 
   if (session.teacherId !== ROOT_TEACHER_ID && isNeonConfigured()) {
@@ -41,11 +72,18 @@ export async function GET(request: NextRequest) {
         ...session,
         fullName: dbTeacher.full_name,
         role: dbTeacher.role,
+        ...keyExtras,
       },
     });
   }
 
-  return NextResponse.json({ authenticated: true, session });
+  return NextResponse.json({
+    authenticated: true,
+    session: {
+      ...session,
+      ...keyExtras,
+    },
+  });
 }
 
 export async function POST(request: NextRequest) {
@@ -116,11 +154,38 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const serverGeminiConfigured = Boolean(
+      process.env.GEMINI_API_KEY &&
+        process.env.GEMINI_API_KEY.trim() &&
+        !process.env.GEMINI_API_KEY.includes('your-gemini-api-key')
+    );
+
+    let keyExtras = {
+      hasGeminiKey: false,
+      geminiKeyMasked: null as string | null,
+      allowSystemKeyFallback: false,
+      serverGeminiConfigured,
+    };
+
+    if (isNeonConfigured()) {
+      const keyInfo = await getTeacherGeminiKeyNeon(sessionPayload.teacherId).catch(() => null);
+      if (keyInfo) {
+        const masked = maskGeminiApiKey(keyInfo.apiKey);
+        keyExtras = {
+          hasGeminiKey: Boolean(masked),
+          geminiKeyMasked: masked,
+          allowSystemKeyFallback: keyInfo.allowSystemKeyFallback,
+          serverGeminiConfigured,
+        };
+      }
+    }
+
     const token = await createTeacherSessionToken(sessionPayload);
     const response = NextResponse.json({
       success: true,
       session: {
         ...sessionPayload,
+        ...keyExtras,
         exp: Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60,
       },
     });

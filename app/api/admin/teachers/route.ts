@@ -87,6 +87,7 @@ export async function PATCH(request: NextRequest) {
       full_name?: string;
       password?: string;
       is_active?: boolean;
+      allow_system_key_fallback?: boolean;
     };
     if (!body.id) {
       return NextResponse.json({ error: 'Thiếu ID giáo viên.' }, { status: 400 });
@@ -95,6 +96,9 @@ export async function PATCH(request: NextRequest) {
       ...(typeof body.full_name === 'string' ? { full_name: body.full_name } : {}),
       ...(typeof body.password === 'string' ? { password: body.password } : {}),
       ...(typeof body.is_active === 'boolean' ? { is_active: body.is_active } : {}),
+      ...(typeof body.allow_system_key_fallback === 'boolean'
+        ? { allow_system_key_fallback: body.allow_system_key_fallback }
+        : {}),
     });
     return NextResponse.json({ teacher });
   } catch (err) {

@@ -102,7 +102,7 @@ export function ExamEditor({
   matrixContext = '',
   showWordExport = true,
 }: ExamEditorProps) {
-  const { teacherSession } = useSupabase();
+  const { teacherSession, openGeminiKeyModal } = useSupabase();
   const [previewOnly, setPreviewOnly] = useState(false);
   const [regeneratingKey, setRegeneratingKey] = useState<string | null>(null);
   const [deepSolvingKey, setDeepSolvingKey] = useState<string | null>(null);
@@ -244,6 +244,13 @@ export function ExamEditor({
     }
 
     if (!response.ok || !payload.question) {
+      if (
+        response.status === 400 &&
+        ((payload as { code?: string }).code === 'MISSING_TEACHER_GEMINI_KEY' ||
+          /chưa lưu google gemini api key|gemini api key cá nhân/i.test(payload.error || ''))
+      ) {
+        openGeminiKeyModal(payload.error);
+      }
       throw new Error(payload.error || `Không thể xử lý yêu cầu AI (HTTP ${response.status}).`);
     }
 

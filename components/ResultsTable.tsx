@@ -109,7 +109,13 @@ async function postGradeEssayWithRetry<T>(
 }
 
 export function ResultsTable({ examId }: ResultsTableProps) {
-  const { db, dbProvider, teacherSession } = useSupabase();
+  const {
+    db,
+    dbProvider,
+    teacherSession,
+    hasEffectiveGeminiKey,
+    openGeminiKeyModal,
+  } = useSupabase();
   const [loading, setLoading] = useState(true);
   const [exam, setExam] = useState<ExamRecord | null>(null);
   const [questions, setQuestions] = useState<ExamQuestionRecord[]>([]);
@@ -394,10 +400,21 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   };
 
   const handleRegradeWithAI = async (submissionId: string, questionId?: string) => {
+    const geminiApiKey = getSavedGeminiKey(teacherSession?.teacherId);
+    if (
+      teacherSession?.role === 'teacher' &&
+      !hasEffectiveGeminiKey &&
+      !geminiApiKey
+    ) {
+      openGeminiKeyModal(
+        'Vui lòng nhập và kiểm tra Google Gemini API Key cá nhân (4 bước, miễn phí) trước khi sử dụng tính năng Chấm tự luận AI.'
+      );
+      return;
+    }
+
     setRegradingId(questionId || submissionId);
     setModalNotice(null);
     try {
-      const geminiApiKey = getSavedGeminiKey(teacherSession?.teacherId);
       const onRetry = (attempt: number, maxRetries: number) => {
         setModalNotice(
           `Hệ thống AI đang bận (429), tự động thử lại sau 5 giây... (lần ${attempt}/${maxRetries})`
@@ -483,9 +500,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         setModalNotice('Gemini AI đã chấm lại bài tự luận thành công.');
       }
     } catch (err) {
-      setModalNotice(
-        err instanceof Error ? err.message : 'Lỗi khi gọi AI chấm lại.'
-      );
+      const msg = err instanceof Error ? err.message : 'Lỗi khi gọi AI chấm lại.';
+      if (/chưa lưu google gemini api key|gemini api key cá nhân/i.test(msg)) {
+        openGeminiKeyModal(msg);
+      }
+      setModalNotice(msg);
     } finally {
       setRegradingId(null);
     }
@@ -495,6 +514,16 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     if (pendingSubmissions.length === 0 || batchGradingProgress) return;
     const queue = [...pendingSubmissions];
     const geminiApiKey = getSavedGeminiKey(teacherSession?.teacherId);
+    if (
+      teacherSession?.role === 'teacher' &&
+      !hasEffectiveGeminiKey &&
+      !geminiApiKey
+    ) {
+      openGeminiKeyModal(
+        'Vui lòng nhập và kiểm tra Google Gemini API Key cá nhân (4 bước, miễn phí) trước khi Chấm tự luận AI hàng loạt.'
+      );
+      return;
+    }
     const browserCreds =
       dbProvider === 'supabase' ? getBrowserSavedSupabaseCredentials() : null;
 

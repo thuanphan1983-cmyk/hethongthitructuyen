@@ -68,6 +68,8 @@ export default function HomePage() {
     isConfigured,
     configSource,
     teacherSession,
+    hasTeacherGeminiKey,
+    openGeminiKeyModal,
     saveQuickCredentials,
     clearQuickCredentials,
   } = useSupabase();
@@ -370,7 +372,7 @@ export default function HomePage() {
             </div>
           )}
 
-          {(showSetupWizard || (!isSuperAdmin && teacherSession && !quickGeminiKey.trim())) && (
+          {(showSetupWizard || (!isSuperAdmin && teacherSession && !hasTeacherGeminiKey && !quickGeminiKey.trim())) && (
             <div className={`grid grid-cols-1 ${isSuperAdmin ? 'lg:grid-cols-3' : ''} gap-4 border-t border-slate-200 pt-4`}>
               {isSuperAdmin && (
                 <>

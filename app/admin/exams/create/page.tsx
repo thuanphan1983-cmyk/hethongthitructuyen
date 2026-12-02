@@ -75,7 +75,14 @@ const MATRIX_PRESET_PROMPTS = [
 ] as const;
 
 export default function CreateExamPage() {
-  const { db, isConfigured, teacherSession } = useSupabase();
+  const {
+    db,
+    isConfigured,
+    teacherSession,
+    hasTeacherGeminiKey,
+    hasEffectiveGeminiKey,
+    openGeminiKeyModal,
+  } = useSupabase();
 
   const [createMode, setCreateMode] = useState<'upload' | 'matrix'>('upload');
 
@@ -146,6 +153,19 @@ export default function CreateExamPage() {
   };
 
   const handleParseFile = async (rawFile: File) => {
+    const inlineOrLocalKey =
+      getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
+    if (
+      teacherSession?.role === 'teacher' &&
+      !hasEffectiveGeminiKey &&
+      !inlineOrLocalKey
+    ) {
+      openGeminiKeyModal(
+        'Vui lòng nhập và kiểm tra Google Gemini API Key cá nhân (4 bước, miễn phí) trước khi sử dụng tính năng Bóc tách đề AI.'
+      );
+      return;
+    }
+
     setSelectedFile(rawFile);
     setParsing(true);
     setParsingStatus('Đang chuẩn bị tài liệu đề thi...');
@@ -227,6 +247,13 @@ export default function CreateExamPage() {
       }
 
       if (!response.ok || !payload.exam) {
+        if (
+          response.status === 400 &&
+          ((payload as { code?: string }).code === 'MISSING_TEACHER_GEMINI_KEY' ||
+            /gemini api key/i.test(payload.error || ''))
+        ) {
+          openGeminiKeyModal(payload.error);
+        }
         throw new Error(
           payload.error || `Không thể phân tích đề thi (HTTP ${response.status}).`
         );
@@ -281,6 +308,19 @@ export default function CreateExamPage() {
     if (!trimmedPrompt && !matrixFile) {
       setMatrixError(
         'Vui lòng nhập mô tả đề thi / dán bảng ma trận hoặc tải lên tệp Ma trận (.docx, .pdf).'
+      );
+      return;
+    }
+
+    const matrixSavedKey =
+      getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
+    if (
+      teacherSession?.role === 'teacher' &&
+      !hasEffectiveGeminiKey &&
+      !matrixSavedKey
+    ) {
+      openGeminiKeyModal(
+        'Vui lòng nhập và kiểm tra Google Gemini API Key cá nhân (4 bước, miễn phí) trước khi sử dụng tính năng Tạo đề theo ma trận AI.'
       );
       return;
     }
@@ -679,44 +719,35 @@ export default function CreateExamPage() {
           </div>
         </div>
 
-        {/* Cấu hình Gemini API Key cá nhân (bắt buộc cho tài khoản đồng nghiệp hoặc khi server chưa có key) */}
-        {(serverGeminiReady === false || teacherSession?.role === 'teacher') && (
-          <form
-            onSubmit={handleSaveClientGeminiKey}
-            className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 flex flex-wrap items-center justify-between gap-3"
-          >
+        {/* Nhắc cấu hình Gemini API Key cá nhân nếu tài khoản chưa có key trong hồ sơ */}
+        {(serverGeminiReady === false ||
+          (teacherSession?.role === 'teacher' && !hasTeacherGeminiKey)) && (
+          <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-start gap-2 text-xs text-indigo-950 flex-1 min-w-[240px]">
               <KeyRound className="h-4 w-4 text-indigo-600 shrink-0 mt-0.5" />
               <span>
                 {teacherSession?.role === 'teacher' ? (
                   <>
-                    <strong>Khóa Gemini AI cá nhân (@{teacherSession.username}):</strong>{' '}
-                    Dán khóa Google AI Studio của riêng bạn để bóc tách đề &amp; chấm bài bằng hạn mức riêng (lưu riêng trên trình duyệt này).
+                    <strong>Tài khoản @{teacherSession.username} chưa lưu API Key trong hồ sơ:</strong>{' '}
+                    Bấm nút bên cạnh để xem hướng dẫn 4 bước lấy khóa miễn phí (1 phút) và lưu vào tài khoản.
                   </>
                 ) : (
                   <>
                     Máy chủ chưa cấu hình{' '}
-                    <code className="font-mono font-semibold">GEMINI_API_KEY</code>. Dán nhanh khóa Google AI Studio tại đây để bóc tách đề AI ngay:
+                    <code className="font-mono font-semibold">GEMINI_API_KEY</code>. Hãy nhập khóa Google AI Studio để bóc tách &amp; sinh đề AI ngay.
                   </>
                 )}
               </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2 flex-1 max-w-md">
-              <input
-                type="password"
-                value={clientGeminiKey}
-                onChange={(e) => setClientGeminiKey(e.target.value)}
-                placeholder="AIzaSy..."
-                className="flex-1 min-w-[180px] rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-mono focus:border-indigo-500 focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
-              >
-                {geminiSavedToast ? 'Đã lưu khóa!' : 'Lưu Gemini Key'}
-              </button>
-            </div>
-          </form>
+            <button
+              type="button"
+              onClick={() => openGeminiKeyModal()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>Cài đặt &amp; Kiểm tra API Key</span>
+            </button>
+          </div>
         )}
 
         {!isConfigured && (

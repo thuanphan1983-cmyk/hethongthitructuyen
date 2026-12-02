@@ -19,6 +19,7 @@ import {
   serializeQuestionForAi,
 } from '@/lib/examMapper';
 import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import { useSupabase } from './SupabaseProvider';
 import type { ExamRecord, ParsedExamData, QuestionPart, TeacherSession } from '@/lib/types';
 
 export type SimilarVariationMode = 'numbers_and_expressions' | 'equivalent_matrix';
@@ -62,6 +63,7 @@ export function SimilarExamModal({
   onPartialSaved,
   onCompleted,
 }: SimilarExamModalProps) {
+  const { hasEffectiveGeminiKey, hasTeacherGeminiKey, openGeminiKeyModal } = useSupabase();
   const [loadingSource, setLoadingSource] = useState(false);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const [sourceParsed, setSourceParsed] = useState<ParsedExamData | null>(null);
@@ -110,7 +112,11 @@ export function SimilarExamModal({
 
     const savedKey = getSavedGeminiKey(teacherSession?.teacherId);
     setClientGeminiKey(savedKey);
-    setNeedsGeminiKeyInput(teacherSession?.role === 'teacher' && !savedKey);
+    setNeedsGeminiKeyInput(
+      teacherSession?.role === 'teacher' &&
+        !hasEffectiveGeminiKey &&
+        !savedKey
+    );
 
     let cancelled = false;
     setLoadingSource(true);
@@ -209,10 +215,10 @@ export function SimilarExamModal({
       saveGeminiKey(trimmedKey, teacherSession?.teacherId);
     }
 
-    if (teacherSession?.role === 'teacher' && !trimmedKey) {
+    if (teacherSession?.role === 'teacher' && !hasEffectiveGeminiKey && !trimmedKey) {
       setNeedsGeminiKeyInput(true);
-      setGenerateError(
-        'Tài khoản đồng nghiệp cần nhập khóa Gemini API Key cá nhân (Google AI Studio) trước khi sinh đề.'
+      openGeminiKeyModal(
+        'Tài khoản giáo viên chưa có Google Gemini API Key. Hãy làm theo 4 bước (miễn phí) để sử dụng Tạo đề tương tự AI.'
       );
       return;
     }

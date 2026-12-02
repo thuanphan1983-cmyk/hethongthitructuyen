@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS teachers (
     full_name text NOT NULL,
     role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
     is_active boolean NOT NULL DEFAULT true,
+    gemini_api_key text,
+    allow_system_key_fallback boolean NOT NULL DEFAULT false,
     created_at timestamp with time zone DEFAULT now()
 );
 
@@ -113,6 +115,8 @@ CREATE TABLE IF NOT EXISTS submissions (
 );
 
 -- Migration an toàn cho database đã có dữ liệu sẵn
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS gemini_api_key text;
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS allow_system_key_fallback boolean NOT NULL DEFAULT false;
 ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';

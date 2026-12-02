@@ -33,13 +33,25 @@ function toIso(value: unknown): string {
   return new Date().toISOString();
 }
 
+export function maskGeminiApiKey(raw?: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= 10) return '••••••';
+  return `${trimmed.slice(0, 6)}••••••${trimmed.slice(-4)}`;
+}
+
 function mapTeacherRow(row: Record<string, unknown>): TeacherRecord {
+  const masked = maskGeminiApiKey(row.gemini_api_key);
   return {
     id: String(row.id),
     username: String(row.username),
     full_name: String(row.full_name || row.username),
     role: row.role === 'super_admin' ? 'super_admin' : 'teacher',
     is_active: row.is_active !== false,
+    has_gemini_key: Boolean(masked),
+    gemini_api_key_masked: masked,
+    allow_system_key_fallback: Boolean(row.allow_system_key_fallback),
     created_at: toIso(row.created_at),
   };
 }
@@ -224,9 +236,17 @@ export async function ensureTeacherIsolationSchemaNeon(
           full_name text NOT NULL,
           role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
           is_active boolean NOT NULL DEFAULT true,
+          gemini_api_key text,
+          allow_system_key_fallback boolean NOT NULL DEFAULT false,
           created_at timestamp with time zone DEFAULT now()
         )
       `);
+      await sql.query(
+        `ALTER TABLE teachers ADD COLUMN IF NOT EXISTS gemini_api_key text`
+      );
+      await sql.query(
+        `ALTER TABLE teachers ADD COLUMN IF NOT EXISTS allow_system_key_fallback boolean NOT NULL DEFAULT false`
+      );
       await sql.query(
         `ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
       );
@@ -320,11 +340,60 @@ export async function listTeachersNeon(): Promise<TeacherRecord[]> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
   const rows = await sql.query(`
-    SELECT id, username, full_name, role, is_active, created_at
+    SELECT id, username, full_name, role, is_active, gemini_api_key, allow_system_key_fallback, created_at
     FROM teachers
     ORDER BY (role = 'super_admin') DESC, created_at ASC
   `);
   return (rows as Record<string, unknown>[]).map(mapTeacherRow);
+}
+
+export async function getTeacherGeminiKeyNeon(teacherId: string): Promise<{
+  apiKey: string | null;
+  allowSystemKeyFallback: boolean;
+  isActive: boolean;
+}> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `SELECT gemini_api_key, allow_system_key_fallback, is_active FROM teachers WHERE id = $1 LIMIT 1`,
+    [teacherId]
+  );
+  if (rows.length === 0) {
+    return { apiKey: null, allowSystemKeyFallback: false, isActive: true };
+  }
+  const row = rows[0] as Record<string, unknown>;
+  const rawKey = typeof row.gemini_api_key === 'string' ? row.gemini_api_key.trim() : '';
+  return {
+    apiKey: rawKey || null,
+    allowSystemKeyFallback: Boolean(row.allow_system_key_fallback),
+    isActive: row.is_active !== false,
+  };
+}
+
+export async function updateTeacherGeminiKeyNeon(
+  teacherId: string,
+  apiKey: string | null
+): Promise<{ hasGeminiKey: boolean; maskedKey: string | null }> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const cleaned = typeof apiKey === 'string' && apiKey.trim() ? apiKey.trim() : null;
+  const rows = await sql.query(
+    `
+    UPDATE teachers
+    SET gemini_api_key = $1
+    WHERE id = $2
+    RETURNING gemini_api_key
+    `,
+    [cleaned, teacherId]
+  );
+  if (rows.length === 0) {
+    throw new Error('Không tìm thấy tài khoản giáo viên trong cơ sở dữ liệu.');
+  }
+  const masked = maskGeminiApiKey((rows[0] as Record<string, unknown>).gemini_api_key);
+  return {
+    hasGeminiKey: Boolean(masked),
+    maskedKey: masked,
+  };
 }
 
 export async function createTeacherNeon(params: {
@@ -358,7 +427,7 @@ export async function createTeacherNeon(params: {
       `
       INSERT INTO teachers (username, password, full_name, role, is_active)
       VALUES ($1, $2, $3, $4, true)
-      RETURNING id, username, full_name, role, is_active, created_at
+      RETURNING id, username, full_name, role, is_active, gemini_api_key, allow_system_key_fallback, created_at
       `,
       [username, passwordHash, fullName, role]
     );
@@ -374,7 +443,12 @@ export async function createTeacherNeon(params: {
 
 export async function updateTeacherNeon(
   teacherId: string,
-  patch: { full_name?: string; password?: string; is_active?: boolean }
+  patch: {
+    full_name?: string;
+    password?: string;
+    is_active?: boolean;
+    allow_system_key_fallback?: boolean;
+  }
 ): Promise<TeacherRecord> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
@@ -396,6 +470,10 @@ export async function updateTeacherNeon(
       : String(existing.full_name);
   const nextActive =
     typeof patch.is_active === 'boolean' ? patch.is_active : Boolean(existing.is_active);
+  const nextAllowFallback =
+    typeof patch.allow_system_key_fallback === 'boolean'
+      ? patch.allow_system_key_fallback
+      : Boolean(existing.allow_system_key_fallback);
   const nextPasswordHash =
     typeof patch.password === 'string' && patch.password.trim().length > 0
       ? await hashTeacherPassword(patch.password.trim())
@@ -404,11 +482,11 @@ export async function updateTeacherNeon(
   const rows = await sql.query(
     `
     UPDATE teachers
-    SET full_name = $1, password = $2, is_active = $3
-    WHERE id = $4
-    RETURNING id, username, full_name, role, is_active, created_at
+    SET full_name = $1, password = $2, is_active = $3, allow_system_key_fallback = $4
+    WHERE id = $5
+    RETURNING id, username, full_name, role, is_active, gemini_api_key, allow_system_key_fallback, created_at
     `,
-    [nextFullName, nextPasswordHash, nextActive, teacherId]
+    [nextFullName, nextPasswordHash, nextActive, nextAllowFallback, teacherId]
   );
   return mapTeacherRow(rows[0] as Record<string, unknown>);
 }
