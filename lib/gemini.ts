@@ -1982,6 +1982,7 @@ export async function parseExamWithGemini(params: {
 
   const sharedLiteralRules = `QUY TẮC BẢO TOÀN NGUYÊN VĂN ĐỀ GỐC (BẮT BUỘC TUYỆT ĐỐI 100%):
    - Trích xuất chính xác từng chữ, từng ký hiệu, từng công thức Toán (chuyển sang chuẩn LaTeX $...$ nội tuyến hoặc $$...$$ riêng dòng; escape mọi backslash JSON như "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge").
+   - Mọi ký hiệu giới hạn trong câu hỏi và lời giải BẮT BUỘC viết dưới dạng \`\\\\lim\\\\limits_{x \\\\to ...}\` (ví dụ: \`\\\\lim\\\\limits_{x \\\\to -3} f(x)\`, \`\\\\lim\\\\limits_{n \\\\to +\\\\infty} u_n\`), tuyệt đối KHÔNG viết \`\\\\lim_{...}\`; tổng xích-ma viết \`\\\\sum\\\\limits_{...}^{...}\`.
    - Giữ nguyên toàn bộ 4 phương án A, B, C, D, 4 ý Đúng/Sai a, b, c, d và mọi bảng số liệu từ file gốc.
    - TUYỆT ĐỐI KHÔNG tự ý sửa số liệu, KHÔNG thay đổi cách diễn đạt, KHÔNG viết lại đề và KHÔNG cắt bớt dữ kiện của đề gốc.
    - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về [].`;
@@ -2467,6 +2468,8 @@ export function normalizeSectionLevelSlots(
   });
 }
 
+export const VIETNAMESE_LIMIT_SUM_LATEX_RULE = `- Mọi ký hiệu giới hạn trong câu hỏi và lời giải BẮT BUỘC viết dưới dạng \`\\\\lim\\\\limits_{x \\\\to ...}\` (ví dụ: \`\\\\lim\\\\limits_{x \\\\to -3} f(x)\`, \`\\\\lim\\\\limits_{n \\\\to +\\\\infty} u_n\`), tuyệt đối không viết \`\\\\lim_{...}\`; tương tự ký hiệu tổng xích-ma viết \`\\\\sum\\\\limits_{...}^{...}\` để cận nằm đúng chuẩn SGK Việt Nam.`;
+
 const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHIÊM NGẶT (BẮT BUỘC TUÂN THỦ 100%):
 1. KHÔNG RA CÂU HỎI PHỤ THUỘC HÌNH VẼ THIẾU DỮ LIỆU, CẤM LẶP BẢNG MARKDOWN & ĐỒNG BỘ HÌNH SVG CHUẨN SGK:
    - Tuyệt đối KHÔNG viết "như hình vẽ dưới đây", "như bảng biến thiên dưới đây", "đồ thị", "đường cong" nếu KHÔNG sinh kèm dữ liệu hình trong \`variation_table\`, \`function_graph\` hoặc \`svg_code\`.
@@ -2482,8 +2485,9 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
    - Ưu tiên chọn tham số/tần số đối xứng hoặc đẹp sao cho nghiệm, số trung bình, kết quả là số nguyên hoặc số thập phân hữu hạn chính xác.
    - Khi tính nháp các bài có tổng nhiều số hạng (như bảng tần số, phương sai, kỳ vọng, tích phân từng phần), PHẢI tính và viết rõ từng tích trung gian rồi cộng lần lượt.
    - Nếu là bài toán thực tế có làm tròn số ở Phần III (Trả lời ngắn), PHẢI ghi rõ quy tắc làm tròn ngay cuối đề bài.
-5. BÁM SÁT ĐÚNG PHÂN PHỐI CHƯƠNG TRÌNH HỌC KỲ 1 / HỌC KỲ 2:
-   - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).`;
+5. BÁM SÁT ĐÚNG PHÂN PHỐI CHƯƠNG TRÌNH HỌC KỲ 1 / HỌC KỲ 2 & CHUẨN KÝ HIỆU SGK VIỆT NAM:
+   - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).
+   ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
 
 export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.

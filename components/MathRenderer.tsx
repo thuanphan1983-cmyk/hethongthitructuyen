@@ -5,6 +5,8 @@ import katex from 'katex';
 import { ZoomIn } from 'lucide-react';
 import { FigureLightboxModal } from './QuestionFigure';
 import {
+  formatLatexExpressionForVN,
+  formatMathForVN,
   getOptionColumnCount,
   getVisibleTextLength,
   hasQuestionTable,
@@ -21,6 +23,8 @@ import {
 } from '@/lib/questionContent';
 
 export {
+  formatLatexExpressionForVN,
+  formatMathForVN,
   getOptionColumnCount,
   getVisibleTextLength,
   hasQuestionTable,
@@ -144,16 +148,17 @@ function renderMathProseSegment(content: string, keyPrefix: string) {
     }
 
     const isDisplay = token.type === 'display-math';
+    const vnLatex = formatLatexExpressionForVN(token.content);
     let html = '';
     try {
-      html = katex.renderToString(token.content, {
+      html = katex.renderToString(vnLatex, {
         displayMode: isDisplay,
         throwOnError: false,
         strict: false,
         trust: false,
       });
     } catch {
-      html = token.content;
+      html = vnLatex;
     }
 
     if (isDisplay) {
@@ -201,9 +206,11 @@ export function MathRenderer({
   stripVariationTables = false,
 }: MathRendererProps) {
   const blocks = useMemo(() => {
-    const normalized = normalizeQuestionContent(content || '', {
-      stripAllImages: !inline,
-    });
+    const normalized = formatMathForVN(
+      normalizeQuestionContent(content || '', {
+        stripAllImages: !inline,
+      })
+    );
     if (inline) {
       return [{ type: 'prose' as const, content: normalized }];
     }

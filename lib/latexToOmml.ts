@@ -6,6 +6,7 @@ import {
   MathRun,
   type ParagraphChild,
 } from 'docx';
+import { formatLatexExpressionForVN } from './questionContent';
 
 const DOUBLE_STRUCK_MAP: Record<string, string> = {
   A: '𝔸',
@@ -37,13 +38,15 @@ const DOUBLE_STRUCK_MAP: Record<string, string> = {
 };
 
 function normalizeLatexForWord(rawLatex: string): string {
-  return rawLatex
-    .trim()
-    .replace(/\\degree\b/g, '^\\circ')
-    .replace(/\\dx\b/g, '\\,dx')
-    .replace(/\\dy\b/g, '\\,dy')
-    .replace(/\\dt\b/g, '\\,dt')
-    .replace(/\\du\b/g, '\\,du');
+  return formatLatexExpressionForVN(
+    rawLatex
+      .trim()
+      .replace(/\\degree\b/g, '^\\circ')
+      .replace(/\\dx\b/g, '\\,dx')
+      .replace(/\\dy\b/g, '\\,dy')
+      .replace(/\\dt\b/g, '\\,dt')
+      .replace(/\\du\b/g, '\\,du')
+  );
 }
 
 function cleanKatexMathMl(rawHtml: string): string | null {
@@ -260,7 +263,50 @@ function escapeOmmlTextNodes(xml: string): string {
   );
 }
 
-function postProcessOmmlForWord(rawOmml: string): string {
+/**
+ * Bảo đảm mọi phép giới hạn `\lim\limits_{...}` và tổng `\sum\limits_{...}` hiển thị
+ * phần cận nằm chính giữa ngay bên dưới/trên ký hiệu trong Microsoft Word (`m:limLow`, `undOvr`).
+ */
+function upgradeLimitsForWord(xml: string, normalizedLatex: string): string {
+  let working = xml;
+
+  // 1. Bổ sung <m:limLowPr><m:ctrlPr/></m:limLowPr> cho mọi <m:limLow> chưa có thẻ thuộc tính chuẩn Word
+  working = working.replace(/<m:limLow>(?!\s*<m:limLowPr>)/g, '<m:limLow><m:limLowPr><m:ctrlPr/></m:limLowPr>');
+
+  // 2. Nếu lỡ còn <m:sSub> bọc chữ "lim", nâng cấp sang <m:limLow> chuẩn đặt biến xuống dưới đáy
+  let searchFrom = 0;
+  while (true) {
+    const sIdx = working.indexOf('<m:sSub>', searchFrom);
+    if (sIdx < 0) break;
+    const sEnd = findMatchingCloseTagEnd(working, sIdx, 'm:sSub');
+    if (sEnd < 0) break;
+
+    const fullSub = working.slice(sIdx, sEnd);
+    const eMatch = fullSub.match(/<m:e>([\s\S]*?)<\/m:e>/);
+    const subMatch = fullSub.match(/<m:sub>([\s\S]*?)<\/m:sub>/);
+    const ePlain = eMatch ? eMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, '').trim() : '';
+
+    if (eMatch && subMatch && /^(?:lim|limsup|liminf)$/i.test(ePlain)) {
+      const upgraded = `<m:limLow><m:limLowPr><m:ctrlPr/></m:limLowPr><m:e>${eMatch[1]}</m:e><m:lim>${subMatch[1]}</m:lim></m:limLow>`;
+      working = working.slice(0, sIdx) + upgraded + working.slice(sEnd);
+      searchFrom = sIdx + upgraded.length;
+    } else {
+      searchFrom = sIdx + '<m:sSub>'.length;
+    }
+  }
+
+  // 3. Nếu công thức dùng \sum\limits, chuyển m:limLoc của dấu ∑ từ subSup sang undOvr (cận nằm dưới/trên ∑)
+  if (/\\sum\\limits/.test(normalizedLatex)) {
+    working = working.replace(
+      /(<m:naryPr>\s*<m:chr\s+m:val="∑"\/>\s*)<m:limLoc\s+m:val="subSup"\/>/g,
+      '$1<m:limLoc m:val="undOvr"/>'
+    );
+  }
+
+  return working;
+}
+
+function postProcessOmmlForWord(rawOmml: string, normalizedLatex: string): string {
   let xml = rawOmml
     .trim()
     .replace(/^<m:oMath\b[^>]*>/i, '<m:oMath>')
@@ -275,6 +321,7 @@ function postProcessOmmlForWord(rawOmml: string): string {
   xml = escapeOmmlTextNodes(xml);
   xml = upgradeOverlineAccents(xml);
   xml = upgradeDelimitedMatrices(xml);
+  xml = upgradeLimitsForWord(xml, normalizedLatex);
   xml = normalizeMathRunsForWord(xml);
 
   return xml;
@@ -308,7 +355,7 @@ export function convertLatexToWordMathComponent(
     if (mathMl) {
       const rawOmml = mml2omml(mathMl);
       if (rawOmml && rawOmml.includes('<m:oMath')) {
-        const cleanOmml = postProcessOmmlForWord(rawOmml);
+        const cleanOmml = postProcessOmmlForWord(rawOmml, normalizedLatex);
         const xmlString = displayMode
           ? `<m:oMathPara><m:oMathParaPr><m:jc m:val="center"/></m:oMathParaPr>${cleanOmml}</m:oMathPara>`
           : cleanOmml;

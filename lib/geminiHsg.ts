@@ -7,6 +7,7 @@ import {
   GeminiApiError,
   type ExamMatrixPartKey,
   type SimilarSourceQuestionInput,
+  VIETNAMESE_LIMIT_SUM_LATEX_RULE,
   VISUAL_JSON_SCHEMA_NOTE,
   enforceSingleQuestionPoints,
   generateStructuredJsonWithFallback,
@@ -425,7 +426,9 @@ NHIỆM VỤ:
 3. BẢO TOÀN 100% HÌNH VẼ GỐC (CẤM VẼ SVG/ASCII):
    - Với Word (.docx): gắn mã ảnh minh họa đúng dạng source_image_ref="DOCX_IMG_k" (không đưa ảnh công thức inline vào source_image_ref).
    - Với PDF / Ảnh chụp: nếu câu hỏi có hình học, đồ thị, bảng biến thiên hoặc biểu đồ -> trả figure_page (1..N) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát chỉ phần hình vẽ của chính câu đó. Không có hình -> figure_page = 0, figure_bbox = [].
-   - Tuyệt đối không dùng <br>, không để sót <img src="DOCX_IMG_..." /> trong prompt.`
+   - Tuyệt đối không dùng <br>, không để sót <img src="DOCX_IMG_..." /> trong prompt.
+4. CHUẨN KÝ HIỆU GIỚI HẠN & TỔNG SGK VIỆT NAM:
+${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`
     : `Bạn là chuyên gia số hóa ĐỀ THI HỌC SINH GIỎI (HSG) môn Toán (từ PDF, Nhiều ảnh chụp đề thi hoặc Word .docx).
 CHẾ ĐỘ HIỆN TẠI: BÓC TÁCH NGUYÊN VĂN ĐỀ TRẮNG (CHƯA CẦN TỰ GIẢI ĐÁP ÁN — BƯỚC GIẢI CHUYÊN SÂU BẰNG PYTHON SẼ CHẠY CUỐN CHIẾU TỪNG CÂU SAU ĐÓ).
 
@@ -438,7 +441,9 @@ NHIỆM VỤ:
    - Đặt answer_source = "missing", để solution = "", rubric = [] (hoặc explanation = "", correct_answer = "MISSING" nếu có TN) để chuyển ngay cho mô-đun Python + Gemini Pro giải từng câu một.
 3. BẢO TOÀN 100% HÌNH VẼ GỐC (CẤM VẼ SVG/ASCII):
    - Với Word (.docx): điền source_image_ref="DOCX_IMG_k" cho hình học / đồ thị / bảng biến thiên.
-   - Với PDF / Nhiều ảnh chụp ([Trang 1], [Trang 2]...): câu có hình vẽ -> trả về chính xác figure_page (đúng số trang chứa hình) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát đúng hình vẽ (không dính đề bài chữ). Không có hình -> figure_page = 0, figure_bbox = [].`;
+   - Với PDF / Nhiều ảnh chụp ([Trang 1], [Trang 2]...): câu có hình vẽ -> trả về chính xác figure_page (đúng số trang chứa hình) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát đúng hình vẽ (không dính đề bài chữ). Không có hình -> figure_page = 0, figure_bbox = [].
+4. CHUẨN KÝ HIỆU GIỚI HẠN & TỔNG SGK VIỆT NAM:
+${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,
@@ -721,6 +726,7 @@ QUY CHUẨN LỜI GIẢI & THANG ĐIỂM HSG (KHÔNG ĐƯỢC VIẾT CHUNG CHUNG
 - Lời giải trong trường \`solution\` PHẢI chặt chẽ từng bước: nêu rõ Điều kiện xác định, từng biến đổi đại số/hình học/giải tích trung gian, chứng minh dấu "=" xảy ra tại giá trị nào (với BĐT/cực trị), và kết thúc bằng dòng in đậm \`**Vậy ...**\`.
 - Thang điểm \`rubric\` PHẢI chia chi tiết từng ý nhỏ tới bước \`0.25 điểm\` và tổng các bước bằng CHÍNH XÁC \`${targetPoints}\`.
 - Đề bài \`question_text\` bọc công thức Toán trong \`$...$\` hoặc \`$$...$$\`, KHÔNG ghi tiền tố \`Câu ${qNum}:\`.
+${VIETNAMESE_LIMIT_SUM_LATEX_RULE}
 - ${VISUAL_JSON_SCHEMA_NOTE}
 - Nếu đây là câu Hình học không gian/Hình học phẳng hoặc Khảo sát/Đồ thị cần hình minh họa, BẮT BUỘC điền \`svg_code\` (thuần SVG \`viewBox="0 0 360 260"\`, nét khuất \`stroke-dasharray="5,4"\`, không dùng \`<foreignObject>\`) hoặc \`function_graph\` / \`variation_table\`. Nếu không cần hình -> để \`null\`.
 
@@ -902,6 +908,7 @@ BẮT BUỘC SỬ DỤNG CÔNG CỤ THỰC THI MÃ PYTHON (codeExecution):
 ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
 - Nếu là Tự luận (essay): trình bày đầy đủ mọi bước lập luận chặt chẽ không bỏ bước, nêu rõ điều kiện xác định, chỉ rõ dấu "=" xảy ra khi nào, chia thang điểm \`rubric\` chi tiết tới \`0.25 điểm\` có tổng bằng ĐÚNG \`${targetPoints}\`, và in đậm dòng kết luận \`**Vậy ...**\` ở cuối \`solution\`.
 - Bọc công thức Toán trong \`$...$\` hoặc \`$$...$$\`, escape 2 backslash trong JSON (\\\\frac, \\\\sqrt...).
+${VIETNAMESE_LIMIT_SUM_LATEX_RULE}
 
 ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (CHỈ TRẢ VỀ JSON SẠCH TRONG THẺ <FINAL_SOLUTION>, ẨN HOÀN TOÀN CODE PYTHON):
 <FINAL_SOLUTION>

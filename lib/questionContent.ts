@@ -26,6 +26,37 @@ export type ContentBlock =
 const MATH_SEGMENT_RE =
   /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\])+\$)/g;
 
+/**
+ * Chuẩn hóa biểu thức LaTeX đơn lẻ (không chứa cặp $...$) theo chuẩn SGK Toán Việt Nam:
+ * - `\lim_{...}` (hoặc `\lim\nolimits_{...}`) -> `\lim\limits_{...}` để biến tiến tới nằm chính giữa ngay dưới chữ lim.
+ * - `\sum_{...}` / `\sum^{...}_{...}` -> `\sum\limits...` để cận nằm chuẩn trên/dưới dấu tổng.
+ */
+export function formatLatexExpressionForVN(expr: string): string {
+  if (!expr || typeof expr !== 'string') return '';
+  return expr
+    .replace(
+      /\\(lim(?:sup|inf)?)(?![a-zA-Z])(?:\s*\\(?:no)?limits)*\s*_/g,
+      '\\$1\\limits_'
+    )
+    .replace(
+      /\\sum(?![a-zA-Z])(?:\s*\\(?:no)?limits)*\s*(?=[_^])/g,
+      '\\sum\\limits'
+    );
+}
+
+/**
+ * Bộ tiền xử lý công thức Toán chuẩn SGK Việt Nam cho văn bản chứa `$...$`, `$$...$$`, `\(...\)`, `\[...\]`:
+ * tự động nâng cấp mọi `\lim_{...}` -> `\lim\limits_{...}` và `\sum_{...}` -> `\sum\limits_{...}`
+ * để KaTeX và Word Equation hiển thị phần cận chính giữa bên dưới ký hiệu.
+ */
+export function formatMathForVN(text?: string | null): string {
+  if (!text || typeof text !== 'string') return '';
+  MATH_SEGMENT_RE.lastIndex = 0;
+  return text.replace(MATH_SEGMENT_RE, (segment) =>
+    formatLatexExpressionForVN(segment)
+  );
+}
+
 // Bảo vệ các lệnh LaTeX bắt đầu bằng \n như \ne, \neq, \nu, \nabla, \not, \newline...
 const ESCAPED_NEWLINE_OUTSIDE_LATEX_RE =
   /(?<!\\)(?:\\r)?\\n(?!(?:e\b|eq\b|ewline\b|abla\b|u\b|ot\b|exists\b|leq\b|geq\b|less\b|gtr\b|sim\b|mid\b|parallel\b|subset\b|subseteq\b|supset\b|supseteq\b|cong\b|equiv\b|approx\b|rightarrow\b|leftarrow\b|leftrightarrow\b|Rightarrow\b|Leftarrow\b|Leftrightarrow\b|vdash\b|vDash\b|models\b|triangleleft\b|triangleright\b|angle\b|mathbb\b|mathbf\b|mathrm\b|mathit\b|mathsf\b|text\b|ormalsize\b|oindent\b|icefrac\b|onumber\b))/g;
@@ -227,10 +258,13 @@ export function normalizeQuestionContent(
     );
     normalizedLines.push(...splitInlineGluedTableLines(cleanedDividerLine));
   }
-  return normalizedLines
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const formatted = formatMathForVN(
+    normalizedLines
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim()
+  );
+  return formatted;
 }
 
 function decodeHtmlEntitiesBasic(str: string): string {
