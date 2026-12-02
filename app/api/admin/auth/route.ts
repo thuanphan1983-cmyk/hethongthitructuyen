@@ -77,6 +77,18 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  if (session.teacherId === ROOT_TEACHER_ID && isNeonConfigured()) {
+    const dbRoot = await getTeacherByIdNeon(ROOT_TEACHER_ID).catch(() => null);
+    return NextResponse.json({
+      authenticated: true,
+      session: {
+        ...session,
+        fullName: dbRoot?.full_name?.trim() || session.fullName || ROOT_TEACHER_FULLNAME,
+        ...keyExtras,
+      },
+    });
+  }
+
   return NextResponse.json({
     authenticated: true,
     session: {
@@ -116,10 +128,17 @@ export async function POST(request: NextRequest) {
       rawUsername === ROOT_TEACHER_ID;
 
     if (isRootAlias && verifyAdminPassword(password)) {
+      let rootFullName = ROOT_TEACHER_FULLNAME;
+      if (isNeonConfigured()) {
+        const dbRoot = await getTeacherByIdNeon(ROOT_TEACHER_ID).catch(() => null);
+        if (dbRoot?.full_name?.trim()) {
+          rootFullName = dbRoot.full_name.trim();
+        }
+      }
       sessionPayload = {
         teacherId: ROOT_TEACHER_ID,
         username: ROOT_TEACHER_USERNAME,
-        fullName: ROOT_TEACHER_FULLNAME,
+        fullName: rootFullName,
         role: 'super_admin',
       };
     } else if (rawUsername && isNeonConfigured()) {
@@ -132,7 +151,7 @@ export async function POST(request: NextRequest) {
             return NextResponse.json(
               {
                 error:
-                  'Tài khoản giáo viên này hiện đang bị khóa. Vui lòng liên hệ Thầy Thuấn Phan để mở khóa.',
+                  'Tài khoản giáo viên này hiện đang bị khóa. Vui lòng liên hệ Quản trị viên để mở khóa.',
               },
               { status: 403 }
             );

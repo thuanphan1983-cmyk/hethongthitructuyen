@@ -1,4 +1,4 @@
-export const SUPABASE_SCHEMA_SQL = `-- Supabase Schema: Hệ thống Kiểm tra & Chấm tự luận AI - Thầy Thuấn Phan
+export const SUPABASE_SCHEMA_SQL = `-- Schema: Tạo đề - Kiểm tra - Chấm tự luận
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 CREATE TABLE IF NOT EXISTS teachers (
@@ -6,13 +6,28 @@ CREATE TABLE IF NOT EXISTS teachers (
     username text NOT NULL UNIQUE,
     password text NOT NULL,
     full_name text NOT NULL,
+    phone text,
     role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
     is_active boolean NOT NULL DEFAULT true,
+    gemini_api_key text,
+    allow_system_key_fallback boolean NOT NULL DEFAULT false,
+    invite_code_used text,
+    created_at timestamp with time zone DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS invite_codes (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code text NOT NULL UNIQUE,
+    max_uses integer,
+    used_count integer NOT NULL DEFAULT 0,
+    is_active boolean NOT NULL DEFAULT true,
+    note text,
+    created_by text DEFAULT 'admin_thuan',
     created_at timestamp with time zone DEFAULT now()
 );
 
 INSERT INTO teachers (id, username, password, full_name, role, is_active)
-VALUES ('admin_thuan', 'thuanphan', 'thuanphan1983', 'Thầy Thuấn Phan', 'super_admin', true)
+VALUES ('admin_thuan', 'thuanphan', 'thuanphan1983', 'Quản trị viên', 'super_admin', true)
 ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS classes (

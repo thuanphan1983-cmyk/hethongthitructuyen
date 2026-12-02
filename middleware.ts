@@ -27,10 +27,13 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if (pathname.startsWith('/api/admin/teachers')) {
+  if (
+    pathname.startsWith('/api/admin/teachers') ||
+    pathname.startsWith('/api/admin/invite-codes')
+  ) {
     if (!session || session.role !== 'super_admin') {
       return NextResponse.json(
-        { error: 'Chỉ quản trị gốc (Super Admin) mới có quyền quản lý giáo viên.' },
+        { error: 'Chỉ quản trị gốc (Super Admin) mới có quyền thực hiện thao tác này.' },
         { status: session ? 403 : 401 }
       );
     }
@@ -55,5 +58,12 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/', '/login', '/admin/:path*', '/api/parse-exam', '/api/admin/teachers/:path*'],
+  matcher: [
+    '/',
+    '/login',
+    '/admin/:path*',
+    '/api/parse-exam',
+    '/api/admin/teachers/:path*',
+    '/api/admin/invite-codes/:path*',
+  ],
 };

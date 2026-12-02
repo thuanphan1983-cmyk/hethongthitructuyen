@@ -2,7 +2,7 @@ import type { TeacherRole, TeacherSession } from './types';
 
 export const ROOT_TEACHER_ID = 'admin_thuan';
 export const ROOT_TEACHER_USERNAME = 'thuanphan';
-export const ROOT_TEACHER_FULLNAME = 'Thầy Thuấn Phan';
+export const ROOT_TEACHER_FULLNAME = 'Quản trị viên';
 
 export const ADMIN_COOKIE_NAME = 'thuanphan_admin_session';
 const DEFAULT_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;

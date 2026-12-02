@@ -1,47 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ADMIN_COOKIE_NAME, getAdminSessionFromToken } from '@/lib/adminAuth';
-import { isNeonConfigured } from '@/lib/neon';
+import { requireSuperAdminApi } from '@/lib/superAdminApiAuth';
 import {
   createTeacherNeon,
   deleteTeacherNeon,
-  listTeachersNeon,
+  listTeachersWithStatsNeon,
   updateTeacherNeon,
 } from '@/lib/neonDb';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
-async function requireSuperAdmin(request: NextRequest) {
-  const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
-  const session = await getAdminSessionFromToken(token);
-  if (!session) {
-    return { ok: false as const, status: 401, error: 'Chưa đăng nhập.' };
-  }
-  if (session.role !== 'super_admin') {
-    return {
-      ok: false as const,
-      status: 403,
-      error: 'Chỉ tài khoản Quản trị gốc (Super Admin) mới có quyền quản lý đồng nghiệp.',
-    };
-  }
-  if (!isNeonConfigured()) {
-    return {
-      ok: false as const,
-      status: 503,
-      error: 'Chưa cấu hình cơ sở dữ liệu Neon Postgres.',
-    };
-  }
-  return { ok: true as const, session };
-}
-
 export async function GET(request: NextRequest) {
-  const auth = await requireSuperAdmin(request);
+  const auth = await requireSuperAdminApi(request);
   if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: auth.status });
+    return auth.response;
   }
   try {
-    const teachers = await listTeachersNeon();
-    return NextResponse.json({ teachers });
+    const { teachers, stats } = await listTeachersWithStatsNeon();
+    return NextResponse.json({ teachers, stats });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Lỗi tải danh sách giáo viên.' },
@@ -51,20 +27,22 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
-  const auth = await requireSuperAdmin(request);
+  const auth = await requireSuperAdminApi(request);
   if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: auth.status });
+    return auth.response;
   }
   try {
     const body = (await request.json()) as {
       username?: string;
       password?: string;
       full_name?: string;
+      phone?: string;
     };
     const teacher = await createTeacherNeon({
       username: String(body.username || ''),
       password: String(body.password || ''),
       full_name: String(body.full_name || ''),
+      phone: typeof body.phone === 'string' ? body.phone : null,
       role: 'teacher',
     });
     return NextResponse.json({ teacher });
@@ -77,14 +55,15 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
-  const auth = await requireSuperAdmin(request);
+  const auth = await requireSuperAdminApi(request);
   if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: auth.status });
+    return auth.response;
   }
   try {
     const body = (await request.json()) as {
       id?: string;
       full_name?: string;
+      phone?: string | null;
       password?: string;
       is_active?: boolean;
       allow_system_key_fallback?: boolean;
@@ -94,6 +73,7 @@ export async function PATCH(request: NextRequest) {
     }
     const teacher = await updateTeacherNeon(body.id, {
       ...(typeof body.full_name === 'string' ? { full_name: body.full_name } : {}),
+      ...(body.phone !== undefined ? { phone: body.phone } : {}),
       ...(typeof body.password === 'string' ? { password: body.password } : {}),
       ...(typeof body.is_active === 'boolean' ? { is_active: body.is_active } : {}),
       ...(typeof body.allow_system_key_fallback === 'boolean'
@@ -110,9 +90,9 @@ export async function PATCH(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
-  const auth = await requireSuperAdmin(request);
+  const auth = await requireSuperAdminApi(request);
   if (!auth.ok) {
-    return NextResponse.json({ error: auth.error }, { status: auth.status });
+    return auth.response;
   }
   try {
     const id = request.nextUrl.searchParams.get('id') || '';

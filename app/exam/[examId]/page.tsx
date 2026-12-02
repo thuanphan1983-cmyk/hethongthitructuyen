@@ -14,8 +14,8 @@ interface StudentExamPageProps {
   };
 }
 
-const FALLBACK_EXAM_TITLE = 'Phòng thi trực tuyến-thầy Thuấn Phan';
-const EXAM_LINK_DESCRIPTION = 'Nhấn vào đường link để vào phòng làm bài.';
+const FALLBACK_EXAM_TITLE = 'Tạo đề - Kiểm tra - Chấm tự luận';
+const EXAM_LINK_DESCRIPTION = '';
 
 async function resolveExamTitle(examIdOrAssignId: string): Promise<string | null> {
   try {
@@ -83,10 +83,9 @@ export default function StudentExamPage({ params }: StudentExamPageProps) {
               <Calculator className="h-4 w-4" />
             </div>
             <div>
-              <p className="text-xs font-bold text-slate-900">
-                Kiểm tra &amp; Chấm tự luận AI
+              <p className="text-xs sm:text-sm font-bold text-slate-900">
+                Tạo đề - Kiểm tra - Chấm tự luận
               </p>
-              <p className="text-[11px] font-medium text-blue-600">Thầy Thuấn Phan</p>
             </div>
           </div>
           <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600">

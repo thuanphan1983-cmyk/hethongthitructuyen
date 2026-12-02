@@ -1,5 +1,5 @@
 -- =============================================================================
--- Supabase Schema: Hệ thống Kiểm tra & Chấm tự luận AI - Thầy Thuấn Phan
+-- Schema: Tạo đề - Kiểm tra - Chấm tự luận
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -10,15 +10,29 @@ CREATE TABLE IF NOT EXISTS teachers (
     username text NOT NULL UNIQUE,
     password text NOT NULL,
     full_name text NOT NULL,
+    phone text,
     role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
     is_active boolean NOT NULL DEFAULT true,
     gemini_api_key text,
     allow_system_key_fallback boolean NOT NULL DEFAULT false,
+    invite_code_used text,
+    created_at timestamp with time zone DEFAULT now()
+);
+
+-- 0b. Mã mời đăng ký Giáo viên (không giới hạn ngày hết hạn)
+CREATE TABLE IF NOT EXISTS invite_codes (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    code text NOT NULL UNIQUE,
+    max_uses integer,
+    used_count integer NOT NULL DEFAULT 0,
+    is_active boolean NOT NULL DEFAULT true,
+    note text,
+    created_by text DEFAULT 'admin_thuan',
     created_at timestamp with time zone DEFAULT now()
 );
 
 INSERT INTO teachers (id, username, password, full_name, role, is_active)
-VALUES ('admin_thuan', 'thuanphan', 'thuanphan1983', 'Thầy Thuấn Phan', 'super_admin', true)
+VALUES ('admin_thuan', 'thuanphan', 'thuanphan1983', 'Quản trị viên', 'super_admin', true)
 ON CONFLICT (id) DO NOTHING;
 
 -- 1. Lớp học (mỗi giáo viên sở hữu danh sách lớp riêng)
@@ -116,8 +130,12 @@ CREATE TABLE IF NOT EXISTS submissions (
 );
 
 -- Migration an toàn cho database đã có dữ liệu sẵn
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS phone text;
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;
 ALTER TABLE teachers ADD COLUMN IF NOT EXISTS gemini_api_key text;
 ALTER TABLE teachers ADD COLUMN IF NOT EXISTS allow_system_key_fallback boolean NOT NULL DEFAULT false;
+ALTER TABLE teachers ADD COLUMN IF NOT EXISTS invite_code_used text;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invite_codes_code_upper ON invite_codes (UPPER(BTRIM(code)));
 ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';

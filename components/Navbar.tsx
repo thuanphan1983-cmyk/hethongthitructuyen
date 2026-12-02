@@ -62,22 +62,11 @@ export function Navbar() {
             <Calculator className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-sm font-bold text-slate-900 leading-tight">
-              Kiểm tra &amp; Chấm tự luận AI
+            <p className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
+              Tạo đề - Kiểm tra - Chấm tự luận
             </p>
-            <p className="text-xs font-medium text-blue-600 flex items-center gap-1.5">
-              <span>{teacherSession?.fullName || 'Thầy Thuấn Phan'}</span>
-              {teacherSession && (
-                <span
-                  className={`rounded px-1.5 py-0.2 text-[10px] font-bold ${
-                    teacherSession.role === 'super_admin'
-                      ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
-                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  }`}
-                >
-                  {teacherSession.role === 'super_admin' ? 'Super Admin' : 'Giáo viên'}
-                </span>
-              )}
+            <p className="text-[11px] font-medium text-slate-500">
+              Không gian làm việc Giáo viên
             </p>
           </div>
         </Link>
@@ -93,7 +82,7 @@ export function Navbar() {
               <Link
                 key={item.href}
                 href={item.href}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs sm:text-sm font-medium transition-colors ${
                   isActive
                     ? 'bg-blue-50 text-blue-700 border border-blue-200'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
@@ -127,6 +116,25 @@ export function Navbar() {
                 {hasTeacherGeminiKey ? 'Đã kết nối AI' : 'Chưa nhập API Key'}
               </span>
             </button>
+          )}
+          {teacherSession && (
+            <div
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs ml-1"
+              title={`Tài khoản đang đăng nhập: @${teacherSession.username}`}
+            >
+              <span className="font-bold text-slate-900 max-w-[160px] truncate">
+                {teacherSession.fullName}
+              </span>
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${
+                  teacherSession.role === 'super_admin'
+                    ? 'bg-indigo-100 text-indigo-700'
+                    : 'bg-blue-100 text-blue-700'
+                }`}
+              >
+                {teacherSession.role === 'super_admin' ? 'Admin' : 'Giáo viên'}
+              </span>
+            </div>
           )}
           <button
             type="button"

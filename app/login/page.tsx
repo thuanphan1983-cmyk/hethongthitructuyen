@@ -2,6 +2,7 @@
 
 import React, { Suspense, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import {
   Calculator,
   Eye,
@@ -10,6 +11,7 @@ import {
   LockKeyhole,
   ShieldCheck,
   User,
+  UserPlus,
 } from 'lucide-react';
 
 function LoginForm() {
@@ -65,13 +67,13 @@ function LoginForm() {
           </div>
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-blue-600">
-              Hệ thống Kiểm tra &amp; Chấm tự luận AI
+              Tạo đề - Kiểm tra - Chấm tự luận
             </p>
             <h1 className="text-xl font-extrabold text-slate-900 mt-1">
-              Đăng nhập Khu vực Giáo viên
+              Đăng nhập Giáo viên
             </h1>
             <p className="text-xs text-slate-500 mt-1">
-              Mỗi giáo viên có kho đề, danh sách lớp và bảng điểm tách biệt hoàn toàn.
+              Mỗi giáo viên sở hữu kho đề, danh sách lớp và bảng điểm tách biệt.
             </p>
           </div>
         </div>
@@ -82,7 +84,7 @@ function LoginForm() {
               htmlFor="admin-username"
               className="block text-sm font-semibold text-slate-800"
             >
-              Tên đăng nhập
+              Email / Tên đăng nhập
             </label>
             <div className="relative">
               <User className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
@@ -93,13 +95,10 @@ function LoginForm() {
                 onChange={(e) => setUsername(e.target.value)}
                 autoFocus
                 autoComplete="username"
-                placeholder="VD: thuanphan hoặc tên đăng nhập đồng nghiệp..."
+                placeholder="Nhập Email hoặc tên đăng nhập..."
                 className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               />
             </div>
-            <p className="text-[11px] text-slate-500">
-              Quản trị gốc có thể nhập <code className="font-mono font-semibold">thuanphan</code> hoặc để trống khi nhập mật khẩu quản trị.
-            </p>
           </div>
 
           <div className="space-y-1.5">
@@ -155,8 +154,18 @@ function LoginForm() {
           </button>
         </form>
 
-        <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-center text-xs text-slate-500">
-          Học sinh dự thi vui lòng mở đúng đường link phòng thi do thầy cô gửi qua Zalo để làm bài trực tiếp.
+        <div className="pt-1 border-t border-slate-100 space-y-3">
+          <Link
+            href="/register"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-5 py-2.5 text-sm font-bold text-emerald-800 hover:bg-emerald-100 transition-colors"
+          >
+            <UserPlus className="h-4 w-4 text-emerald-700" />
+            <span>Đăng ký tài khoản bằng Mã mời</span>
+          </Link>
+
+          <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-center text-xs text-slate-500">
+            Học sinh dự thi vui lòng mở đúng đường link phòng thi do thầy cô gửi qua Zalo để làm bài trực tiếp.
+          </div>
         </div>
       </div>
     </div>

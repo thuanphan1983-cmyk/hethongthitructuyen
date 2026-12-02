@@ -147,12 +147,35 @@ export interface TeacherRecord {
   id: string;
   username: string;
   full_name: string;
+  phone?: string | null;
   role: TeacherRole;
   is_active: boolean;
   has_gemini_key?: boolean;
   gemini_api_key_masked?: string | null;
   allow_system_key_fallback?: boolean;
+  invite_code_used?: string | null;
+  exams_count?: number;
+  assignments_count?: number;
+  submissions_count?: number;
   created_at: string;
+}
+
+export interface InviteCodeRecord {
+  id: string;
+  code: string;
+  max_uses: number | null;
+  used_count: number;
+  is_active: boolean;
+  note?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface TeacherAdminStats {
+  totalTeachers: number;
+  totalExams: number;
+  totalAssignments: number;
+  totalSubmissions: number;
 }
 
 export interface TeacherSession {

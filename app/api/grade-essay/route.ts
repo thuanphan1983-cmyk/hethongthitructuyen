@@ -214,6 +214,19 @@ export async function POST(request: NextRequest) {
           const ownerKeyInfo = await getTeacherGeminiKeyNeon(ownerTeacherId).catch(() => null);
           if (ownerKeyInfo?.apiKey) {
             effectiveGeminiKey = ownerKeyInfo.apiKey.trim();
+          } else if (
+            ownerTeacherId !== ROOT_TEACHER_ID &&
+            ownerKeyInfo &&
+            !ownerKeyInfo.allowSystemKeyFallback
+          ) {
+            return NextResponse.json(
+              {
+                code: 'MISSING_TEACHER_GEMINI_KEY',
+                error:
+                  'Giáo viên sở hữu phòng thi chưa cấu hình Google Gemini API Key cá nhân để chấm tự luận AI.',
+              },
+              { status: 400 }
+            );
           }
         }
       }

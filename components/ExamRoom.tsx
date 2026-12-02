@@ -2161,7 +2161,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-6">
           <div className="space-y-1.5 border-b border-slate-100 pb-4">
             <p className="text-xs font-bold uppercase tracking-wider text-blue-600">
-              Phòng thi Trực tuyến - Thầy Thuấn Phan
+              Tạo đề - Kiểm tra - Chấm tự luận
             </p>
             <h1 className="text-2xl font-bold text-slate-900">{exam.title}</h1>
             {exam.description && (

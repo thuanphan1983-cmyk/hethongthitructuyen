@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { getNeonSql } from './neon';
 import {
   OPEN_CLASS_FILTER_ID,
@@ -20,9 +20,11 @@ import type {
   ExamAssignmentRecord,
   ExamQuestionRecord,
   ExamRecord,
+  InviteCodeRecord,
   ParsedExamData,
   StudentRecord,
   SubmissionRecord,
+  TeacherAdminStats,
   TeacherRecord,
   TeacherRole,
 } from './types';
@@ -47,11 +49,40 @@ function mapTeacherRow(row: Record<string, unknown>): TeacherRecord {
     id: String(row.id),
     username: String(row.username),
     full_name: String(row.full_name || row.username),
+    phone: typeof row.phone === 'string' && row.phone.trim() ? row.phone.trim() : null,
     role: row.role === 'super_admin' ? 'super_admin' : 'teacher',
     is_active: row.is_active !== false,
     has_gemini_key: Boolean(masked),
     gemini_api_key_masked: masked,
     allow_system_key_fallback: Boolean(row.allow_system_key_fallback),
+    invite_code_used:
+      typeof row.invite_code_used === 'string' && row.invite_code_used.trim()
+        ? row.invite_code_used.trim()
+        : null,
+    ...(row.exams_count !== undefined ? { exams_count: Number(row.exams_count) || 0 } : {}),
+    ...(row.assignments_count !== undefined
+      ? { assignments_count: Number(row.assignments_count) || 0 }
+      : {}),
+    ...(row.submissions_count !== undefined
+      ? { submissions_count: Number(row.submissions_count) || 0 }
+      : {}),
+    created_at: toIso(row.created_at),
+  };
+}
+
+function mapInviteCodeRow(row: Record<string, unknown>): InviteCodeRecord {
+  const maxUsesRaw = row.max_uses;
+  return {
+    id: String(row.id),
+    code: String(row.code),
+    max_uses:
+      maxUsesRaw === null || maxUsesRaw === undefined || Number(maxUsesRaw) <= 0
+        ? null
+        : Number(maxUsesRaw),
+    used_count: Number(row.used_count ?? 0),
+    is_active: row.is_active !== false,
+    note: typeof row.note === 'string' && row.note.trim() ? row.note.trim() : null,
+    created_by: typeof row.created_by === 'string' ? row.created_by : null,
     created_at: toIso(row.created_at),
   };
 }
@@ -238,18 +269,42 @@ export async function ensureTeacherIsolationSchemaNeon(
           username text NOT NULL UNIQUE,
           password text NOT NULL,
           full_name text NOT NULL,
+          phone text,
           role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
           is_active boolean NOT NULL DEFAULT true,
           gemini_api_key text,
           allow_system_key_fallback boolean NOT NULL DEFAULT false,
+          invite_code_used text,
           created_at timestamp with time zone DEFAULT now()
         )
       `);
+      await sql.query(`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS phone text`);
+      await sql.query(
+        `ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true`
+      );
       await sql.query(
         `ALTER TABLE teachers ADD COLUMN IF NOT EXISTS gemini_api_key text`
       );
       await sql.query(
         `ALTER TABLE teachers ADD COLUMN IF NOT EXISTS allow_system_key_fallback boolean NOT NULL DEFAULT false`
+      );
+      await sql.query(
+        `ALTER TABLE teachers ADD COLUMN IF NOT EXISTS invite_code_used text`
+      );
+      await sql.query(`
+        CREATE TABLE IF NOT EXISTS invite_codes (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          code text NOT NULL UNIQUE,
+          max_uses integer,
+          used_count integer NOT NULL DEFAULT 0,
+          is_active boolean NOT NULL DEFAULT true,
+          note text,
+          created_by text DEFAULT '${ROOT_TEACHER_ID}',
+          created_at timestamp with time zone DEFAULT now()
+        )
+      `);
+      await sql.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_invite_codes_code_upper ON invite_codes (UPPER(BTRIM(code)))`
       );
       await sql.query(
         `ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
@@ -340,15 +395,61 @@ export async function getTeacherByIdNeon(teacherId: string): Promise<TeacherReco
   return mapTeacherRow(rows[0] as Record<string, unknown>);
 }
 
-export async function listTeachersNeon(): Promise<TeacherRecord[]> {
+export async function listTeachersWithStatsNeon(): Promise<{
+  teachers: TeacherRecord[];
+  stats: TeacherAdminStats;
+}> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
-  const rows = await sql.query(`
-    SELECT id, username, full_name, role, is_active, gemini_api_key, allow_system_key_fallback, created_at
-    FROM teachers
-    ORDER BY (role = 'super_admin') DESC, created_at ASC
-  `);
-  return (rows as Record<string, unknown>[]).map(mapTeacherRow);
+  const [rows, totalsRows] = await Promise.all([
+    sql.query(`
+      SELECT
+        t.id,
+        t.username,
+        t.full_name,
+        t.phone,
+        t.role,
+        t.is_active,
+        t.gemini_api_key,
+        t.allow_system_key_fallback,
+        t.invite_code_used,
+        t.created_at,
+        COALESCE(ex.cnt, 0)::int AS exams_count,
+        COALESCE(ea.cnt, 0)::int AS assignments_count,
+        COALESCE(sub.cnt, 0)::int AS submissions_count
+      FROM teachers t
+      LEFT JOIN (SELECT teacher_id, COUNT(*)::int AS cnt FROM exams GROUP BY teacher_id) ex
+        ON ex.teacher_id = t.id
+      LEFT JOIN (SELECT teacher_id, COUNT(*)::int AS cnt FROM exam_assignments GROUP BY teacher_id) ea
+        ON ea.teacher_id = t.id
+      LEFT JOIN (SELECT teacher_id, COUNT(*)::int AS cnt FROM submissions GROUP BY teacher_id) sub
+        ON sub.teacher_id = t.id
+      ORDER BY (t.role = 'super_admin') DESC, t.created_at DESC
+    `),
+    sql.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM exams) AS total_exams,
+        (SELECT COUNT(*)::int FROM exam_assignments) AS total_assignments,
+        (SELECT COUNT(*)::int FROM submissions) AS total_submissions
+    `),
+  ]);
+
+  const teachers = (rows as Record<string, unknown>[]).map(mapTeacherRow);
+  const totals = (totalsRows[0] || {}) as Record<string, unknown>;
+  return {
+    teachers,
+    stats: {
+      totalTeachers: teachers.length,
+      totalExams: Number(totals.total_exams ?? 0),
+      totalAssignments: Number(totals.total_assignments ?? 0),
+      totalSubmissions: Number(totals.total_submissions ?? 0),
+    },
+  };
+}
+
+export async function listTeachersNeon(): Promise<TeacherRecord[]> {
+  const { teachers } = await listTeachersWithStatsNeon();
+  return teachers;
 }
 
 export async function getTeacherGeminiKeyNeon(teacherId: string): Promise<{
@@ -404,16 +505,31 @@ export async function createTeacherNeon(params: {
   username: string;
   password: string;
   full_name: string;
+  phone?: string | null;
+  gemini_api_key?: string | null;
+  invite_code_used?: string | null;
+  allow_system_key_fallback?: boolean;
   role?: TeacherRole;
 }): Promise<TeacherRecord> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
   const username = params.username.trim().toLowerCase();
   const fullName = params.full_name.trim();
+  const phone = typeof params.phone === 'string' && params.phone.trim() ? params.phone.trim() : null;
+  const geminiApiKey =
+    typeof params.gemini_api_key === 'string' && params.gemini_api_key.trim()
+      ? params.gemini_api_key.trim()
+      : null;
+  const inviteCodeUsed =
+    typeof params.invite_code_used === 'string' && params.invite_code_used.trim()
+      ? params.invite_code_used.trim().toUpperCase()
+      : null;
+  const allowFallback = Boolean(params.allow_system_key_fallback);
   const rawPassword = params.password;
-  if (!/^[a-z0-9_.-]{3,32}$/.test(username)) {
+
+  if (!/^[a-z0-9_.@+-]{3,80}$/.test(username)) {
     throw new Error(
-      'Tên đăng nhập dài 3–32 ký tự, chỉ gồm chữ cái thường, số hoặc dấu . _ -'
+      'Email / Tên đăng nhập dài 3–80 ký tự, không chứa khoảng trắng hoặc ký tự đặc biệt.'
     );
   }
   if (!fullName) {
@@ -429,17 +545,20 @@ export async function createTeacherNeon(params: {
   try {
     const rows = await sql.query(
       `
-      INSERT INTO teachers (username, password, full_name, role, is_active)
-      VALUES ($1, $2, $3, $4, true)
-      RETURNING id, username, full_name, role, is_active, gemini_api_key, allow_system_key_fallback, created_at
+      INSERT INTO teachers (
+        username, password, full_name, phone, role, is_active,
+        gemini_api_key, allow_system_key_fallback, invite_code_used
+      )
+      VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8)
+      RETURNING id, username, full_name, phone, role, is_active, gemini_api_key, allow_system_key_fallback, invite_code_used, created_at
       `,
-      [username, passwordHash, fullName, role]
+      [username, passwordHash, fullName, phone, role, geminiApiKey, allowFallback, inviteCodeUsed]
     );
     return mapTeacherRow(rows[0] as Record<string, unknown>);
   } catch (err) {
     const pgCode = (err as { code?: string })?.code;
     if (pgCode === '23505') {
-      throw new Error(`Tên đăng nhập "${username}" đã tồn tại.`);
+      throw new Error(`Email / Tên đăng nhập "${username}" đã tồn tại.`);
     }
     throw err;
   }
@@ -449,6 +568,7 @@ export async function updateTeacherNeon(
   teacherId: string,
   patch: {
     full_name?: string;
+    phone?: string | null;
     password?: string;
     is_active?: boolean;
     allow_system_key_fallback?: boolean;
@@ -472,6 +592,14 @@ export async function updateTeacherNeon(
     typeof patch.full_name === 'string' && patch.full_name.trim()
       ? patch.full_name.trim()
       : String(existing.full_name);
+  const nextPhone =
+    patch.phone !== undefined
+      ? typeof patch.phone === 'string' && patch.phone.trim()
+        ? patch.phone.trim()
+        : null
+      : typeof existing.phone === 'string' && existing.phone.trim()
+      ? existing.phone.trim()
+      : null;
   const nextActive =
     typeof patch.is_active === 'boolean' ? patch.is_active : Boolean(existing.is_active);
   const nextAllowFallback =
@@ -486,11 +614,11 @@ export async function updateTeacherNeon(
   const rows = await sql.query(
     `
     UPDATE teachers
-    SET full_name = $1, password = $2, is_active = $3, allow_system_key_fallback = $4
-    WHERE id = $5
-    RETURNING id, username, full_name, role, is_active, gemini_api_key, allow_system_key_fallback, created_at
+    SET full_name = $1, phone = $2, password = $3, is_active = $4, allow_system_key_fallback = $5
+    WHERE id = $6
+    RETURNING id, username, full_name, phone, role, is_active, gemini_api_key, allow_system_key_fallback, invite_code_used, created_at
     `,
-    [nextFullName, nextPasswordHash, nextActive, nextAllowFallback, teacherId]
+    [nextFullName, nextPhone, nextPasswordHash, nextActive, nextAllowFallback, teacherId]
   );
   return mapTeacherRow(rows[0] as Record<string, unknown>);
 }
@@ -502,6 +630,229 @@ export async function deleteTeacherNeon(teacherId: string): Promise<void> {
     throw new Error('Không thể xóa tài khoản quản trị gốc.');
   }
   await sql.query(`DELETE FROM teachers WHERE id = $1`, [teacherId]);
+}
+
+// ============================================================================
+// Invite Codes & Self Registration
+// ============================================================================
+
+export async function listInviteCodesNeon(): Promise<InviteCodeRecord[]> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(`
+    SELECT id, code, max_uses, used_count, is_active, note, created_by, created_at
+    FROM invite_codes
+    ORDER BY created_at DESC
+  `);
+  return (rows as Record<string, unknown>[]).map(mapInviteCodeRow);
+}
+
+export async function createInviteCodeNeon(params: {
+  code?: string;
+  max_uses?: number | null;
+  note?: string | null;
+  created_by?: string;
+}): Promise<InviteCodeRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rawCode = typeof params.code === 'string' ? params.code.trim().toUpperCase() : '';
+  const code = rawCode || `GV${randomBytes(3).toString('hex').toUpperCase()}`;
+
+  if (!/^[A-Z0-9_-]{4,32}$/.test(code)) {
+    throw new Error(
+      'Mã mời dài 4–32 ký tự, chỉ gồm chữ in hoa, số, dấu gạch ngang (-) hoặc gạch dưới (_).'
+    );
+  }
+
+  const maxUses =
+    params.max_uses === null || params.max_uses === undefined || Number(params.max_uses) <= 0
+      ? null
+      : Math.max(1, Math.trunc(Number(params.max_uses)));
+  const note = typeof params.note === 'string' && params.note.trim() ? params.note.trim() : null;
+  const createdBy = params.created_by || ROOT_TEACHER_ID;
+
+  try {
+    const rows = await sql.query(
+      `
+      INSERT INTO invite_codes (code, max_uses, used_count, is_active, note, created_by)
+      VALUES ($1, $2, 0, true, $3, $4)
+      RETURNING id, code, max_uses, used_count, is_active, note, created_by, created_at
+      `,
+      [code, maxUses, note, createdBy]
+    );
+    return mapInviteCodeRow(rows[0] as Record<string, unknown>);
+  } catch (err) {
+    const pgCode = (err as { code?: string })?.code;
+    if (pgCode === '23505') {
+      throw new Error(`Mã mời "${code}" đã tồn tại. Vui lòng chọn mã khác.`);
+    }
+    throw err;
+  }
+}
+
+export async function updateInviteCodeNeon(
+  id: string,
+  patch: { is_active?: boolean; max_uses?: number | null; note?: string | null }
+): Promise<InviteCodeRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const existingRows = await sql.query(`SELECT * FROM invite_codes WHERE id = $1::uuid LIMIT 1`, [
+    id,
+  ]);
+  if (existingRows.length === 0) {
+    throw new Error('Không tìm thấy mã mời.');
+  }
+  const existing = existingRows[0] as Record<string, unknown>;
+  const nextActive =
+    typeof patch.is_active === 'boolean' ? patch.is_active : existing.is_active !== false;
+  const nextMaxUses =
+    patch.max_uses !== undefined
+      ? patch.max_uses === null || Number(patch.max_uses) <= 0
+        ? null
+        : Math.max(1, Math.trunc(Number(patch.max_uses)))
+      : (existing.max_uses as number | null);
+  const nextNote =
+    patch.note !== undefined
+      ? typeof patch.note === 'string' && patch.note.trim()
+        ? patch.note.trim()
+        : null
+      : (existing.note as string | null);
+
+  const rows = await sql.query(
+    `
+    UPDATE invite_codes
+    SET is_active = $1, max_uses = $2, note = $3
+    WHERE id = $4::uuid
+    RETURNING id, code, max_uses, used_count, is_active, note, created_by, created_at
+    `,
+    [nextActive, nextMaxUses, nextNote, id]
+  );
+  return mapInviteCodeRow(rows[0] as Record<string, unknown>);
+}
+
+export async function deleteInviteCodeNeon(id: string): Promise<void> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(`DELETE FROM invite_codes WHERE id = $1::uuid`, [id]);
+}
+
+export async function precheckInviteRegistrationNeon(params: {
+  inviteCode: string;
+  username: string;
+}): Promise<InviteCodeRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const cleanCode = params.inviteCode.trim().toUpperCase();
+  const cleanUsername = params.username.trim().toLowerCase();
+
+  if (!cleanCode) {
+    throw new Error('Vui lòng nhập Mã mời từ Quản trị viên.');
+  }
+  if (!/^[a-z0-9_.@+-]{3,80}$/.test(cleanUsername)) {
+    throw new Error(
+      'Email / Tên đăng nhập dài 3–80 ký tự, viết liền không dấu và không có khoảng trắng.'
+    );
+  }
+  if (cleanUsername === ROOT_TEACHER_USERNAME || cleanUsername === ROOT_TEACHER_ID) {
+    throw new Error('Tên đăng nhập này đã được sử dụng.');
+  }
+
+  const inviteRows = await sql.query(
+    `SELECT * FROM invite_codes WHERE UPPER(BTRIM(code)) = UPPER(BTRIM($1)) LIMIT 1`,
+    [cleanCode]
+  );
+  if (inviteRows.length === 0) {
+    throw new Error('Mã mời không tồn tại. Vui lòng kiểm tra lại với Quản trị viên.');
+  }
+  const invite = mapInviteCodeRow(inviteRows[0] as Record<string, unknown>);
+  if (!invite.is_active) {
+    throw new Error('Mã mời này hiện đang tạm tắt.');
+  }
+  if (invite.max_uses !== null && invite.used_count >= invite.max_uses) {
+    throw new Error('Mã mời này đã hết số lượt sử dụng.');
+  }
+
+  const existingUser = await sql.query(
+    `SELECT id FROM teachers WHERE lower(username) = lower($1) LIMIT 1`,
+    [cleanUsername]
+  );
+  if (existingUser.length > 0) {
+    throw new Error(`Email / Tên đăng nhập "${cleanUsername}" đã được đăng ký.`);
+  }
+
+  return invite;
+}
+
+export async function registerTeacherWithInviteNeon(params: {
+  inviteCode: string;
+  fullName: string;
+  phone: string;
+  username: string;
+  password: string;
+  geminiApiKey: string;
+}): Promise<TeacherRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+
+  const cleanCode = params.inviteCode.trim().toUpperCase();
+  const cleanName = params.fullName.trim();
+  const cleanPhone = params.phone.trim();
+  const cleanUsername = params.username.trim().toLowerCase();
+  const cleanApiKey = params.geminiApiKey.trim();
+
+  if (!cleanName || cleanName.length < 2) {
+    throw new Error('Vui lòng nhập đầy đủ Họ và tên giáo viên.');
+  }
+  if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 8) {
+    throw new Error('Vui lòng nhập Số điện thoại / Zalo hợp lệ.');
+  }
+  if (!/^[a-z0-9_.@+-]{3,80}$/.test(cleanUsername)) {
+    throw new Error('Email / Tên đăng nhập không hợp lệ.');
+  }
+  if (!params.password || params.password.length < 4) {
+    throw new Error('Mật khẩu phải có ít nhất 4 ký tự.');
+  }
+  if (!cleanApiKey) {
+    throw new Error('Vui lòng nhập Google Gemini API Key cá nhân.');
+  }
+
+  const claimRows = await sql.query(
+    `
+    UPDATE invite_codes
+    SET used_count = used_count + 1
+    WHERE UPPER(BTRIM(code)) = UPPER(BTRIM($1))
+      AND is_active = true
+      AND (max_uses IS NULL OR used_count < max_uses)
+    RETURNING id, code
+    `,
+    [cleanCode]
+  );
+
+  if (claimRows.length === 0) {
+    throw new Error('Mã mời không hợp lệ, đã tạm tắt hoặc đã hết lượt sử dụng.');
+  }
+
+  const claimed = claimRows[0] as { id: string; code: string };
+  try {
+    return await createTeacherNeon({
+      username: cleanUsername,
+      password: params.password,
+      full_name: cleanName,
+      phone: cleanPhone,
+      gemini_api_key: cleanApiKey,
+      invite_code_used: claimed.code,
+      allow_system_key_fallback: false,
+      role: 'teacher',
+    });
+  } catch (err) {
+    await sql
+      .query(
+        `UPDATE invite_codes SET used_count = GREATEST(0, used_count - 1) WHERE id = $1::uuid`,
+        [claimed.id]
+      )
+      .catch(() => {});
+    throw err;
+  }
 }
 
 function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {

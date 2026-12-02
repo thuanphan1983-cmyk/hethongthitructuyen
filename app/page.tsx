@@ -10,7 +10,6 @@ import {
   Clock,
   ArrowRight,
   GraduationCap,
-  Sparkles,
   BookOpenCheck,
   CheckCircle2,
   Copy,
@@ -508,21 +507,15 @@ export default function HomePage() {
         </section>
 
         {/* Hero Banner */}
-        <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-700 p-6 sm:p-10 text-white shadow-lg">
-          <div className="max-w-3xl space-y-4">
-            <div className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold backdrop-blur">
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Powered by Gemini Free Tier (3.8 Flash) &amp; KaTeX Math Engine</span>
-            </div>
-            <h1 className="text-2xl sm:text-4xl font-bold tracking-tight">
-              Hệ thống Kiểm tra &amp; Chấm tự luận AI - Thầy Thuấn Phan
+        <section className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-700 p-6 sm:p-8 text-white shadow-lg">
+          <div className="max-w-3xl space-y-3">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight">
+              Tạo đề - Kiểm tra - Chấm tự luận
             </h1>
-            <p className="text-blue-100 text-sm sm:text-base leading-relaxed">
-              Số hóa đề thi Toán từ PDF, Ảnh, Word chỉ trong vài giây; tổ chức phòng thi trực tuyến
-              cho học sinh với 4 dạng câu hỏi chuẩn Bộ GD&amp;ĐT; tự động chấm trắc nghiệm, trả lời ngắn
-              và chấm bài tự luận viết tay qua ảnh theo từng bước Rubric.
+            <p className="text-blue-100 text-sm sm:text-base">
+              Không gian làm việc độc lập cho từng giáo viên: soạn đề, giao bài theo lớp, thi trực tuyến và chấm điểm tự động.
             </p>
-            <div className="flex flex-wrap gap-3 pt-2">
+            <div className="flex flex-wrap gap-3 pt-1">
               <Link
                 href="/admin/exams/create"
                 className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-semibold text-blue-700 shadow-sm hover:bg-blue-50 transition-colors"
