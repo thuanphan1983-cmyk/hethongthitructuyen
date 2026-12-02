@@ -22,15 +22,21 @@ const ALLOWED_IMAGE_MIME: Record<string, string> = {
 
 export async function POST(request: NextRequest) {
   try {
-    const formData = await request.formData();
+    const formData = await request.formData().catch(() => null);
     const formApiKey =
-      typeof formData.get('geminiApiKey') === 'string'
+      formData && typeof formData.get('geminiApiKey') === 'string'
         ? String(formData.get('geminiApiKey')).trim()
         : '';
 
     const auth = await authenticateTeacherAiRequest(request, formApiKey);
     if (!auth.ok) {
       return auth.response;
+    }
+    if (!formData) {
+      return NextResponse.json(
+        { error: 'Yêu cầu gửi dữ liệu tải lên hợp lệ (FormData).' },
+        { status: 400 }
+      );
     }
 
     const file = formData.get('file');

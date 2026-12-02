@@ -59,6 +59,11 @@ const HSG_CODE_EXECUTION_ATTEMPTS: readonly CodeExecutionAttemptConfig[] = [
   },
   {
     model: 'gemini-3.5-flash-lite',
+    useCodeExecution: true,
+    label: 'gemini-3.5-flash-lite (Python)',
+  },
+  {
+    model: 'gemini-3.5-flash-lite',
     useCodeExecution: false,
     label: 'gemini-3.5-flash-lite',
   },
