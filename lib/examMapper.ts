@@ -95,6 +95,102 @@ export function buildClonedExamTitle(
   return `${baseTitle} (Bản sao ${seq})`;
 }
 
+export interface SimilarTitleTemplate {
+  prefix: string;
+  startNumber: number;
+  padLength: number;
+}
+
+/**
+ * Định dạng tiêu đề đề tương tự từ tiền tố và số thứ tự.
+ */
+export function formatSimilarExamTitle(
+  prefix: string,
+  sequenceNumber: number,
+  padLength = 2
+): string {
+  const safeNum = Math.max(1, Math.trunc(sequenceNumber));
+  const padded = String(safeNum).padStart(Math.max(1, padLength), '0');
+  const trimmedPrefix = prefix.trim();
+  if (!trimmedPrefix) {
+    return `Đề thi - đề số ${padded}`;
+  }
+  return `${trimmedPrefix} ${padded}`;
+}
+
+/**
+ * Tách tiền tố tên đề và số đề tiếp theo từ tên đề gốc
+ * (VD: "Đề ôn tập giới hạn dãy số - đề số 02" -> prefix "... - đề số", startNumber = 3, padLength = 2).
+ */
+export function parseSimilarTitleTemplate(
+  sourceTitle: string,
+  existingTitles: string[] = []
+): SimilarTitleTemplate {
+  const cleanSource = sourceTitle
+    .replace(/\s*\(Bản sao(?:\s+\d+)?\)\s*$/i, '')
+    .trim();
+
+  const existingSet = new Set(existingTitles.map((t) => t.trim().toLowerCase()));
+  const trailingNumberMatch = cleanSource.match(
+    /^(.*?(?:đề\s*số|mã\s*đề|đề|số)\s*)(\d+)\s*$/i
+  );
+
+  let prefix = '';
+  let initialNumber = 1;
+  let padLength = 2;
+
+  if (trailingNumberMatch) {
+    prefix = trailingNumberMatch[1].trimEnd();
+    const numToken = trailingNumberMatch[2];
+    initialNumber = Math.max(1, Number.parseInt(numToken, 10) + 1);
+    padLength = Math.max(1, numToken.length);
+  } else {
+    const cleanBase = cleanSource || 'Đề kiểm tra';
+    prefix = `${cleanBase} - đề số`;
+    initialNumber = 1;
+    padLength = 2;
+  }
+
+  let candidate = initialNumber;
+  while (existingSet.has(formatSimilarExamTitle(prefix, candidate, padLength).toLowerCase())) {
+    candidate += 1;
+  }
+
+  return {
+    prefix,
+    startNumber: candidate,
+    padLength,
+  };
+}
+
+/**
+ * Sinh danh sách N tên đề tương tự nối tiếp, tự động tránh trùng tên đang có trong kho.
+ */
+export function buildSimilarExamTitles(params: {
+  prefix: string;
+  startNumber: number;
+  padLength: number;
+  count: number;
+  existingTitles: string[];
+}): string[] {
+  const safeCount = Math.max(1, Math.min(10, Math.trunc(params.count) || 1));
+  const used = new Set(params.existingTitles.map((t) => t.trim().toLowerCase()));
+  const titles: string[] = [];
+
+  let cursor = Math.max(1, Math.trunc(params.startNumber) || 1);
+  while (titles.length < safeCount) {
+    const candidate = formatSimilarExamTitle(params.prefix, cursor, params.padLength);
+    const key = candidate.toLowerCase();
+    if (!used.has(key)) {
+      used.add(key);
+      titles.push(candidate);
+    }
+    cursor += 1;
+  }
+
+  return titles;
+}
+
 export type ExamGradeFilter = '12' | '11' | '10' | 'other';
 
 /**

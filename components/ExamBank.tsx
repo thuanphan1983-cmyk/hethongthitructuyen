@@ -7,7 +7,6 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
-  CopyPlus,
   Edit3,
   ExternalLink,
   FilePlus2,
@@ -20,11 +19,13 @@ import {
   Search,
   Send,
   Trash2,
+  Wand2,
   AlertCircle,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { ExamEditor } from './ExamEditor';
 import { ExportWordButton } from './ExportWordButton';
+import { SimilarExamModal, type GeneratedSimilarExamSummary } from './SimilarExamModal';
 import {
   deleteExam,
   listExamQuestions,
@@ -32,7 +33,6 @@ import {
   saveExamWithQuestions,
 } from '@/lib/db';
 import {
-  buildClonedExamTitle,
   examQuestionsToParsedData,
   inferExamGradeLevel,
   inferExamSubject,
@@ -48,7 +48,7 @@ const GRADE_LABEL: Record<ExamGradeFilter, string> = {
 };
 
 export function ExamBank() {
-  const { db } = useSupabase();
+  const { db, teacherSession } = useSupabase();
 
   const [exams, setExams] = useState<ExamRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -63,9 +63,9 @@ export function ExamBank() {
   const [notice, setNotice] = useState<{
     type: 'success' | 'error';
     text: string;
-    clonedExamId?: string;
+    createdExamId?: string;
   } | null>(null);
-  const [cloningId, setCloningId] = useState<string | null>(null);
+  const [similarSourceExam, setSimilarSourceExam] = useState<ExamRecord | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Editor state when clicking "Xem & Sửa đề"
@@ -185,41 +185,18 @@ export function ExamBank() {
     }
   };
 
-  const handleDuplicateExam = async (examRecord: ExamRecord) => {
-    setCloningId(examRecord.id);
-    setNotice(null);
-    try {
-      const rows = await listExamQuestions(db, examRecord.id);
-      const parsed = examQuestionsToParsedData(examRecord, rows);
-      const clonedTitle = buildClonedExamTitle(
-        examRecord.title,
-        exams.map((e) => e.title)
-      );
-      const clonedExamData: ParsedExamData = {
-        ...parsed,
-        title: clonedTitle,
-      };
+  const handleSimilarCompleted = async (createdExams: GeneratedSimilarExamSummary[]) => {
+    setSimilarSourceExam(null);
+    await loadExams();
+    if (createdExams.length === 0) return;
 
-      const { examId, questionCount } = await saveExamWithQuestions(db, {
-        editingExamId: null,
-        examData: clonedExamData,
-        sourceFilename: examRecord.source_filename,
-      });
-
-      await loadExams();
-      setNotice({
-        type: 'success',
-        text: `Đã nhân bản thành công đề "${clonedTitle}" (${questionCount} câu hỏi). Bạn có thể bấm "Sửa bản sao" để đổi mã đề hoặc điều chỉnh số liệu.`,
-        clonedExamId: examId,
-      });
-    } catch (err) {
-      setNotice({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Không thể nhân bản đề thi.',
-      });
-    } finally {
-      setCloningId(null);
-    }
+    const latest = createdExams[createdExams.length - 1];
+    const titleSummary = createdExams.map((e) => `"${e.title}"`).join(', ');
+    setNotice({
+      type: 'success',
+      text: `Đã tạo và lưu thành công ${createdExams.length} đề tương tự bằng AI (${titleSummary}).`,
+      createdExamId: latest.examId,
+    });
   };
 
   const handleDeleteExam = async (examRecord: ExamRecord) => {
@@ -339,7 +316,7 @@ export function ExamBank() {
             <span>Kho đề thi</span>
           </h1>
           <p className="text-sm text-slate-600">
-            Quản lý toàn bộ đề thi đã lưu trên cơ sở dữ liệu đám mây: xem, sửa đáp án, nhân bản mã đề mới hoặc giao đề ngay.
+            Quản lý toàn bộ đề thi đã lưu trên cơ sở dữ liệu đám mây: xem, sửa đáp án, tạo đề tương tự bằng AI hoặc giao đề ngay.
           </p>
         </div>
 
@@ -448,17 +425,17 @@ export function ExamBank() {
             <span>{notice.text}</span>
           </div>
 
-          {notice.clonedExamId && (
+          {notice.createdExamId && (
             <button
               type="button"
               onClick={() => {
-                const cloned = exams.find((ex) => ex.id === notice.clonedExamId);
-                if (cloned) void handleOpenEdit(cloned);
+                const created = exams.find((ex) => ex.id === notice.createdExamId);
+                if (created) void handleOpenEdit(created);
               }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
             >
               <Edit3 className="h-3.5 w-3.5" />
-              <span>Mở sửa bản sao ngay</span>
+              <span>Xem &amp; Sửa đề mới</span>
             </button>
           )}
         </div>
@@ -503,7 +480,6 @@ export function ExamBank() {
           {filteredExams.map((exam) => {
             const grade = inferExamGradeLevel(exam);
             const subject = inferExamSubject(exam);
-            const isCloning = cloningId === exam.id;
             const isDeleting = deletingId === exam.id;
             const isOpeningEdit = loadingEditorId === exam.id;
 
@@ -583,16 +559,15 @@ export function ExamBank() {
 
                   <button
                     type="button"
-                    onClick={() => handleDuplicateExam(exam)}
-                    disabled={isCloning}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+                    onClick={() => {
+                      setNotice(null);
+                      setSimilarSourceExam(exam);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                    title="Dùng Gemini AI tạo 1–5 đề tương tự từ đề này"
                   >
-                    {isCloning ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <CopyPlus className="h-3.5 w-3.5" />
-                    )}
-                    <span>Nhân bản đề</span>
+                    <Wand2 className="h-3.5 w-3.5" />
+                    <span>Tạo đề tương tự</span>
                   </button>
 
                   <Link
@@ -623,6 +598,19 @@ export function ExamBank() {
           })}
         </div>
       )}
+
+      <SimilarExamModal
+        isOpen={Boolean(similarSourceExam)}
+        db={db}
+        sourceExam={similarSourceExam}
+        existingTitles={exams.map((ex) => ex.title)}
+        teacherSession={teacherSession}
+        onClose={() => setSimilarSourceExam(null)}
+        onPartialSaved={() => {
+          void loadExams();
+        }}
+        onCompleted={handleSimilarCompleted}
+      />
     </div>
   );
 }

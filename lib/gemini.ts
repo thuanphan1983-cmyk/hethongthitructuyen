@@ -1404,6 +1404,127 @@ function getSectionJsonTemplate(part: ExamMatrixPartKey): string {
 }`;
 }
 
+export type SimilarVariationMode = 'numbers_and_expressions' | 'equivalent_matrix';
+
+export interface SimilarSourceQuestionInput {
+  question_number: number;
+  points: number;
+  prompt: string;
+  has_original_figure?: boolean;
+  options?: Array<{ label: string; text: string }>;
+  statements?: Array<{ label: string; text: string; is_true: boolean }>;
+  correct_answer?: string;
+  accepted_variants?: string[];
+  solution?: string;
+  rubric?: EssayRubricStep[];
+}
+
+const EXAM_PART_NAME_MAP: Record<ExamMatrixPartKey, string> = {
+  multiple_choice: 'Phần I — Trắc nghiệm nhiều lựa chọn (4 phương án A, B, C, D)',
+  true_false: 'Phần II — Trắc nghiệm Đúng / Sai (mỗi câu gồm 4 mệnh đề a, b, c, d)',
+  short_answer: 'Phần III — Câu hỏi Trả lời ngắn (đáp số số học duy nhất)',
+  essay: 'Phần IV — Tự luận (kèm lời giải chuẩn và thang điểm Rubric)',
+};
+
+function extractSectionQuestionsArray(rawSection: unknown, part: ExamMatrixPartKey): unknown[] {
+  if (Array.isArray(rawSection)) return rawSection;
+  if (rawSection && typeof rawSection === 'object') {
+    const obj = rawSection as Record<string, unknown>;
+    if (Array.isArray(obj.questions)) return obj.questions;
+    if (Array.isArray(obj[part])) return obj[part] as unknown[];
+  }
+  return [];
+}
+
+function normalizeSectionQuestions(params: {
+  part: ExamMatrixPartKey;
+  rawSection: unknown;
+  startNum: number;
+  examTitle: string;
+  examDescription: string;
+}): ParsedExamData[ExamMatrixPartKey] {
+  const extractedQuestions = extractSectionQuestionsArray(params.rawSection, params.part);
+  const mappedRaw = mapSelfVerifiedRawQuestions(extractedQuestions);
+
+  const partialRaw: ParsedExamData = {
+    title: params.examTitle,
+    description: params.examDescription,
+    multiple_choice:
+      params.part === 'multiple_choice'
+        ? (mappedRaw as unknown as ParsedExamData['multiple_choice'])
+        : [],
+    true_false:
+      params.part === 'true_false'
+        ? (mappedRaw as unknown as ParsedExamData['true_false'])
+        : [],
+    short_answer:
+      params.part === 'short_answer'
+        ? (mappedRaw as unknown as ParsedExamData['short_answer'])
+        : [],
+    essay:
+      params.part === 'essay'
+        ? (mappedRaw as unknown as ParsedExamData['essay'])
+        : [],
+  };
+
+  const normalized = normalizeParsedExam(partialRaw, params.examTitle);
+  const list = normalized[params.part] as Array<{ question_number: number }>;
+  return list.map((q, idx) => {
+    const rest = { ...(q as Record<string, unknown>) };
+    delete rest.source_image_ref;
+    delete rest.figure_page;
+    delete rest.figure_bbox;
+    delete rest.figure_url;
+    delete rest.figure_svg;
+    return {
+      ...rest,
+      question_number: params.startNum + idx,
+    };
+  }) as ParsedExamData[ExamMatrixPartKey];
+}
+
+function alignEssayRubricPoints(
+  rubric: EssayRubricStep[],
+  targetPoints: number
+): EssayRubricStep[] {
+  if (rubric.length === 0) {
+    return [{ step: 'Bước 1', description: 'Trình bày lời giải đúng và đủ', points: targetPoints }];
+  }
+  const sum = Math.round(rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0) * 100) / 100;
+  if (Math.abs(sum - targetPoints) <= 0.01) {
+    return rubric;
+  }
+  if (sum <= 0) {
+    const perStep = Math.round((targetPoints / rubric.length) * 100) / 100;
+    const adjusted = rubric.map((r, idx) => ({
+      ...r,
+      points:
+        idx === rubric.length - 1
+          ? Math.max(0, Math.round((targetPoints - perStep * (rubric.length - 1)) * 100) / 100)
+          : perStep,
+    }));
+    return adjusted;
+  }
+  let remaining = targetPoints;
+  return rubric.map((step, idx) => {
+    if (idx === rubric.length - 1) {
+      return {
+        ...step,
+        points: Math.max(0, Math.round(remaining * 100) / 100),
+      };
+    }
+    const scaled = Math.max(
+      0,
+      Math.min(remaining, Math.round(((Number(step.points) || 0) / sum) * targetPoints * 100) / 100)
+    );
+    remaining = Math.round((remaining - scaled) * 100) / 100;
+    return {
+      ...step,
+      points: scaled,
+    };
+  });
+}
+
 export async function generateExamSectionFromMatrixWithGemini(params: {
   part: ExamMatrixPartKey;
   count: number;
@@ -1424,16 +1545,10 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
 }> {
   const ai = getGeminiClient(params.apiKey);
   const startNum = Math.max(1, params.startQuestionNumber ?? 1);
-  const partNameMap: Record<ExamMatrixPartKey, string> = {
-    multiple_choice: 'Phần I — Trắc nghiệm nhiều lựa chọn (4 phương án A, B, C, D)',
-    true_false: 'Phần II — Trắc nghiệm Đúng / Sai (mỗi câu gồm 4 mệnh đề a, b, c, d)',
-    short_answer: 'Phần III — Câu hỏi Trả lời ngắn (đáp số số học duy nhất)',
-    essay: 'Phần IV — Tự luận (kèm lời giải chuẩn và thang điểm Rubric)',
-  };
 
   const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT.
 
-NHIỆM VỤ: Biên soạn ĐÚNG ${params.count} câu hỏi cho ${partNameMap[params.part]} (đánh số từ ${startNum} đến ${startNum + params.count - 1}), mỗi câu khoảng ${params.pointsPerQuestion} điểm.
+NHIỆM VỤ: Biên soạn ĐÚNG ${params.count} câu hỏi cho ${EXAM_PART_NAME_MAP[params.part]} (đánh số từ ${startNum} đến ${startNum + params.count - 1}), mỗi câu khoảng ${params.pointsPerQuestion} điểm.
 
 ${STRICT_MATH_QUALITY_RULES}
 
@@ -1455,7 +1570,7 @@ ${getSectionJsonTemplate(params.part)}`;
 
   const userPromptSections = [
     `ĐỀ THI: ${params.examTitle} (${params.examDescription})`,
-    `CẦN BIÊN SOẠN ĐÚNG ${params.count} CÂU CHO: ${partNameMap[params.part]} (question_number từ ${startNum} đến ${startNum + params.count - 1}, points mặc định ${params.pointsPerQuestion}).`,
+    `CẦN BIÊN SOẠN ĐÚNG ${params.count} CÂU CHO: ${EXAM_PART_NAME_MAP[params.part]} (question_number từ ${startNum} đến ${startNum + params.count - 1}, points mặc định ${params.pointsPerQuestion}).`,
     params.sectionInstruction ? `PHÂN BỔ CHUYÊN ĐỀ & MỨC ĐỘ PHẦN NÀY:\n${params.sectionInstruction}` : '',
     params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary}` : '',
     params.promptText ? `YÊU CẦU GỐC TỪ GIÁO VIÊN:\n${params.promptText}` : '',
@@ -1481,43 +1596,163 @@ ${getSectionJsonTemplate(params.part)}`;
     totalBudgetMs: 48_000,
   });
 
-  const extractedQuestions = Array.isArray(rawSection)
-    ? rawSection
-    : Array.isArray(rawSection?.questions)
-    ? rawSection.questions
-    : Array.isArray((rawSection as Record<string, unknown>)?.[params.part])
-    ? ((rawSection as Record<string, unknown>)[params.part] as unknown[])
-    : [];
-
-  const mappedRaw = mapSelfVerifiedRawQuestions(extractedQuestions);
-
-  const partialRaw: ParsedExamData = {
-    title: params.examTitle,
-    description: params.examDescription,
-    multiple_choice: params.part === 'multiple_choice' ? (mappedRaw as unknown as ParsedExamData['multiple_choice']) : [],
-    true_false: params.part === 'true_false' ? (mappedRaw as unknown as ParsedExamData['true_false']) : [],
-    short_answer: params.part === 'short_answer' ? (mappedRaw as unknown as ParsedExamData['short_answer']) : [],
-    essay: params.part === 'essay' ? (mappedRaw as unknown as ParsedExamData['essay']) : [],
-  };
-
-  const normalized = normalizeParsedExam(partialRaw, params.examTitle);
-  const stripSectionFigures = <T extends { question_number: number }>(list: T[]): T[] =>
-    list.map((q, idx) => {
-      const rest = { ...(q as Record<string, unknown>) };
-      delete rest.source_image_ref;
-      delete rest.figure_page;
-      delete rest.figure_bbox;
-      return {
-        ...(rest as T),
-        question_number: startNum + idx,
-      };
-    });
+  const questions = normalizeSectionQuestions({
+    part: params.part,
+    rawSection,
+    startNum,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+  });
 
   return {
     part: params.part,
-    questions: stripSectionFigures(
-      normalized[params.part] as Array<{ question_number: number }>
-    ) as ParsedExamData[ExamMatrixPartKey],
+    questions,
+    modelUsed,
+  };
+}
+
+export async function generateSimilarExamSectionWithGemini(params: {
+  part: ExamMatrixPartKey;
+  variationMode: SimilarVariationMode;
+  variantIndex: number;
+  totalVariants: number;
+  examTitle: string;
+  sourceTitle: string;
+  examDescription: string;
+  startQuestionNumber?: number;
+  sourceQuestions: SimilarSourceQuestionInput[];
+  avoidTopics?: string[];
+  apiKey?: string;
+}): Promise<{
+  part: ExamMatrixPartKey;
+  questions: ParsedExamData[ExamMatrixPartKey];
+  modelUsed: string;
+}> {
+  const ai = getGeminiClient(params.apiKey);
+  const startNum = Math.max(1, params.startQuestionNumber ?? 1);
+  const count = params.sourceQuestions.length;
+
+  const modeRule =
+    params.variationMode === 'numbers_and_expressions'
+      ? `MỨC ĐỘ BIẾN ĐỔI 1 — THAY ĐỔI SỐ LIỆU & BIỂU THỨC:
+- Giữ nguyên ĐÚNG dạng toán, cấu trúc câu hỏi, số lượng ý và thang điểm (points) của từng câu gốc tương ứng 1-1.
+- PHẢI THAY ĐỔI HOÀN TOÀN 100% số liệu, hệ số, hằng số, hàm số, phương trình, tham số và kết quả so với câu gốc (tuyệt đối KHÔNG chép lại y nguyên số liệu hay biểu thức cũ).`
+      : `MỨC ĐỘ BIẾN ĐỔI 2 — ĐỀ TƯƠNG ĐƯƠNG (CÙNG MA TRẬN & MỨC ĐỘ NHẬN THỨC):
+- Bảo toàn 100% đơn vị kiến thức, chủ đề chuyên môn, mức độ nhận thức (Nhận biết / Thông hiểu / Vận dụng / Vận dụng cao) và thang điểm (points) tại đúng từng vị trí câu hỏi gốc.
+- ĐỔI MỚI cách đặt câu hỏi, bối cảnh bài toán thực tế, góc nhìn toán học hoặc dạng biểu diễn tương đương, đồng thời thay mới hoàn toàn số liệu/hệ số để tạo mã đề độc lập hoàn toàn.`;
+
+  const systemInstruction = `Bạn là chuyên gia Toán học biên soạn mã đề thi tương tự chuẩn Bộ GD&ĐT Việt Nam.
+
+NHIỆM VỤ: Tạo ĐÚNG ${count} câu hỏi MỚI tương ứng 1-1 với ${count} câu hỏi gốc bên dưới thuộc ${EXAM_PART_NAME_MAP[params.part]} (đánh số từ ${startNum} đến ${startNum + count - 1}) cho "${params.examTitle}" (mã đề thứ ${params.variantIndex}/${params.totalVariants} sinh từ đề gốc "${params.sourceTitle}").
+
+${modeRule}
+
+${STRICT_MATH_QUALITY_RULES}
+
+QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ:
+1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc cột và hàng phân cách "| --- | --- |" (ngăn cách mỗi hàng bằng \\n), nhưng PHẢI THAY TOÀN BỘ các con số bên trong bảng và tính lại toàn bộ đáp án theo bảng mới.
+2. CÂU GỐC CÓ HÌNH VẼ / ĐỒ THỊ (has_original_figure = true hoặc có cụm "như hình vẽ"): Tuyệt đối KHÔNG giữ lại tham chiếu hình vẽ bị thiếu. BẮT BUỘC chuyển sang đề bài tự giải hoàn chỉnh bằng công thức hàm số cụ thể, tọa độ điểm, giả thiết hình học rõ ràng bằng chữ hoặc bảng biến thiên/bảng giá trị Markdown.
+3. ĐÚNG / SAI (nếu là Phần II): Thay đổi cân bằng & ngẫu nhiên tổ hợp Đúng/Sai giữa các mệnh đề a, b, c, d thay vì lặp máy móc chuỗi Đúng/Sai giống y câu gốc, và kiểm chứng riêng rẽ từng mệnh đề.
+4. TỰ GIẢI NHÁP TRƯỚC KHI CHỐT ĐÁP ÁN: Với mỗi câu hỏi trong JSON, bắt buộc viết lần lượt: "question_number", "points" (giữ đúng điểm câu gốc), "question_text", "step_by_step_solution" (giải chi tiết từng bước để tính kết quả mới chính xác 100%, số liệu đẹp), "verification_check" (xác nhận số liệu mới khác hẳn câu gốc, không phụ thuộc hình thiếu, 1 đáp án duy nhất), rồi mới chốt "options"+"correct_answer" / "statements" / "correct_answer"+"accepted_variants" / "solution"+"rubric" (tổng điểm rubric PHẢI bằng đúng points câu gốc).
+5. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <svg>, <br> hay <img>.
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU SAU:
+${getSectionJsonTemplate(params.part)}`;
+
+  const runBatch = async (
+    slice: SimilarSourceQuestionInput[],
+    sliceStartNum: number
+  ): Promise<{ qs: ParsedExamData[ExamMatrixPartKey]; modelUsed: string }> => {
+    const compactSources = slice.map((q, idx) => ({
+      target_question_number: sliceStartNum + idx,
+      points: Number(q.points) > 0 ? Number(q.points) : 0.25,
+      prompt: q.prompt,
+      has_original_figure: Boolean(q.has_original_figure),
+      has_markdown_table: hasQuestionTable(q.prompt),
+      ...(q.options ? { source_options: q.options, source_correct_answer: q.correct_answer } : {}),
+      ...(q.statements ? { source_statements: q.statements } : {}),
+      ...(q.correct_answer !== undefined && !q.options
+        ? {
+            source_correct_answer: q.correct_answer,
+            ...(q.accepted_variants?.length ? { source_accepted_variants: q.accepted_variants } : {}),
+          }
+        : {}),
+      ...(q.solution ? { source_solution_ref: q.solution.slice(0, 500) } : {}),
+      ...(q.rubric?.length ? { source_rubric: q.rubric } : {}),
+    }));
+
+    const userPrompt = [
+      `ĐỀ MỚI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+      `BIÊN SOẠN ĐÚNG ${slice.length} CÂU (question_number từ ${sliceStartNum} đến ${sliceStartNum + slice.length - 1}) TƯƠNG ỨNG VỚI DANH SÁCH CÂU GỐC SAU:`,
+      JSON.stringify(compactSources, null, 2),
+      params.avoidTopics && params.avoidTopics.length > 0
+        ? `CÁC CÂU/BIỂU THỨC ĐÃ SINH Ở ĐỀ TRƯỚC HOẶC PHẦN TRƯỚC (TUYỆT ĐỐI TRÁNH TRÙNG LẶP SỐ LIỆU):\n- ${params.avoidTopics.join('\n- ')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
+      { questions?: unknown[]; [key: string]: unknown } | unknown[]
+    >({
+      ai,
+      parts: [{ text: userPrompt }],
+      systemInstruction,
+      modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+      temperature: 0.2,
+      firstChunkTimeoutMs: 18_000,
+      totalBudgetMs: 48_000,
+    });
+
+    const qs = normalizeSectionQuestions({
+      part: params.part,
+      rawSection,
+      startNum: sliceStartNum,
+      examTitle: params.examTitle,
+      examDescription: params.examDescription,
+    });
+    return { qs, modelUsed };
+  };
+
+  let { qs: accumulated, modelUsed } = await runBatch(params.sourceQuestions, startNum);
+
+  // Bảo vệ chống thiếu câu khi AI trả thiếu 1-2 câu ở cuối lô
+  if (accumulated.length < count) {
+    const missingFrom = accumulated.length;
+    const topUp = await runBatch(
+      params.sourceQuestions.slice(missingFrom),
+      startNum + missingFrom
+    );
+    modelUsed = topUp.modelUsed || modelUsed;
+    accumulated = [
+      ...accumulated,
+      ...topUp.qs,
+    ] as ParsedExamData[ExamMatrixPartKey];
+  }
+
+  const trimmed = accumulated.slice(0, count);
+  const finalized = trimmed.map((item, idx) => {
+    const src = params.sourceQuestions[idx];
+    const targetPoints = Number(src?.points) > 0 ? Number(src.points) : Number(item.points) || 0.25;
+    if (params.part === 'essay') {
+      const essayItem = item as ParsedExamData['essay'][number];
+      return {
+        ...essayItem,
+        question_number: startNum + idx,
+        points: targetPoints,
+        rubric: alignEssayRubricPoints(essayItem.rubric || [], targetPoints),
+      };
+    }
+    return {
+      ...item,
+      question_number: startNum + idx,
+      points: targetPoints,
+    };
+  }) as ParsedExamData[ExamMatrixPartKey];
+
+  return {
+    part: params.part,
+    questions: finalized,
     modelUsed,
   };
 }
