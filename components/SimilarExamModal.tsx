@@ -19,6 +19,17 @@ import {
   serializeQuestionForAi,
 } from '@/lib/examMapper';
 import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import {
+  appendPartQuestionsImmutable,
+  clearSessionCheckpoint,
+  collectExamTopicSnippets,
+  countParsedExamQuestions,
+  loadSessionCheckpoint,
+  saveSessionCheckpoint,
+  shouldActivateCheckpoint,
+  similarCheckpointStorageKey,
+} from '@/lib/generationCheckpoint';
+import { GenerationCheckpointPanel } from './GenerationCheckpointPanel';
 import { useSupabase } from './SupabaseProvider';
 import type { ExamRecord, ParsedExamData, QuestionPart, TeacherSession } from '@/lib/types';
 
@@ -29,6 +40,39 @@ export interface GeneratedSimilarExamSummary {
   title: string;
   questionCount: number;
   modelUsed: string;
+}
+
+interface SimilarSectionBatchJob {
+  part: QuestionPart;
+  partLabel: string;
+  startQuestionNumber: number;
+  totalInSection: number;
+  batchOrdinalInPart: number;
+  totalBatchesInPart: number;
+  questions: Array<Record<string, unknown>>;
+}
+
+interface SimilarCheckpointState {
+  sourceExamId: string;
+  sourceTitle: string;
+  variantCount: number;
+  variationMode: SimilarVariationMode;
+  targetTitles: string[];
+  batchJobs: SimilarSectionBatchJob[];
+  vIdx: number;
+  nextBatchIdx: number;
+  currentAccumulatedExam: ParsedExamData;
+  savedVariants: GeneratedSimilarExamSummary[];
+  crossVariantAvoidTopics: string[];
+  lastModelUsed: string;
+  totalCount: number;
+  completedBatches: number;
+  errorDetail?: string | null;
+}
+
+function getCheckpointCompletedQuestionCount(cp: SimilarCheckpointState): number {
+  const savedQs = cp.savedVariants.reduce((sum, item) => sum + (item.questionCount || 0), 0);
+  return savedQs + countParsedExamQuestions(cp.currentAccumulatedExam);
 }
 
 interface SimilarExamModalProps {
@@ -86,6 +130,8 @@ export function SimilarExamModal({
   const [progressText, setProgressText] = useState('');
   const [savedVariants, setSavedVariants] = useState<GeneratedSimilarExamSummary[]>([]);
   const [generateError, setGenerateError] = useState<string | null>(null);
+  const [similarCheckpoint, setSimilarCheckpoint] = useState<SimilarCheckpointState | null>(null);
+  const [finalizingPartial, setFinalizingPartial] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const existingTitlesRef = useRef<string[]>(existingTitles);
@@ -106,9 +152,27 @@ export function SimilarExamModal({
     setProgressText('');
     setSavedVariants([]);
     setGenerateError(null);
+    setSimilarCheckpoint(null);
+    setFinalizingPartial(false);
     setSourceError(null);
     setSourceParsed(null);
     setSourceFigureCount(0);
+
+    const restoredCp = loadSessionCheckpoint<SimilarCheckpointState>(
+      similarCheckpointStorageKey(sourceExam.id)
+    );
+    if (
+      restoredCp &&
+      restoredCp.sourceExamId === sourceExam.id &&
+      getCheckpointCompletedQuestionCount(restoredCp) > 0 &&
+      getCheckpointCompletedQuestionCount(restoredCp) < restoredCp.totalCount
+    ) {
+      setSimilarCheckpoint(restoredCp);
+      setSavedVariants(restoredCp.savedVariants || []);
+      setActiveTargetTitles(restoredCp.targetTitles || []);
+      setVariantCount(restoredCp.variantCount || 2);
+      setVariationMode(restoredCp.variationMode || 'numbers_and_expressions');
+    }
 
     const savedKey = getSavedGeminiKey(teacherSession?.teacherId);
     setClientGeminiKey(savedKey);
@@ -165,7 +229,7 @@ export function SimilarExamModal({
   }, [isOpen, sourceExam, db, teacherSession?.teacherId, teacherSession?.role]);
 
   const previewTitles = useMemo(() => {
-    if ((generating || savedVariants.length > 0) && activeTargetTitles.length > 0) {
+    if ((generating || savedVariants.length > 0 || Boolean(similarCheckpoint)) && activeTargetTitles.length > 0) {
       return activeTargetTitles;
     }
     return buildSimilarExamTitles({
@@ -178,6 +242,7 @@ export function SimilarExamModal({
   }, [
     generating,
     savedVariants.length,
+    similarCheckpoint,
     activeTargetTitles,
     titlePrefix,
     startNumber,
@@ -206,6 +271,268 @@ export function SimilarExamModal({
     onClose();
   };
 
+  const runSimilarFromCheckpoint = async (
+    initialCp: SimilarCheckpointState,
+    trimmedKey: string
+  ) => {
+    if (!sourceExam) return;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const totalBatchesAllVariants = initialCp.variantCount * (initialCp.batchJobs.length + 1);
+    const createdList: GeneratedSimilarExamSummary[] = [...initialCp.savedVariants];
+    const crossVariantAvoidTopics = [...initialCp.crossVariantAvoidTopics];
+    let completedSteps =
+      initialCp.vIdx * (initialCp.batchJobs.length + 1) + initialCp.nextBatchIdx;
+    let completedBatchCount = initialCp.completedBatches;
+    let activeVIdx = initialCp.vIdx;
+    let activeBIdx = initialCp.nextBatchIdx;
+    let currentExam: ParsedExamData = initialCp.currentAccumulatedExam;
+    let lastModelUsed = initialCp.lastModelUsed || 'gemini-3.5-flash-lite';
+
+    setActiveTargetTitles(initialCp.targetTitles);
+    setGenerating(true);
+    setSimilarCheckpoint(null);
+    setGenerateError(null);
+    setSavedVariants([...createdList]);
+    setProgressPercent(
+      Math.max(5, Math.min(95, Math.round((completedSteps / Math.max(1, totalBatchesAllVariants)) * 92) + 4))
+    );
+    setProgressText(
+      `Chuẩn bị tạo ${initialCp.variantCount} đề tương tự (từ Đề ${initialCp.vIdx + 1})...`
+    );
+
+    const parseJsonResponse = async <T,>(response: Response): Promise<T> => {
+      const rawText = await response.text();
+      try {
+        return rawText ? (JSON.parse(rawText) as T) : ({} as T);
+      } catch {
+        throw new Error(
+          response.status === 504 || /timeout|an error occurred/i.test(rawText)
+            ? 'Yêu cầu tới AI bị quá thời gian chờ. Vui lòng thử lại.'
+            : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}).`
+        );
+      }
+    };
+
+    try {
+      for (let vIdx = initialCp.vIdx; vIdx < initialCp.variantCount; vIdx += 1) {
+        activeVIdx = vIdx;
+        const targetTitle = initialCp.targetTitles[vIdx];
+        const startBatch = vIdx === initialCp.vIdx ? initialCp.nextBatchIdx : 0;
+        let accumulatedExam: ParsedExamData =
+          vIdx === initialCp.vIdx && countParsedExamQuestions(currentExam) > 0
+            ? currentExam
+            : {
+                title: targetTitle,
+                description: sourceParsed?.description || '',
+                multiple_choice: [],
+                true_false: [],
+                short_answer: [],
+                essay: [],
+              };
+        currentExam = accumulatedExam;
+
+        for (let bIdx = startBatch; bIdx < initialCp.batchJobs.length; bIdx += 1) {
+          activeBIdx = bIdx;
+          if (controller.signal.aborted) {
+            throw new Error('Đã hủy tạo đề.');
+          }
+
+          const job = initialCp.batchJobs[bIdx];
+          const batchSuffix =
+            job.totalBatchesInPart > 1
+              ? ` (${job.batchOrdinalInPart}/${job.totalBatchesInPart})`
+              : '';
+          setProgressText(
+            `Đang tạo Đề ${vIdx + 1}/${initialCp.variantCount} - ${job.partLabel}${batchSuffix}...`
+          );
+          setProgressPercent(
+            Math.max(
+              6,
+              Math.min(96, Math.round((completedSteps / Math.max(1, totalBatchesAllVariants)) * 92) + 4)
+            )
+          );
+
+          const callApi = () =>
+            fetch('/api/exams/generate-similar', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(trimmedKey ? { 'x-gemini-api-key': trimmedKey } : {}),
+              },
+              signal: controller.signal,
+              body: JSON.stringify({
+                part: job.part,
+                variationMode: initialCp.variationMode,
+                variantIndex: vIdx + 1,
+                totalVariants: initialCp.variantCount,
+                examTitle: targetTitle,
+                sourceTitle: sourceExam.title,
+                examDescription: sourceParsed?.description || '',
+                startQuestionNumber: job.startQuestionNumber,
+                totalInSection: job.totalInSection,
+                sourceQuestions: job.questions,
+                avoidTopics: crossVariantAvoidTopics.slice(-28),
+                ...(trimmedKey ? { geminiApiKey: trimmedKey } : {}),
+              }),
+            });
+
+          let response = await callApi();
+          let payload = await parseJsonResponse<{
+            questions?: ParsedExamData[QuestionPart];
+            modelUsed?: string;
+            error?: string;
+          }>(response);
+
+          if ((response.status === 503 || response.status === 429) && !controller.signal.aborted) {
+            setProgressText(
+              `Model chính đang bận, tự động chuyển model dự phòng cho Đề ${vIdx + 1}/${initialCp.variantCount} - ${job.partLabel}...`
+            );
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+            response = await callApi();
+            payload = await parseJsonResponse(response);
+          }
+
+          if (!response.ok) {
+            const errMsg =
+              payload.error ||
+              `Không thể tạo ${job.partLabel} cho Đề ${vIdx + 1} (HTTP ${response.status}).`;
+            if (response.status === 400 && /api key/i.test(errMsg)) {
+              setNeedsGeminiKeyInput(true);
+            }
+            throw new Error(errMsg);
+          }
+
+          const rawQs = Array.isArray(payload.questions) ? payload.questions : [];
+          accumulatedExam = appendPartQuestionsImmutable(accumulatedExam, job.part, rawQs);
+          currentExam = accumulatedExam;
+
+          collectExamTopicSnippets(accumulatedExam, 28).forEach((sn) => {
+            if (!crossVariantAvoidTopics.includes(sn)) {
+              crossVariantAvoidTopics.push(sn);
+            }
+          });
+
+          if (payload.modelUsed) {
+            lastModelUsed = payload.modelUsed;
+          }
+
+          completedSteps += 1;
+          completedBatchCount += 1;
+
+          saveSessionCheckpoint<SimilarCheckpointState>(
+            similarCheckpointStorageKey(sourceExam.id),
+            {
+              ...initialCp,
+              vIdx,
+              nextBatchIdx: bIdx + 1,
+              currentAccumulatedExam: currentExam,
+              savedVariants: [...createdList],
+              crossVariantAvoidTopics: crossVariantAvoidTopics.slice(-40),
+              lastModelUsed,
+              completedBatches: completedBatchCount,
+              errorDetail: null,
+            }
+          );
+        }
+
+        // Tự động lưu ngay đề vừa hoàn thành vào database (exams)
+        activeBIdx = initialCp.batchJobs.length;
+        setProgressText(
+          `Đang lưu Đề ${vIdx + 1}/${initialCp.variantCount} ("${targetTitle}") vào Kho đề...`
+        );
+        const modeTag =
+          initialCp.variationMode === 'numbers_and_expressions'
+            ? 'AI tương tự · Đổi số liệu'
+            : 'AI tương tự · Đề tương đương';
+
+        const { examId, questionCount } = await saveExamWithQuestions(db, {
+          editingExamId: null,
+          examData: accumulatedExam,
+          sourceFilename: modeTag,
+        });
+
+        const summary: GeneratedSimilarExamSummary = {
+          examId,
+          title: targetTitle,
+          questionCount,
+          modelUsed: lastModelUsed,
+        };
+        createdList.push(summary);
+        setSavedVariants([...createdList]);
+        onPartialSaved?.();
+
+        completedSteps += 1;
+        setProgressPercent(
+          Math.min(99, Math.round((completedSteps / Math.max(1, totalBatchesAllVariants)) * 100))
+        );
+
+        currentExam = {
+          title: initialCp.targetTitles[vIdx + 1] || targetTitle,
+          description: sourceParsed?.description || '',
+          multiple_choice: [],
+          true_false: [],
+          short_answer: [],
+          essay: [],
+        };
+
+        saveSessionCheckpoint<SimilarCheckpointState>(
+          similarCheckpointStorageKey(sourceExam.id),
+          {
+            ...initialCp,
+            vIdx: vIdx + 1,
+            nextBatchIdx: 0,
+            currentAccumulatedExam: currentExam,
+            savedVariants: [...createdList],
+            crossVariantAvoidTopics: crossVariantAvoidTopics.slice(-40),
+            lastModelUsed,
+            completedBatches: completedBatchCount,
+            errorDetail: null,
+          }
+        );
+      }
+
+      clearSessionCheckpoint(similarCheckpointStorageKey(sourceExam.id));
+      setSimilarCheckpoint(null);
+      setProgressPercent(100);
+      setProgressText(
+        `Đã tạo và lưu xong ${createdList.length}/${initialCp.variantCount} đề tương tự.`
+      );
+      setGenerating(false);
+      await onCompleted(createdList);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      setGenerating(false);
+      const errMsg =
+        err instanceof Error ? err.message : 'Lỗi không xác định khi tạo đề tương tự bằng AI.';
+      const pausedCp: SimilarCheckpointState = {
+        ...initialCp,
+        vIdx: activeVIdx,
+        nextBatchIdx: activeBIdx,
+        currentAccumulatedExam: currentExam,
+        savedVariants: [...createdList],
+        crossVariantAvoidTopics: crossVariantAvoidTopics.slice(-40),
+        lastModelUsed,
+        completedBatches: completedBatchCount,
+        errorDetail: errMsg,
+      };
+      const doneQs = getCheckpointCompletedQuestionCount(pausedCp);
+      if (shouldActivateCheckpoint(doneQs, initialCp.totalCount, completedBatchCount)) {
+        saveSessionCheckpoint(similarCheckpointStorageKey(sourceExam.id), pausedCp);
+        setSimilarCheckpoint(pausedCp);
+        setGenerateError(null);
+      } else {
+        setGenerateError(errMsg);
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
+  };
+
   const handleStartGenerate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sourceParsed || generating) return;
@@ -223,17 +550,7 @@ export function SimilarExamModal({
       return;
     }
 
-    interface SectionBatchJob {
-      part: QuestionPart;
-      partLabel: string;
-      startQuestionNumber: number;
-      totalInSection: number;
-      batchOrdinalInPart: number;
-      totalBatchesInPart: number;
-      questions: Array<Record<string, unknown>>;
-    }
-
-    const batchJobs: SectionBatchJob[] = [];
+    const batchJobs: SimilarSectionBatchJob[] = [];
     for (const cfg of PART_CONFIG) {
       const list = sourceParsed[cfg.part];
       if (!list || list.length === 0) continue;
@@ -270,193 +587,84 @@ export function SimilarExamModal({
       existingTitles,
     });
 
-    const controller = new AbortController();
-    abortRef.current = controller;
+    clearSessionCheckpoint(similarCheckpointStorageKey(sourceExam.id));
 
-    setActiveTargetTitles(targetTitles);
-    setGenerating(true);
-    setGenerateError(null);
-    setSavedVariants([]);
-    setProgressPercent(5);
-    setProgressText(`Chuẩn bị tạo ${variantCount} đề tương tự...`);
-
-    const totalSteps = variantCount * (batchJobs.length + 1);
-    let completedSteps = 0;
-    const createdList: GeneratedSimilarExamSummary[] = [];
-    const crossVariantAvoidTopics: string[] = [];
-
-    const parseJsonResponse = async <T,>(response: Response): Promise<T> => {
-      const rawText = await response.text();
-      try {
-        return rawText ? (JSON.parse(rawText) as T) : ({} as T);
-      } catch {
-        throw new Error(
-          response.status === 504 || /timeout|an error occurred/i.test(rawText)
-            ? 'Yêu cầu tới AI bị quá thời gian chờ. Vui lòng thử lại.'
-            : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}).`
-        );
-      }
-    };
-
-    try {
-      for (let vIdx = 0; vIdx < variantCount; vIdx += 1) {
-        const targetTitle = targetTitles[vIdx];
-        const accumulatedExam: ParsedExamData = {
-          title: targetTitle,
+    await runSimilarFromCheckpoint(
+      {
+        sourceExamId: sourceExam.id,
+        sourceTitle: sourceExam.title,
+        variantCount,
+        variationMode,
+        targetTitles,
+        batchJobs,
+        vIdx: 0,
+        nextBatchIdx: 0,
+        currentAccumulatedExam: {
+          title: targetTitles[0],
           description: sourceParsed.description,
           multiple_choice: [],
           true_false: [],
           short_answer: [],
           essay: [],
-        };
-        let lastModelUsed = 'gemini-3.5-flash-lite';
+        },
+        savedVariants: [],
+        crossVariantAvoidTopics: [],
+        lastModelUsed: 'gemini-3.5-flash-lite',
+        totalCount: Math.max(1, variantCount * totalSourceQuestions),
+        completedBatches: 0,
+      },
+      trimmedKey
+    );
+  };
 
-        for (let bIdx = 0; bIdx < batchJobs.length; bIdx += 1) {
-          if (controller.signal.aborted) {
-            throw new Error('Đã hủy tạo đề.');
-          }
+  const handleResumeSimilarCheckpoint = async () => {
+    if (!similarCheckpoint) return;
+    const trimmedKey = (clientGeminiKey || getSavedGeminiKey(teacherSession?.teacherId) || '').trim();
+    if (teacherSession?.role === 'teacher' && !hasEffectiveGeminiKey && !trimmedKey) {
+      openGeminiKeyModal(
+        'Vui lòng dán Google Gemini API Key cá nhân trước khi tiếp tục tạo nốt đề tương tự.'
+      );
+      return;
+    }
+    await runSimilarFromCheckpoint(similarCheckpoint, trimmedKey);
+  };
 
-          const job = batchJobs[bIdx];
-          const batchSuffix =
-            job.totalBatchesInPart > 1
-              ? ` (${job.batchOrdinalInPart}/${job.totalBatchesInPart})`
-              : '';
-          setProgressText(
-            `Đang tạo Đề ${vIdx + 1}/${variantCount} - ${job.partLabel}${batchSuffix}...`
-          );
-          setProgressPercent(
-            Math.max(6, Math.min(96, Math.round((completedSteps / totalSteps) * 92) + 4))
-          );
-
-          const callApi = () =>
-            fetch('/api/exams/generate-similar', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(trimmedKey ? { 'x-gemini-api-key': trimmedKey } : {}),
-              },
-              signal: controller.signal,
-              body: JSON.stringify({
-                part: job.part,
-                variationMode,
-                variantIndex: vIdx + 1,
-                totalVariants: variantCount,
-                examTitle: targetTitle,
-                sourceTitle: sourceExam.title,
-                examDescription: sourceParsed.description,
-                startQuestionNumber: job.startQuestionNumber,
-                totalInSection: job.totalInSection,
-                sourceQuestions: job.questions,
-                avoidTopics: crossVariantAvoidTopics.slice(-28),
-                ...(trimmedKey ? { geminiApiKey: trimmedKey } : {}),
-              }),
-            });
-
-          let response = await callApi();
-          let payload = await parseJsonResponse<{
-            questions?: ParsedExamData[QuestionPart];
-            modelUsed?: string;
-            error?: string;
-          }>(response);
-
-          if ((response.status === 503 || response.status === 429) && !controller.signal.aborted) {
-            setProgressText(
-              `Model chính đang bận, tự động chuyển model dự phòng cho Đề ${vIdx + 1}/${variantCount} - ${job.partLabel}...`
-            );
-            await new Promise((resolve) => setTimeout(resolve, 1200));
-            response = await callApi();
-            payload = await parseJsonResponse(response);
-          }
-
-          if (!response.ok) {
-            const errMsg =
-              payload.error ||
-              `Không thể tạo ${job.partLabel} cho Đề ${vIdx + 1} (HTTP ${response.status}).`;
-            if (response.status === 400 && /api key/i.test(errMsg)) {
-              setNeedsGeminiKeyInput(true);
-            }
-            throw new Error(errMsg);
-          }
-
-          const rawQs = Array.isArray(payload.questions) ? payload.questions : [];
-          if (job.part === 'multiple_choice') {
-            accumulatedExam.multiple_choice = [
-              ...accumulatedExam.multiple_choice,
-              ...(rawQs as ParsedExamData['multiple_choice']),
-            ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
-          } else if (job.part === 'true_false') {
-            accumulatedExam.true_false = [
-              ...accumulatedExam.true_false,
-              ...(rawQs as ParsedExamData['true_false']),
-            ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
-          } else if (job.part === 'short_answer') {
-            accumulatedExam.short_answer = [
-              ...accumulatedExam.short_answer,
-              ...(rawQs as ParsedExamData['short_answer']),
-            ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
-          } else {
-            accumulatedExam.essay = [
-              ...accumulatedExam.essay,
-              ...(rawQs as ParsedExamData['essay']),
-            ].map((q, idx) => ({ ...q, question_number: idx + 1 }));
-          }
-
-          rawQs.forEach((q) => {
-            const snippet = String((q as { prompt?: string }).prompt || '')
-              .replace(/\s+/g, ' ')
-              .trim()
-              .slice(0, 95);
-            if (snippet) crossVariantAvoidTopics.push(snippet);
-          });
-
-          if (payload.modelUsed) {
-            lastModelUsed = payload.modelUsed;
-          }
-
-          completedSteps += 1;
-        }
-
-        // Tự động lưu ngay đề vừa hoàn thành vào database (exams)
-        setProgressText(`Đang lưu Đề ${vIdx + 1}/${variantCount} ("${targetTitle}") vào Kho đề...`);
+  const handleStopAndUseSimilarCheckpoint = async () => {
+    if (!similarCheckpoint || finalizingPartial) return;
+    setFinalizingPartial(true);
+    try {
+      const createdList = [...similarCheckpoint.savedVariants];
+      const partialQs = countParsedExamQuestions(similarCheckpoint.currentAccumulatedExam);
+      if (partialQs > 0) {
         const modeTag =
-          variationMode === 'numbers_and_expressions'
-            ? 'AI tương tự · Đổi số liệu'
-            : 'AI tương tự · Đề tương đương';
-
+          similarCheckpoint.variationMode === 'numbers_and_expressions'
+            ? 'AI tương tự · Đổi số liệu (Tạm dừng)'
+            : 'AI tương tự · Đề tương đương (Tạm dừng)';
         const { examId, questionCount } = await saveExamWithQuestions(db, {
           editingExamId: null,
-          examData: accumulatedExam,
+          examData: similarCheckpoint.currentAccumulatedExam,
           sourceFilename: modeTag,
         });
-
-        const summary: GeneratedSimilarExamSummary = {
+        createdList.push({
           examId,
-          title: targetTitle,
+          title: similarCheckpoint.currentAccumulatedExam.title,
           questionCount,
-          modelUsed: lastModelUsed,
-        };
-        createdList.push(summary);
-        setSavedVariants([...createdList]);
+          modelUsed: similarCheckpoint.lastModelUsed,
+        });
+        setSavedVariants(createdList);
         onPartialSaved?.();
-
-        completedSteps += 1;
-        setProgressPercent(Math.min(99, Math.round((completedSteps / totalSteps) * 100)));
       }
-
-      setProgressPercent(100);
-      setProgressText(`Đã tạo và lưu xong ${createdList.length}/${variantCount} đề tương tự.`);
-      setGenerating(false);
-      await onCompleted(createdList);
+      clearSessionCheckpoint(similarCheckpointStorageKey(similarCheckpoint.sourceExamId));
+      setSimilarCheckpoint(null);
+      if (createdList.length > 0) {
+        await onCompleted(createdList);
+      }
     } catch (err) {
-      if (controller.signal.aborted) return;
-      setGenerating(false);
       setGenerateError(
-        err instanceof Error ? err.message : 'Lỗi không xác định khi tạo đề tương tự bằng AI.'
+        err instanceof Error ? err.message : 'Không thể lưu phần đề đã tạo vào kho.'
       );
     } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
+      setFinalizingPartial(false);
     }
   };
 
@@ -720,7 +928,62 @@ export function SimilarExamModal({
             </div>
           )}
 
-          {generateError && (
+          {similarCheckpoint && !generating && (
+            <div className="space-y-3">
+              <GenerationCheckpointPanel
+                completedCount={getCheckpointCompletedQuestionCount(similarCheckpoint)}
+                totalCount={similarCheckpoint.totalCount}
+                completedLabels={[
+                  ...similarCheckpoint.savedVariants.map(
+                    (v, idx) => `Đề ${idx + 1} (${v.questionCount} câu · Đã lưu)`
+                  ),
+                  ...(countParsedExamQuestions(similarCheckpoint.currentAccumulatedExam) > 0
+                    ? [
+                        `Đề ${similarCheckpoint.vIdx + 1} đang tạo (${countParsedExamQuestions(
+                          similarCheckpoint.currentAccumulatedExam
+                        )} câu)`,
+                      ]
+                    : []),
+                ]}
+                errorDetail={similarCheckpoint.errorDetail}
+                actionVerb="tạo"
+                disabled={finalizingPartial}
+                onResume={handleResumeSimilarCheckpoint}
+                onStopAndUseCompleted={handleStopAndUseSimilarCheckpoint}
+              />
+
+              {countParsedExamQuestions(similarCheckpoint.currentAccumulatedExam) > 0 && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <p className="text-[11px] font-bold text-slate-700">
+                    Danh sách câu đã hoàn thành trong {similarCheckpoint.currentAccumulatedExam.title}:
+                  </p>
+                  {[
+                    ...similarCheckpoint.currentAccumulatedExam.multiple_choice.map(
+                      (q, i) => `TN Câu ${i + 1}: ${q.prompt}`
+                    ),
+                    ...similarCheckpoint.currentAccumulatedExam.true_false.map(
+                      (q, i) => `Đ/S Câu ${i + 1}: ${q.prompt}`
+                    ),
+                    ...similarCheckpoint.currentAccumulatedExam.short_answer.map(
+                      (q, i) => `TLN Câu ${i + 1}: ${q.prompt}`
+                    ),
+                    ...similarCheckpoint.currentAccumulatedExam.essay.map(
+                      (q, i) => `Tự luận Câu ${i + 1}: ${q.prompt}`
+                    ),
+                  ].map((line, idx) => (
+                    <p
+                      key={idx}
+                      className="text-[11px] text-slate-600 truncate border-b border-slate-200/70 pb-1 last:border-b-0"
+                    >
+                      {line}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {generateError && !similarCheckpoint && (
             <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-900">
               <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
               <span>{generateError}</span>
@@ -738,7 +1001,7 @@ export function SimilarExamModal({
             </button>
             <button
               type="submit"
-              disabled={generating || loadingSource || !sourceParsed}
+              disabled={generating || finalizingPartial || loadingSource || !sourceParsed}
               className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
             >
               {generating ? (

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -20,9 +20,18 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
+import { GenerationCheckpointPanel } from './GenerationCheckpointPanel';
 import { useSupabase } from './SupabaseProvider';
 import { serializeQuestionForAi } from '@/lib/examMapper';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
+import {
+  clearSessionCheckpoint,
+  collectExamTopicSnippets,
+  HSG_CHECKPOINT_STORAGE_KEY,
+  loadSessionCheckpoint,
+  saveSessionCheckpoint,
+  shouldActivateCheckpoint,
+} from '@/lib/generationCheckpoint';
 import {
   attachCroppedFiguresFromPages,
   renderPdfToPages,
@@ -80,6 +89,33 @@ interface StagedHsgPhoto {
   canvas: HTMLCanvasElement;
   previewUrl: string;
 }
+
+interface HsgSolveCheckpointState {
+  kind: 'solve';
+  displayFileName: string;
+  queue: Array<{ part: QuestionPart; index: number; num: number }>;
+  nextIndex: number;
+  currentExam: ParsedExamData;
+  completedLabels: string[];
+  lastModel: string;
+  errorDetail?: string | null;
+}
+
+interface HsgGenerateCheckpointState {
+  kind: 'generate';
+  plan: HsgExamPlan;
+  totalPoints: 20 | 10;
+  hsgLevel: HsgExamLevel;
+  hsgPrompt: string;
+  nextIndex: number;
+  workingExam: ParsedExamData;
+  completedLabels: string[];
+  avoidTopics: string[];
+  lastModel: string;
+  errorDetail?: string | null;
+}
+
+type HsgCheckpointState = HsgSolveCheckpointState | HsgGenerateCheckpointState;
 
 interface HsgExamCreatorProps {
   clientGeminiKey: string;
@@ -236,7 +272,36 @@ export function HsgExamCreator({
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [summaryMsg, setSummaryMsg] = useState<string | null>(null);
+  const [hsgCheckpoint, setHsgCheckpoint] = useState<HsgCheckpointState | null>(null);
   const cancelRef = useRef(false);
+  const renderedPagesRef = useRef<RenderedExamPage[]>([]);
+  const onExamUpdateRef = useRef(onExamUpdate);
+  onExamUpdateRef.current = onExamUpdate;
+
+  useEffect(() => {
+    const saved = loadSessionCheckpoint<HsgCheckpointState>(HSG_CHECKPOINT_STORAGE_KEY);
+    if (!saved) return;
+    if (
+      saved.kind === 'solve' &&
+      saved.nextIndex > 0 &&
+      saved.nextIndex < (saved.queue?.length || 0)
+    ) {
+      setHsgCheckpoint(saved);
+      setHsgMode('upload');
+      onExamUpdateRef.current(saved.currentExam, [], saved.displayFileName);
+    } else if (
+      saved.kind === 'generate' &&
+      saved.nextIndex > 0 &&
+      saved.nextIndex < (saved.plan?.slots?.length || 0)
+    ) {
+      setHsgCheckpoint(saved);
+      setHsgMode('generate');
+      setTotalPoints(saved.totalPoints);
+      setHsgLevel(saved.hsgLevel);
+      if (saved.hsgPrompt) setHsgPrompt(saved.hsgPrompt);
+      onExamUpdateRef.current(saved.workingExam, [], 'AI-HSG-Generated');
+    }
+  }, []);
 
   const ensureTeacherKeyOrModal = (): string | null => {
     const key = (getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey || '').trim();
@@ -349,142 +414,27 @@ export function HsgExamCreator({
     setEditingPhotoId(null);
   };
 
-  const runParseHsgUpload = async (input: {
-    docOrPdfFile?: File;
-    photos: StagedHsgPhoto[];
-  }) => {
-    const keyCheck = ensureTeacherKeyOrModal();
-    if (keyCheck === null) return;
-    const savedKey = keyCheck;
+  const runHsgSolveLoop = async (
+    initialState: HsgSolveCheckpointState,
+    savedKey: string,
+    pages: RenderedExamPage[]
+  ) => {
+    const { queue, displayFileName } = initialState;
+    let currentExam = initialState.currentExam;
+    const completedLabels = [...initialState.completedLabels];
+    let lastModel = initialState.lastModel || 'gemini-2.5-pro (Python)';
+    let activeIdx = initialState.nextIndex;
 
     cancelRef.current = false;
     setBusy(true);
+    setHsgCheckpoint(null);
     setErrorMsg(null);
     setSummaryMsg(null);
-    setProgress(null);
-    onExamStart();
+    onExamUpdate(currentExam, pages, displayFileName);
 
     try {
-      let renderedPages: RenderedExamPage[] = [];
-      let rawFileForUpload: File | null = null;
-      let displayFileName = 'de-thi-hsg';
-
-      if (input.photos.length > 0) {
-        displayFileName =
-          input.photos.length === 1
-            ? input.photos[0].fileName
-            : `${input.photos.length}-anh-de-hsg.jpg`;
-        setStatusMsg(`Đang nén ${input.photos.length} ảnh đề HSG chuẩn độ nét cao...`);
-        renderedPages = await stagedPhotosToRenderedPages(input.photos);
-      } else if (input.docOrPdfFile) {
-        const f = input.docOrPdfFile;
-        displayFileName = f.name;
-        const ext = (f.name.split('.').pop() || '').toLowerCase();
-        if (ext === 'pdf' || f.type === 'application/pdf') {
-          renderedPages = await renderPdfToPages(f, (msg) => setStatusMsg(msg));
-        } else {
-          if (f.size > 4.4 * 1024 * 1024) {
-            throw new Error(
-              'Dung lượng tệp Word vượt quá 4.4 MB. Vui lòng nén nhẹ ảnh hoặc xuất sang PDF.'
-            );
-          }
-          rawFileForUpload = f;
-        }
-      } else {
-        throw new Error('Vui lòng chọn tệp hoặc ảnh đề HSG.');
-      }
-
-      setStatusMsg(
-        hasFileAnswers
-          ? 'Đang bóc tách nguyên văn đề HSG & ghép đáp án/biểu điểm có sẵn từ file...'
-          : 'Đang bóc tách nguyên văn danh sách câu hỏi & hình vẽ từ đề HSG trắng...'
-      );
-
-      const formData = new FormData();
-      formData.append('fileName', displayFileName);
-      formData.append('hasFileAnswers', hasFileAnswers ? 'true' : 'false');
-      if (renderedPages.length > 0) {
-        renderedPages.forEach((p) => formData.append('pages', p.uploadFile));
-      } else if (rawFileForUpload) {
-        formData.append('file', rawFileForUpload);
-      }
-      if (savedKey) {
-        formData.append('geminiApiKey', savedKey);
-      }
-
-      const parseRes = await fetch('/api/exams/parse-hsg-file', {
-        method: 'POST',
-        headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
-        body: formData,
-      });
-
-      const parseJson = (await parseRes.json().catch(() => ({}))) as {
-        exam?: ParsedExamData;
-        error?: string;
-        code?: string;
-        modelUsed?: string;
-      };
-
-      if (!parseRes.ok || !parseJson.exam) {
-        if (
-          parseRes.status === 400 &&
-          (parseJson.code === 'MISSING_TEACHER_GEMINI_KEY' ||
-            /gemini api key/i.test(parseJson.error || ''))
-        ) {
-          openGeminiKeyModal(parseJson.error);
-        }
-        throw new Error(
-          parseJson.error || `Không thể bóc tách file đề HSG (HTTP ${parseRes.status}).`
-        );
-      }
-
-      let currentExam = parseJson.exam;
-      if (renderedPages.length > 0) {
-        currentExam = await attachCroppedFiguresFromPages(
-          currentExam,
-          renderedPages,
-          (msg) => setStatusMsg(msg)
-        );
-      }
-
-      onExamUpdate(currentExam, renderedPages, displayFileName);
-
-      if (hasFileAnswers) {
-        const totalQs =
-          currentExam.multiple_choice.length +
-          currentExam.true_false.length +
-          currentExam.short_answer.length +
-          currentExam.essay.length;
-        setSummaryMsg(
-          `Đã bóc tách nguyên văn ${totalQs} câu từ "${displayFileName}" và ghép đáp án/thang điểm trực tiếp từ file gốc (${parseJson.modelUsed || 'gemini-3.5-flash-lite'}).`
-        );
-        return;
-      }
-
-      // ĐỀ TRẮNG: Chạy cuốn chiếu giải từng câu bằng Python (codeExecution) + Gemini 2.5 Pro
-      const queue: Array<{ part: QuestionPart; index: number; num: number }> = [];
-      currentExam.multiple_choice.forEach((q, idx) =>
-        queue.push({ part: 'multiple_choice', index: idx, num: q.question_number || idx + 1 })
-      );
-      currentExam.true_false.forEach((q, idx) =>
-        queue.push({ part: 'true_false', index: idx, num: q.question_number || idx + 1 })
-      );
-      currentExam.short_answer.forEach((q, idx) =>
-        queue.push({ part: 'short_answer', index: idx, num: q.question_number || idx + 1 })
-      );
-      currentExam.essay.forEach((q, idx) =>
-        queue.push({ part: 'essay', index: idx, num: q.question_number || idx + 1 })
-      );
-
-      if (queue.length === 0) {
-        setSummaryMsg('Không phát hiện câu hỏi nào trong tài liệu tải lên.');
-        return;
-      }
-
-      const completedLabels: string[] = [];
-      let lastModel = 'gemini-2.5-pro (Python)';
-
-      for (let i = 0; i < queue.length; i += 1) {
+      for (let i = initialState.nextIndex; i < queue.length; i += 1) {
+        activeIdx = i;
         if (cancelRef.current) break;
 
         const job = queue[i];
@@ -560,7 +510,7 @@ export function HsgExamCreator({
           ...currentExam,
           [job.part]: updatedList,
         };
-        onExamUpdate(currentExam, renderedPages, displayFileName);
+        onExamUpdate(currentExam, pages, displayFileName);
 
         completedLabels.push(`Câu ${i + 1} (${targetQ.points}đ)`);
         setProgress({
@@ -569,6 +519,18 @@ export function HsgExamCreator({
           percent: Math.round(((i + 1) / queue.length) * 100),
           completedLabels: [...completedLabels],
         });
+
+        const nextCheckpoint: HsgSolveCheckpointState = {
+          kind: 'solve',
+          displayFileName,
+          queue,
+          nextIndex: i + 1,
+          currentExam,
+          completedLabels: [...completedLabels],
+          lastModel,
+          errorDetail: null,
+        };
+        saveSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY, nextCheckpoint);
 
         // Van điều áp 2500ms giữa các câu chống lỗi 429 RPM trên API Key miễn phí
         if (i < queue.length - 1 && !cancelRef.current) {
@@ -579,27 +541,406 @@ export function HsgExamCreator({
         }
       }
 
+      const solvedCount = completedLabels.length;
+      if (cancelRef.current && shouldActivateCheckpoint(solvedCount, queue.length, solvedCount)) {
+        const pausedState: HsgSolveCheckpointState = {
+          kind: 'solve',
+          displayFileName,
+          queue,
+          nextIndex: solvedCount,
+          currentExam,
+          completedLabels: [...completedLabels],
+          lastModel,
+          errorDetail: 'Giáo viên đã chủ động tạm dừng tiến trình.',
+        };
+        saveSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY, pausedState);
+        setHsgCheckpoint(pausedState);
+        return;
+      }
+
+      clearSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY);
+      setHsgCheckpoint(null);
       setSummaryMsg(
         cancelRef.current
           ? `Đã tạm dừng ở ${completedLabels.length}/${queue.length} câu.`
           : `Đã bóc tách & giải chuyên sâu bằng Python thành công ${completedLabels.length}/${queue.length} câu (${lastModel}).`
       );
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Lỗi xử lý đề thi Học sinh giỏi.'
-      );
+      const errMsg = err instanceof Error ? err.message : 'Lỗi xử lý đề thi Học sinh giỏi.';
+      const solvedCount = completedLabels.length;
+      if (shouldActivateCheckpoint(solvedCount, queue.length, activeIdx)) {
+        const pausedState: HsgSolveCheckpointState = {
+          kind: 'solve',
+          displayFileName,
+          queue,
+          nextIndex: activeIdx,
+          currentExam,
+          completedLabels: [...completedLabels],
+          lastModel,
+          errorDetail: errMsg,
+        };
+        saveSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY, pausedState);
+        setHsgCheckpoint(pausedState);
+        onExamUpdate(currentExam, pages, displayFileName);
+        setErrorMsg(null);
+      } else {
+        setErrorMsg(errMsg);
+      }
     } finally {
       setBusy(false);
       setStatusMsg('');
     }
   };
 
+  const runParseHsgUpload = async (input: {
+    docOrPdfFile?: File;
+    photos: StagedHsgPhoto[];
+  }) => {
+    const keyCheck = ensureTeacherKeyOrModal();
+    if (keyCheck === null) return;
+    const savedKey = keyCheck;
+
+    clearSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY);
+    setHsgCheckpoint(null);
+    cancelRef.current = false;
+    setBusy(true);
+    setErrorMsg(null);
+    setSummaryMsg(null);
+    setProgress(null);
+    onExamStart();
+
+    try {
+      let renderedPages: RenderedExamPage[] = [];
+      let rawFileForUpload: File | null = null;
+      let displayFileName = 'de-thi-hsg';
+
+      if (input.photos.length > 0) {
+        displayFileName =
+          input.photos.length === 1
+            ? input.photos[0].fileName
+            : `${input.photos.length}-anh-de-hsg.jpg`;
+        setStatusMsg(`Đang nén ${input.photos.length} ảnh đề HSG chuẩn độ nét cao...`);
+        renderedPages = await stagedPhotosToRenderedPages(input.photos);
+      } else if (input.docOrPdfFile) {
+        const f = input.docOrPdfFile;
+        displayFileName = f.name;
+        const ext = (f.name.split('.').pop() || '').toLowerCase();
+        if (ext === 'pdf' || f.type === 'application/pdf') {
+          renderedPages = await renderPdfToPages(f, (msg) => setStatusMsg(msg));
+        } else {
+          if (f.size > 4.4 * 1024 * 1024) {
+            throw new Error(
+              'Dung lượng tệp Word vượt quá 4.4 MB. Vui lòng nén nhẹ ảnh hoặc xuất sang PDF.'
+            );
+          }
+          rawFileForUpload = f;
+        }
+      } else {
+        throw new Error('Vui lòng chọn tệp hoặc ảnh đề HSG.');
+      }
+
+      renderedPagesRef.current = renderedPages;
+
+      setStatusMsg(
+        hasFileAnswers
+          ? 'Đang bóc tách nguyên văn đề HSG & ghép đáp án/biểu điểm có sẵn từ file...'
+          : 'Đang bóc tách nguyên văn danh sách câu hỏi & hình vẽ từ đề HSG trắng...'
+      );
+
+      const formData = new FormData();
+      formData.append('fileName', displayFileName);
+      formData.append('hasFileAnswers', hasFileAnswers ? 'true' : 'false');
+      if (renderedPages.length > 0) {
+        renderedPages.forEach((p) => formData.append('pages', p.uploadFile));
+      } else if (rawFileForUpload) {
+        formData.append('file', rawFileForUpload);
+      }
+      if (savedKey) {
+        formData.append('geminiApiKey', savedKey);
+      }
+
+      const parseRes = await fetch('/api/exams/parse-hsg-file', {
+        method: 'POST',
+        headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
+        body: formData,
+      });
+
+      const parseJson = (await parseRes.json().catch(() => ({}))) as {
+        exam?: ParsedExamData;
+        error?: string;
+        code?: string;
+        modelUsed?: string;
+      };
+
+      if (!parseRes.ok || !parseJson.exam) {
+        if (
+          parseRes.status === 400 &&
+          (parseJson.code === 'MISSING_TEACHER_GEMINI_KEY' ||
+            /gemini api key/i.test(parseJson.error || ''))
+        ) {
+          openGeminiKeyModal(parseJson.error);
+        }
+        throw new Error(
+          parseJson.error || `Không thể bóc tách file đề HSG (HTTP ${parseRes.status}).`
+        );
+      }
+
+      let currentExam = parseJson.exam;
+      if (renderedPages.length > 0) {
+        currentExam = await attachCroppedFiguresFromPages(
+          currentExam,
+          renderedPages,
+          (msg) => setStatusMsg(msg)
+        );
+      }
+
+      onExamUpdate(currentExam, renderedPages, displayFileName);
+
+      if (hasFileAnswers) {
+        const totalQs =
+          currentExam.multiple_choice.length +
+          currentExam.true_false.length +
+          currentExam.short_answer.length +
+          currentExam.essay.length;
+        setSummaryMsg(
+          `Đã bóc tách nguyên văn ${totalQs} câu từ "${displayFileName}" và ghép đáp án/thang điểm trực tiếp từ file gốc (${parseJson.modelUsed || 'gemini-3.5-flash-lite'}).`
+        );
+        setBusy(false);
+        setStatusMsg('');
+        return;
+      }
+
+      // ĐỀ TRẮNG: Chạy cuốn chiếu giải từng câu bằng Python (codeExecution) + Gemini Pro
+      const queue: Array<{ part: QuestionPart; index: number; num: number }> = [];
+      currentExam.multiple_choice.forEach((q, idx) =>
+        queue.push({ part: 'multiple_choice', index: idx, num: q.question_number || idx + 1 })
+      );
+      currentExam.true_false.forEach((q, idx) =>
+        queue.push({ part: 'true_false', index: idx, num: q.question_number || idx + 1 })
+      );
+      currentExam.short_answer.forEach((q, idx) =>
+        queue.push({ part: 'short_answer', index: idx, num: q.question_number || idx + 1 })
+      );
+      currentExam.essay.forEach((q, idx) =>
+        queue.push({ part: 'essay', index: idx, num: q.question_number || idx + 1 })
+      );
+
+      if (queue.length === 0) {
+        setSummaryMsg('Không phát hiện câu hỏi nào trong tài liệu tải lên.');
+        setBusy(false);
+        setStatusMsg('');
+        return;
+      }
+
+      await runHsgSolveLoop(
+        {
+          kind: 'solve',
+          displayFileName,
+          queue,
+          nextIndex: 0,
+          currentExam,
+          completedLabels: [],
+          lastModel: 'gemini-2.5-pro (Python)',
+        },
+        savedKey,
+        renderedPages
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Lỗi xử lý đề thi Học sinh giỏi.'
+      );
+      setBusy(false);
+      setStatusMsg('');
+    }
+  };
+
   // ==================== CHẾ ĐỘ 2: AI TẠO ĐỀ HSG MỚI CUỐN CHIẾU ====================
+  const runHsgGenerateLoop = async (
+    initialState: HsgGenerateCheckpointState,
+    savedKey: string
+  ) => {
+    const { plan } = initialState;
+    let workingExam = initialState.workingExam;
+    const completedLabels = [...initialState.completedLabels];
+    let avoidTopics = collectExamTopicSnippets(workingExam, 20);
+    if (avoidTopics.length === 0 && initialState.avoidTopics.length > 0) {
+      avoidTopics = [...initialState.avoidTopics];
+    }
+    let lastModel = initialState.lastModel || 'gemini-2.5-pro (Python)';
+    let activeIdx = initialState.nextIndex;
+
+    cancelRef.current = false;
+    setBusy(true);
+    setHsgCheckpoint(null);
+    setErrorMsg(null);
+    setSummaryMsg(null);
+    onExamUpdate(workingExam, [], 'AI-HSG-Generated');
+
+    try {
+      for (let i = initialState.nextIndex; i < plan.slots.length; i += 1) {
+        activeIdx = i;
+        if (cancelRef.current) break;
+
+        const slot = plan.slots[i];
+        setStatusMsg(
+          `Đang dùng Python & Gemini Pro biên soạn Câu ${i + 1}/${plan.slots.length}: ${slot.topic} (${slot.points} đ)...`
+        );
+        setProgress({
+          current: i + 1,
+          total: plan.slots.length,
+          percent: Math.round((i / plan.slots.length) * 100),
+          completedLabels: [...completedLabels],
+        });
+
+        const genRes = await fetch('/api/exams/generate-hsg-question', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+          },
+          body: JSON.stringify({
+            mode: 'generate',
+            examTitle: plan.title,
+            level: initialState.hsgLevel,
+            totalPoints: initialState.totalPoints,
+            questionNumber: slot.question_number,
+            totalQuestions: plan.slots.length,
+            points: slot.points,
+            topicHint: slot.topic,
+            difficultyNote: slot.difficulty_note,
+            topicsDescription: initialState.hsgPrompt,
+            needsFigure: slot.needs_figure,
+            avoidTopics: avoidTopics.slice(0, 12),
+            geminiApiKey: savedKey,
+          }),
+        });
+
+        const genJson = (await genRes.json().catch(() => ({}))) as {
+          question?: ParsedExamData['essay'][number];
+          modelUsed?: string;
+          error?: string;
+          code?: string;
+        };
+
+        if (!genRes.ok || !genJson.question) {
+          if (
+            genRes.status === 400 &&
+            (genJson.code === 'MISSING_TEACHER_GEMINI_KEY' ||
+              /gemini api key/i.test(genJson.error || ''))
+          ) {
+            openGeminiKeyModal(genJson.error);
+          }
+          throw new Error(
+            genJson.error || `Không thể biên soạn Câu ${i + 1}/${plan.slots.length}.`
+          );
+        }
+
+        if (genJson.modelUsed) {
+          lastModel = genJson.modelUsed;
+        }
+
+        workingExam = {
+          ...workingExam,
+          essay: [...workingExam.essay, genJson.question],
+        };
+        avoidTopics = collectExamTopicSnippets(workingExam, 20);
+        onExamUpdate(workingExam, [], 'AI-HSG-Generated');
+
+        completedLabels.push(`Câu ${i + 1} (${slot.points}đ)`);
+        setProgress({
+          current: i + 1,
+          total: plan.slots.length,
+          percent: Math.round(((i + 1) / plan.slots.length) * 100),
+          completedLabels: [...completedLabels],
+        });
+
+        const nextCheckpoint: HsgGenerateCheckpointState = {
+          kind: 'generate',
+          plan,
+          totalPoints: initialState.totalPoints,
+          hsgLevel: initialState.hsgLevel,
+          hsgPrompt: initialState.hsgPrompt,
+          nextIndex: i + 1,
+          workingExam,
+          completedLabels: [...completedLabels],
+          avoidTopics,
+          lastModel,
+          errorDetail: null,
+        };
+        saveSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY, nextCheckpoint);
+
+        if (i < plan.slots.length - 1 && !cancelRef.current) {
+          setStatusMsg(
+            `Đã xong Câu ${i + 1}/${plan.slots.length}. Nghỉ điều áp 2,5 giây trước khi sang Câu ${i + 2}...`
+          );
+          await sleep(HSG_LOOP_PAUSE_MS);
+        }
+      }
+
+      const doneCount = workingExam.essay.length;
+      if (cancelRef.current && shouldActivateCheckpoint(doneCount, plan.slots.length, doneCount)) {
+        const pausedState: HsgGenerateCheckpointState = {
+          kind: 'generate',
+          plan,
+          totalPoints: initialState.totalPoints,
+          hsgLevel: initialState.hsgLevel,
+          hsgPrompt: initialState.hsgPrompt,
+          nextIndex: doneCount,
+          workingExam,
+          completedLabels: [...completedLabels],
+          avoidTopics,
+          lastModel,
+          errorDetail: 'Giáo viên đã chủ động tạm dừng tiến trình.',
+        };
+        saveSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY, pausedState);
+        setHsgCheckpoint(pausedState);
+        return;
+      }
+
+      clearSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY);
+      setHsgCheckpoint(null);
+      setSummaryMsg(
+        cancelRef.current
+          ? `Đã tạm dừng ở Câu ${completedLabels.length}/${plan.slots.length}.`
+          : `Đã biên soạn & kiểm chứng bằng Python hoàn chỉnh ${completedLabels.length} câu Tự luận HSG (${initialState.totalPoints} điểm · ${lastModel}).`
+      );
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Lỗi biên soạn đề thi Học sinh giỏi.';
+      const doneCount = workingExam.essay.length;
+      if (shouldActivateCheckpoint(doneCount, plan.slots.length, activeIdx)) {
+        const pausedState: HsgGenerateCheckpointState = {
+          kind: 'generate',
+          plan,
+          totalPoints: initialState.totalPoints,
+          hsgLevel: initialState.hsgLevel,
+          hsgPrompt: initialState.hsgPrompt,
+          nextIndex: activeIdx,
+          workingExam,
+          completedLabels: [...completedLabels],
+          avoidTopics,
+          lastModel,
+          errorDetail: errMsg,
+        };
+        saveSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY, pausedState);
+        setHsgCheckpoint(pausedState);
+        onExamUpdate(workingExam, [], 'AI-HSG-Generated');
+        setErrorMsg(null);
+      } else {
+        setErrorMsg(errMsg);
+      }
+    } finally {
+      setBusy(false);
+      setStatusMsg('');
+    }
+  };
+
   const handleGenerateHsgExam = async () => {
     const keyCheck = ensureTeacherKeyOrModal();
     if (keyCheck === null) return;
     const savedKey = keyCheck;
 
+    clearSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY);
+    setHsgCheckpoint(null);
     cancelRef.current = false;
     setBusy(true);
     setErrorMsg(null);
@@ -649,7 +990,7 @@ export function HsgExamCreator({
       }
 
       const plan = planJson.plan;
-      let workingExam: ParsedExamData = {
+      const initialExam: ParsedExamData = {
         title: plan.title,
         description: plan.description,
         multiple_choice: [],
@@ -657,109 +998,62 @@ export function HsgExamCreator({
         short_answer: [],
         essay: [],
       };
-      onExamUpdate(workingExam, [], 'AI-HSG-Generated');
 
-      const completedLabels: string[] = [];
-      const avoidTopics: string[] = [];
-      let lastModel = 'gemini-2.5-pro (Python)';
-
-      for (let i = 0; i < plan.slots.length; i += 1) {
-        if (cancelRef.current) break;
-
-        const slot = plan.slots[i];
-        setStatusMsg(
-          `Đang dùng Python & Gemini Pro biên soạn Câu ${i + 1}/${plan.slots.length}: ${slot.topic} (${slot.points} đ)...`
-        );
-        setProgress({
-          current: i + 1,
-          total: plan.slots.length,
-          percent: Math.round((i / plan.slots.length) * 100),
-          completedLabels: [...completedLabels],
-        });
-
-        const genRes = await fetch('/api/exams/generate-hsg-question', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
-          },
-          body: JSON.stringify({
-            mode: 'generate',
-            examTitle: plan.title,
-            level: hsgLevel,
-            totalPoints,
-            questionNumber: slot.question_number,
-            totalQuestions: plan.slots.length,
-            points: slot.points,
-            topicHint: slot.topic,
-            difficultyNote: slot.difficulty_note,
-            topicsDescription: hsgPrompt.trim(),
-            needsFigure: slot.needs_figure,
-            avoidTopics: avoidTopics.slice(0, 12),
-            geminiApiKey: savedKey,
-          }),
-        });
-
-        const genJson = (await genRes.json().catch(() => ({}))) as {
-          question?: ParsedExamData['essay'][number];
-          modelUsed?: string;
-          error?: string;
-          code?: string;
-        };
-
-        if (!genRes.ok || !genJson.question) {
-          if (
-            genRes.status === 400 &&
-            (genJson.code === 'MISSING_TEACHER_GEMINI_KEY' ||
-              /gemini api key/i.test(genJson.error || ''))
-          ) {
-            openGeminiKeyModal(genJson.error);
-          }
-          throw new Error(
-            genJson.error || `Không thể biên soạn Câu ${i + 1}/${plan.slots.length}.`
-          );
-        }
-
-        if (genJson.modelUsed) {
-          lastModel = genJson.modelUsed;
-        }
-
-        avoidTopics.push(genJson.question.prompt.replace(/\s+/g, ' ').trim().slice(0, 110));
-        workingExam = {
-          ...workingExam,
-          essay: [...workingExam.essay, genJson.question],
-        };
-        onExamUpdate(workingExam, [], 'AI-HSG-Generated');
-
-        completedLabels.push(`Câu ${i + 1} (${slot.points}đ)`);
-        setProgress({
-          current: i + 1,
-          total: plan.slots.length,
-          percent: Math.round(((i + 1) / plan.slots.length) * 100),
-          completedLabels: [...completedLabels],
-        });
-
-        if (i < plan.slots.length - 1 && !cancelRef.current) {
-          setStatusMsg(
-            `Đã xong Câu ${i + 1}/${plan.slots.length}. Nghỉ điều áp 2,5 giây trước khi sang Câu ${i + 2}...`
-          );
-          await sleep(HSG_LOOP_PAUSE_MS);
-        }
-      }
-
-      setSummaryMsg(
-        cancelRef.current
-          ? `Đã tạm dừng ở Câu ${completedLabels.length}/${plan.slots.length}.`
-          : `Đã biên soạn & kiểm chứng bằng Python hoàn chỉnh ${completedLabels.length} câu Tự luận HSG (${totalPoints} điểm · ${lastModel}).`
+      await runHsgGenerateLoop(
+        {
+          kind: 'generate',
+          plan,
+          totalPoints,
+          hsgLevel,
+          hsgPrompt: hsgPrompt.trim(),
+          nextIndex: 0,
+          workingExam: initialExam,
+          completedLabels: [],
+          avoidTopics: [],
+          lastModel: 'gemini-2.5-pro (Python)',
+        },
+        savedKey
       );
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Lỗi biên soạn đề thi Học sinh giỏi.'
       );
-    } finally {
       setBusy(false);
       setStatusMsg('');
     }
+  };
+
+  const handleResumeHsgCheckpoint = async () => {
+    if (!hsgCheckpoint) return;
+    const keyCheck = ensureTeacherKeyOrModal();
+    if (keyCheck === null) return;
+    if (hsgCheckpoint.kind === 'solve') {
+      await runHsgSolveLoop(hsgCheckpoint, keyCheck, renderedPagesRef.current);
+    } else {
+      await runHsgGenerateLoop(hsgCheckpoint, keyCheck);
+    }
+  };
+
+  const handleStopAndUseHsgCheckpoint = () => {
+    if (!hsgCheckpoint) return;
+    clearSessionCheckpoint(HSG_CHECKPOINT_STORAGE_KEY);
+    if (hsgCheckpoint.kind === 'solve') {
+      onExamUpdate(
+        hsgCheckpoint.currentExam,
+        renderedPagesRef.current,
+        hsgCheckpoint.displayFileName
+      );
+      setSummaryMsg(
+        `Đã giữ lại ${hsgCheckpoint.completedLabels.length}/${hsgCheckpoint.queue.length} câu đã giải hoàn chỉnh. Bạn có thể kiểm tra, chỉnh sửa hoặc xuất Word ngay bên dưới.`
+      );
+    } else {
+      onExamUpdate(hsgCheckpoint.workingExam, [], 'AI-HSG-Generated');
+      setSummaryMsg(
+        `Đã giữ lại ${hsgCheckpoint.workingExam.essay.length}/${hsgCheckpoint.plan.slots.length} câu Tự luận HSG đã biên soạn. Bạn có thể kiểm tra, chỉnh sửa hoặc xuất Word ngay bên dưới.`
+      );
+    }
+    setHsgCheckpoint(null);
+    setErrorMsg(null);
   };
 
   const editingPhoto = stagedPhotos.find((p) => p.id === editingPhotoId) || null;
@@ -1239,14 +1533,34 @@ export function HsgExamCreator({
         </div>
       )}
 
-      {summaryMsg && !busy && !errorMsg && (
+      {summaryMsg && !busy && !errorMsg && !hsgCheckpoint && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
           <span>{summaryMsg}</span>
         </div>
       )}
 
-      {errorMsg && (
+      {hsgCheckpoint && !busy && (
+        <GenerationCheckpointPanel
+          completedCount={
+            hsgCheckpoint.kind === 'solve'
+              ? hsgCheckpoint.completedLabels.length
+              : hsgCheckpoint.workingExam.essay.length
+          }
+          totalCount={
+            hsgCheckpoint.kind === 'solve'
+              ? hsgCheckpoint.queue.length
+              : hsgCheckpoint.plan.slots.length
+          }
+          completedLabels={hsgCheckpoint.completedLabels}
+          errorDetail={hsgCheckpoint.errorDetail}
+          actionVerb={hsgCheckpoint.kind === 'solve' ? 'giải' : 'tạo'}
+          onResume={handleResumeHsgCheckpoint}
+          onStopAndUseCompleted={handleStopAndUseHsgCheckpoint}
+        />
+      )}
+
+      {errorMsg && !hsgCheckpoint && (
         <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
           <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
           <div>
