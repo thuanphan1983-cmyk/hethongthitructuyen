@@ -17,6 +17,8 @@ import {
   MessageSquareShare,
   Link2,
   Users,
+  ShieldAlert,
+  ShieldOff,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import {
@@ -24,6 +26,7 @@ import {
   listAssignmentsWithDetails,
   listClasses,
   listExams,
+  updateAssignmentAntiCheat,
   upsertAssignments,
 } from '@/lib/db';
 import type {
@@ -63,6 +66,8 @@ export function ExamAssign() {
   const [shuffleQuestions, setShuffleQuestions] = useState(false);
   const [shuffleOptions, setShuffleOptions] = useState(false);
   const [requireAccessCode, setRequireAccessCode] = useState(false);
+  const [antiCheatEnabled, setAntiCheatEnabled] = useState(true);
+  const [togglingAntiCheatId, setTogglingAntiCheatId] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -154,6 +159,7 @@ export function ExamAssign() {
           shuffle_questions: shuffleQuestions,
           shuffle_options: shuffleOptions,
           require_access_code: requireAccessCode,
+          anti_cheat_enabled: antiCheatEnabled,
         })),
         ...(openClassSelected
           ? [
@@ -168,6 +174,7 @@ export function ExamAssign() {
                 shuffle_questions: shuffleQuestions,
                 shuffle_options: shuffleOptions,
                 require_access_code: false,
+                anti_cheat_enabled: antiCheatEnabled,
               },
             ]
           : []),
@@ -190,6 +197,32 @@ export function ExamAssign() {
       });
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleToggleAntiCheatRow = async (assign: ExamAssignmentRecord) => {
+    const currentEnabled = assign.anti_cheat_enabled !== false;
+    const nextEnabled = !currentEnabled;
+    setTogglingAntiCheatId(assign.id);
+    setFeedback(null);
+    try {
+      const updated = await updateAssignmentAntiCheat(db, assign.id, nextEnabled);
+      setAssignments((prev) =>
+        prev.map((item) => (item.id === assign.id ? { ...item, anti_cheat_enabled: updated.anti_cheat_enabled } : item))
+      );
+      setRecentLinks((prev) =>
+        prev.map((item) => (item.id === assign.id ? { ...item, anti_cheat_enabled: updated.anti_cheat_enabled } : item))
+      );
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Không thể cập nhật trạng thái chống gian lận.',
+      });
+    } finally {
+      setTogglingAntiCheatId(null);
     }
   };
 
@@ -464,6 +497,64 @@ export function ExamAssign() {
           </label>
         </div>
 
+        {/* Công tắc bật/tắt Chế độ chống gian lận */}
+        <div
+          className={`rounded-xl border p-4 transition-colors ${
+            antiCheatEnabled
+              ? 'border-emerald-200 bg-emerald-50/70'
+              : 'border-slate-200 bg-slate-50/80'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-3 flex-1 min-w-[260px]">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                  antiCheatEnabled
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-slate-200 text-slate-600'
+                }`}
+              >
+                {antiCheatEnabled ? (
+                  <ShieldAlert className="h-5 w-5" />
+                ) : (
+                  <ShieldOff className="h-5 w-5" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-slate-900">
+                  Chế độ chống gian lận (Giám sát chuyển tab / thoát màn hình)
+                </p>
+                {antiCheatEnabled ? (
+                  <p className="text-xs text-emerald-900 leading-relaxed">
+                    <strong>BẬT (Khuyên dùng cho bài kiểm tra):</strong> Tự động phát hiện rời tab/chuyển ứng dụng, cảnh báo trừ 20% điểm lần 1, khóa làm bài 10 phút nếu tái phạm lần 2 và ghi nhật ký vi phạm vào bảng điểm.
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    <strong>TẮT (Dùng cho đề ôn tập / luyện tập ở nhà):</strong> Học sinh làm bài thoải mái, được phép chuyển tab hoặc thoát ra ngoài tra cứu/chụp ảnh bài làm mà không bị cảnh báo, không bị khóa và không ghi vi phạm.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={antiCheatEnabled}
+              onClick={() => setAntiCheatEnabled((prev) => !prev)}
+              className={`relative inline-flex h-7 w-13 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 ${
+                antiCheatEnabled ? 'bg-emerald-600' : 'bg-slate-300'
+              }`}
+              title={antiCheatEnabled ? 'Bấm để Tắt chống gian lận' : 'Bấm để Bật chống gian lận'}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  antiCheatEnabled ? 'translate-x-6' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
         {feedback && (
           <div
             className={`rounded-lg px-4 py-3 text-sm font-medium ${
@@ -709,6 +800,34 @@ export function ExamAssign() {
                           !item.shuffle_questions &&
                           !item.shuffle_options &&
                           !item.require_access_code && <span>Mặc định</span>}
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                              item.anti_cheat_enabled !== false
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border border-slate-200'
+                            }`}
+                          >
+                            {item.anti_cheat_enabled !== false
+                              ? 'Chống gian lận: Bật'
+                              : 'Chống gian lận: Tắt'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={togglingAntiCheatId === item.id}
+                            onClick={() => handleToggleAntiCheatRow(item)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            title="Bật hoặc tắt nhanh chế độ chống gian lận cho phòng thi này"
+                          >
+                            {togglingAntiCheatId === item.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : item.anti_cheat_enabled !== false ? (
+                              'Tắt nhanh'
+                            ) : (
+                              'Bật nhanh'
+                            )}
+                          </button>
+                        </div>
                       </td>
                       <td className="px-3 py-3 text-right">
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">

@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS exam_assignments (
     shuffle_questions boolean DEFAULT false,
     shuffle_options boolean DEFAULT false,
     require_access_code boolean DEFAULT false,
+    anti_cheat_enabled boolean NOT NULL DEFAULT true,
     created_at timestamp with time zone DEFAULT now(),
     UNIQUE (exam_id, class_id)
 );
@@ -124,6 +125,7 @@ ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL D
 ALTER TABLE exam_assignments ALTER COLUMN class_id DROP NOT NULL;
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS is_open_class boolean NOT NULL DEFAULT false;
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 1;
+ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS anti_cheat_enabled boolean NOT NULL DEFAULT true;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE submissions ALTER COLUMN student_id DROP NOT NULL;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS custom_student_name text;

@@ -772,6 +772,7 @@ export async function upsertAssignments(
     shuffle_questions: boolean;
     shuffle_options: boolean;
     require_access_code: boolean;
+    anti_cheat_enabled?: boolean;
   }>
 ): Promise<ExamAssignmentRecord[]> {
   const dedupedMap = new Map<string, (typeof rows)[number]>();
@@ -785,6 +786,7 @@ export async function upsertAssignments(
       is_open_class: isOpen,
       max_attempts: isOpen ? Math.max(1, Number(row.max_attempts ?? 2)) : 1,
       require_access_code: isOpen ? false : Boolean(row.require_access_code),
+      anti_cheat_enabled: row.anti_cheat_enabled !== false,
     });
   }
   const uniqueRows = Array.from(dedupedMap.values());
@@ -862,6 +864,7 @@ export async function upsertAssignments(
           shuffle_options: r.shuffle_options,
           require_access_code: false,
           max_attempts: r.max_attempts ?? 2,
+          anti_cheat_enabled: r.anti_cheat_enabled !== false,
         })
         .eq('id', existing.id)
         .select('*, exams(*), classes(*)')
@@ -880,6 +883,48 @@ export async function upsertAssignments(
   }
 
   return saved;
+}
+
+export async function updateAssignmentAntiCheat(
+  supabase: DatabaseHandle,
+  id: string,
+  antiCheatEnabled: boolean
+): Promise<ExamAssignmentRecord> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('updateAssignmentAntiCheat', {
+      id,
+      anti_cheat_enabled: antiCheatEnabled,
+    });
+  }
+  if (!supabase) {
+    const db = readLocalDb();
+    const idx = db.exam_assignments.findIndex((a) => a.id === id);
+    if (idx < 0) {
+      throw new Error('Không tìm thấy cấu hình phòng thi.');
+    }
+    const updated: ExamAssignmentRecord = {
+      ...db.exam_assignments[idx],
+      anti_cheat_enabled: antiCheatEnabled,
+    };
+    db.exam_assignments[idx] = updated;
+    writeLocalDb(db);
+    return {
+      ...updated,
+      exams: db.exams.find((e) => e.id === updated.exam_id),
+      classes: updated.class_id ? db.classes.find((c) => c.id === updated.class_id) : undefined,
+    };
+  }
+  const { data, error } = await supabase
+    .from('exam_assignments')
+    .update({ anti_cheat_enabled: antiCheatEnabled })
+    .eq('id', id)
+    .eq('teacher_id', getActiveTeacherId())
+    .select('*, exams(*), classes(*)')
+    .single();
+  if (error || !data) {
+    throw new Error(error?.message || 'Không thể cập nhật trạng thái chống gian lận.');
+  }
+  return data as ExamAssignmentRecord;
 }
 
 export async function deleteAssignment(

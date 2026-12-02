@@ -230,6 +230,7 @@ export interface ExamAssignmentRecord {
   shuffle_questions: boolean;
   shuffle_options: boolean;
   require_access_code: boolean;
+  anti_cheat_enabled?: boolean;
   created_at: string;
   classes?: ClassRecord;
   exams?: ExamRecord;

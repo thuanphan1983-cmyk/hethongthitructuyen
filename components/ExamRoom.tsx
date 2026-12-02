@@ -686,12 +686,17 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         return;
       }
 
+      const antiCheatActive = assignment.anti_cheat_enabled !== false;
       const effectiveAttemptNum = Math.max(1, Number(existingSub?.attempt_number ?? 1));
       const effectiveShuffleNonce = existingSub?.shuffle_nonce || '';
-      const effectiveHasPrevViolation = Boolean(
-        existingSub?.has_previous_violation || (existingSub?.violation_history_count ?? 0) >= 1
-      );
-      const effectiveHistoryCount = Number(existingSub?.violation_history_count ?? 0);
+      const effectiveHasPrevViolation = antiCheatActive
+        ? Boolean(
+            existingSub?.has_previous_violation || (existingSub?.violation_history_count ?? 0) >= 1
+          )
+        : false;
+      const effectiveHistoryCount = antiCheatActive
+        ? Number(existingSub?.violation_history_count ?? 0)
+        : 0;
 
       const storageKey = `thuanphan_exam_${assignment.id}_${student.id}_att${effectiveAttemptNum}`;
       const isFreshTeacherUnlock = Boolean(existingSub && !existingSub.started_at);
@@ -753,7 +758,10 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         }
       }
 
-      if (restoredSwitches >= 2) {
+      if (!antiCheatActive) {
+        restoredSwitches = 0;
+        restoredPenalty = 0;
+      } else if (restoredSwitches >= 2) {
         restoredPenalty = 100;
       } else if (restoredSwitches === 1 && restoredPenalty < 20) {
         restoredPenalty = 20;
@@ -1452,38 +1460,42 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         return;
       }
 
-      const effectiveSwitches = Math.max(
-        tabSwitchCountRef.current,
-        antiCheatOverride?.tabSwitchCount ?? 0
-      );
+      const antiCheatActive = activeAssignment.anti_cheat_enabled !== false;
+      const effectiveSwitches = antiCheatActive
+        ? Math.max(tabSwitchCountRef.current, antiCheatOverride?.tabSwitchCount ?? 0)
+        : 0;
       const isViolationAutoLock =
-        antiCheatOverride?.violationStatus === 'violated' || effectiveSwitches >= 2;
-      const effectivePenalty =
-        antiCheatOverride?.penaltyPercent !== undefined
-          ? antiCheatOverride.penaltyPercent
-          : isViolationAutoLock
-          ? 100
-          : effectiveSwitches === 1
-          ? Math.max(20, penaltyPercentRef.current)
-          : penaltyPercentRef.current;
-      const effectiveViolationStatus =
-        antiCheatOverride?.violationStatus ||
-        (isViolationAutoLock || effectivePenalty >= 100
-          ? 'violated'
-          : effectiveSwitches === 1 || effectivePenalty > 0
-          ? 'warning_20_percent'
-          : 'valid');
-      const effectiveViolationNote =
-        antiCheatOverride?.violationNote ||
-        (effectiveViolationStatus === 'violated'
-          ? hasPreviousViolation
-            ? 'Khóa vĩnh viễn (Vi phạm lần 2)'
-            : 'Đang bị khóa 10p (Vi phạm quy chế)'
-          : effectiveViolationStatus === 'warning_20_percent'
-          ? hasPreviousViolation
-            ? 'Trừ 20% điểm (Chuyển tab 1 lần - Từng vi phạm quy chế lần 1)'
-            : 'Trừ 20% điểm (Chuyển tab lần 1)'
-          : undefined);
+        antiCheatActive &&
+        (antiCheatOverride?.violationStatus === 'violated' || effectiveSwitches >= 2);
+      const effectivePenalty = !antiCheatActive
+        ? 0
+        : antiCheatOverride?.penaltyPercent !== undefined
+        ? antiCheatOverride.penaltyPercent
+        : isViolationAutoLock
+        ? 100
+        : effectiveSwitches === 1
+        ? Math.max(20, penaltyPercentRef.current)
+        : penaltyPercentRef.current;
+      const effectiveViolationStatus = !antiCheatActive
+        ? 'valid'
+        : antiCheatOverride?.violationStatus ||
+          (isViolationAutoLock || effectivePenalty >= 100
+            ? 'violated'
+            : effectiveSwitches === 1 || effectivePenalty > 0
+            ? 'warning_20_percent'
+            : 'valid');
+      const effectiveViolationNote = !antiCheatActive
+        ? undefined
+        : antiCheatOverride?.violationNote ||
+          (effectiveViolationStatus === 'violated'
+            ? hasPreviousViolation
+              ? 'Khóa vĩnh viễn (Vi phạm lần 2)'
+              : 'Đang bị khóa 10p (Vi phạm quy chế)'
+            : effectiveViolationStatus === 'warning_20_percent'
+            ? hasPreviousViolation
+              ? 'Trừ 20% điểm (Chuyển tab 1 lần - Từng vi phạm quy chế lần 1)'
+              : 'Trừ 20% điểm (Chuyển tab lần 1)'
+            : undefined);
 
       const targetSubmissionStatus: SubmissionRecord['status'] =
         effectiveViolationStatus === 'violated'
@@ -1810,7 +1822,14 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
   const saveAntiCheatCheckpoint = useCallback(
     async (nextSwitches: number) => {
-      if (!activeAssignment || !activeStudent || nextSwitches <= 0) return;
+      if (
+        !activeAssignment ||
+        activeAssignment.anti_cheat_enabled === false ||
+        !activeStudent ||
+        nextSwitches <= 0
+      ) {
+        return;
+      }
       try {
         const rawObj = gradeObjectiveQuestions(
           questions,
@@ -1885,10 +1904,11 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     saveAntiCheatCheckpointRef.current = saveAntiCheatCheckpoint;
   }, [saveAntiCheatCheckpoint]);
 
-  // Nếu học sinh F5 lại bài in_progress đã từng vi phạm lần 2 từ DB -> khóa và thu bài ngay
+  // Nếu học sinh F5 lại bài in_progress đã từng vi phạm lần 2 từ DB -> khóa và thu bài ngay (khi chống gian lận bật)
   useEffect(() => {
     if (
       phase === 'taking' &&
+      activeAssignment?.anti_cheat_enabled !== false &&
       examLockedByViolation &&
       !hasAutoSubmittedRef.current &&
       !submitting
@@ -1901,11 +1921,11 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         violationNote: 'VI PHẠM QUY CHẾ (Chuyển tab lần 2)',
       });
     }
-  }, [phase, examLockedByViolation, submitting]);
+  }, [phase, activeAssignment?.anti_cheat_enabled, examLockedByViolation, submitting]);
 
-  // Giám sát chuyển tab / rời màn hình với độ trễ an toàn 5 giây + chặn phím tắt copy
+  // Giám sát chuyển tab / rời màn hình với độ trễ an toàn 5 giây + chặn phím tắt copy (chỉ bật khi anti_cheat_enabled !== false)
   useEffect(() => {
-    if (phase !== 'taking') return;
+    if (phase !== 'taking' || activeAssignment?.anti_cheat_enabled === false) return;
 
     const persistStrikeLocally = (nextSwitches: number, nextPenalty: number) => {
       if (!sessionStorageKey) return;
@@ -2051,6 +2071,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     };
   }, [
     phase,
+    activeAssignment?.anti_cheat_enabled,
     examLockedByViolation,
     sessionStorageKey,
     startedAtIso,
@@ -3039,23 +3060,24 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-            {hasPreviousViolation && (
+            {activeAssignment?.anti_cheat_enabled !== false && hasPreviousViolation && (
               <div className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800">
                 <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
                 <span>Làm lại (Đã ghi nhận vi phạm lần 1)</span>
               </div>
             )}
-            {tabSwitchCount >= 1 ? (
-              <div className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700">
-                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-                <span>Chuyển tab lần 1 (-20% điểm)</span>
-              </div>
-            ) : !hasPreviousViolation ? (
-              <div className="hidden md:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600">
-                <ShieldAlert className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                <span>Đang giám sát chuyển tab</span>
-              </div>
-            ) : null}
+            {activeAssignment?.anti_cheat_enabled !== false &&
+              (tabSwitchCount >= 1 ? (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700">
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                  <span>Chuyển tab lần 1 (-20% điểm)</span>
+                </div>
+              ) : !hasPreviousViolation ? (
+                <div className="hidden md:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-medium text-slate-600">
+                  <ShieldAlert className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                  <span>Đang giám sát chuyển tab</span>
+                </div>
+              ) : null)}
 
             <div
               className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 font-mono text-sm font-bold border ${
@@ -3086,7 +3108,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       </div>
 
       {/* Hộp thoại cảnh báo vi phạm chuyển tab LẦN 1 */}
-      {showStrike1Warning && !examLockedByViolation && (
+      {activeAssignment?.anti_cheat_enabled !== false &&
+        showStrike1Warning &&
+        !examLockedByViolation && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 backdrop-blur-sm p-4">
           <div className="max-w-lg w-full rounded-2xl border-2 border-red-500 bg-white p-6 shadow-2xl space-y-4">
             <div className="flex items-start gap-3">
@@ -3124,7 +3148,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       )}
 
       {/* Khóa giao diện khi vi phạm chuyển tab LẦN 2 */}
-      {examLockedByViolation && !submitting && (
+      {activeAssignment?.anti_cheat_enabled !== false &&
+        examLockedByViolation &&
+        !submitting && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-red-950/80 backdrop-blur-sm p-4">
           <div className="max-w-md w-full rounded-2xl border-2 border-red-400 bg-white p-6 text-center shadow-2xl space-y-3">
             <ShieldAlert className="h-12 w-12 text-red-600 mx-auto" />
@@ -3152,7 +3178,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       )}
 
       <div className="mx-auto max-w-5xl px-4 py-6 space-y-8">
-        {hasPreviousViolation && (
+        {activeAssignment?.anti_cheat_enabled !== false && hasPreviousViolation && (
           <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs sm:text-sm text-amber-900">
             <ShieldAlert className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
             <div>

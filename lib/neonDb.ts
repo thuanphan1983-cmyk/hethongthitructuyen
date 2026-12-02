@@ -132,6 +132,7 @@ function mapAssignmentRow(row: Record<string, unknown>): ExamAssignmentRecord {
     shuffle_questions: Boolean(row.shuffle_questions),
     shuffle_options: Boolean(row.shuffle_options),
     require_access_code: Boolean(row.require_access_code),
+    anti_cheat_enabled: row.anti_cheat_enabled !== false,
     created_at: toIso(row.created_at),
     ...(examObj ? { exams: examObj } : {}),
     ...(classObj ? { classes: classObj } : {}),
@@ -152,6 +153,9 @@ async function ensureSubmissionsAntiCheatColumnsNeon(
       );
       await sql.query(
         `ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 1`
+      );
+      await sql.query(
+        `ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS anti_cheat_enabled boolean NOT NULL DEFAULT true`
       );
       await sql.query(`ALTER TABLE submissions ALTER COLUMN student_id DROP NOT NULL`);
       await sql.query(
@@ -1098,6 +1102,7 @@ export async function upsertAssignmentsNeon(
     shuffle_questions: boolean;
     shuffle_options: boolean;
     require_access_code: boolean;
+    anti_cheat_enabled?: boolean;
   }>,
   teacherId = ROOT_TEACHER_ID
 ): Promise<ExamAssignmentRecord[]> {
@@ -1114,6 +1119,7 @@ export async function upsertAssignmentsNeon(
       is_open_class: isOpen,
       max_attempts: isOpen ? Math.max(1, Number(r.max_attempts ?? 2)) : 1,
       require_access_code: isOpen ? false : Boolean(r.require_access_code),
+      anti_cheat_enabled: r.anti_cheat_enabled !== false,
     });
   }
   const uniqueRows = Array.from(dedupedMap.values());
@@ -1152,9 +1158,9 @@ export async function upsertAssignmentsNeon(
     const values: unknown[] = [];
     const tuples: string[] = [];
     regularRows.forEach((r, idx) => {
-      const base = idx * 9;
+      const base = idx * 10;
       tuples.push(
-        `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}, false, 1, $${base + 4}::timestamptz, $${base + 5}::timestamptz, $${base + 6}::int, $${base + 7}::boolean, $${base + 8}::boolean, $${base + 9}::boolean)`
+        `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}, false, 1, $${base + 4}::timestamptz, $${base + 5}::timestamptz, $${base + 6}::int, $${base + 7}::boolean, $${base + 8}::boolean, $${base + 9}::boolean, $${base + 10}::boolean)`
       );
       values.push(
         r.exam_id,
@@ -1165,7 +1171,8 @@ export async function upsertAssignmentsNeon(
         Number(r.duration_minutes) || 45,
         Boolean(r.shuffle_questions),
         Boolean(r.shuffle_options),
-        Boolean(r.require_access_code)
+        Boolean(r.require_access_code),
+        r.anti_cheat_enabled !== false
       );
     });
 
@@ -1174,7 +1181,7 @@ export async function upsertAssignmentsNeon(
       INSERT INTO exam_assignments (
         exam_id, class_id, teacher_id, is_open_class, max_attempts,
         start_time, end_time, duration_minutes,
-        shuffle_questions, shuffle_options, require_access_code
+        shuffle_questions, shuffle_options, require_access_code, anti_cheat_enabled
       )
       VALUES ${tuples.join(', ')}
       ON CONFLICT (exam_id, class_id)
@@ -1187,7 +1194,8 @@ export async function upsertAssignmentsNeon(
         duration_minutes = EXCLUDED.duration_minutes,
         shuffle_questions = EXCLUDED.shuffle_questions,
         shuffle_options = EXCLUDED.shuffle_options,
-        require_access_code = EXCLUDED.require_access_code
+        require_access_code = EXCLUDED.require_access_code,
+        anti_cheat_enabled = EXCLUDED.anti_cheat_enabled
       RETURNING id
       `,
       values
@@ -1207,6 +1215,7 @@ export async function upsertAssignmentsNeon(
       [r.exam_id, teacherId]
     );
     const maxAttempts = Math.max(1, Number(r.max_attempts ?? 2));
+    const antiCheatEnabled = r.anti_cheat_enabled !== false;
     if (existingOpen[0]?.id) {
       const updated = await sql.query(
         `
@@ -1218,7 +1227,8 @@ export async function upsertAssignmentsNeon(
           shuffle_questions = $5::boolean,
           shuffle_options = $6::boolean,
           require_access_code = false,
-          max_attempts = $7::int
+          max_attempts = $7::int,
+          anti_cheat_enabled = $8::boolean
         WHERE id = $1::uuid
         RETURNING id
         `,
@@ -1230,6 +1240,7 @@ export async function upsertAssignmentsNeon(
           Boolean(r.shuffle_questions),
           Boolean(r.shuffle_options),
           maxAttempts,
+          antiCheatEnabled,
         ]
       );
       if (updated[0]?.id) savedIds.push(String(updated[0].id));
@@ -1239,9 +1250,9 @@ export async function upsertAssignmentsNeon(
         INSERT INTO exam_assignments (
           exam_id, class_id, teacher_id, is_open_class, max_attempts,
           start_time, end_time, duration_minutes,
-          shuffle_questions, shuffle_options, require_access_code
+          shuffle_questions, shuffle_options, require_access_code, anti_cheat_enabled
         )
-        VALUES ($1::uuid, NULL, $2, true, $3::int, $4::timestamptz, $5::timestamptz, $6::int, $7::boolean, $8::boolean, false)
+        VALUES ($1::uuid, NULL, $2, true, $3::int, $4::timestamptz, $5::timestamptz, $6::int, $7::boolean, $8::boolean, false, $9::boolean)
         RETURNING id
         `,
         [
@@ -1253,6 +1264,7 @@ export async function upsertAssignmentsNeon(
           Number(r.duration_minutes) || 45,
           Boolean(r.shuffle_questions),
           Boolean(r.shuffle_options),
+          antiCheatEnabled,
         ]
       );
       if (inserted[0]?.id) savedIds.push(String(inserted[0].id));
@@ -1277,6 +1289,45 @@ export async function upsertAssignmentsNeon(
   );
 
   return (savedRows as Record<string, unknown>[]).map(mapAssignmentRow);
+}
+
+export async function updateAssignmentAntiCheatNeon(
+  id: string,
+  antiCheatEnabled: boolean,
+  teacherId = ROOT_TEACHER_ID
+): Promise<ExamAssignmentRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
+
+  const updated = await sql.query(
+    `
+    UPDATE exam_assignments
+    SET anti_cheat_enabled = $2::boolean
+    WHERE id = $1::uuid AND teacher_id = $3
+    RETURNING id
+    `,
+    [id, antiCheatEnabled, teacherId]
+  );
+  if (updated.length === 0) {
+    throw new Error('Không tìm thấy phòng thi thuộc quyền quản lý của bạn.');
+  }
+
+  const savedRows = await sql.query(
+    `
+    SELECT
+      a.*,
+      row_to_json(e.*) AS exams,
+      row_to_json(c.*) AS classes
+    FROM exam_assignments a
+    LEFT JOIN exams e ON e.id = a.exam_id
+    LEFT JOIN classes c ON c.id = a.class_id
+    WHERE a.id = $1::uuid
+    LIMIT 1
+    `,
+    [id]
+  );
+  return mapAssignmentRow(savedRows[0] as Record<string, unknown>);
 }
 
 export async function deleteAssignmentNeon(

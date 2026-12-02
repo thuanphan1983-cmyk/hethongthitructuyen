@@ -26,6 +26,7 @@ import {
   startOpenClassAttemptNeon,
   startRetakeSubmissionNeon,
   unlockSubmissionForRetakeNeon,
+  updateAssignmentAntiCheatNeon,
   updateSubmissionScoreNeon,
   upsertAssignmentsNeon,
   upsertClassByNameNeon,
@@ -65,6 +66,12 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     listAssignmentsWithDetailsNeon(session!.teacherId),
   upsertAssignments: (p, session) =>
     upsertAssignmentsNeon(Array.isArray(p?.rows) ? p.rows : [], session!.teacherId),
+  updateAssignmentAntiCheat: (p, session) =>
+    updateAssignmentAntiCheatNeon(
+      String(p?.id || ''),
+      Boolean(p?.anti_cheat_enabled),
+      session!.teacherId
+    ),
   deleteAssignment: (p, session) =>
     deleteAssignmentNeon(String(p?.id || ''), session!.teacherId),
   loadExamRoomBundle: (p) => loadExamRoomBundleNeon(String(p?.examIdOrAssignId || '')),
