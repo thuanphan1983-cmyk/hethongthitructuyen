@@ -251,6 +251,7 @@ export function examQuestionsToParsedData(
         ],
         correct_answer: (q.answer?.correct || 'A') as 'A' | 'B' | 'C' | 'D',
         explanation: q.answer?.explanation || '',
+        ...(q.answer?.answer_source ? { answer_source: q.answer.answer_source } : {}),
       })),
     true_false: rows
       .filter((q) => q.part === 'true_false')
@@ -265,6 +266,7 @@ export function examQuestionsToParsedData(
           is_true: Boolean(q.answer?.statements?.[st.label]),
         })),
         explanation: q.answer?.explanation || '',
+        ...(q.answer?.answer_source ? { answer_source: q.answer.answer_source } : {}),
       })),
     short_answer: rows
       .filter((q) => q.part === 'short_answer')
@@ -276,6 +278,7 @@ export function examQuestionsToParsedData(
         correct_answer: q.answer?.correct || '',
         accepted_variants: q.answer?.accepted_variants || [],
         explanation: q.answer?.explanation || '',
+        ...(q.answer?.answer_source ? { answer_source: q.answer.answer_source } : {}),
       })),
     essay: rows
       .filter((q) => q.part === 'essay')
@@ -286,6 +289,7 @@ export function examQuestionsToParsedData(
         ...extractQuestionContentExtras(q.content),
         solution: q.answer?.solution || '',
         rubric: q.answer?.rubric || [],
+        ...(q.answer?.answer_source ? { answer_source: q.answer.answer_source } : {}),
       })),
   };
 }

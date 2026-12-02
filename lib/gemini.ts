@@ -12,9 +12,11 @@ import {
   renderVariationTableSvg,
 } from './mathSvgRenderer';
 import type {
+  AnswerSource,
   CognitiveLevel,
   EssayQuestionGrade,
   EssayRubricStep,
+  ExamParseMode,
   FunctionGraphData,
   ParsedExamData,
   VariationTableData,
@@ -675,6 +677,259 @@ function buildExamSchema(includeFigures: boolean): Schema {
 export const EXAM_EXTRACTION_SCHEMA: Schema = buildExamSchema(true);
 
 /**
+ * Schema JSON gọn nhẹ chuyên dụng cho Chế độ 1 (bóc tách nguyên văn & lấy đáp án sẵn từ file gốc),
+ * lược bỏ scratchpad_calculation và verification_check để trả về nhanh trong 3–5 giây.
+ */
+export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: [
+    'title',
+    'description',
+    'multiple_choice',
+    'true_false',
+    'short_answer',
+    'essay',
+  ],
+  properties: {
+    title: {
+      type: Type.STRING,
+      description: 'Tiêu đề đề thi trích xuất chính xác từ file gốc.',
+    },
+    description: {
+      type: Type.STRING,
+      description: 'Mô tả ngắn gọn về đề thi (môn học, khối lớp, thời gian làm bài).',
+    },
+    multiple_choice: {
+      type: Type.ARRAY,
+      description: 'Phần I: Danh sách câu hỏi trắc nghiệm 4 lựa chọn A, B, C, D.',
+      items: {
+        type: Type.OBJECT,
+        required: [
+          'question_number',
+          'points',
+          'prompt',
+          'options',
+          'answer_source',
+          'correct_answer',
+          'step_by_step_solution',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'options',
+          'answer_source',
+          'correct_answer',
+          'step_by_step_solution',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: {
+            type: Type.STRING,
+            description:
+              'Trích xuất nguyên văn 100% đề gốc (không thêm tiền tố Câu X:), công thức bọc trong $...$ hoặc $$...$$.',
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          options: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['label', 'text'],
+              properties: {
+                label: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+                text: { type: Type.STRING },
+              },
+            },
+          },
+          answer_source: {
+            type: Type.STRING,
+            enum: ['file', 'missing'],
+            description:
+              '"file" nếu tìm thấy đáp án trong bảng đáp án cuối đề, lời giải trong file hoặc đánh dấu sẵn; "missing" nếu câu hoàn toàn chưa có đáp án trong file.',
+          },
+          correct_answer: {
+            type: Type.STRING,
+            enum: ['A', 'B', 'C', 'D', 'MISSING'],
+            description:
+              'Đáp án đúng A/B/C/D lấy nguyên từ file gốc; chỉ ghi "MISSING" nếu câu bị khuyết đáp án trong file.',
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'Giữ nguyên lời giải trong file nếu có; nếu file chỉ có bảng đáp án ngắn gọn thì để chuỗi rỗng "" (KHÔNG tự giải lại).',
+          },
+        },
+      },
+    },
+    true_false: {
+      type: Type.ARRAY,
+      description: 'Phần II: Danh sách câu hỏi trắc nghiệm Đúng/Sai gồm 4 ý a, b, c, d.',
+      items: {
+        type: Type.OBJECT,
+        required: [
+          'question_number',
+          'points',
+          'prompt',
+          'statements',
+          'answer_source',
+          'step_by_step_solution',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'statements',
+          'answer_source',
+          'step_by_step_solution',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: { type: Type.STRING },
+          ...FIGURE_SCHEMA_FIELDS,
+          statements: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['label', 'text', 'is_true'],
+              properties: {
+                label: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
+                text: { type: Type.STRING },
+                is_true: { type: Type.BOOLEAN },
+              },
+            },
+          },
+          answer_source: {
+            type: Type.STRING,
+            enum: ['file', 'missing'],
+            description:
+              '"file" nếu tất cả các ý a, b, c, d đã khớp với bảng đáp án hoặc hướng dẫn giải trong file; "missing" nếu bị khuyết.',
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'Giữ nguyên lời giải trong file nếu có; nếu file chỉ có bảng Đúng/Sai thì để chuỗi rỗng "".',
+          },
+        },
+      },
+    },
+    short_answer: {
+      type: Type.ARRAY,
+      description: 'Phần III: Danh sách câu hỏi trả lời ngắn.',
+      items: {
+        type: Type.OBJECT,
+        required: [
+          'question_number',
+          'points',
+          'prompt',
+          'answer_source',
+          'correct_answer',
+          'accepted_variants',
+          'step_by_step_solution',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'answer_source',
+          'correct_answer',
+          'accepted_variants',
+          'step_by_step_solution',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: { type: Type.STRING },
+          ...FIGURE_SCHEMA_FIELDS,
+          answer_source: {
+            type: Type.STRING,
+            enum: ['file', 'missing'],
+          },
+          correct_answer: {
+            type: Type.STRING,
+            description:
+              'Đáp số lấy từ file gốc (VD: "12,5" hoặc "-3"). Để chuỗi rỗng "" nếu câu bị khuyết đáp án trong file.',
+          },
+          accepted_variants: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'Giữ nguyên lời giải trong file nếu có; để chuỗi rỗng "" nếu file chỉ có bảng đáp số.',
+          },
+        },
+      },
+    },
+    essay: {
+      type: Type.ARRAY,
+      description: 'Phần IV: Danh sách câu hỏi Tự luận.',
+      items: {
+        type: Type.OBJECT,
+        required: [
+          'question_number',
+          'points',
+          'prompt',
+          'answer_source',
+          'solution',
+          'rubric',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'answer_source',
+          'solution',
+          'rubric',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: { type: Type.STRING },
+          ...FIGURE_SCHEMA_FIELDS,
+          answer_source: {
+            type: Type.STRING,
+            enum: ['file', 'missing'],
+          },
+          solution: {
+            type: Type.STRING,
+            description:
+              'Giữ nguyên hướng dẫn giải tự luận từ file gốc nếu có; để "" nếu file không có lời giải.',
+          },
+          rubric: {
+            type: Type.ARRAY,
+            description: 'Biểu điểm chấm từng bước trích xuất từ file gốc nếu có; để [] nếu không có.',
+            items: {
+              type: Type.OBJECT,
+              required: ['step', 'description', 'points'],
+              properties: {
+                step: { type: Type.STRING },
+                description: { type: Type.STRING },
+                points: { type: Type.NUMBER },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+/**
  * Schema JSON chuẩn để Gemini sinh đề thi mới từ Mô tả / Ma trận (không chứa tọa độ cắt ảnh)
  */
 export const EXAM_GENERATION_SCHEMA: Schema = buildExamSchema(false);
@@ -1164,7 +1419,22 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     };
   };
 
-  const multiple_choice = (raw.multiple_choice || []).map((q, idx) => {
+    const normalizeAnswerSource = (val: unknown): AnswerSource | undefined =>
+      val === 'file' || val === 'ai' ? val : undefined;
+
+    const getStepSolution = (item: unknown): string => {
+      if (!item || typeof item !== 'object') return '';
+      const rec = item as Record<string, unknown>;
+      if (typeof rec.explanation === 'string' && rec.explanation.trim()) {
+        return rec.explanation;
+      }
+      if (typeof rec.step_by_step_solution === 'string' && rec.step_by_step_solution.trim()) {
+        return rec.step_by_step_solution;
+      }
+      return '';
+    };
+
+    const multiple_choice = (raw.multiple_choice || []).map((q, idx) => {
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
     const cleanedPrompt = cleanPromptPrefix(q.prompt);
     const normalizedOptions = (['A', 'B', 'C', 'D'] as const).map((label, optIdx) => {
@@ -1181,7 +1451,8 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     const correctAnswer = (['A', 'B', 'C', 'D'].includes(String(q.correct_answer).toUpperCase())
       ? String(q.correct_answer).toUpperCase()
       : 'A') as 'A' | 'B' | 'C' | 'D';
-    const explanation = normalizeQuestionContent(q.explanation || '').trim();
+    const explanation = normalizeQuestionContent(getStepSolution(q)).trim();
+    const answerSource = normalizeAnswerSource((q as { answer_source?: unknown }).answer_source);
     const { finalPrompt, figureProps } = buildFigureFields(q, cleanedPrompt, {
       options: normalizedOptions,
       correct_answer: correctAnswer,
@@ -1197,13 +1468,15 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
       options: normalizedOptions,
       correct_answer: correctAnswer,
       explanation,
+      ...(answerSource ? { answer_source: answerSource } : {}),
     };
   });
 
   const true_false = (raw.true_false || []).map((q, idx) => {
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
     const cleanedPrompt = cleanPromptPrefix(q.prompt);
-    const explanation = normalizeQuestionContent(q.explanation || '').trim();
+    const explanation = normalizeQuestionContent(getStepSolution(q)).trim();
+    const answerSource = normalizeAnswerSource((q as { answer_source?: unknown }).answer_source);
     const { finalPrompt, figureProps } = buildFigureFields(q, cleanedPrompt, {
       explanation,
     });
@@ -1227,6 +1500,7 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
         };
       }),
       explanation,
+      ...(answerSource ? { answer_source: answerSource } : {}),
     };
   });
 
@@ -1263,7 +1537,8 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     }
     variantSet.delete(cleanedCorrect);
 
-    const explanation = normalizeQuestionContent(q.explanation || '').trim();
+    const explanation = normalizeQuestionContent(getStepSolution(q)).trim();
+    const answerSource = normalizeAnswerSource((q as { answer_source?: unknown }).answer_source);
     const { finalPrompt, figureProps } = buildFigureFields(q, cleanedPrompt, {
       explanation,
     });
@@ -1277,6 +1552,7 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
       correct_answer: cleanedCorrect,
       accepted_variants: Array.from(variantSet),
       explanation,
+      ...(answerSource ? { answer_source: answerSource } : {}),
     };
   });
 
@@ -1290,7 +1566,10 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     const points = sumRubric > 0 ? Math.round(sumRubric * 100) / 100 : Number(q.points) || 1.0;
     const scratchpad = normalizeOptionalString(q.scratchpad_calculation);
     const cleanedPrompt = cleanPromptPrefix(q.prompt);
-    const solution = normalizeQuestionContent(q.solution || '').trim();
+    const solution = normalizeQuestionContent(
+      q.solution || getStepSolution(q) || ''
+    ).trim();
+    const answerSource = normalizeAnswerSource((q as { answer_source?: unknown }).answer_source);
     const { finalPrompt, figureProps } = buildFigureFields(q, cleanedPrompt, {
       solution,
     });
@@ -1306,6 +1585,7 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
         rubric.length > 0
           ? rubric
           : [{ step: 'Bước 1', description: 'Trình bày lời giải đúng và đủ', points }],
+      ...(answerSource ? { answer_source: answerSource } : {}),
     };
   });
 
@@ -1469,8 +1749,12 @@ export async function parseExamWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
   apiKey?: string;
+  parseMode?: ExamParseMode;
 }): Promise<ParsedExamData> {
   const ai = getGeminiClient(params.apiKey);
+  const parseMode: ExamParseMode =
+    params.parseMode === 'extract_and_solve' ? 'extract_and_solve' : 'extract_with_answers';
+  const isLiteralFileAnswerMode = parseMode === 'extract_with_answers';
 
   const textSnippet = params.parts
     .map((p) => (typeof p.text === 'string' ? p.text : ''))
@@ -1478,63 +1762,79 @@ export async function parseExamWithGemini(params: {
     .join('\n')
     .slice(0, 6000);
 
-  const routing = detectSmartDifficultyRouting({
-    examTitle: params.fallbackTitle || '',
-    extraText: textSnippet,
-    standardModelChain: GEMINI_FREE_MODEL_CHAIN,
-  });
+  const routing = isLiteralFileAnswerMode
+    ? {
+        useDeepReasoning: false,
+        reasons: [] as string[],
+        modelChain: GEMINI_FREE_MODEL_CHAIN,
+        firstChunkTimeoutMs: 18_000,
+        totalBudgetMs: 42_000,
+      }
+    : detectSmartDifficultyRouting({
+        examTitle: params.fallbackTitle || '',
+        extraText: textSnippet,
+        standardModelChain: GEMINI_FREE_MODEL_CHAIN,
+      });
 
-  const systemInstruction = `Bạn là chuyên gia giáo dục môn Toán cấp THPT tại Việt Nam (chuẩn chương trình Bộ GD&ĐT).
-Nhiệm vụ của bạn:
-1. Bóc tách toàn bộ đề thi Toán từ tài liệu đầu vào (PDF, ảnh hoặc văn bản/ảnh trích xuất từ Word) thành đúng 4 phần:
-   - Phần I (multiple_choice): Trắc nghiệm 4 lựa chọn A, B, C, D.
-   - Phần II (true_false): Trắc nghiệm Đúng/Sai (4 mệnh đề a, b, c, d).
-   - Phần III (short_answer): Trả lời ngắn (kết quả số học gọn; tuyệt đối KHÔNG thêm dòng "Đáp số: ...." vào prompt).
-   - Phần IV (essay): Tự luận.
-2. Nếu một phần nào đó không xuất hiện trong đề gốc, hãy trả về mảng rỗng [] cho phần đó.
-3. ƯU TIÊN TUYỆT ĐỐI ĐÁP ÁN CÓ SẴN & SUY LUẬN TOÁN TỪNG BƯỚC (CHAIN-OF-THOUGHT):
-   - Bước A (Quét đáp án sẵn trong đề gốc): Kiểm tra toàn bộ tài liệu từ đầu đến cuối xem đề thi có kèm:
-     + Bảng đáp án / Đáp án ở cuối đề (VD: 1.A, 2.C, bảng P.I/P.II/P.III...) hoặc phần Hướng dẫn giải chi tiết;
-     + Đánh dấu phương án đúng ngay trong đề (chữ gạch chân <u>A.</u>, chữ in đậm <strong>A.</strong>, tô chữ màu đỏ/xanh hoặc tô nền vàng highlight trong đề Word/PDF/Ảnh).
-     -> NẾU ĐỀ ĐÃ CÓ SẴN ĐÁP ÁN: Bắt buộc lấy đúng 100% theo đáp án của đề gốc, tuyệt đối KHÔNG tự ý đổi đáp án khác! Ghi rõ "Theo đáp án gốc: ..." trong scratchpad_calculation.
-   - Bước B (Giải chi tiết từng bước & Kiểm chứng ngược cho các câu CHƯA có sẵn đáp án):
-     + ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
-4. Định dạng LaTeX & JSON cực kỳ cẩn thận:
-   - Bọc mọi biểu thức Toán bằng $...$ (nội tuyến) hoặc $$...$$ (hiển thị riêng dòng).
-   - Trong chuỗi JSON trả về, MỌI dấu gạch chéo ngược của LaTeX PHẢI được escape thành hai dấu (ví dụ: "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge") để JSON hợp lệ tuyệt đối.
-5. TUYỆT ĐỐI CẤM TỰ VẼ HÌNH BẰNG SVG HAY KÝ TỰ ASCII — GIỮ NGUYÊN 100% HÌNH ẢNH GỐC:
-   - NGHIÊM CẤM sinh mã <svg>, hình vẽ ASCII (---, |, / \\) hay tự kẻ bảng Markdown/HTML giả lập bảng biến thiên, đồ thị hoặc hình học.
-   - Đối với tài liệu Word (.docx):
+  const sharedLiteralRules = `QUY TẮC BẢO TOÀN NGUYÊN VĂN ĐỀ GỐC (BẮT BUỘC TUYỆT ĐỐI 100%):
+   - Trích xuất chính xác từng chữ, từng ký hiệu, từng công thức Toán (chuyển sang chuẩn LaTeX $...$ nội tuyến hoặc $$...$$ riêng dòng; escape mọi backslash JSON như "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge").
+   - Giữ nguyên toàn bộ 4 phương án A, B, C, D, 4 ý Đúng/Sai a, b, c, d và mọi bảng số liệu từ file gốc.
+   - TUYỆT ĐỐI KHÔNG tự ý sửa số liệu, KHÔNG thay đổi cách diễn đạt, KHÔNG viết lại đề và KHÔNG cắt bớt dữ kiện của đề gốc.
+   - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về [].`;
+
+  const sharedFigureAndTableRules = `QUY TẮC BẢO TOÀN HÌNH VẼ & BẢNG SỐ LIỆU GỐC (CẤM VẼ SVG/ASCII):
+   - NGHIÊM CẤM tự sinh mã <svg>, hình ASCII (---, |, / \\) hay tự kẻ bảng Markdown giả lập bảng biến thiên, đồ thị hoặc hình học.
+   - Với file Word (.docx):
      + Trong HTML có các thẻ <img src="DOCX_IMG_k" /> ứng với ảnh đính kèm [Hình đính kèm DOCX_IMG_k].
-     + Phân biệt rõ: nếu ảnh là CÔNG THỨC TOÁN NGẮN INLINE nằm trong dòng chữ (phân số, căn thức, tích phân đơn lẻ...), hãy phiên dịch sang LaTeX $...$ ngay trong prompt/options/statements và KHÔNG đưa vào source_image_ref.
-     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, HÌNH HỌC KHÔNG GIAN/PHẲNG hoặc BIỂU ĐỒ: bắt buộc giữ nguyên bằng cách điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi đó (hoặc giữ nguyên thẻ <img src="DOCX_IMG_k" /> nếu 4 đáp án A, B, C, D là 4 hình đồ thị riêng).
-   - Đối với file PDF hoặc Ảnh (gửi theo từng trang [Trang 1], [Trang 2]...):
-     + Với BẤT KỲ câu hỏi nào có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị hàm số, hình chóp/lăng trụ/nón/trụ/cầu, hình phẳng, biểu đồ...), BẮT BUỘC trả về đúng:
-       * figure_page: số trang (1, 2, 3...) chứa hình minh họa đó.
-       * figure_bbox: mảng [ymin, xmin, ymax, xmax] theo thang chuẩn hóa 0–1000 của đúng trang đó (0 là mép trên/trái, 1000 là mép dưới/phải).
-     + TIGHT BOUNDING BOX (KHOANH ÔM SÁT ĐÚNG HÌNH — KHÔNG DÍNH CHỮ LÂN CẬN):
-       * Chỉ khoanh đúng đường biên ngoài cùng của phần hình vẽ, trục tọa độ Ox/Oy, gốc O, mũi tên, nhãn ±∞ / f'(x), tên đỉnh (S, A, B, C, D, H...) và khung bảng biến thiên của chính câu hỏi đó (chỉ dư nhẹ 3–6 đơn vị vừa đủ không cụt nét).
-       * TUYỆT ĐỐI KHÔNG bao gồm các dòng văn bản đề bài hay phương án A/B/C/D phía trên hoặc phía dưới hình.
-       * TUYỆT ĐỐI KHÔNG dính mép hình của câu trên/dưới và KHÔNG dính các chữ cái chạy dọc sát lề trái/lề phải của hình (bố cục Wrap Text trong đề gốc).
-     + Nếu câu hỏi thuần chữ không có hình minh họa: đặt figure_page = 0, figure_bbox = [] và source_image_ref = "".
-6. BẢO TOÀN NGUYÊN VẸN 100% BẢNG SỐ LIỆU TRONG ĐỀ BÀI & CHỐNG TRÙNG LẶP ẢNH:
-   - Nếu câu hỏi chứa bảng số liệu (bảng tần số ghép nhóm, bảng thống kê, bảng giá trị, bảng phân bố xác suất, bảng dữ kiện thực tế...):
-     + File Word (.docx): HTML đầu vào giữ nguyên thẻ <table>, <tr>, <th>, <td> (kể cả colspan, rowspan). TUYỆT ĐỐI KHÔNG được bỏ qua, lược bớt hay tóm tắt nội dung nằm bên trong <table>! Phải đưa toàn bộ bảng vào đúng vị trí trong prompt (dưới dạng bảng Markdown chuẩn | Cột 1 | Cột 2 | có đầy đủ hàng phân cách |---|---| và xuống dòng thật giữa mỗi hàng, hoặc HTML <table> nếu có ô gộp colspan/rowspan), bảo toàn chính xác từng hàng, từng cột và công thức Toán ($...$) trong từng ô.
-     + File PDF / Ảnh: CHỈ trích xuất bảng số liệu đó thành bảng Markdown chuẩn trong trường "prompt" (mỗi hàng nằm trên một dòng riêng biệt bắt đầu bằng | ... |, tuyệt đối không nối dính 1 dòng) VÀ **BẮT BUỘC đặt figure_page = 0, figure_bbox = []** (TUYỆT ĐỐI KHÔNG trả về bounding_box cắt ảnh cho bảng số liệu để tránh hiển thị lặp 2 lần vừa bảng chữ vừa ảnh cắt).
-     + Chỉ trả về figure_page và figure_bbox khi câu hỏi thực sự có hình minh họa đồ họa (đồ thị hàm số, hình học không gian/phẳng, biểu đồ, hoặc bảng biến thiên / bảng xét dấu có mũi tên biến thiên).
-7. ĐỊNH DẠNG VĂN BẢN THUẦN SẠCH (TUYỆT ĐỐI KHÔNG CHỨA THẺ HTML THỪA):
-- TUYỆT ĐỐI KHÔNG chèn thẻ HTML <br>, <br/>, <br /> vào trường prompt, options, statements, explanation hay solution; luôn dùng ký tự xuống dòng thật (\n) trong chuỗi JSON (kể cả giữa các hàng của bảng Markdown).
-- TUYỆT ĐỐI KHÔNG để sót thẻ <img src="DOCX_IMG_..." /> bên trong trường "prompt" (mọi ảnh minh họa đề bài đều gán qua "source_image_ref").`;
+     + Nếu ảnh là CÔNG THỨC TOÁN NGẮN INLINE trong dòng chữ (phân số, căn thức, tích phân đơn lẻ...) -> phiên dịch sang LaTeX $...$ ngay trong prompt/options/statements và KHÔNG đưa vào source_image_ref.
+     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, HÌNH HỌC hoặc BIỂU ĐỒ -> BẮT BUỘC điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi tương ứng (hoặc giữ nguyên <img src="DOCX_IMG_k" /> nếu 4 đáp án A, B, C, D là 4 hình đồ thị riêng).
+     + Bảng số liệu HTML <table> (kể cả colspan/rowspan): giữ nguyên toàn bộ mọi hàng, mọi cột và công thức ($...$) đưa đúng vào vị trí câu hỏi (Markdown |...| chuẩn nếu đơn giản, hoặc HTML <table> nếu có colspan/rowspan).
+   - Với file PDF hoặc Ảnh (theo trang [Trang 1], [Trang 2]...):
+     + Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị: trích xuất đầy đủ thành bảng Markdown chuẩn trong "prompt" (mỗi hàng 1 dòng |...|) VÀ đặt figure_page = 0, figure_bbox = [] (không cắt ảnh bảng để tránh lặp 2 lần).
+     + Nếu câu hỏi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát chỉ phần hình vẽ/trục/nhãn đỉnh của đúng câu đó (không dính chữ đề bài hay Wrap Text bên cạnh).
+   - TUYỆT ĐỐI KHÔNG chèn thẻ <br>, <br/> vào chuỗi JSON (dùng ký tự xuống dòng thật \\n), và không để sót thẻ <img src="DOCX_IMG_..." /> bên trong "prompt".`;
 
-  const { data: parsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
+  const systemInstruction = isLiteralFileAnswerMode
+    ? `Bạn là chuyên gia bóc tách và số hóa đề thi Toán THPT Việt Nam với độ chính xác nguyên văn 100%.
+CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 1 (ƯU TIÊN) — BÓC TÁCH NGUYÊN VĂN & LẤY ĐÁP ÁN CÓ SẴN TRONG FILE (KHÔNG TỰ GIẢI LẠI).
+
+Nhiệm vụ trọng tâm:
+1. ${sharedLiteralRules}
+2. ÁNH XẠ CHÍNH XÁC ĐÁP ÁN & LỜI GIẢI TỪ FILE GỐC (TUYỆT ĐỐI KHÔNG TỰ GIẢI LẠI):
+   - Quét toàn bộ phần cuối tài liệu (Bảng đáp án trắc nghiệm 1.A 2.B..., Bảng đáp án Đúng/Sai 1a-Đ 1b-S..., Đáp án Trả lời ngắn, Hướng dẫn giải chi tiết, Biểu điểm Tự luận) VÀ các dấu hiệu đánh dấu sẵn ngay trên đề Word/PDF (gạch chân <u>, in đậm <strong>, tô chữ màu đỏ/xanh, tô nền vàng highlight).
+   - Khớp chính xác từng question_number với câu hỏi tương ứng ở phía trên:
+     + Nếu tìm thấy đáp án trong file: đặt answer_source = "file", điền đúng đáp án đó vào correct_answer / statements[].is_true / rubric. Tuyệt đối KHÔNG tự ý sửa đổi đáp án gốc!
+     + Trường step_by_step_solution (hoặc essay.solution): nếu file gốc có sẵn lời giải chi tiết thì trích xuất giữ nguyên lời giải đó (chuyển công thức sang LaTeX); nếu file chỉ có bảng đáp án ngắn gọn (1.A 2.B...) mà không có bài giải chi tiết thì ĐỂ CHUỖI RỖNG "" — tuyệt đối KHÔNG tự viết thêm nháp hay tự giải lại dài dòng để đạt tốc độ cao nhất.
+     + CHỈ đặt answer_source = "missing" (và để correct_answer = "MISSING" với trắc nghiệm, "" với trả lời ngắn, solution = "" với tự luận) khi câu hỏi đó thực sự KHÔNG có đáp án nào trong toàn bộ file.
+3. ${sharedFigureAndTableRules}`
+    : `Bạn là chuyên gia giáo dục môn Toán cấp THPT tại Việt Nam (chuẩn chương trình Bộ GD&ĐT).
+CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 — BÓC TÁCH NGUYÊN VĂN ĐỀ GỐC & TỰ GIẢI TOÀN BỘ ĐÁP ÁN.
+
+Nhiệm vụ của bạn:
+1. ${sharedLiteralRules}
+2. TỰ GIẢI CHI TIẾT & KIỂM CHỨNG ĐÁP ÁN TOÀN BỘ CÂU HỎI:
+   - Nếu trong đề tình cờ có đáp án gốc đánh dấu sẵn vẫn tham chiếu để đảm bảo khớp, đồng thời giải chi tiết từng bước rõ ràng cho mọi câu hỏi:
+   - ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+3. ${sharedFigureAndTableRules}`;
+
+  const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     ai,
     parts: params.parts,
     systemInstruction,
-    responseSchema: EXAM_EXTRACTION_SCHEMA,
+    responseSchema: isLiteralFileAnswerMode ? EXAM_LITERAL_EXTRACTION_SCHEMA : EXAM_EXTRACTION_SCHEMA,
     modelChain: routing.modelChain,
-    firstChunkTimeoutMs: routing.useDeepReasoning ? routing.firstChunkTimeoutMs : 22_000,
-    totalBudgetMs: routing.useDeepReasoning ? routing.totalBudgetMs : 52_000,
+    temperature: 0.05,
+    firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
+    totalBudgetMs: routing.totalBudgetMs,
   });
+
+  // Ghi nhận các câu bị khuyết đáp án ở Chế độ 1 (trước khi normalizeParsedExam ép 'MISSING' -> 'A')
+  type MissingQuestionTask = {
+    part: ExamMatrixPartKey;
+    index: number;
+    questionNumber: number;
+  };
+  const missingTasks: MissingQuestionTask[] = [];
 
   // Giữ tạm mã ảnh DOCX_IMG_k trong options/statements qua bước chuẩn hóa trước khi route upload thành URL thật;
   // đồng thời cứu ref ảnh nếu Gemini lỡ nhúng DOCX_IMG_k trong prompt mà quên điền source_image_ref.
@@ -1564,14 +1864,28 @@ Nhiệm vụ của bạn:
   const prepped: ParsedExamData = {
     ...parsed,
     multiple_choice: Array.isArray(parsed?.multiple_choice)
-      ? parsed.multiple_choice.map((q) => {
-          const merged = withMergedVerification(q as unknown as Record<string, unknown>);
+      ? parsed.multiple_choice.map((q, idx) => {
+          const rawRec = q as unknown as Record<string, unknown>;
+          const merged = withMergedVerification(rawRec);
+          const rawAns = String(q?.correct_answer ?? '').trim().toUpperCase();
+          const hasValidMcAns = ['A', 'B', 'C', 'D'].includes(rawAns);
+          const isMissing =
+            isLiteralFileAnswerMode &&
+            (rawRec.answer_source === 'missing' || !hasValidMcAns);
+          if (isMissing) {
+            missingTasks.push({
+              part: 'multiple_choice',
+              index: idx,
+              questionNumber: Number(q?.question_number) || idx + 1,
+            });
+          }
           const fallbackRef =
             !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
               ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
               : undefined;
           return {
             ...(merged as unknown as typeof q),
+            answer_source: isLiteralFileAnswerMode ? (isMissing ? undefined : 'file') : 'ai',
             ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
             ...(Array.isArray(q.options)
               ? {
@@ -1585,14 +1899,27 @@ Nhiệm vụ của bạn:
         })
       : [],
     true_false: Array.isArray(parsed?.true_false)
-      ? parsed.true_false.map((q) => {
-          const merged = withMergedVerification(q as unknown as Record<string, unknown>);
+      ? parsed.true_false.map((q, idx) => {
+          const rawRec = q as unknown as Record<string, unknown>;
+          const merged = withMergedVerification(rawRec);
+          const hasStatements = Array.isArray(q?.statements) && q.statements.length > 0;
+          const isMissing =
+            isLiteralFileAnswerMode &&
+            (rawRec.answer_source === 'missing' || !hasStatements);
+          if (isMissing) {
+            missingTasks.push({
+              part: 'true_false',
+              index: idx,
+              questionNumber: Number(q?.question_number) || idx + 1,
+            });
+          }
           const fallbackRef =
             !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
               ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
               : undefined;
           return {
             ...(merged as unknown as typeof q),
+            answer_source: isLiteralFileAnswerMode ? (isMissing ? undefined : 'file') : 'ai',
             ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
             ...(Array.isArray(q.statements)
               ? {
@@ -1606,34 +1933,67 @@ Nhiệm vụ của bạn:
         })
       : [],
     short_answer: Array.isArray(parsed?.short_answer)
-      ? parsed.short_answer.map((q) => {
-          const merged = withMergedVerification(q as unknown as Record<string, unknown>);
+      ? parsed.short_answer.map((q, idx) => {
+          const rawRec = q as unknown as Record<string, unknown>;
+          const merged = withMergedVerification(rawRec);
+          const hasSaAns = Boolean(String(q?.correct_answer ?? '').trim());
+          const isMissing =
+            isLiteralFileAnswerMode &&
+            (rawRec.answer_source === 'missing' || !hasSaAns);
+          if (isMissing) {
+            missingTasks.push({
+              part: 'short_answer',
+              index: idx,
+              questionNumber: Number(q?.question_number) || idx + 1,
+            });
+          }
           const fallbackRef =
             !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
               ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
               : undefined;
-          return fallbackRef
-            ? { ...(merged as unknown as typeof q), source_image_ref: fallbackRef }
-            : (merged as unknown as typeof q);
+          return {
+            ...(merged as unknown as typeof q),
+            answer_source: isLiteralFileAnswerMode ? (isMissing ? undefined : 'file') : 'ai',
+            ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
+          };
         })
       : [],
     essay: Array.isArray(parsed?.essay)
-      ? parsed.essay.map((q) => {
-          const merged = withMergedVerification(q as unknown as Record<string, unknown>);
+      ? parsed.essay.map((q, idx) => {
+          const rawRec = q as unknown as Record<string, unknown>;
+          const merged = withMergedVerification(rawRec);
+          const hasEssaySolutionOrRubric =
+            Boolean(String(q?.solution ?? '').trim()) ||
+            (Array.isArray(q?.rubric) && q.rubric.length > 0);
+          const isMissing =
+            isLiteralFileAnswerMode &&
+            (rawRec.answer_source === 'missing' || !hasEssaySolutionOrRubric);
+          if (isMissing) {
+            missingTasks.push({
+              part: 'essay',
+              index: idx,
+              questionNumber: Number(q?.question_number) || idx + 1,
+            });
+          }
           const fallbackRef =
             !q.source_image_ref && !q.figure_url && typeof q.prompt === 'string'
               ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
               : undefined;
-          return fallbackRef
-            ? { ...(merged as unknown as typeof q), source_image_ref: fallbackRef }
-            : (merged as unknown as typeof q);
+          return {
+            ...(merged as unknown as typeof q),
+            answer_source: isLiteralFileAnswerMode ? (isMissing ? undefined : 'file') : 'ai',
+            ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
+          };
         })
       : [],
   };
 
   const normalized = normalizeParsedExam(prepped, params.fallbackTitle);
-  return {
+  let finalExam: ParsedExamData = {
     ...normalized,
+    parse_mode: parseMode,
+    model_used: modelUsed,
+    skipped_deep_solve: isLiteralFileAnswerMode && missingTasks.length === 0,
     multiple_choice: normalized.multiple_choice.map((q) => ({
       ...q,
       options: q.options.map((o) => ({
@@ -1649,6 +2009,178 @@ Nhiệm vụ của bạn:
       })),
     })),
   };
+
+  // Chế độ 1: CHỈ tự giải bổ sung nếu có câu thực sự bị khuyết đáp án trong file;
+  // nếu toàn bộ câu đã có đáp án từ file gốc -> bỏ qua bước giải lại để trả về ngay trong 3–5s!
+  if (isLiteralFileAnswerMode && missingTasks.length > 0) {
+    if (missingTasks.length <= 3) {
+      const results = await Promise.allSettled(
+        missingTasks.map(async (task) => {
+          const sourceQ = finalExam[task.part][task.index];
+          if (!sourceQ) return null;
+          const solvedRes = await solveSingleQuestionProWithGemini({
+            part: task.part,
+            questionNumber: task.questionNumber,
+            points: Number(sourceQ.points) || 0.25,
+            examTitle: finalExam.title,
+            examDescription: finalExam.description,
+            question: sourceQ as unknown as SimilarSourceQuestionInput,
+            apiKey: params.apiKey,
+          });
+          return { task, solvedQ: solvedRes.question };
+        })
+      );
+
+      for (const r of results) {
+        if (r.status !== 'fulfilled' || !r.value) continue;
+        const { task, solvedQ } = r.value;
+        const orig = finalExam[task.part][task.index];
+        if (!orig) continue;
+        if (task.part === 'multiple_choice') {
+          finalExam.multiple_choice[task.index] = {
+            ...(orig as ParsedExamData['multiple_choice'][number]),
+            correct_answer: (solvedQ as ParsedExamData['multiple_choice'][number]).correct_answer,
+            explanation: (solvedQ as ParsedExamData['multiple_choice'][number]).explanation,
+            answer_source: 'ai',
+          };
+        } else if (task.part === 'true_false') {
+          const solvedTf = solvedQ as ParsedExamData['true_false'][number];
+          const origTf = orig as ParsedExamData['true_false'][number];
+          finalExam.true_false[task.index] = {
+            ...origTf,
+            statements: origTf.statements.map((st, sIdx) => ({
+              ...st,
+              is_true:
+                solvedTf.statements.find((s) => s.label === st.label)?.is_true ??
+                solvedTf.statements[sIdx]?.is_true ??
+                st.is_true,
+            })),
+            explanation: solvedTf.explanation,
+            answer_source: 'ai',
+          };
+        } else if (task.part === 'short_answer') {
+          const solvedSa = solvedQ as ParsedExamData['short_answer'][number];
+          finalExam.short_answer[task.index] = {
+            ...(orig as ParsedExamData['short_answer'][number]),
+            correct_answer: solvedSa.correct_answer,
+            accepted_variants: solvedSa.accepted_variants,
+            explanation: solvedSa.explanation,
+            answer_source: 'ai',
+          };
+        } else {
+          const solvedEs = solvedQ as ParsedExamData['essay'][number];
+          finalExam.essay[task.index] = {
+            ...(orig as ParsedExamData['essay'][number]),
+            solution: solvedEs.solution,
+            rubric: solvedEs.rubric,
+            answer_source: 'ai',
+          };
+        }
+      }
+    } else {
+      // Nếu có > 3 câu khuyết đáp án (VD tải nhầm đề trắng ở Chế độ 1): giải gộp 1 lần nhanh bằng Flash-Lite
+      try {
+        const missingPayload = missingTasks.map((task) => {
+          const q = finalExam[task.part][task.index];
+          return {
+            part: task.part,
+            index: task.index,
+            question_number: task.questionNumber,
+            points: q?.points ?? 0.25,
+            prompt: q?.prompt ?? '',
+            ...('options' in (q || {}) ? { options: (q as ParsedExamData['multiple_choice'][number]).options } : {}),
+            ...('statements' in (q || {})
+              ? {
+                  statements: (q as ParsedExamData['true_false'][number]).statements.map((s) => ({
+                    label: s.label,
+                    text: s.text,
+                  })),
+                }
+              : {}),
+          };
+        });
+        const batchRes = await generateStructuredJsonWithFallback<{
+          solved?: Array<{
+            part: ExamMatrixPartKey;
+            index: number;
+            correct_answer?: string;
+            statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; is_true: boolean }>;
+            accepted_variants?: string[];
+            explanation?: string;
+            solution?: string;
+            rubric?: EssayRubricStep[];
+          }>;
+        }>({
+          ai,
+          parts: [
+            {
+              text: `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (trả JSON { "solved": [...] }):\n${JSON.stringify(missingPayload)}`,
+            },
+          ],
+          systemInstruction: `Bạn là giáo viên Toán THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
+          modelChain: GEMINI_FREE_MODEL_CHAIN,
+          temperature: 0.1,
+          firstChunkTimeoutMs: 14_000,
+          totalBudgetMs: 22_000,
+        });
+
+        for (const item of batchRes.data?.solved || []) {
+          const orig = finalExam[item.part]?.[item.index];
+          if (!orig) continue;
+          if (item.part === 'multiple_choice') {
+            const ans = String(item.correct_answer || '').trim().toUpperCase();
+            finalExam.multiple_choice[item.index] = {
+              ...(orig as ParsedExamData['multiple_choice'][number]),
+              correct_answer: (['A', 'B', 'C', 'D'].includes(ans) ? ans : 'A') as
+                | 'A'
+                | 'B'
+                | 'C'
+                | 'D',
+              explanation: normalizeQuestionContent(item.explanation || '').trim(),
+              answer_source: 'ai',
+            };
+          } else if (item.part === 'true_false') {
+            const origTf = orig as ParsedExamData['true_false'][number];
+            finalExam.true_false[item.index] = {
+              ...origTf,
+              statements: origTf.statements.map((st, sIdx) => ({
+                ...st,
+                is_true:
+                  item.statements?.find((s) => s.label === st.label)?.is_true ??
+                  item.statements?.[sIdx]?.is_true ??
+                  st.is_true,
+              })),
+              explanation: normalizeQuestionContent(item.explanation || '').trim(),
+              answer_source: 'ai',
+            };
+          } else if (item.part === 'short_answer') {
+            finalExam.short_answer[item.index] = {
+              ...(orig as ParsedExamData['short_answer'][number]),
+              correct_answer: String(item.correct_answer ?? '').trim(),
+              accepted_variants: Array.isArray(item.accepted_variants)
+                ? item.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
+                : [],
+              explanation: normalizeQuestionContent(item.explanation || '').trim(),
+              answer_source: 'ai',
+            };
+          } else {
+            finalExam.essay[item.index] = {
+              ...(orig as ParsedExamData['essay'][number]),
+              solution: normalizeQuestionContent(item.solution || '').trim(),
+              rubric: Array.isArray(item.rubric) && item.rubric.length > 0
+                ? item.rubric
+                : (orig as ParsedExamData['essay'][number]).rubric,
+              answer_source: 'ai',
+            };
+          }
+        }
+      } catch (err) {
+        console.warn('[parseExamWithGemini] Lỗi giải bổ sung hàng loạt câu khuyết đáp án:', err);
+      }
+    }
+  }
+
+  return finalExam;
 }
 
 export type ExamMatrixPartKey = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';

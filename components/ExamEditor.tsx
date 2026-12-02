@@ -34,6 +34,7 @@ import {
 import { ExportWordButton } from './ExportWordButton';
 import type { RenderedExamPage } from '@/lib/pdfClient';
 import type {
+  AnswerSource,
   CognitiveLevel,
   EssayQuestionInput,
   FunctionGraphData,
@@ -77,6 +78,19 @@ function renderCognitiveBadge(level?: CognitiveLevel) {
       className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tracking-tight ${cfg.className}`}
     >
       {level}
+    </span>
+  );
+}
+
+function renderAnswerSourceBadge(source?: AnswerSource) {
+  if (source !== 'file') return null;
+  return (
+    <span
+      title="Đáp án được ghép trực tiếp từ bảng đáp án hoặc đánh dấu trong file gốc"
+      className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700"
+    >
+      <CheckCircle2 className="h-3 w-3 text-emerald-600 shrink-0" />
+      <span>Đáp án từ file gốc</span>
     </span>
   );
 }
@@ -310,6 +324,7 @@ export function ExamEditor({
         ...replacementQ,
         question_number: index + 1,
         points: targetQ.points,
+        answer_source: 'ai',
       };
       onChange({
         ...exam,
@@ -369,6 +384,7 @@ export function ExamEditor({
         ...solvedQ,
         question_number: index + 1,
         points: targetQ.points,
+        answer_source: 'ai',
         ...(targetQ.figure_url ? { figure_url: targetQ.figure_url } : {}),
         ...(targetQ.figure_svg ? { figure_svg: targetQ.figure_svg } : {}),
         ...(targetQ.figure_page ? { figure_page: targetQ.figure_page } : {}),
@@ -709,6 +725,7 @@ export function ExamEditor({
                 })}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                {renderAnswerSourceBadge(q.answer_source)}
                 {renderRegenerateButton('multiple_choice', idx)}
                 {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -894,6 +911,7 @@ export function ExamEditor({
                 })}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                {renderAnswerSourceBadge(q.answer_source)}
                 {renderRegenerateButton('true_false', idx)}
                 {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -1069,6 +1087,7 @@ export function ExamEditor({
                 })}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                {renderAnswerSourceBadge(q.answer_source)}
                 {renderRegenerateButton('short_answer', idx)}
                 {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -1232,6 +1251,7 @@ export function ExamEditor({
                 })}
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                {renderAnswerSourceBadge(q.answer_source)}
                 {renderRegenerateButton('essay', idx)}
                 {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">

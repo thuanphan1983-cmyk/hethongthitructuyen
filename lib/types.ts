@@ -2,6 +2,10 @@ export type QuestionPart = 'multiple_choice' | 'true_false' | 'short_answer' | '
 
 export type CognitiveLevel = 'NB' | 'TH' | 'VD' | 'VDC';
 
+export type ExamParseMode = 'extract_with_answers' | 'extract_and_solve';
+
+export type AnswerSource = 'file' | 'ai';
+
 export interface VariationTableData {
   x_values: string[];
   y_prime_signs: string[];
@@ -64,6 +68,7 @@ export interface MultipleChoiceQuestionInput {
   scratchpad_calculation?: string;
   correct_answer: 'A' | 'B' | 'C' | 'D';
   explanation: string;
+  answer_source?: AnswerSource;
 }
 
 export interface TrueFalseQuestionInput {
@@ -82,6 +87,7 @@ export interface TrueFalseQuestionInput {
   scratchpad_calculation?: string;
   statements: TrueFalseStatement[];
   explanation: string;
+  answer_source?: AnswerSource;
 }
 
 export interface ShortAnswerQuestionInput {
@@ -101,6 +107,7 @@ export interface ShortAnswerQuestionInput {
   correct_answer: string;
   accepted_variants: string[];
   explanation: string;
+  answer_source?: AnswerSource;
 }
 
 export interface EssayQuestionInput {
@@ -119,6 +126,7 @@ export interface EssayQuestionInput {
   scratchpad_calculation?: string;
   solution: string;
   rubric: EssayRubricStep[];
+  answer_source?: AnswerSource;
 }
 
 export interface ParsedExamData {
@@ -128,6 +136,9 @@ export interface ParsedExamData {
   true_false: TrueFalseQuestionInput[];
   short_answer: ShortAnswerQuestionInput[];
   essay: EssayQuestionInput[];
+  parse_mode?: ExamParseMode;
+  model_used?: string;
+  skipped_deep_solve?: boolean;
 }
 
 export type TeacherRole = 'super_admin' | 'teacher';
@@ -204,6 +215,7 @@ export interface ExamQuestionAnswer {
   explanation?: string;
   solution?: string;
   rubric?: EssayRubricStep[];
+  answer_source?: AnswerSource;
 }
 
 export interface ExamQuestionRecord {

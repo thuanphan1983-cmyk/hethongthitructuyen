@@ -39,7 +39,7 @@ import {
 } from '@/lib/db';
 import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
 import { SAMPLE_MATH_12_EXAM } from '@/lib/sampleData';
-import type { ExamRecord, ParsedExamData } from '@/lib/types';
+import type { ExamParseMode, ExamRecord, ParsedExamData } from '@/lib/types';
 
 const EMPTY_EXAM: ParsedExamData = {
   title: 'Đề kiểm tra môn Toán',
@@ -87,6 +87,14 @@ export default function CreateExamPage() {
   const [createMode, setCreateMode] = useState<'upload' | 'matrix'>('upload');
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
+  const [parseSummary, setParseSummary] = useState<{
+    fileCount: number;
+    totalCount: number;
+    skippedDeepSolve: boolean;
+    modelUsed: string;
+    mode: ExamParseMode;
+  } | null>(null);
   const [sourcePages, setSourcePages] = useState<RenderedExamPage[]>([]);
   const [parsing, setParsing] = useState(false);
   const [parsingStatus, setParsingStatus] = useState<string>('');
@@ -170,6 +178,7 @@ export default function CreateExamPage() {
     setParsing(true);
     setParsingStatus('Đang chuẩn bị tài liệu đề thi...');
     setParseError(null);
+    setParseSummary(null);
     setSavedExamId(null);
     setSaveMessage(null);
     setEditingExamId(null);
@@ -194,14 +203,19 @@ export default function CreateExamPage() {
       }
 
       setParsingStatus(
-        renderedPages.length > 0
-          ? `Gemini AI đang đọc ${renderedPages.length} trang đề, giải toán & xác định tọa độ hình minh họa...`
-          : 'Gemini AI đang bóc tách nội dung Word, giữ ảnh gốc & lập đáp án...'
+        parseMode === 'extract_with_answers'
+          ? renderedPages.length > 0
+            ? `Gemini 3.5 Flash-Lite đang bóc tách nguyên văn ${renderedPages.length} trang & khớp đáp án có sẵn từ file (3–5 giây)...`
+            : 'Gemini 3.5 Flash-Lite đang bóc tách nguyên văn Word, giữ ảnh gốc & ghép đáp án từ file (3–5 giây)...'
+          : renderedPages.length > 0
+            ? `Gemini AI đang đọc ${renderedPages.length} trang đề, giải toán & xác định tọa độ hình minh họa...`
+            : 'Gemini AI đang bóc tách nội dung Word, giữ ảnh gốc & tự giải toàn bộ đáp án...'
       );
 
       const sendParseRequest = async () => {
         const formData = new FormData();
         formData.append('fileName', rawFile.name);
+        formData.append('parseMode', parseMode);
         if (renderedPages.length > 0) {
           renderedPages.forEach((p) => {
             formData.append('pages', p.uploadFile);
@@ -223,10 +237,20 @@ export default function CreateExamPage() {
         });
 
         const rawResponseText = await response.text();
-        let payload: { exam?: ParsedExamData; error?: string } = {};
+        let payload: {
+          exam?: ParsedExamData;
+          error?: string;
+          modelUsed?: string;
+          skippedDeepSolve?: boolean;
+        } = {};
         try {
           payload = rawResponseText
-            ? (JSON.parse(rawResponseText) as { exam?: ParsedExamData; error?: string })
+            ? (JSON.parse(rawResponseText) as {
+                exam?: ParsedExamData;
+                error?: string;
+                modelUsed?: string;
+                skippedDeepSolve?: boolean;
+              })
             : {};
         } catch {
           throw new Error(
@@ -268,6 +292,21 @@ export default function CreateExamPage() {
           (msg) => setParsingStatus(msg)
         );
       }
+
+      const allQs = [
+        ...finalExam.multiple_choice,
+        ...finalExam.true_false,
+        ...finalExam.short_answer,
+        ...finalExam.essay,
+      ];
+      const fileCount = allQs.filter((q) => q.answer_source === 'file').length;
+      setParseSummary({
+        fileCount,
+        totalCount: allQs.length,
+        skippedDeepSolve: Boolean(payload.skippedDeepSolve ?? finalExam.skipped_deep_solve),
+        modelUsed: payload.modelUsed || finalExam.model_used || 'gemini-3.5-flash-lite',
+        mode: parseMode,
+      });
 
       setExamData(finalExam);
       setGeneratedModelInfo(null);
@@ -786,7 +825,88 @@ export default function CreateExamPage() {
 
         {/* Tab 1: Upload Zone */}
         {createMode === 'upload' && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
+            {/* Tùy chọn 2 chế độ bóc tách file */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                  Chọn chế độ bóc tách đề từ file
+                </p>
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                  Khuyên dùng Chế độ 1 nếu file đã có sẵn đáp án
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  disabled={parsing}
+                  onClick={() => setParseMode('extract_with_answers')}
+                  className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-all ${
+                    parseMode === 'extract_with_answers'
+                      ? 'border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-500/20 shadow-xs'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  } disabled:opacity-60`}
+                >
+                  <span
+                    className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                      parseMode === 'extract_with_answers'
+                        ? 'border-emerald-600 bg-emerald-600'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  >
+                    {parseMode === 'extract_with_answers' && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                    )}
+                  </span>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900">
+                        Chế độ 1 (Ưu tiên): Bóc tách đề &amp; Lấy đáp án có sẵn trong file
+                      </span>
+                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                        Nhanh 5x
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      AI không tự giải lại — giữ 100% nguyên văn câu hỏi, hình vẽ và ghép đúng đáp án/lời giải sẵn có ở cuối file (chỉ giải bổ sung nếu có câu bị khuyết đáp án).
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={parsing}
+                  onClick={() => setParseMode('extract_and_solve')}
+                  className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-all ${
+                    parseMode === 'extract_and_solve'
+                      ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-xs'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  } disabled:opacity-60`}
+                >
+                  <span
+                    className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                      parseMode === 'extract_and_solve'
+                        ? 'border-blue-600 bg-blue-600'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  >
+                    {parseMode === 'extract_and_solve' && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                    )}
+                  </span>
+                  <div className="space-y-1">
+                    <span className="block text-xs sm:text-sm font-bold text-slate-900">
+                      Chế độ 2: Bóc tách đề &amp; Yêu cầu AI tự giải toàn bộ
+                    </span>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      Dùng khi file tải lên là đề trắng chưa có bảng đáp án hoặc giáo viên muốn AI tự giải chi tiết toàn bộ đề.
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </div>
+
             <label
               className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center cursor-pointer transition-colors ${
                 parsing
@@ -815,7 +935,7 @@ export default function CreateExamPage() {
                   <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
                     <Sparkles className="h-3.5 w-3.5 text-blue-600" />
                     <span>
-                      File Word (.docx) được trích xuất nội dung + ảnh công thức bằng Mammoth trước khi gửi AI
+                      File Word (.docx) được trích xuất nguyên văn + ảnh gốc từ XML trước khi gửi AI ({parseMode === 'extract_with_answers' ? 'Ưu tiên lấy đáp án sẵn' : 'AI tự giải toàn bộ'})
                     </span>
                   </p>
                 </>
@@ -836,10 +956,29 @@ export default function CreateExamPage() {
               />
             </label>
 
-            {selectedFile && !parsing && !parseError && (
-              <p className="text-xs text-slate-600">
-                File vừa xử lý: <span className="font-semibold text-slate-900">{selectedFile.name}</span>
-              </p>
+            {selectedFile && !parsing && !parseError && parseSummary && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span>
+                    Đã bóc tách <strong className="font-bold">{selectedFile.name}</strong> ({parseSummary.totalCount} câu · <code className="font-mono font-semibold">{parseSummary.modelUsed}</code>):{' '}
+                    {parseSummary.mode === 'extract_with_answers' ? (
+                      parseSummary.skippedDeepSolve && parseSummary.fileCount === parseSummary.totalCount ? (
+                        <>
+                          <strong className="text-emerald-800">{parseSummary.fileCount}/{parseSummary.totalCount} câu</strong> đã lấy đúng <strong>&quot;Đáp án từ file gốc&quot;</strong> (bỏ qua bước tự giải lại để hiển thị tức thì).
+                        </>
+                      ) : (
+                        <>
+                          <strong>{parseSummary.fileCount}/{parseSummary.totalCount} câu</strong> lấy đáp án từ file gốc;{' '}
+                          <strong>{Math.max(0, parseSummary.totalCount - parseSummary.fileCount)} câu</strong> bị khuyết đã được AI tự giải bổ sung.
+                        </>
+                      )
+                    ) : (
+                      <>đã bóc tách nguyên văn và tự giải toàn bộ bằng AI.</>
+                    )}
+                  </span>
+                </div>
+              </div>
             )}
 
             {parseError && (

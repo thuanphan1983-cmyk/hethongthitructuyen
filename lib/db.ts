@@ -553,7 +553,11 @@ export async function saveExamWithQuestions(
         question_number: idx + 1,
         points: Number(q.points) || 0.25,
         content: { prompt: q.prompt, ...figureFields(q), options: q.options },
-        answer: { correct: q.correct_answer, explanation: q.explanation },
+        answer: {
+          correct: q.correct_answer,
+          explanation: q.explanation,
+          ...(q.answer_source ? { answer_source: q.answer_source } : {}),
+        },
         created_at: now,
       });
     });
@@ -582,7 +586,11 @@ export async function saveExamWithQuestions(
             text: st.text,
           })),
         },
-        answer: { statements: statementAnswers, explanation: q.explanation },
+        answer: {
+          statements: statementAnswers,
+          explanation: q.explanation,
+          ...(q.answer_source ? { answer_source: q.answer_source } : {}),
+        },
         created_at: now,
       });
     });
@@ -599,6 +607,7 @@ export async function saveExamWithQuestions(
           correct: q.correct_answer,
           accepted_variants: q.accepted_variants,
           explanation: q.explanation,
+          ...(q.answer_source ? { answer_source: q.answer_source } : {}),
         },
         created_at: now,
       });
@@ -612,7 +621,11 @@ export async function saveExamWithQuestions(
         question_number: idx + 1,
         points: Number(q.points) || 1.0,
         content: { prompt: q.prompt, ...figureFields(q) },
-        answer: { solution: q.solution, rubric: q.rubric },
+        answer: {
+          solution: q.solution,
+          rubric: q.rubric,
+          ...(q.answer_source ? { answer_source: q.answer_source } : {}),
+        },
         created_at: now,
       });
     });
