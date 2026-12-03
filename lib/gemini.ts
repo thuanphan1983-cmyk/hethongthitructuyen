@@ -5106,6 +5106,7 @@ ${params.questionPrompt || '(Xem câu hỏi trong đề)'}
 
 ${guideSections.length > 0 ? `${guideSections.join('\n\n')}\n\n` : ''}Yêu cầu:
 - Đọc ảnh bài làm viết tay đính kèm của học sinh.
+- Tự nhận diện hướng chữ đúng: nếu ảnh bài làm bị xoay nghiêng (90°/270°) hoặc lộn ngược đầu (180°), hãy tự xác định đúng chiều chữ viết, lề trang và dòng kẻ vở trước khi đọc nội dung và chấm điểm, tuyệt đối không đọc ngược làm sai số hay sai công thức.
 - Đánh giá trực tiếp mức độ đúng của bài làm (nếu học sinh giải cách khác đúng Toán học vẫn cho điểm tương ứng).
 - Trả về JSON gồm:
   + "score": điểm gợi ý dạng số từ 0 đến ${maxScore} (làm tròn tối đa 2 chữ số thập phân).
@@ -5122,7 +5123,7 @@ ${guideSections.length > 0 ? `${guideSections.join('\n\n')}\n\n` : ''}Yêu cầu
     allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: [{ text: promptText }, ...cleanImages],
     systemInstruction:
-      'Bạn là giáo viên Toán THPT chấm bài tự luận trực tiếp, khách quan và gọn gàng. Chỉ trả về điểm gợi ý và nhận xét súc tích để giáo viên tham khảo.',
+      'Bạn là giáo viên Toán THPT chấm bài tự luận trực tiếp, khách quan và gọn gàng. Nếu ảnh bài làm bị nghiêng hoặc lộn ngược, hãy tự xác định đúng chiều chữ viết và dòng kẻ vở trước khi đọc nội dung, rồi trả về điểm gợi ý và nhận xét súc tích để giáo viên tham khảo.',
     responseSchema: SIMPLE_ESSAY_GRADE_SCHEMA,
     temperature: 0.1,
     maxOutputTokens: 2048,
