@@ -2,10 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
 import { sanitizeAiSourceQuestion, VALID_QUESTION_PARTS } from '@/lib/examMapper';
 import {
-  GeminiApiError,
   regenerateSingleQuestionWithGemini,
   type SingleQuestionRegenerateMode,
 } from '@/lib/gemini';
+import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import type { QuestionPart } from '@/lib/types';
 
 export const maxDuration = 60;
@@ -115,11 +115,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (err: unknown) {
     console.error('Lỗi /api/exams/regenerate-question:', err);
-    const status = err instanceof GeminiApiError ? err.status : 500;
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : 'Lỗi AI khi tạo câu hỏi thay thế.';
-    return NextResponse.json({ error: message }, { status });
+    const { status, body } = buildGeminiErrorPayload(
+      err,
+      'Lỗi AI khi tạo câu hỏi thay thế.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

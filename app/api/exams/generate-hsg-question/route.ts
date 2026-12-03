@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
-import { GeminiApiError } from '@/lib/gemini';
+import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import {
   generateSingleHsgQuestionWithPythonGemini,
   planHsgExamWithGemini,
@@ -104,11 +104,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (err: unknown) {
     console.error('Lỗi /api/exams/generate-hsg-question:', err);
-    const status = err instanceof GeminiApiError ? err.status : 500;
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : 'Lỗi AI khi biên soạn câu hỏi Học sinh giỏi.';
-    return NextResponse.json({ error: message }, { status });
+    const { status, body } = buildGeminiErrorPayload(
+      err,
+      'Lỗi AI khi biên soạn câu hỏi Học sinh giỏi.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

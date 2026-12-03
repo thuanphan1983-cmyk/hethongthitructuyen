@@ -25,6 +25,10 @@ import { useSupabase } from './SupabaseProvider';
 import { serializeQuestionForAi } from '@/lib/examMapper';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import {
+  isDailyQuotaExhaustedError,
+  sanitizeFriendlyErrorMessage,
+} from '@/lib/geminiError';
+import {
   clearSessionCheckpoint,
   collectExamTopicSnippets,
   HSG_CHECKPOINT_STORAGE_KEY,
@@ -478,16 +482,19 @@ export function HsgExamCreator({
         };
 
         if (!solveRes.ok || !solveJson.question) {
-          if (
-            solveRes.status === 400 &&
-            (solveJson.code === 'MISSING_TEACHER_GEMINI_KEY' ||
-              /gemini api key/i.test(solveJson.error || ''))
-          ) {
-            openGeminiKeyModal(solveJson.error);
-          }
-          throw new Error(
-            solveJson.error || `Lỗi giải Câu ${i + 1}/${queue.length} bằng Python & Gemini Pro.`
+          const cleanErr = sanitizeFriendlyErrorMessage(
+            { message: solveJson.error, status: solveRes.status, code: solveJson.code },
+            `Lỗi giải Câu ${i + 1}/${queue.length} bằng Python & Gemini Pro.`
           );
+          if (
+            isDailyQuotaExhaustedError({ message: solveJson.error, code: solveJson.code }) ||
+            (solveRes.status === 400 &&
+              (solveJson.code === 'MISSING_TEACHER_GEMINI_KEY' ||
+                /gemini api key/i.test(solveJson.error || '')))
+          ) {
+            openGeminiKeyModal(cleanErr);
+          }
+          throw new Error(cleanErr);
         }
 
         if (solveJson.modelUsed) {
@@ -566,7 +573,7 @@ export function HsgExamCreator({
           : `Đã bóc tách & giải chuyên sâu bằng Python thành công ${completedLabels.length}/${queue.length} câu (${lastModel}).`
       );
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Lỗi xử lý đề thi Học sinh giỏi.';
+      const errMsg = sanitizeFriendlyErrorMessage(err, 'Lỗi xử lý đề thi Học sinh giỏi.');
       const solvedCount = completedLabels.length;
       if (shouldActivateCheckpoint(solvedCount, queue.length, activeIdx)) {
         const pausedState: HsgSolveCheckpointState = {
@@ -703,7 +710,7 @@ export function HsgExamCreator({
           currentExam.short_answer.length +
           currentExam.essay.length;
         setSummaryMsg(
-          `Đã bóc tách nguyên văn ${totalQs} câu từ "${displayFileName}" và ghép đáp án/thang điểm trực tiếp từ file gốc (${parseJson.modelUsed || 'gemini-3.5-flash-lite'}).`
+          `Đã bóc tách nguyên văn ${totalQs} câu từ "${displayFileName}" và ghép đáp án/thang điểm trực tiếp từ file gốc (${parseJson.modelUsed || 'gemini-2.5-flash-lite'}).`
         );
         setBusy(false);
         setStatusMsg('');
@@ -747,7 +754,7 @@ export function HsgExamCreator({
       );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Lỗi xử lý đề thi Học sinh giỏi.'
+        sanitizeFriendlyErrorMessage(err, 'Lỗi xử lý đề thi Học sinh giỏi.')
       );
       setBusy(false);
       setStatusMsg('');
@@ -823,16 +830,19 @@ export function HsgExamCreator({
         };
 
         if (!genRes.ok || !genJson.question) {
-          if (
-            genRes.status === 400 &&
-            (genJson.code === 'MISSING_TEACHER_GEMINI_KEY' ||
-              /gemini api key/i.test(genJson.error || ''))
-          ) {
-            openGeminiKeyModal(genJson.error);
-          }
-          throw new Error(
-            genJson.error || `Không thể biên soạn Câu ${i + 1}/${plan.slots.length}.`
+          const cleanErr = sanitizeFriendlyErrorMessage(
+            { message: genJson.error, status: genRes.status, code: genJson.code },
+            `Không thể biên soạn Câu ${i + 1}/${plan.slots.length}.`
           );
+          if (
+            isDailyQuotaExhaustedError({ message: genJson.error, code: genJson.code }) ||
+            (genRes.status === 400 &&
+              (genJson.code === 'MISSING_TEACHER_GEMINI_KEY' ||
+                /gemini api key/i.test(genJson.error || '')))
+          ) {
+            openGeminiKeyModal(cleanErr);
+          }
+          throw new Error(cleanErr);
         }
 
         if (genJson.modelUsed) {
@@ -905,7 +915,7 @@ export function HsgExamCreator({
           : `Đã biên soạn & kiểm chứng bằng Python hoàn chỉnh ${completedLabels.length} câu Tự luận HSG (${initialState.totalPoints} điểm · ${lastModel}).`
       );
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Lỗi biên soạn đề thi Học sinh giỏi.';
+      const errMsg = sanitizeFriendlyErrorMessage(err, 'Lỗi biên soạn đề thi Học sinh giỏi.');
       const doneCount = workingExam.essay.length;
       if (shouldActivateCheckpoint(doneCount, plan.slots.length, activeIdx)) {
         const pausedState: HsgGenerateCheckpointState = {
@@ -1016,7 +1026,7 @@ export function HsgExamCreator({
       );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Lỗi biên soạn đề thi Học sinh giỏi.'
+        sanitizeFriendlyErrorMessage(err, 'Lỗi biên soạn đề thi Học sinh giỏi.')
       );
       setBusy(false);
       setStatusMsg('');

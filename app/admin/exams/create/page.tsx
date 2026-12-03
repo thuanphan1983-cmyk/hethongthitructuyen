@@ -28,6 +28,10 @@ import { ExportWordButton } from '@/components/ExportWordButton';
 import { useSupabase } from '@/components/SupabaseProvider';
 import { examQuestionsToParsedData } from '@/lib/examMapper';
 import {
+  isDailyQuotaExhaustedError,
+  sanitizeFriendlyErrorMessage,
+} from '@/lib/geminiError';
+import {
   appendPartQuestionsImmutable,
   clearSessionCheckpoint,
   collectExamTopicSnippets,
@@ -376,7 +380,7 @@ export default function CreateExamPage() {
         fileCount,
         totalCount: allQs.length,
         skippedDeepSolve: Boolean(payload.skippedDeepSolve ?? finalExam.skipped_deep_solve),
-        modelUsed: payload.modelUsed || finalExam.model_used || 'gemini-3.5-flash-lite',
+        modelUsed: payload.modelUsed || finalExam.model_used || 'gemini-2.5-flash-lite',
         mode: parseMode,
       });
 
@@ -384,7 +388,7 @@ export default function CreateExamPage() {
       setGeneratedModelInfo(null);
     } catch (err) {
       setParseError(
-        err instanceof Error ? err.message : 'Lỗi kết nối tới Gemini API.'
+        sanitizeFriendlyErrorMessage(err, 'Lỗi kết nối tới Gemini API.')
       );
     } finally {
       setParsing(false);
@@ -405,14 +409,18 @@ export default function CreateExamPage() {
     }
   };
 
-  const callMatrixWithOverloadRetry = async <T extends { error?: string }>(
+  const callMatrixWithOverloadRetry = async <T extends { error?: string; code?: string }>(
     doFetch: () => Promise<Response>,
     retryNotice: string
   ): Promise<T> => {
     let response = await doFetch();
     let payload = await parseMatrixJsonResponse<T>(response);
 
-    if ((response.status === 503 || response.status === 429) && payload.error) {
+    if (
+      (response.status === 503 || response.status === 429) &&
+      payload.error &&
+      !isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })
+    ) {
       setMatrixStatus(retryNotice);
       await new Promise((resolve) => setTimeout(resolve, 1200));
       response = await doFetch();
@@ -420,9 +428,14 @@ export default function CreateExamPage() {
     }
 
     if (!response.ok) {
-      throw new Error(
-        payload.error || `Không thể sinh đề thi từ ma trận (HTTP ${response.status}).`
+      const cleanErr = sanitizeFriendlyErrorMessage(
+        { message: payload.error, status: response.status, code: payload.code },
+        `Không thể sinh đề thi từ ma trận (HTTP ${response.status}).`
       );
+      if (isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })) {
+        openGeminiKeyModal(cleanErr);
+      }
+      throw new Error(cleanErr);
     }
     return payload;
   };
@@ -436,7 +449,7 @@ export default function CreateExamPage() {
     let currentExam = initialState.accumulatedExam;
     const completedLabels = [...initialState.completedLabels];
     let generatedTopics = collectExamTopicSnippets(currentExam, 28);
-    let lastModelUsed = initialState.lastModelUsed || 'gemini-3.5-flash-lite';
+    let lastModelUsed = initialState.lastModelUsed || 'gemini-2.5-flash-lite';
     let currentWaveIdx = initialState.nextWaveIndex;
 
     setGeneratingMatrix(true);
@@ -464,6 +477,7 @@ export default function CreateExamPage() {
             sections?: Partial<Record<QuestionPart, ParsedExamData[QuestionPart]>>;
             modelUsed?: string;
             error?: string;
+            code?: string;
           }>(
             () =>
               fetch('/api/exams/generate-from-matrix', {
@@ -494,7 +508,7 @@ export default function CreateExamPage() {
                   })),
                 }),
               }),
-            `Đang thử lại ${wave.chipLabel} bằng model dự phòng (gemini-3.5-flash-lite)...`
+            `Đang thử lại ${wave.chipLabel} bằng model dự phòng (gemini-2.5-flash-lite)...`
           );
 
           let waveTotalQs = 0;
@@ -515,6 +529,7 @@ export default function CreateExamPage() {
             questions?: ParsedExamData[QuestionPart];
             modelUsed?: string;
             error?: string;
+            code?: string;
           }>(
             () =>
               fetch('/api/exams/generate-from-matrix', {
@@ -543,7 +558,7 @@ export default function CreateExamPage() {
                   geminiApiKey: savedKey || undefined,
                 }),
               }),
-            `Đang thử lại ${wave.chipLabel} bằng model dự phòng (gemini-3.5-flash-lite)...`
+            `Đang thử lại ${wave.chipLabel} bằng model dự phòng (gemini-2.5-flash-lite)...`
           );
 
           const rawQs = Array.isArray(sectionPayload.questions)
@@ -585,7 +600,7 @@ export default function CreateExamPage() {
       });
       setGeneratedModelInfo(lastModelUsed);
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Lỗi kết nối tới Gemini API.';
+      const errMsg = sanitizeFriendlyErrorMessage(err, 'Lỗi kết nối tới Gemini API.');
       const completedCount = countParsedExamQuestions(currentExam);
       if (shouldActivateCheckpoint(completedCount, initialState.totalCount, currentWaveIdx)) {
         const pausedCheckpoint: MatrixCheckpointState = {
@@ -821,13 +836,13 @@ export default function CreateExamPage() {
           completedLabels: [],
           generatedTopics: [],
           totalCount: Math.max(1, totalCount),
-          lastModelUsed: planPayload.modelUsed || 'gemini-3.5-flash-lite',
+          lastModelUsed: planPayload.modelUsed || 'gemini-2.5-flash-lite',
         },
         savedKey
       );
     } catch (err) {
       setMatrixError(
-        err instanceof Error ? err.message : 'Lỗi kết nối tới Gemini API.'
+        sanitizeFriendlyErrorMessage(err, 'Lỗi kết nối tới Gemini API.')
       );
       setGeneratingMatrix(false);
       setMatrixStatus('');

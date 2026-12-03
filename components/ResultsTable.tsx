@@ -41,6 +41,12 @@ import {
   updateSubmissionScore,
 } from '@/lib/db';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
+import {
+  GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
+  isDailyQuotaExhaustedError,
+  isRateLimitOrOverloadMessage,
+  sanitizeFriendlyErrorMessage,
+} from '@/lib/geminiError';
 import { compressHandwritingToBase64 } from '@/lib/imageCompression';
 import type {
   ClassRecord,
@@ -80,6 +86,9 @@ class EssayGradeHttpError extends Error {
 }
 
 function isCooldownEligibleError(err: unknown): boolean {
+  if (isDailyQuotaExhaustedError(err)) {
+    return false;
+  }
   if (err instanceof EssayGradeHttpError) {
     if (err.status === 401 || err.status === 403 || err.code === 'MISSING_TEACHER_GEMINI_KEY') {
       return false;
@@ -91,13 +100,10 @@ function isCooldownEligibleError(err: unknown): boolean {
   const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
   if (/api key|không hợp lệ|chưa lưu google gemini/i.test(msg)) return false;
   return (
-    msg.includes('429') ||
-    msg.includes('503') ||
+    isRateLimitOrOverloadMessage(msg) ||
     msg.includes('504') ||
     msg.includes('quá tải') ||
     msg.includes('hạn mức') ||
-    msg.includes('quota') ||
-    msg.includes('resource_exhausted') ||
     msg.includes('network') ||
     msg.includes('fetch') ||
     msg.includes('timeout') ||
@@ -124,11 +130,15 @@ async function postGradeEssayOnce<T>(body: Record<string, unknown>): Promise<T> 
   };
 
   if (!response.ok) {
-    throw new EssayGradeHttpError(
-      payload.error || `Lỗi chấm bài tự luận bằng AI (HTTP ${response.status}).`,
-      response.status,
-      payload.code
+    const cleanErr = sanitizeFriendlyErrorMessage(
+      {
+        message: payload.error || `Lỗi chấm bài tự luận bằng AI (HTTP ${response.status}).`,
+        status: response.status,
+        code: payload.code,
+      },
+      `Lỗi chấm bài tự luận bằng AI (HTTP ${response.status}).`
     );
+    throw new EssayGradeHttpError(cleanErr, response.status, payload.code);
   }
 
   return payload;
@@ -592,8 +602,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         );
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Lỗi khi gọi AI chấm lại.';
-      if (/chưa lưu google gemini api key|gemini api key cá nhân/i.test(msg)) {
+      const msg = sanitizeFriendlyErrorMessage(err, 'Lỗi khi gọi AI chấm lại.');
+      if (
+        isDailyQuotaExhaustedError(err) ||
+        /chưa lưu google gemini api key|gemini api key cá nhân/i.test(msg)
+      ) {
         openGeminiKeyModal(msg);
       }
       setModalNotice(msg);
@@ -736,7 +749,23 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           });
         }
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Lỗi kết nối.';
+        const errMsg = sanitizeFriendlyErrorMessage(err, 'Lỗi kết nối.');
+        if (isDailyQuotaExhaustedError(err)) {
+          clearBatchTimers();
+          setBatchState({
+            queue,
+            nextIndex: i,
+            savedCount,
+            total: queue.length,
+            currentStudentName: studentName,
+            phase: 'paused',
+            cooldownSeconds: 0,
+            lastError: GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
+          });
+          setTableNotice(GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE);
+          openGeminiKeyModal(GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE);
+          return;
+        }
         if (/chưa lưu google gemini api key|gemini api key cá nhân/i.test(errMsg)) {
           openGeminiKeyModal(errMsg);
           setBatchState(null);
@@ -1098,24 +1127,29 @@ export function ResultsTable({ examId }: ResultsTableProps) {
             </div>
           </div>
 
-          <div className="space-y-1">
-            <div className="h-2 w-full rounded-full bg-white/80 border border-slate-200 overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-300 ${
-                  batchState.phase === 'cooldown' || batchState.phase === 'paused'
-                    ? 'bg-amber-500'
-                    : 'bg-blue-600'
-                }`}
-                style={{
-                  width: `${
-                    batchState.total > 0
-                      ? Math.min(100, Math.round((batchState.savedCount / batchState.total) * 100))
-                      : 0
-                  }%`,
-                }}
-              />
+            <div className="space-y-1">
+              <div className="h-2 w-full rounded-full bg-white/80 border border-slate-200 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    batchState.phase === 'cooldown' || batchState.phase === 'paused'
+                      ? 'bg-amber-500'
+                      : 'bg-blue-600'
+                  }`}
+                  style={{
+                    width: `${
+                      batchState.total > 0
+                        ? Math.min(100, Math.round((batchState.savedCount / batchState.total) * 100))
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+              {batchState.lastError && batchState.phase === 'paused' && (
+                <p className="text-xs text-rose-700 font-medium pt-1">
+                  {batchState.lastError}
+                </p>
+              )}
             </div>
-          </div>
         </div>
       )}
 

@@ -1,4 +1,22 @@
-import { GoogleGenAI, Part, Schema, ThinkingLevel, Type } from '@google/genai';
+import {
+  GoogleGenAI,
+  type GenerateContentResponse,
+  Part,
+  Schema,
+  ThinkingLevel,
+  Type,
+} from '@google/genai';
+import {
+  GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
+  extractGeminiRawErrorText,
+  formatUserFriendlyGeminiError,
+  isAuthErrorMessage,
+  isModelNotFoundOrDeprecatedError,
+  isPerDayQuotaErrorMessage,
+  isPerMinuteQuotaErrorMessage,
+  isRateLimitOrOverloadMessage,
+  isTimeoutErrorMessage,
+} from './geminiError';
 import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
@@ -28,120 +46,67 @@ export interface GeminiModelAttempt {
   model: string;
   thinkingBudget?: number;
   thinkingLevel?: ThinkingLevel;
+  useCodeExecution?: boolean;
+  label?: string;
+  allowPerMinuteRetry?: boolean;
 }
 
 export type GeminiModelCandidate = string | GeminiModelAttempt;
 
+// Chuỗi Model thực tế hạn mức cao nhất của Google AI Studio Free Tier
 export const GEMINI_FREE_MODEL_CHAIN = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
-  'gemini-3.8-flash',
-  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
 ] as const;
 
 export const GEMINI_MATRIX_MODEL_CHAIN = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
-  'gemini-3.8-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
 ] as const;
 
 export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
-  { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.MEDIUM },
-  { model: 'gemini-3.6-flash', thinkingLevel: ThinkingLevel.MEDIUM },
-  { model: 'gemini-3.8-flash' },
-  { model: 'gemini-3.6-flash' },
-  { model: 'gemini-2.5-pro' },
-  { model: 'gemini-3.5-flash-lite' },
+  { model: 'gemini-2.5-pro', thinkingBudget: 8192 },
+  { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
+  { model: 'gemini-2.5-flash-lite' },
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
   'gemini-2.5-pro',
-  'gemini-3.5-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ] as const;
 
 export const GEMINI_ESSAY_PRO_MODEL = 'gemini-2.5-pro';
-export const GEMINI_ESSAY_FLASH_FALLBACK_MODEL = 'gemini-3.5-flash';
+export const GEMINI_ESSAY_FLASH_FALLBACK_MODEL = 'gemini-2.5-flash';
+export const GEMINI_ESSAY_LITE_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
 
+export {
+  GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
+  extractGeminiRawErrorText,
+  formatUserFriendlyGeminiError,
+  isAuthErrorMessage,
+  isModelNotFoundOrDeprecatedError,
+  isPerDayQuotaErrorMessage,
+  isPerMinuteQuotaErrorMessage,
+  isRateLimitOrOverloadMessage,
+};
+
 export class GeminiApiError extends Error {
   status: number;
+  code?: string;
 
-  constructor(message: string, status = 500) {
+  constructor(message: string, status = 500, code?: string) {
     super(message);
     this.name = 'GeminiApiError';
     this.status = status;
+    this.code = code;
   }
-}
-
-export function isRateLimitOrOverloadMessage(msg: string): boolean {
-  const lower = msg.toLowerCase();
-  return (
-    /(?:\b(?:429|503)\b|"code"\s*:\s*(?:429|503)\b)/i.test(msg) ||
-    lower.includes('resource_exhausted') ||
-    lower.includes('rate limit') ||
-    lower.includes('quota') ||
-    lower.includes('overloaded') ||
-    lower.includes('high demand') ||
-    lower.includes('unavailable') ||
-    lower.includes('too many requests')
-  );
-}
-
-export function isAuthErrorMessage(msg: string, errorObj?: unknown): boolean {
-  if (isRateLimitOrOverloadMessage(msg)) {
-    return false;
-  }
-  const status =
-    errorObj && typeof errorObj === 'object' && 'status' in errorObj
-      ? Number((errorObj as { status?: unknown }).status)
-      : NaN;
-  if (status === 401 || status === 403) {
-    return true;
-  }
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('api_key_invalid') ||
-    lower.includes('api key not valid') ||
-    lower.includes('invalid api key') ||
-    lower.includes('permission_denied') ||
-    lower.includes('unauthenticated') ||
-    /(?:"code"\s*:\s*401\b|\bstatus\s*[:=]\s*401\b|\bhttp\s*401\b)/i.test(msg)
-  );
-}
-
-function isTimeoutErrorMessage(msg: string): boolean {
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('timeout') ||
-    lower.includes('timed out') ||
-    lower.includes('aborterror') ||
-    lower.includes('abort') ||
-    /\b504\b/.test(msg)
-  );
-}
-
-export function isModelNotFoundOrDeprecatedError(msg: string, errorObj?: unknown): boolean {
-  const status =
-    errorObj && typeof errorObj === 'object' && 'status' in errorObj
-      ? Number((errorObj as { status?: unknown }).status)
-      : NaN;
-  if (status === 404) {
-    return true;
-  }
-  const lower = msg.toLowerCase();
-  return (
-    /\b404\b/.test(msg) ||
-    lower.includes('not_found') ||
-    lower.includes('not found') ||
-    lower.includes('no longer available') ||
-    lower.includes('deprecated') ||
-    lower.includes('is not supported for generatecontent')
-  );
 }
 
 export function shouldFallbackModel(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error || '');
+  const msg = extractGeminiRawErrorText(error);
   if (isAuthErrorMessage(msg, error)) {
     return false;
   }
@@ -208,11 +173,12 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   }
 
   let lastError: unknown = null;
+  let sawPerDayQuota = false;
   const models: readonly GeminiModelCandidate[] = params.modelChain?.length
     ? params.modelChain
     : GEMINI_FREE_MODEL_CHAIN;
   const deadlineAt = Date.now() + (params.totalBudgetMs ?? 52_000);
-  const overloadDelayMs = params.overloadRetryDelayMs ?? 800;
+  const perMinuteDelayMs = params.overloadRetryDelayMs ?? 4_000;
   const firstChunkLimit = params.firstChunkTimeoutMs ?? 20_000;
 
   for (let i = 0; i < models.length; i += 1) {
@@ -368,21 +334,32 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       return { data, modelUsed: usedLabel };
     } catch (error) {
       lastError = error;
-      const errMsg = error instanceof Error ? error.message : String(error || '');
-      console.warn(`[Gemini AI] Lỗi model ${model}:`, errMsg);
+      const errMsg = extractGeminiRawErrorText(error);
+      console.warn(`[Gemini AI] Lỗi model ${model}:`, errMsg.slice(0, 260));
 
       if (isLastModel || !shouldFallbackModel(error)) {
+        if (isPerDayQuotaErrorMessage(errMsg)) {
+          sawPerDayQuota = true;
+        }
         break;
       }
 
       const msLeft = deadlineAt - Date.now();
-      if (msLeft <= 3500) {
+      if (msLeft <= 3000) {
         break;
       }
 
-      // Chờ ngắn trước khi chuyển model nếu lỗi 503/429 (không chờ khi 404 model cũ)
-      if (isRateLimitOrOverloadMessage(errMsg) && overloadDelayMs > 0 && msLeft > 6000) {
-        await sleep(Math.min(overloadDelayMs, msLeft - 4000));
+      if (isPerDayQuotaErrorMessage(errMsg)) {
+        // Hạn mức ngày (PerDay) đã hết: KHÔNG chờ đợi — nhảy ngay sang model kế tiếp (< 0.5s)
+        sawPerDayQuota = true;
+      } else if (
+        isRateLimitOrOverloadMessage(errMsg) &&
+        !isModelNotFoundOrDeprecatedError(errMsg, error) &&
+        perMinuteDelayMs > 0 &&
+        msLeft > perMinuteDelayMs + 4_000
+      ) {
+        // Giới hạn phút (PerMinute) / 503: chờ tối đa 4 giây rồi mới chuyển
+        await sleep(Math.min(perMinuteDelayMs, msLeft - 4_000));
       }
 
       const nextCandidate = models[i + 1];
@@ -394,49 +371,234 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     }
   }
 
-  const finalMsg =
-    lastError instanceof Error
-      ? lastError.message
-      : 'Không thể nhận phản hồi từ Gemini API.';
-
   if (lastError instanceof GeminiApiError) {
     throw lastError;
   }
-  if (isAuthErrorMessage(finalMsg, lastError)) {
-    throw new GeminiApiError(finalMsg, 401);
+
+  const finalRawMsg = extractGeminiRawErrorText(lastError);
+  const allDailyExhausted =
+    sawPerDayQuota &&
+    (isPerDayQuotaErrorMessage(finalRawMsg) || isRateLimitOrOverloadMessage(finalRawMsg));
+  const friendly = formatUserFriendlyGeminiError(lastError, {
+    allDailyExhausted,
+    fallbackMessage: 'Không thể nhận phản hồi từ Gemini AI. Vui lòng thử lại sau ít giây.',
+  });
+  throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
+}
+
+export interface GeminiModelFallbackPayload<TTransformed = GenerateContentResponse> {
+  contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+  config?: Omit<
+    NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>,
+    'abortSignal'
+  >;
+  totalBudgetMs?: number;
+  perAttemptTimeoutMs?:
+    | number
+    | ((model: string, remainingMs: number, candidate: GeminiModelCandidate) => number);
+  perMinuteDelayMs?: number;
+  allowSameModelPerMinuteRetry?: boolean;
+  aiClient?: GoogleGenAI;
+  transformResponse?: (
+    response: GenerateContentResponse,
+    model: string,
+    candidate: GeminiModelCandidate
+  ) => TTransformed;
+}
+
+export interface GeminiModelFallbackResult<TTransformed = GenerateContentResponse> {
+  response: GenerateContentResponse;
+  transformed: TTransformed;
+  modelUsed: string;
+  rawModel: string;
+  attemptIndex: number;
+  fallbackFromDailyQuota: boolean;
+}
+
+/**
+ * Helper chuẩn chuyển đổi model thông minh theo chuỗi model ưu tiên:
+ * - Gặp lỗi 429 có chứa "PerDay": KHÔNG chờ đợi vô ích, nhảy ngay sang model kế tiếp (< 0.5s).
+ * - Gặp lỗi 429 giới hạn phút ("PerMinute") hoặc 503: chờ 4 giây rồi thử lại 1 lần (ở model ưu tiên) hoặc chuyển tiếp.
+ * - Tuyệt đối không rò rỉ chuỗi JSON lỗi thô của Google ra giao diện.
+ */
+export async function callGeminiWithModelFallback<TTransformed = GenerateContentResponse>(
+  apiKey: string | undefined,
+  payload: GeminiModelFallbackPayload<TTransformed>,
+  modelChain: readonly GeminiModelCandidate[] = GEMINI_FREE_MODEL_CHAIN
+): Promise<GeminiModelFallbackResult<TTransformed>> {
+  const ai = payload.aiClient ?? getGeminiClient(apiKey);
+  const models: readonly GeminiModelCandidate[] =
+    modelChain && modelChain.length > 0 ? modelChain : GEMINI_FREE_MODEL_CHAIN;
+  const deadlineAt = Date.now() + (payload.totalBudgetMs ?? 55_000);
+  const perMinuteDelayMs = payload.perMinuteDelayMs ?? 4_000;
+
+  let sawPerDay = false;
+  let lastError: unknown = null;
+
+  for (let i = 0; i < models.length; i += 1) {
+    const candidate = models[i];
+    const candidateObj = typeof candidate === 'string' ? null : candidate;
+    const model = candidateObj ? candidateObj.model : (candidate as string);
+    const isLastModel = i === models.length - 1;
+    const remainingMs = deadlineAt - Date.now();
+
+    if (remainingMs <= 2_500) {
+      lastError =
+        lastError ||
+        new GeminiApiError(
+          'Hết thời gian chờ phản hồi từ Gemini AI (timeout).',
+          504,
+          'GEMINI_TIMEOUT'
+        );
+      break;
+    }
+
+    const computeTimeoutMs = (budgetLeft: number): number => {
+      if (typeof payload.perAttemptTimeoutMs === 'function') {
+        return Math.min(budgetLeft, payload.perAttemptTimeoutMs(model, budgetLeft, candidate));
+      }
+      if (typeof payload.perAttemptTimeoutMs === 'number' && payload.perAttemptTimeoutMs > 0) {
+        return Math.min(budgetLeft, payload.perAttemptTimeoutMs);
+      }
+      return Math.min(budgetLeft, model === 'gemini-2.5-pro' ? 22_000 : 18_000);
+    };
+
+    const runSingleAttempt = async (
+      timeoutMs: number
+    ): Promise<GeminiModelFallbackResult<TTransformed>> => {
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
+        timeoutMs
+      );
+      try {
+        const baseConfig = { ...(payload.config || {}) } as Record<string, unknown>;
+        if (candidateObj?.useCodeExecution === false) {
+          delete baseConfig.tools;
+          baseConfig.responseMimeType = 'application/json';
+        } else if (candidateObj?.useCodeExecution === true) {
+          delete baseConfig.responseMimeType;
+          delete baseConfig.responseSchema;
+          baseConfig.tools = [{ codeExecution: {} }];
+        }
+
+        const isFlashLite = model.toLowerCase().includes('flash-lite');
+        if (!isFlashLite && candidateObj?.thinkingBudget && candidateObj.thinkingBudget > 0) {
+          baseConfig.thinkingConfig = { thinkingBudget: candidateObj.thinkingBudget };
+        } else if (!isFlashLite && candidateObj?.thinkingLevel) {
+          baseConfig.thinkingConfig = { thinkingLevel: candidateObj.thinkingLevel };
+        }
+
+        const response = await ai.models.generateContent({
+          model,
+          contents: payload.contents,
+          config: {
+            ...baseConfig,
+            abortSignal: controller.signal,
+            httpOptions: {
+              timeout: timeoutMs,
+              retryOptions: { attempts: 1 },
+            },
+          } as NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>,
+        });
+
+        const transformed = payload.transformResponse
+          ? payload.transformResponse(response, model, candidate)
+          : (response as unknown as TTransformed);
+
+        return {
+          response,
+          transformed,
+          modelUsed: candidateObj?.label || model,
+          rawModel: model,
+          attemptIndex: i,
+          fallbackFromDailyQuota: sawPerDay,
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    try {
+      return await runSingleAttempt(computeTimeoutMs(remainingMs));
+    } catch (err) {
+      lastError = err;
+      const rawMsg = extractGeminiRawErrorText(err);
+      console.warn(`[Gemini Fallback] Lỗi trên ${model}:`, rawMsg.slice(0, 260));
+
+      if (isAuthErrorMessage(rawMsg, err)) {
+        const authErr = formatUserFriendlyGeminiError(err);
+        throw new GeminiApiError(authErr.message, 401, authErr.code);
+      }
+
+      // 1. Lỗi 429 "PerDay" (hết lượt trong ngày): KHÔNG chờ đợi, nhảy sang model kế tiếp ngay lập tức (< 0.5s)
+      if (isPerDayQuotaErrorMessage(rawMsg)) {
+        sawPerDay = true;
+        if (isLastModel) {
+          break;
+        }
+        continue;
+      }
+
+      // 2. Lỗi 429 "PerMinute" hoặc 503 overload: chờ 4 giây rồi thử lại 1 lần (trên model đầu) hoặc chuyển tiếp
+      if (isRateLimitOrOverloadMessage(rawMsg) && !isModelNotFoundOrDeprecatedError(rawMsg, err)) {
+        const allowSameRetry =
+          candidateObj?.allowPerMinuteRetry ??
+          (payload.allowSameModelPerMinuteRetry !== false && i === 0);
+        const msLeft = deadlineAt - Date.now();
+
+        if (allowSameRetry && msLeft > perMinuteDelayMs + 6_000) {
+          await sleep(perMinuteDelayMs);
+          const retryBudget = Math.max(4_000, deadlineAt - Date.now() - (isLastModel ? 1_000 : 6_000));
+          try {
+            return await runSingleAttempt(Math.min(retryBudget, 18_000));
+          } catch (retryErr) {
+            lastError = retryErr;
+            const retryMsg = extractGeminiRawErrorText(retryErr);
+            console.warn(`[Gemini Fallback] Retry ${model} thất bại:`, retryMsg.slice(0, 260));
+            if (isAuthErrorMessage(retryMsg, retryErr)) {
+              const authErr = formatUserFriendlyGeminiError(retryErr);
+              throw new GeminiApiError(authErr.message, 401, authErr.code);
+            }
+            if (isPerDayQuotaErrorMessage(retryMsg)) {
+              sawPerDay = true;
+            }
+            if (isLastModel) {
+              break;
+            }
+            continue;
+          }
+        }
+
+        if (!isLastModel) {
+          const waitBeforeNext = Math.min(perMinuteDelayMs, Math.max(0, msLeft - 6_000));
+          if (waitBeforeNext >= 1_000 && msLeft > perMinuteDelayMs + 6_000) {
+            await sleep(waitBeforeNext);
+          }
+          continue;
+        }
+        break;
+      }
+
+      if (isLastModel || !shouldFallbackModel(err)) {
+        break;
+      }
+    }
   }
-  if (isTimeoutErrorMessage(finalMsg)) {
-    throw new GeminiApiError(
-      'Yêu cầu phân tích đề thi vượt quá thời gian xử lý của AI. Vui lòng thử lại hoặc nén file gọn hơn.',
-      504
-    );
+
+  if (lastError instanceof GeminiApiError) {
+    const friendly = formatUserFriendlyGeminiError(lastError, {
+      allDailyExhausted: sawPerDay && lastError.status === 429,
+    });
+    throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
   }
-  if (isRateLimitOrOverloadMessage(finalMsg)) {
-    const is503 =
-      finalMsg.includes('503') ||
-      finalMsg.toLowerCase().includes('unavailable') ||
-      finalMsg.toLowerCase().includes('high demand');
-    throw new GeminiApiError(
-      `Hệ thống AI đang quá tải (${is503 ? '503' : '429'}). Đã thử qua tất cả các model dự phòng nhưng chưa thành công. Vui lòng thử lại sau ít giây hoặc nhập Gemini API Key cá nhân. Chi tiết: ${finalMsg}`,
-      is503 ? 503 : 429
-    );
-  }
-  if (isModelNotFoundOrDeprecatedError(finalMsg, lastError)) {
-    throw new GeminiApiError(finalMsg, 404);
-  }
-  const finalStatus =
-    lastError && typeof lastError === 'object' && 'status' in lastError
-      ? Number((lastError as { status?: unknown }).status)
-      : NaN;
-  if (
-    finalStatus === 400 ||
-    /\b400\b/.test(finalMsg) ||
-    finalMsg.toLowerCase().includes('invalid_argument') ||
-    finalMsg.toLowerCase().includes('invalid argument')
-  ) {
-    throw new GeminiApiError(finalMsg, 400);
-  }
-  throw new GeminiApiError(finalMsg, 500);
+
+  const finalRawMsg = extractGeminiRawErrorText(lastError);
+  const allDailyExhausted =
+    sawPerDay &&
+    (isPerDayQuotaErrorMessage(finalRawMsg) || isRateLimitOrOverloadMessage(finalRawMsg));
+  const friendly = formatUserFriendlyGeminiError(lastError, { allDailyExhausted });
+  throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
 }
 
 export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
@@ -4581,10 +4743,12 @@ function normalizeClampedEssayGrade(
 /**
  * Tầng 3 chống quá tải:
  * - Gom toàn bộ các câu tự luận (và ảnh viết tay) của 1 học sinh vào 1 lượt gọi Gemini duy nhất.
- * - Ưu tiên gemini-2.5-pro với tools: [{ codeExecution: {} }], temperature: 0.0.
- * - Nếu gặp 429 hoặc 503: tự động chờ 5 giây thử lại ngầm 1 lần trên gemini-2.5-pro.
- * - Nếu vẫn 429/503/404: tự động chuyển sang gemini-3.5-flash (giữ nguyên tools: [{ codeExecution: {} }])
- *   và gắn nhãn "Đã kiểm chứng Python (Flash)".
+ * - Chuỗi model ưu tiên (Free Tier tối đa):
+ *   1. gemini-2.5-pro (tools: [{ codeExecution: {} }], temperature: 0.0)
+ *   2. gemini-2.5-flash (250 RPD, bật Python codeExecution) -> "Đã kiểm chứng Python (Flash)"
+ *   3. gemini-2.5-flash-lite (1.000 RPD, bật Python codeExecution) -> "Đã kiểm chứng Python (Flash-Lite)"
+ * - Gặp 429 "PerDay": nhảy model kế tiếp ngay lập tức (< 0.5s), không chờ vô ích.
+ * - Gặp 429 "PerMinute" / 503: chờ 4 giây thử lại rồi mới chuyển model.
  */
 export async function gradeStudentEssayBundleWithGemini(params: {
   items: EssayGradeItemInput[];
@@ -4610,8 +4774,6 @@ export async function gradeStudentEssayBundleWithGemini(params: {
       fallbackBadge: '',
     };
   }
-
-  const ai = getGeminiClient(params.apiKey);
 
   const questionsSpecText = gradableItems
     .map((item) => {
@@ -4679,7 +4841,6 @@ HƯỚNG DẪN CHẤM CHÍNH XÁC BẰNG PYTHON (codeExecution):
     'Bạn là giáo viên Toán THPT chấm bài tự luận viết tay chính xác tuyệt đối theo Rubric. Luôn dùng công cụ Python (codeExecution) kiểm chứng lại mọi phép tính của học sinh và trả về JSON hợp lệ trong cặp thẻ <FINAL_SOLUTION>...</FINAL_SOLUTION>.';
 
   const cleanParts = sanitizeParts(bundledParts);
-  const deadlineAt = Date.now() + 55_000;
 
   interface ParsedBundlePayload {
     items?: Array<{
@@ -4691,125 +4852,59 @@ HƯỚNG DẪN CHẤM CHÍNH XÁC BẰNG PYTHON (codeExecution):
     }>;
   }
 
-  const invokeModel = async (
-    model: string,
-    timeoutMs: number
-  ): Promise<{ parsed: ParsedBundlePayload; usedPythonTool: boolean }> => {
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
-      timeoutMs
-    );
-    try {
-      const response = await ai.models.generateContent({
-        model,
-        contents: [{ role: 'user', parts: cleanParts }],
-        config: {
-          systemInstruction,
-          temperature: 0.0,
-          tools: [{ codeExecution: {} }],
-          abortSignal: controller.signal,
-          httpOptions: {
-            timeout: timeoutMs,
-            retryOptions: { attempts: 1 },
-          },
-        },
-      });
-      const { cleanText, usedPythonTool } = extractEssayCodeExecutionText(response);
-      if (!cleanText.trim()) {
-        throw new Error(`Model ${model} trả về phản hồi rỗng.`);
-      }
-      const parsed = parseEssayBundleJson<ParsedBundlePayload>(cleanText);
-      if (!Array.isArray(parsed?.items) || parsed.items.length === 0) {
-        throw new Error(`Model ${model} không trả về mảng items hợp lệ.`);
-      }
-      return { parsed, usedPythonTool };
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  let chosenOutcome: { parsed: ParsedBundlePayload; usedPythonTool: boolean } | null = null;
-  let gradedModel = GEMINI_ESSAY_PRO_MODEL;
-  let isFlashFallback = false;
-  let lastError: unknown = null;
-
-  // Tầng 3A: Gọi ưu tiên gemini-2.5-pro (tools: [{ codeExecution: {} }], temperature: 0.0)
-  try {
-    chosenOutcome = await invokeModel(GEMINI_ESSAY_PRO_MODEL, 22_000);
-    gradedModel = GEMINI_ESSAY_PRO_MODEL;
-  } catch (err) {
-    lastError = err;
-    const msg = err instanceof Error ? err.message : String(err || '');
-    console.warn('[GradeEssay Tier3] Lỗi gemini-2.5-pro lần đầu:', msg);
-
-    if (isAuthErrorMessage(msg, err)) {
-      throw new GeminiApiError(msg || 'API Key Gemini không hợp lệ.', 401);
-    }
-
-    // Tầng 3B: Tự động Retry ngầm sau 5 giây nếu gặp 429 hoặc 503
-    if (
-      isRateLimitOrOverloadMessage(msg) &&
-      !isModelNotFoundOrDeprecatedError(msg, err) &&
-      deadlineAt - Date.now() > 14_000
-    ) {
-      await sleep(5_000);
-      const retryTimeout = Math.min(18_000, Math.max(8_000, deadlineAt - Date.now() - 12_000));
-      try {
-        chosenOutcome = await invokeModel(GEMINI_ESSAY_PRO_MODEL, retryTimeout);
-        gradedModel = GEMINI_ESSAY_PRO_MODEL;
-      } catch (retryErr) {
-        lastError = retryErr;
-        const retryMsg =
-          retryErr instanceof Error ? retryErr.message : String(retryErr || '');
-        console.warn('[GradeEssay Tier3] Retry ngầm gemini-2.5-pro thất bại:', retryMsg);
-        if (isAuthErrorMessage(retryMsg, retryErr)) {
-          throw new GeminiApiError(retryMsg || 'API Key Gemini không hợp lệ.', 401);
+  const outcome = await callGeminiWithModelFallback<{
+    parsed: ParsedBundlePayload;
+    usedPythonTool: boolean;
+  }>(
+    params.apiKey,
+    {
+      contents: [{ role: 'user', parts: cleanParts }],
+      config: {
+        systemInstruction,
+        temperature: 0.0,
+        tools: [{ codeExecution: {} }],
+      },
+      totalBudgetMs: 55_000,
+      perMinuteDelayMs: 4_000,
+      perAttemptTimeoutMs: (model, remainingMs) => {
+        if (model === GEMINI_ESSAY_PRO_MODEL) return Math.min(remainingMs, 20_000);
+        if (model === GEMINI_ESSAY_FLASH_FALLBACK_MODEL) return Math.min(remainingMs, 18_000);
+        return remainingMs;
+      },
+      transformResponse: (response, model) => {
+        const { cleanText, usedPythonTool } = extractEssayCodeExecutionText(response);
+        if (!cleanText.trim()) {
+          throw new Error(`Model ${model} trả về phản hồi rỗng.`);
         }
-      }
-    }
-
-    // Tầng 3C: Fallback sang gemini-3.5-flash (giữ nguyên bật Python codeExecution)
-    if (!chosenOutcome && shouldFallbackModel(lastError) && deadlineAt - Date.now() > 5_000) {
-      const flashTimeout = Math.min(20_000, Math.max(6_000, deadlineAt - Date.now() - 1_500));
-      try {
-        chosenOutcome = await invokeModel(GEMINI_ESSAY_FLASH_FALLBACK_MODEL, flashTimeout);
-        gradedModel = GEMINI_ESSAY_FLASH_FALLBACK_MODEL;
-        isFlashFallback = true;
-      } catch (flashErr) {
-        lastError = flashErr;
-        const flashMsg =
-          flashErr instanceof Error ? flashErr.message : String(flashErr || '');
-        console.warn('[GradeEssay Tier3] Fallback gemini-3.5-flash thất bại:', flashMsg);
-        if (isAuthErrorMessage(flashMsg, flashErr)) {
-          throw new GeminiApiError(flashMsg || 'API Key Gemini không hợp lệ.', 401);
+        const parsed = parseEssayBundleJson<ParsedBundlePayload>(cleanText);
+        if (!Array.isArray(parsed?.items) || parsed.items.length === 0) {
+          throw new Error(`Model ${model} không trả về mảng items hợp lệ.`);
         }
-      }
-    }
-  }
+        return { parsed, usedPythonTool };
+      },
+    },
+    GEMINI_ESSAY_MODEL_CHAIN
+  );
 
-  if (!chosenOutcome) {
-    const errMsg =
-      lastError instanceof Error && lastError.message
-        ? lastError.message
-        : 'Cả gemini-2.5-pro và gemini-3.5-flash đều đang quá tải (429/503).';
-    const status = isRateLimitOrOverloadMessage(errMsg)
-      ? 429
-      : isTimeoutErrorMessage(errMsg)
-      ? 504
-      : 503;
-    throw new GeminiApiError(errMsg, status);
-  }
+  const chosenOutcome = outcome.transformed;
+  const gradedModel = outcome.rawModel;
+  const isLiteFallback = gradedModel === GEMINI_ESSAY_LITE_FALLBACK_MODEL;
+  const isFlashFallback =
+    gradedModel === GEMINI_ESSAY_FLASH_FALLBACK_MODEL || isLiteFallback;
 
-  const fallbackBadge = isFlashFallback
-    ? 'Đã kiểm chứng Python (Flash)'
+  const fallbackBadge = isLiteFallback
+    ? chosenOutcome.usedPythonTool
+      ? 'Đã kiểm chứng Python (Flash-Lite)'
+      : 'Đã chấm AI (Flash-Lite)'
+    : isFlashFallback
+    ? chosenOutcome.usedPythonTool
+      ? 'Đã kiểm chứng Python (Flash)'
+      : 'Đã chấm AI (Flash)'
     : chosenOutcome.usedPythonTool
     ? 'Đã kiểm chứng Python (Pro)'
     : 'Đã chấm AI (Pro)';
 
-  const modelLabel = isFlashFallback
-    ? `${GEMINI_ESSAY_FLASH_FALLBACK_MODEL} (Python)`
-    : `${GEMINI_ESSAY_PRO_MODEL} (Python)`;
+  const modelLabel = `${gradedModel} (Python)`;
 
   const returnedItems = chosenOutcome.parsed.items || [];
   gradableItems.forEach((item, idx) => {
@@ -4820,7 +4915,7 @@ HƯỚNG DẪN CHẤM CHÍNH XÁC BẰNG PYTHON (codeExecution):
 
     results[item.questionId] = normalizeClampedEssayGrade(item, matched, {
       gradedModel: modelLabel,
-      usedPythonTool: chosenOutcome!.usedPythonTool,
+      usedPythonTool: chosenOutcome.usedPythonTool,
       fallbackBadge,
     });
   });

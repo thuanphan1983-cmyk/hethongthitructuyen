@@ -3,11 +3,11 @@ import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
 import { sanitizeAiSourceQuestion, VALID_QUESTION_PARTS } from '@/lib/examMapper';
 import {
   ExamMatrixPartKey,
-  GeminiApiError,
   generateSimilarExamSectionWithGemini,
   type SimilarSourceQuestionInput,
   type SimilarVariationMode,
 } from '@/lib/gemini';
+import { buildGeminiErrorPayload } from '@/lib/geminiError';
 
 export const maxDuration = 60;
 export const runtime = 'nodejs';
@@ -99,11 +99,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (err: unknown) {
     console.error('Lỗi /api/exams/generate-similar:', err);
-    const status = err instanceof GeminiApiError ? err.status : 500;
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : 'Lỗi AI khi sinh phần câu hỏi tương tự.';
-    return NextResponse.json({ error: message }, { status });
+    const { status, body } = buildGeminiErrorPayload(
+      err,
+      'Lỗi AI khi sinh phần câu hỏi tương tự.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

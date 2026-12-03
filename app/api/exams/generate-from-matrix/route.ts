@@ -13,6 +13,7 @@ import {
   planExamMatrixWithGemini,
   regenerateSingleQuestionFromMatrixWithGemini,
 } from '@/lib/gemini';
+import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import type { CognitiveLevel } from '@/lib/types';
 
 export const maxDuration = 60;
@@ -503,11 +504,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (err: unknown) {
     console.error('Lỗi /api/exams/generate-from-matrix:', err);
-    const status = err instanceof GeminiApiError ? err.status : 500;
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : 'Lỗi AI khi biên soạn đề thi theo mô tả / ma trận.';
-    return NextResponse.json({ error: message }, { status });
+    const { status, body } = buildGeminiErrorPayload(
+      err,
+      'Lỗi AI khi biên soạn đề thi theo mô tả / ma trận.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

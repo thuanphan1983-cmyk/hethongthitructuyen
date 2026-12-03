@@ -6,20 +6,18 @@ import {
   GEMINI_FREE_MODEL_CHAIN,
   GeminiApiError,
   type ExamMatrixPartKey,
+  type GeminiModelAttempt,
   type SimilarSourceQuestionInput,
   VIETNAMESE_LIMIT_SUM_LATEX_RULE,
   VISUAL_JSON_SCHEMA_NOTE,
+  callGeminiWithModelFallback,
   enforceSingleQuestionPoints,
   generateStructuredJsonWithFallback,
   getGeminiClient,
-  isAuthErrorMessage,
-  isModelNotFoundOrDeprecatedError,
-  isRateLimitOrOverloadMessage,
   normalizeParsedExam,
   safeParseGeminiJson,
   sanitizeParts,
   sanitizeSvgMarkup,
-  shouldFallbackModel,
 } from './gemini';
 import { normalizeQuestionContent } from './questionContent';
 import type {
@@ -30,43 +28,27 @@ import type {
   ParsedExamData,
 } from './types';
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const HSG_RETRY_VALVE_DELAY_MS = 4_000;
-
-interface CodeExecutionAttemptConfig {
-  model: string;
-  useCodeExecution: boolean;
-  label: string;
-  allow429RetrySameModel?: boolean;
-}
-
-const HSG_CODE_EXECUTION_ATTEMPTS: readonly CodeExecutionAttemptConfig[] = [
+const HSG_CODE_EXECUTION_ATTEMPTS: readonly GeminiModelAttempt[] = [
   {
     model: 'gemini-2.5-pro',
     useCodeExecution: true,
     label: 'gemini-2.5-pro (Python)',
-    allow429RetrySameModel: true,
+    allowPerMinuteRetry: true,
   },
   {
-    model: 'gemini-3.5-flash',
+    model: 'gemini-2.5-flash',
     useCodeExecution: true,
-    label: 'gemini-3.5-flash (Python)',
+    label: 'gemini-2.5-flash (Python)',
   },
   {
-    model: 'gemini-3.8-flash',
+    model: 'gemini-2.5-flash-lite',
     useCodeExecution: true,
-    label: 'gemini-3.8-flash (Python)',
+    label: 'gemini-2.5-flash-lite (Python)',
   },
   {
-    model: 'gemini-3.5-flash-lite',
-    useCodeExecution: true,
-    label: 'gemini-3.5-flash-lite (Python)',
-  },
-  {
-    model: 'gemini-3.5-flash-lite',
+    model: 'gemini-2.5-flash-lite',
     useCodeExecution: false,
-    label: 'gemini-3.5-flash-lite',
+    label: 'gemini-2.5-flash-lite',
   },
 ];
 
@@ -166,8 +148,9 @@ function extractCleanTextFromResponse(response: {
 }
 
 /**
- * Gọi Gemini 2.5 Pro bật Python codeExecution (KHÔNG set responseMimeType JSON),
- * kèm van điều áp: chờ 4s thử lại 1 lần nếu gặp 429/503, sau đó fallback sang gemini-3.5-flash (vẫn bật Python).
+ * Gọi chuỗi model Python codeExecution (gemini-2.5-pro -> gemini-2.5-flash -> gemini-2.5-flash-lite):
+ * - Gặp 429 "PerDay": chuyển ngay sang model kế tiếp (< 0.5s).
+ * - Gặp 429 "PerMinute" / 503: chờ 4 giây thử lại rồi mới chuyển model.
  */
 export async function generateCodeExecutionJsonWithValve<T>(params: {
   ai: GoogleGenAI;
@@ -181,150 +164,45 @@ export async function generateCodeExecutionJsonWithValve<T>(params: {
     throw new GeminiApiError('Nội dung gửi lên Gemini AI bị rỗng.', 400);
   }
 
-  const deadlineAt = Date.now() + (params.totalBudgetMs ?? 54_000);
-  let lastError: unknown = null;
-
-  const invokeOnce = async (
-    attempt: CodeExecutionAttemptConfig,
-    timeoutMs: number
-  ): Promise<{ data: T; modelUsed: string; usedPythonTool: boolean }> => {
-    const controller = new AbortController();
-    const timer = setTimeout(
-      () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
-      timeoutMs
-    );
-
-    try {
-      // QUAN TRỌNG: Khi bật codeExecution, TUYỆT ĐỐI KHÔNG set responseMimeType / responseSchema
-      const requestConfig = attempt.useCodeExecution
-        ? {
-            systemInstruction: params.systemInstruction,
-            temperature: params.temperature ?? 0.05,
-            tools: [{ codeExecution: {} }],
-            abortSignal: controller.signal,
-            httpOptions: {
-              timeout: timeoutMs,
-              retryOptions: { attempts: 1 },
-            },
-          }
-        : {
-            systemInstruction: params.systemInstruction,
-            temperature: params.temperature ?? 0.05,
-            responseMimeType: 'application/json' as const,
-            abortSignal: controller.signal,
-            httpOptions: {
-              timeout: timeoutMs,
-              retryOptions: { attempts: 1 },
-            },
-          };
-
-      const response = await params.ai.models.generateContent({
-        model: attempt.model,
-        contents: [{ role: 'user', parts: cleanParts }],
-        config: requestConfig,
-      });
-
-      const { cleanText, usedPythonTool } = extractCleanTextFromResponse(response);
-      if (!cleanText.trim()) {
-        throw new Error(`Model ${attempt.model} trả về phản hồi rỗng.`);
-      }
-
-      const data = extractFinalSolutionPayload<T>(cleanText);
-      const modelLabel = usedPythonTool
-        ? attempt.label
-        : attempt.useCodeExecution
-        ? `${attempt.model} (Python ready)`
-        : attempt.model;
-
-      return { data, modelUsed: modelLabel, usedPythonTool };
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-
-  for (let i = 0; i < HSG_CODE_EXECUTION_ATTEMPTS.length; i += 1) {
-    const attempt = HSG_CODE_EXECUTION_ATTEMPTS[i];
-    const remainingMs = deadlineAt - Date.now();
-    if (remainingMs <= 3000) {
-      lastError =
-        lastError ||
-        new GeminiApiError(
-          'Hết thời gian chờ phản hồi từ Gemini Pro & Python. Vui lòng thử lại.',
-          504
-        );
-      break;
-    }
-
-    const firstTimeoutMs = Math.min(
-      remainingMs,
-      attempt.model === 'gemini-2.5-pro' ? 28_000 : 22_000
-    );
-
-    try {
-      return await invokeOnce(attempt, firstTimeoutMs);
-    } catch (err) {
-      lastError = err;
-      const errMsg = err instanceof Error ? err.message : String(err || '');
-      console.warn(`[HSG Python Valve] Lỗi lần đầu trên ${attempt.model}:`, errMsg);
-
-      if (isAuthErrorMessage(errMsg, err)) {
-        break;
-      }
-
-      // Van điều áp: Nếu gemini-2.5-pro gặp 429 hoặc 503 -> chờ 4 giây rồi thử lại 1 lần
-      if (
-        attempt.allow429RetrySameModel &&
-        isRateLimitOrOverloadMessage(errMsg) &&
-        !isModelNotFoundOrDeprecatedError(errMsg, err)
-      ) {
-        const msAfterErr = deadlineAt - Date.now();
-        if (msAfterErr > HSG_RETRY_VALVE_DELAY_MS + 6000) {
-          await sleep(HSG_RETRY_VALVE_DELAY_MS);
-          const retryBudget = Math.max(4000, deadlineAt - Date.now() - 8000);
-          try {
-            return await invokeOnce(
-              {
-                ...attempt,
-                label: `${attempt.model} (Python · retry)`,
-              },
-              retryBudget
-            );
-          } catch (retryErr) {
-            lastError = retryErr;
-            const retryMsg =
-              retryErr instanceof Error ? retryErr.message : String(retryErr || '');
-            console.warn(`[HSG Python Valve] Retry ${attempt.model} thất bại:`, retryMsg);
-            if (isAuthErrorMessage(retryMsg, retryErr)) {
-              break;
-            }
-          }
+  const outcome = await callGeminiWithModelFallback<{
+    data: T;
+    modelUsed: string;
+    usedPythonTool: boolean;
+  }>(
+    undefined,
+    {
+      aiClient: params.ai,
+      contents: [{ role: 'user', parts: cleanParts }],
+      config: {
+        systemInstruction: params.systemInstruction,
+        temperature: params.temperature ?? 0.05,
+        tools: [{ codeExecution: {} }],
+      },
+      totalBudgetMs: params.totalBudgetMs ?? 54_000,
+      perMinuteDelayMs: 4_000,
+      perAttemptTimeoutMs: (model, remainingMs) =>
+        Math.min(remainingMs, model === 'gemini-2.5-pro' ? 24_000 : 18_000),
+      transformResponse: (response, model, candidate) => {
+        const { cleanText, usedPythonTool } = extractCleanTextFromResponse(response);
+        if (!cleanText.trim()) {
+          throw new Error(`Model ${model} trả về phản hồi rỗng.`);
         }
-      }
+        const candidateObj = typeof candidate === 'string' ? null : candidate;
+        const usePython = candidateObj?.useCodeExecution !== false;
+        const baseLabel = candidateObj?.label || model;
+        const data = extractFinalSolutionPayload<T>(cleanText);
+        const modelUsed = usedPythonTool
+          ? baseLabel
+          : usePython
+          ? `${model} (Python ready)`
+          : model;
+        return { data, modelUsed, usedPythonTool };
+      },
+    },
+    HSG_CODE_EXECUTION_ATTEMPTS
+  );
 
-      if (!shouldFallbackModel(err)) {
-        break;
-      }
-    }
-  }
-
-  const finalMsg =
-    lastError instanceof Error && lastError.message
-      ? lastError.message
-      : 'Không thể xử lý câu hỏi HSG bằng Gemini Pro & Python.';
-
-  if (isAuthErrorMessage(finalMsg, lastError)) {
-    throw new GeminiApiError(
-      'Google Gemini API Key cá nhân chưa hợp lệ hoặc đã hết quyền truy cập. Vui lòng kiểm tra lại trong "Cài đặt API Key".',
-      401
-    );
-  }
-  if (isRateLimitOrOverloadMessage(finalMsg)) {
-    throw new GeminiApiError(
-      'Google Gemini API Key đang chạm giới hạn lưu lượng (429 / 503). Vui lòng đợi vài giây rồi thử lại.',
-      429
-    );
-  }
-  throw new GeminiApiError(finalMsg, 500);
+  return outcome.transformed;
 }
 
 /**

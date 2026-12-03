@@ -6,7 +6,8 @@ import {
   type DocxExtractedImage,
   extractDocxPartsFromBuffer,
 } from '@/lib/docxParser';
-import { GeminiApiError, parseExamWithGemini } from '@/lib/gemini';
+import { parseExamWithGemini } from '@/lib/gemini';
+import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import type { ExamParseMode } from '@/lib/types';
 
 export const maxDuration = 60;
@@ -176,16 +177,15 @@ export async function POST(request: NextRequest) {
       success: true,
       exam: parsedExam,
       parseMode,
-      modelUsed: parsedExam.model_used || 'gemini-3.5-flash-lite',
+      modelUsed: parsedExam.model_used || 'gemini-2.5-flash-lite',
       skippedDeepSolve: Boolean(parsedExam.skipped_deep_solve),
     });
   } catch (err: unknown) {
     console.error('Lỗi /api/parse-exam:', err);
-    const status = err instanceof GeminiApiError ? err.status : 500;
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : 'Lỗi xử lý AI khi phân tích đề thi.';
-    return NextResponse.json({ error: message }, { status });
+    const { status, body } = buildGeminiErrorPayload(
+      err,
+      'Lỗi xử lý AI khi phân tích đề thi.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

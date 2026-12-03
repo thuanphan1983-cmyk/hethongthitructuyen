@@ -18,6 +18,7 @@ import {
 import { useSupabase } from './SupabaseProvider';
 import { serializeQuestionForAi } from '@/lib/examMapper';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
+import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
 import {
   MathRenderer,
   getOptionsGridClass,
@@ -409,10 +410,10 @@ export function ExamEditor({
     } catch (err) {
       setRegenerateNotice({
         type: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Không thể giải lại chuyên sâu câu hỏi này. Vui lòng thử lại.',
+        text: sanitizeFriendlyErrorMessage(
+          err,
+          'Không thể giải lại chuyên sâu câu hỏi này. Vui lòng thử lại.'
+        ),
       });
     } finally {
       setDeepSolvingKey(null);

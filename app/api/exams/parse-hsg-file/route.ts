@@ -6,7 +6,7 @@ import {
   type DocxExtractedImage,
   extractDocxPartsFromBuffer,
 } from '@/lib/docxParser';
-import { GeminiApiError } from '@/lib/gemini';
+import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import { parseHsgExamFromFileWithGemini } from '@/lib/geminiHsg';
 
 export const maxDuration = 60;
@@ -163,15 +163,14 @@ export async function POST(request: NextRequest) {
       success: true,
       exam: parsedExam,
       hasFileAnswers,
-      modelUsed: parsedExam.model_used || 'gemini-3.5-flash-lite',
+      modelUsed: parsedExam.model_used || 'gemini-2.5-flash-lite',
     });
   } catch (err: unknown) {
     console.error('Lỗi /api/exams/parse-hsg-file:', err);
-    const status = err instanceof GeminiApiError ? err.status : 500;
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : 'Lỗi AI khi bóc tách đề thi Học sinh giỏi.';
-    return NextResponse.json({ error: message }, { status });
+    const { status, body } = buildGeminiErrorPayload(
+      err,
+      'Lỗi AI khi bóc tách đề thi Học sinh giỏi.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

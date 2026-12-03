@@ -80,7 +80,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Kiểm tra thực tế với gemini-3.5-flash-lite trước khi lưu vào CSDL
+    // Kiểm tra thực tế với gemini-2.5-flash-lite (dự phòng gemini-2.5-flash) trước khi lưu vào CSDL
     try {
       await verifyGeminiKeyWithFlashLite(apiKey);
     } catch (testErr) {

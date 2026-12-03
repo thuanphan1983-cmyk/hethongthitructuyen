@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import type { Part } from '@google/genai';
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
 import { sanitizeAiSourceQuestion, VALID_QUESTION_PARTS } from '@/lib/examMapper';
-import { GeminiApiError } from '@/lib/gemini';
+import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import { solveHsgQuestionWithPythonGemini } from '@/lib/geminiHsg';
 import type { QuestionPart } from '@/lib/types';
 
@@ -167,11 +167,10 @@ export async function handleSolveHsgQuestionRequest(request: NextRequest) {
     });
   } catch (err: unknown) {
     console.error('Lỗi giải câu hỏi HSG / Pro Python:', err);
-    const status = err instanceof GeminiApiError ? err.status : 500;
-    const message =
-      err instanceof Error && err.message
-        ? err.message
-        : 'Lỗi AI khi giải chuyên sâu bằng Python & Gemini Pro.';
-    return NextResponse.json({ error: message }, { status });
+    const { status, body } = buildGeminiErrorPayload(
+      err,
+      'Lỗi AI khi giải chuyên sâu bằng Python & Gemini Pro.'
+    );
+    return NextResponse.json(body, { status });
   }
 }

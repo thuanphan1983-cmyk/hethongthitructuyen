@@ -1,29 +1,24 @@
 import { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat } from './geminiKeyFormat';
+import {
+  formatUserFriendlyGeminiError,
+  isAuthErrorMessage,
+  isPerDayQuotaErrorMessage,
+} from './geminiError';
 
 export { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat };
 
+const VERIFY_KEY_MODEL_CHAIN = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'] as const;
+
 export function classifyGeminiKeyTestError(err: unknown): string {
-  const msg = err instanceof Error ? err.message : String(err || '');
-  if (
-    /API_KEY_INVALID|API key not valid|invalid api key|API_KEY_SERVICE_BLOCKED|PERMISSION_DENIED|UNAUTHENTICATED|\b401\b|\b403\b/i.test(
-      msg
-    )
-  ) {
-    return 'API Key không hợp lệ, chưa bật Gemini API hoặc đã bị thu hồi. Vui lòng kiểm tra lại mã API Key (AIzaSy... hoặc AQ....) từ Google AI Studio.';
-  }
-  if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) {
-    return 'API Key này hiện đã hết hạn mức (Quota 429) trên Google AI Studio. Vui lòng tạo Key ở dự án mới hoặc đợi hồi hạn mức.';
-  }
-  if (/timeout|abort|ECONNRESET|fetch failed/i.test(msg)) {
-    return 'Kết nối kiểm tra tới Google AI bị quá thời gian chờ. Vui lòng bấm kiểm tra lại sau vài giây.';
-  }
-  return msg
-    ? `Không thể xác thực API Key với Gemini: ${msg.slice(0, 180)}`
-    : 'Không thể xác thực API Key với Google Gemini.';
+  const friendly = formatUserFriendlyGeminiError(err, {
+    fallbackMessage: 'Không thể xác thực API Key với Google Gemini. Vui lòng thử lại.',
+  });
+  return friendly.message;
 }
 
 /**
  * Gọi trực tiếp endpoint REST chính thức của Google Gemini với ?key=...
+ * theo chuỗi model free tier hạn mức cao nhất (gemini-2.5-flash-lite -> gemini-2.5-flash)
  * để xác thực cả định dạng key cũ (AIzaSy...) lẫn mới (AQ....).
  */
 export async function verifyGeminiKeyWithFlashLite(apiKey: string): Promise<void> {
@@ -32,45 +27,76 @@ export async function verifyGeminiKeyWithFlashLite(apiKey: string): Promise<void
     throw new Error(GEMINI_KEY_FORMAT_ERROR);
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(trimmedKey)}`;
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 12_000);
+  let lastErr: Error | null = null;
 
-  try {
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: 'Trả lời đúng 1 chữ: OK' }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0,
-          maxOutputTokens: 8,
+  for (let i = 0; i < VERIFY_KEY_MODEL_CHAIN.length; i += 1) {
+    const model = VERIFY_KEY_MODEL_CHAIN[i];
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+      trimmedKey
+    )}`;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10_000);
+
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
         },
-      }),
-      signal: controller.signal,
-    });
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [{ text: 'Trả lời đúng 1 chữ: OK' }],
+            },
+          ],
+          generationConfig: {
+            temperature: 0,
+            maxOutputTokens: 8,
+          },
+        }),
+        signal: controller.signal,
+      });
 
-    if (res.ok) {
-      return;
-    }
+      if (res.ok) {
+        return;
+      }
 
-    const payload = (await res.json().catch(() => ({}))) as {
-      error?: {
-        message?: string;
-        status?: string;
-        details?: Array<{ reason?: string }>;
+      const payload = (await res.json().catch(() => ({}))) as {
+        error?: {
+          message?: string;
+          status?: string;
+          details?: Array<{ reason?: string }>;
+        };
       };
-    };
-    const reason = payload.error?.details?.[0]?.reason || payload.error?.status || '';
-    const detail = payload.error?.message || res.statusText || 'Unknown error';
-    throw new Error(`HTTP ${res.status}${reason ? ` ${reason}` : ''}: ${detail}`);
-  } finally {
-    clearTimeout(timeoutId);
+      const reason = payload.error?.details?.[0]?.reason || payload.error?.status || '';
+      const detail = payload.error?.message || res.statusText || 'Unknown error';
+      const combined = `HTTP ${res.status}${reason ? ` ${reason}` : ''}: ${detail}`;
+      const errObj = Object.assign(new Error(combined), { status: res.status });
+      lastErr = errObj;
+
+      if (isAuthErrorMessage(combined, errObj)) {
+        throw errObj;
+      }
+      // Nếu lỗi 429 PerDay hoặc 404/503 trên model đầu -> chuyển ngay sang model dự phòng trong chuỗi
+      if (
+        i < VERIFY_KEY_MODEL_CHAIN.length - 1 &&
+        (isPerDayQuotaErrorMessage(combined) || res.status === 429 || res.status === 503 || res.status === 404)
+      ) {
+        continue;
+      }
+      throw errObj;
+    } catch (err) {
+      if (err instanceof Error && isAuthErrorMessage(err.message, err)) {
+        throw err;
+      }
+      lastErr = err instanceof Error ? err : new Error(String(err || ''));
+      if (i === VERIFY_KEY_MODEL_CHAIN.length - 1) {
+        throw lastErr;
+      }
+    } finally {
+      clearTimeout(timeoutId);
+    }
   }
+
+  throw lastErr || new Error('Không thể xác thực API Key với Google Gemini.');
 }

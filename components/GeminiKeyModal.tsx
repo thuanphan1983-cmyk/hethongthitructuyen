@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { GeminiKeyGuide } from './GeminiKeyGuide';
 import { clearSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
 import { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat } from '@/lib/geminiKeyFormat';
 import type { TeacherSession } from '@/lib/types';
 
@@ -95,11 +96,11 @@ export function GeminiKeyModal({
       await onUpdated();
       setApiKeyInput('');
       setSuccessMsg(
-        `Đã kiểm tra thành công với gemini-3.5-flash-lite và lưu riêng vào hồ sơ (${data.maskedKey || '••••••'}).`
+        `Đã kiểm tra thành công với gemini-2.5-flash-lite và lưu riêng vào hồ sơ (${data.maskedKey || '••••••'}).`
       );
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Lỗi kiểm tra & lưu Google Gemini API Key.'
+        sanitizeFriendlyErrorMessage(err, 'Lỗi kiểm tra & lưu Google Gemini API Key.')
       );
     } finally {
       setSaving(false);

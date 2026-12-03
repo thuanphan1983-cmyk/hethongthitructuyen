@@ -20,6 +20,10 @@ import {
 } from '@/lib/examMapper';
 import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
 import {
+  isDailyQuotaExhaustedError,
+  sanitizeFriendlyErrorMessage,
+} from '@/lib/geminiError';
+import {
   appendPartQuestionsImmutable,
   clearSessionCheckpoint,
   collectExamTopicSnippets,
@@ -289,7 +293,7 @@ export function SimilarExamModal({
     let activeVIdx = initialCp.vIdx;
     let activeBIdx = initialCp.nextBatchIdx;
     let currentExam: ParsedExamData = initialCp.currentAccumulatedExam;
-    let lastModelUsed = initialCp.lastModelUsed || 'gemini-3.5-flash-lite';
+    let lastModelUsed = initialCp.lastModelUsed || 'gemini-2.5-flash-lite';
 
     setActiveTargetTitles(initialCp.targetTitles);
     setGenerating(true);
@@ -384,9 +388,14 @@ export function SimilarExamModal({
             questions?: ParsedExamData[QuestionPart];
             modelUsed?: string;
             error?: string;
+            code?: string;
           }>(response);
 
-          if ((response.status === 503 || response.status === 429) && !controller.signal.aborted) {
+          if (
+            (response.status === 503 || response.status === 429) &&
+            !controller.signal.aborted &&
+            !isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })
+          ) {
             setProgressText(
               `Model chính đang bận, tự động chuyển model dự phòng cho Đề ${vIdx + 1}/${initialCp.variantCount} - ${job.partLabel}...`
             );
@@ -396,10 +405,14 @@ export function SimilarExamModal({
           }
 
           if (!response.ok) {
-            const errMsg =
-              payload.error ||
-              `Không thể tạo ${job.partLabel} cho Đề ${vIdx + 1} (HTTP ${response.status}).`;
-            if (response.status === 400 && /api key/i.test(errMsg)) {
+            const errMsg = sanitizeFriendlyErrorMessage(
+              { message: payload.error, status: response.status, code: payload.code },
+              `Không thể tạo ${job.partLabel} cho Đề ${vIdx + 1} (HTTP ${response.status}).`
+            );
+            if (
+              (response.status === 400 && /api key/i.test(errMsg)) ||
+              isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })
+            ) {
               setNeedsGeminiKeyInput(true);
             }
             throw new Error(errMsg);
@@ -505,8 +518,10 @@ export function SimilarExamModal({
     } catch (err) {
       if (controller.signal.aborted) return;
       setGenerating(false);
-      const errMsg =
-        err instanceof Error ? err.message : 'Lỗi không xác định khi tạo đề tương tự bằng AI.';
+      const errMsg = sanitizeFriendlyErrorMessage(
+        err,
+        'Lỗi không xác định khi tạo đề tương tự bằng AI.'
+      );
       const pausedCp: SimilarCheckpointState = {
         ...initialCp,
         vIdx: activeVIdx,
@@ -609,7 +624,7 @@ export function SimilarExamModal({
         },
         savedVariants: [],
         crossVariantAvoidTopics: [],
-        lastModelUsed: 'gemini-3.5-flash-lite',
+        lastModelUsed: 'gemini-2.5-flash-lite',
         totalCount: Math.max(1, variantCount * totalSourceQuestions),
         completedBatches: 0,
       },

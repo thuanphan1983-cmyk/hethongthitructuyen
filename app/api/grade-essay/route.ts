@@ -10,6 +10,7 @@ import {
   gradeStudentEssayBundleWithGemini,
   type EssayGradeItemInput,
 } from '@/lib/gemini';
+import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import { getEnvSupabaseCredentials, getSupabaseClient } from '@/lib/supabase';
 import { isNeonConfigured } from '@/lib/neon';
 import {
@@ -455,9 +456,10 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Lỗi /api/grade-essay:', error);
-    const status = error instanceof GeminiApiError ? error.status : 500;
-    const message =
-      error instanceof Error ? error.message : 'Lỗi không xác định khi chấm bài tự luận.';
-    return NextResponse.json({ error: message }, { status });
+    const { status, body } = buildGeminiErrorPayload(
+      error,
+      'Không thể hoàn tất chấm tự luận bằng AI. Vui lòng thử lại.'
+    );
+    return NextResponse.json(body, { status });
   }
 }
