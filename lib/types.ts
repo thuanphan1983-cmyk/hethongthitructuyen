@@ -318,6 +318,9 @@ export interface EssayQuestionGrade {
   teacher_adjusted_score?: number;
   teacher_note?: string;
   graded_at?: string;
+  graded_model?: string;
+  used_python_tool?: boolean;
+  fallback_badge?: string;
 }
 
 export type SubmissionStatus =

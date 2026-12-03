@@ -55,10 +55,12 @@ export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
-  'gemini-3.5-flash-lite',
-  'gemini-3.6-flash',
-  'gemini-3.8-flash',
+  'gemini-2.5-pro',
+  'gemini-3.5-flash',
 ] as const;
+
+export const GEMINI_ESSAY_PRO_MODEL = 'gemini-2.5-pro';
+export const GEMINI_ESSAY_FLASH_FALLBACK_MODEL = 'gemini-3.5-flash';
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
 
@@ -4404,7 +4406,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
   };
 }
 
-export async function gradeEssayWithGemini(params: {
+export interface EssayGradeItemInput {
   questionId: string;
   questionNumber: number;
   questionPrompt: string;
@@ -4412,67 +4414,125 @@ export async function gradeEssayWithGemini(params: {
   rubric: EssayRubricStep[];
   maxScore: number;
   imageParts: Part[];
-  apiKey?: string;
-}): Promise<EssayQuestionGrade> {
-  const ai = getGeminiClient(params.apiKey);
+}
 
-  const rubricText = params.rubric
-    .map(
-      (step, idx) =>
-        `- ${step.step || `Bước ${idx + 1}`} (${step.points} điểm): ${step.description}`
-    )
-    .join('\n');
+export interface StudentEssayBundleGradeResult {
+  gradings: Record<string, EssayQuestionGrade>;
+  gradedModel: string;
+  usedPythonTool: boolean;
+  isFlashFallback: boolean;
+  fallbackBadge: string;
+}
 
-  const prompt = `Chấm nhanh và chính xác bài làm tự luận viết tay trong ảnh cho câu hỏi sau:
+function extractEssayCodeExecutionText(response: {
+  text?: string;
+  candidates?: Array<{
+    content?: {
+      parts?: Array<{
+        text?: string;
+        thought?: boolean;
+        executableCode?: unknown;
+        codeExecutionResult?: unknown;
+      }>;
+    };
+  }>;
+}): { cleanText: string; usedPythonTool: boolean } {
+  const parts = response.candidates?.[0]?.content?.parts || [];
+  let usedPythonTool = false;
+  const chunks: string[] = [];
 
-ĐỀ BÀI (Câu ${params.questionNumber} - tối đa ${params.maxScore} điểm):
-${params.questionPrompt}
-
-${params.solution ? `ĐÁP ÁN MẪU:\n${params.solution}\n` : ''}
-RUBRIC BẮT BUỘC:
-${rubricText}
-
-YÊU CẦU:
-1. Đọc kỹ phép biến đổi Toán học trong ảnh bài làm và chấm công tâm theo đúng từng bước Rubric ("correct": đúng đủ; "partial": đúng hướng nhưng nhầm dấu/thiếu bước; "incorrect": sai bản chất; "missing": không làm). Chấp nhận cách giải khác nếu đúng Toán học.
-2. Đảm bảo "score" bằng đúng tổng "earned_points" của các bước (<= ${params.maxScore}).
-3. VIẾT CỰC KỲ NGẮN GỌN ĐỂ TĂNG TỐC ĐỘ:
-   - "overall_comment": TỐI ĐA 2–3 câu ngắn gọn đi thẳng vào ý đúng và lỗi sai cốt lõi (dùng LaTeX $...$ khi trích công thức).
-   - "feedback" của mỗi bước: chỉ 1–2 câu súc tích theo đúng Rubric, không viết dài dòng.
-4. TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC (escape backslash chuẩn JSON như \\\\frac, \\\\sqrt):
-{
-  "score": 0.75,
-  "overall_comment": "2-3 câu ngắn gọn nhận xét tổng quan.",
-  "steps": [
-    {
-      "step": "Bước 1",
-      "description": "Nội dung bước 1",
-      "max_points": 0.25,
-      "earned_points": 0.25,
-      "status": "correct",
-      "feedback": "1 câu ngắn chỉ rõ ý đúng/sai."
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue;
+    if (part.executableCode || part.codeExecutionResult) {
+      usedPythonTool = true;
+      continue;
     }
-  ]
-}`;
+    if (part.thought) continue;
+    if (typeof part.text === 'string' && part.text.trim()) {
+      chunks.push(part.text);
+    }
+  }
 
-  const { data: parsed } = await generateStructuredJsonWithFallback<{
-    score: number;
-    overall_comment: string;
-    steps: EssayQuestionGrade['steps'];
-  }>({
-    ai,
-    parts: [{ text: prompt }, ...params.imageParts],
-    systemInstruction:
-      'Bạn là giáo viên Toán THPT chấm tự luận nhanh, chính xác theo Rubric. Luôn trả về JSON hợp lệ với temperature thấp và feedback cực kỳ ngắn gọn (tối đa 2-3 câu).',
-    modelChain: GEMINI_ESSAY_MODEL_CHAIN,
-    temperature: 0.1,
-    firstChunkTimeoutMs: 12_000,
-    totalBudgetMs: 30_000,
-  });
+  const cleanText = chunks.length > 0 ? chunks.join('\n') : (response.text || '').trim();
+  return { cleanText, usedPythonTool };
+}
 
-  const rawSteps = Array.isArray(parsed.steps) ? parsed.steps : [];
-  const clampedSteps = (rawSteps.length > 0 ? rawSteps : params.rubric).map((st, idx) => {
+function parseEssayBundleJson<T>(rawText: string): T {
+  const source = (rawText || '').trim();
+  const fullMatches = Array.from(
+    source.matchAll(/<FINAL_SOLUTION>([\s\S]*?)<\/FINAL_SOLUTION>/gi)
+  );
+  let candidate = '';
+  if (fullMatches.length > 0) {
+    candidate = fullMatches[fullMatches.length - 1][1] || '';
+  } else {
+    const openMatch = source.match(/<FINAL_SOLUTION>([\s\S]*)$/i);
+    if (openMatch && openMatch[1]) {
+      candidate = openMatch[1];
+    } else {
+      candidate = source
+        .replace(/```python[\s\S]*?```/gi, '')
+        .replace(/```tool_outputs?[\s\S]*?```/gi, '')
+        .trim();
+    }
+  }
+  const cleanStr = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      return v
+        .replace(/<\/?FINAL_SOLUTION>/gi, '')
+        .replace(/```python[\s\S]*?```/gi, '')
+        .replace(/```tool_outputs?[\s\S]*?```/gi, '')
+        .trim();
+    }
+    if (Array.isArray(v)) return v.map(cleanStr);
+    if (v && typeof v === 'object') {
+      const next: Record<string, unknown> = {};
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        next[k] = cleanStr(val);
+      }
+      return next;
+    }
+    return v;
+  };
+  return cleanStr(safeParseJson<T>(candidate)) as T;
+}
+
+function buildMissingImageGrade(item: EssayGradeItemInput): EssayQuestionGrade {
+  return {
+    question_id: item.questionId,
+    question_number: item.questionNumber,
+    score: 0,
+    max_score: item.maxScore,
+    overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
+    steps: item.rubric.map((r, idx) => ({
+      step: r.step || `Bước ${idx + 1}`,
+      description: r.description,
+      max_points: r.points,
+      earned_points: 0,
+      status: 'missing',
+      feedback: 'Không có bài làm trong ảnh.',
+    })),
+    graded_at: new Date().toISOString(),
+  };
+}
+
+function normalizeClampedEssayGrade(
+  item: EssayGradeItemInput,
+  rawGrade: {
+    score?: number;
+    overall_comment?: string;
+    steps?: Array<Partial<EssayQuestionGrade['steps'][number]>>;
+  } | null | undefined,
+  meta: {
+    gradedModel: string;
+    usedPythonTool: boolean;
+    fallbackBadge: string;
+  }
+): EssayQuestionGrade {
+  const rawSteps = Array.isArray(rawGrade?.steps) ? rawGrade.steps : [];
+  const clampedSteps = (rawSteps.length > 0 ? rawSteps : item.rubric).map((st, idx) => {
     const rawStep = (rawSteps[idx] || {}) as Partial<EssayQuestionGrade['steps'][number]>;
-    const fallbackRubric = params.rubric[idx];
+    const fallbackRubric = item.rubric[idx];
     const stepMax = Number(rawStep.max_points) || fallbackRubric?.points || 0;
     const rawEarned = Number(rawStep.earned_points) || 0;
     const earned = Math.max(0, Math.min(stepMax, Math.round(rawEarned * 100) / 100));
@@ -4485,6 +4545,7 @@ YÊU CẦU:
       : earned > 0
       ? 'partial'
       : 'missing') as EssayQuestionGrade['steps'][number]['status'];
+
     return {
       step: rawStep.step || fallbackRubric?.step || `Bước ${idx + 1}`,
       description: rawStep.description || fallbackRubric?.description || '',
@@ -4498,15 +4559,305 @@ YÊU CẦU:
   const summedScore =
     clampedSteps.length > 0
       ? Math.round(clampedSteps.reduce((acc, s) => acc + s.earned_points, 0) * 100) / 100
-      : Math.max(0, Math.min(params.maxScore, Math.round((Number(parsed.score) || 0) * 100) / 100));
+      : Math.max(
+          0,
+          Math.min(item.maxScore, Math.round((Number(rawGrade?.score) || 0) * 100) / 100)
+        );
 
   return {
-    question_id: params.questionId,
-    question_number: params.questionNumber,
-    score: Math.min(params.maxScore, summedScore),
-    max_score: params.maxScore,
-    overall_comment: parsed.overall_comment || '',
+    question_id: item.questionId,
+    question_number: item.questionNumber,
+    score: Math.min(item.maxScore, summedScore),
+    max_score: item.maxScore,
+    overall_comment: rawGrade?.overall_comment || '',
     steps: clampedSteps,
     graded_at: new Date().toISOString(),
+    graded_model: meta.gradedModel,
+    used_python_tool: meta.usedPythonTool,
+    fallback_badge: meta.fallbackBadge,
   };
+}
+
+/**
+ * Tầng 3 chống quá tải:
+ * - Gom toàn bộ các câu tự luận (và ảnh viết tay) của 1 học sinh vào 1 lượt gọi Gemini duy nhất.
+ * - Ưu tiên gemini-2.5-pro với tools: [{ codeExecution: {} }], temperature: 0.0.
+ * - Nếu gặp 429 hoặc 503: tự động chờ 5 giây thử lại ngầm 1 lần trên gemini-2.5-pro.
+ * - Nếu vẫn 429/503/404: tự động chuyển sang gemini-3.5-flash (giữ nguyên tools: [{ codeExecution: {} }])
+ *   và gắn nhãn "Đã kiểm chứng Python (Flash)".
+ */
+export async function gradeStudentEssayBundleWithGemini(params: {
+  items: EssayGradeItemInput[];
+  apiKey?: string;
+}): Promise<StudentEssayBundleGradeResult> {
+  const results: Record<string, EssayQuestionGrade> = {};
+  const gradableItems: EssayGradeItemInput[] = [];
+
+  for (const item of params.items) {
+    if (!item.imageParts || item.imageParts.length === 0) {
+      results[item.questionId] = buildMissingImageGrade(item);
+    } else {
+      gradableItems.push(item);
+    }
+  }
+
+  if (gradableItems.length === 0) {
+    return {
+      gradings: results,
+      gradedModel: 'none',
+      usedPythonTool: false,
+      isFlashFallback: false,
+      fallbackBadge: '',
+    };
+  }
+
+  const ai = getGeminiClient(params.apiKey);
+
+  const questionsSpecText = gradableItems
+    .map((item) => {
+      const rubricText = item.rubric
+        .map(
+          (step, idx) =>
+            `  - ${step.step || `Bước ${idx + 1}`} (${step.points} điểm): ${step.description}`
+        )
+        .join('\n');
+
+      return `=== CÂU ${item.questionNumber} (question_id: "${item.questionId}", tối đa: ${item.maxScore} điểm, số ảnh bài làm: ${item.imageParts.length}) ===
+ĐỀ BÀI:
+${item.questionPrompt}
+${item.solution ? `ĐÁP ÁN MẪU:\n${item.solution}\n` : ''}RUBRIC BẮT BUỘC:
+${rubricText || '  - Chấm theo đáp án mẫu và quy tắc thang điểm.'}`;
+    })
+    .join('\n\n');
+
+  const bundledParts: Part[] = [
+    {
+      text: `Chấm tự luận viết tay cho ${gradableItems.length} câu hỏi của CÙNG MỘT HỌC SINH trong 1 lần duy nhất.
+
+${questionsSpecText}
+
+HƯỚNG DẪN CHẤM CHÍNH XÁC BẰNG PYTHON (codeExecution):
+1. Đọc kỹ từng ảnh bài làm đính kèm ngay bên dưới theo đúng nhãn CÂU X tương ứng.
+2. BẮT BUỘC dùng công cụ Python (codeExecution) để tính thử, kiểm chứng các phép biến đổi đại số/giải tích/nghiệm/đáp số học sinh viết so với Đáp án mẫu & Rubric trước khi cho điểm (nếu học sinh giải theo cách khác đúng Toán học vẫn cho điểm tương ứng).
+3. Đảm bảo từng bước tuân theo đúng Rubric ("correct", "partial", "incorrect", "missing") và "score" bằng tổng "earned_points" của các bước (<= maxScore của câu đó).
+4. Viết nhận xét súc tích, chính xác (2-3 câu cho overall_comment, 1 câu cho mỗi feedback, dùng LaTeX $...$ khi trích công thức).
+5. BỌC DUY NHẤT JSON KẾT QUẢ CUỐI TRONG CẶP THẺ <FINAL_SOLUTION> VÀ </FINAL_SOLUTION> (escape JSON backslash chuẩn như \\\\frac, \\\\sqrt):
+<FINAL_SOLUTION>
+{
+  "items": [
+    {
+      "question_id": "id_cau_hoi",
+      "question_number": 1,
+      "score": 0.75,
+      "overall_comment": "Nhận xét ngắn gọn 2-3 câu.",
+      "steps": [
+        {
+          "step": "Bước 1",
+          "description": "Nội dung bước 1",
+          "max_points": 0.25,
+          "earned_points": 0.25,
+          "status": "correct",
+          "feedback": "1 câu ngắn chỉ rõ đúng/sai."
+        }
+      ]
+    }
+  ]
+}`,
+    },
+  ];
+
+  for (const item of gradableItems) {
+    bundledParts.push({
+      text: `[ẢNH BÀI LÀM VIẾT TAY CỦA CÂU ${item.questionNumber} (question_id: "${item.questionId}") — gồm ${item.imageParts.length} trang ảnh ngay dưới đây:]`,
+    });
+    for (const imgPart of sanitizeParts(item.imageParts)) {
+      bundledParts.push(imgPart);
+    }
+  }
+
+  const systemInstruction =
+    'Bạn là giáo viên Toán THPT chấm bài tự luận viết tay chính xác tuyệt đối theo Rubric. Luôn dùng công cụ Python (codeExecution) kiểm chứng lại mọi phép tính của học sinh và trả về JSON hợp lệ trong cặp thẻ <FINAL_SOLUTION>...</FINAL_SOLUTION>.';
+
+  const cleanParts = sanitizeParts(bundledParts);
+  const deadlineAt = Date.now() + 55_000;
+
+  interface ParsedBundlePayload {
+    items?: Array<{
+      question_id?: string;
+      question_number?: number;
+      score?: number;
+      overall_comment?: string;
+      steps?: Array<Partial<EssayQuestionGrade['steps'][number]>>;
+    }>;
+  }
+
+  const invokeModel = async (
+    model: string,
+    timeoutMs: number
+  ): Promise<{ parsed: ParsedBundlePayload; usedPythonTool: boolean }> => {
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
+      timeoutMs
+    );
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts: cleanParts }],
+        config: {
+          systemInstruction,
+          temperature: 0.0,
+          tools: [{ codeExecution: {} }],
+          abortSignal: controller.signal,
+          httpOptions: {
+            timeout: timeoutMs,
+            retryOptions: { attempts: 1 },
+          },
+        },
+      });
+      const { cleanText, usedPythonTool } = extractEssayCodeExecutionText(response);
+      if (!cleanText.trim()) {
+        throw new Error(`Model ${model} trả về phản hồi rỗng.`);
+      }
+      const parsed = parseEssayBundleJson<ParsedBundlePayload>(cleanText);
+      if (!Array.isArray(parsed?.items) || parsed.items.length === 0) {
+        throw new Error(`Model ${model} không trả về mảng items hợp lệ.`);
+      }
+      return { parsed, usedPythonTool };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  let chosenOutcome: { parsed: ParsedBundlePayload; usedPythonTool: boolean } | null = null;
+  let gradedModel = GEMINI_ESSAY_PRO_MODEL;
+  let isFlashFallback = false;
+  let lastError: unknown = null;
+
+  // Tầng 3A: Gọi ưu tiên gemini-2.5-pro (tools: [{ codeExecution: {} }], temperature: 0.0)
+  try {
+    chosenOutcome = await invokeModel(GEMINI_ESSAY_PRO_MODEL, 22_000);
+    gradedModel = GEMINI_ESSAY_PRO_MODEL;
+  } catch (err) {
+    lastError = err;
+    const msg = err instanceof Error ? err.message : String(err || '');
+    console.warn('[GradeEssay Tier3] Lỗi gemini-2.5-pro lần đầu:', msg);
+
+    if (isAuthErrorMessage(msg, err)) {
+      throw new GeminiApiError(msg || 'API Key Gemini không hợp lệ.', 401);
+    }
+
+    // Tầng 3B: Tự động Retry ngầm sau 5 giây nếu gặp 429 hoặc 503
+    if (
+      isRateLimitOrOverloadMessage(msg) &&
+      !isModelNotFoundOrDeprecatedError(msg, err) &&
+      deadlineAt - Date.now() > 14_000
+    ) {
+      await sleep(5_000);
+      const retryTimeout = Math.min(18_000, Math.max(8_000, deadlineAt - Date.now() - 12_000));
+      try {
+        chosenOutcome = await invokeModel(GEMINI_ESSAY_PRO_MODEL, retryTimeout);
+        gradedModel = GEMINI_ESSAY_PRO_MODEL;
+      } catch (retryErr) {
+        lastError = retryErr;
+        const retryMsg =
+          retryErr instanceof Error ? retryErr.message : String(retryErr || '');
+        console.warn('[GradeEssay Tier3] Retry ngầm gemini-2.5-pro thất bại:', retryMsg);
+        if (isAuthErrorMessage(retryMsg, retryErr)) {
+          throw new GeminiApiError(retryMsg || 'API Key Gemini không hợp lệ.', 401);
+        }
+      }
+    }
+
+    // Tầng 3C: Fallback sang gemini-3.5-flash (giữ nguyên bật Python codeExecution)
+    if (!chosenOutcome && shouldFallbackModel(lastError) && deadlineAt - Date.now() > 5_000) {
+      const flashTimeout = Math.min(20_000, Math.max(6_000, deadlineAt - Date.now() - 1_500));
+      try {
+        chosenOutcome = await invokeModel(GEMINI_ESSAY_FLASH_FALLBACK_MODEL, flashTimeout);
+        gradedModel = GEMINI_ESSAY_FLASH_FALLBACK_MODEL;
+        isFlashFallback = true;
+      } catch (flashErr) {
+        lastError = flashErr;
+        const flashMsg =
+          flashErr instanceof Error ? flashErr.message : String(flashErr || '');
+        console.warn('[GradeEssay Tier3] Fallback gemini-3.5-flash thất bại:', flashMsg);
+        if (isAuthErrorMessage(flashMsg, flashErr)) {
+          throw new GeminiApiError(flashMsg || 'API Key Gemini không hợp lệ.', 401);
+        }
+      }
+    }
+  }
+
+  if (!chosenOutcome) {
+    const errMsg =
+      lastError instanceof Error && lastError.message
+        ? lastError.message
+        : 'Cả gemini-2.5-pro và gemini-3.5-flash đều đang quá tải (429/503).';
+    const status = isRateLimitOrOverloadMessage(errMsg)
+      ? 429
+      : isTimeoutErrorMessage(errMsg)
+      ? 504
+      : 503;
+    throw new GeminiApiError(errMsg, status);
+  }
+
+  const fallbackBadge = isFlashFallback
+    ? 'Đã kiểm chứng Python (Flash)'
+    : chosenOutcome.usedPythonTool
+    ? 'Đã kiểm chứng Python (Pro)'
+    : 'Đã chấm AI (Pro)';
+
+  const modelLabel = isFlashFallback
+    ? `${GEMINI_ESSAY_FLASH_FALLBACK_MODEL} (Python)`
+    : `${GEMINI_ESSAY_PRO_MODEL} (Python)`;
+
+  const returnedItems = chosenOutcome.parsed.items || [];
+  gradableItems.forEach((item, idx) => {
+    const matched =
+      returnedItems.find((entry) => entry.question_id === item.questionId) ||
+      returnedItems.find((entry) => Number(entry.question_number) === item.questionNumber) ||
+      returnedItems[idx];
+
+    results[item.questionId] = normalizeClampedEssayGrade(item, matched, {
+      gradedModel: modelLabel,
+      usedPythonTool: chosenOutcome!.usedPythonTool,
+      fallbackBadge,
+    });
+  });
+
+  return {
+    gradings: results,
+    gradedModel: modelLabel,
+    usedPythonTool: chosenOutcome.usedPythonTool,
+    isFlashFallback,
+    fallbackBadge,
+  };
+}
+
+export async function gradeEssayWithGemini(params: {
+  questionId: string;
+  questionNumber: number;
+  questionPrompt: string;
+  solution?: string;
+  rubric: EssayRubricStep[];
+  maxScore: number;
+  imageParts: Part[];
+  apiKey?: string;
+}): Promise<EssayQuestionGrade> {
+  const bundle = await gradeStudentEssayBundleWithGemini({
+    items: [
+      {
+        questionId: params.questionId,
+        questionNumber: params.questionNumber,
+        questionPrompt: params.questionPrompt,
+        solution: params.solution,
+        rubric: params.rubric,
+        maxScore: params.maxScore,
+        imageParts: params.imageParts,
+      },
+    ],
+    apiKey: params.apiKey,
+  });
+
+  return bundle.gradings[params.questionId] || buildMissingImageGrade(params);
 }

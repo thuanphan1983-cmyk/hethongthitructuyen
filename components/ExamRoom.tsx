@@ -1256,7 +1256,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           if (typeof payloadBody.geminiApiKey === 'string' && payloadBody.geminiApiKey.trim()) {
             headers['x-gemini-api-key'] = payloadBody.geminiApiKey.trim();
           }
-          const response = await fetch('/api/grade-essay', {
+          const response = await fetch('/api/submissions/grade-essay', {
             method: 'POST',
             headers,
             body: JSON.stringify(payloadBody),
@@ -1355,59 +1355,38 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             throw new Error(payload.error || 'Không nhận được dữ liệu chấm bài.');
           }
         } else {
-          // Chế độ lưu cục bộ
+          // Chế độ lưu cục bộ: gom toàn bộ câu tự luận của học sinh vào 1 lượt gọi API duy nhất
           const essayGradingMap: Record<string, EssayQuestionGrade> = {};
           const uploadedMap = savedSub.essay_images || {};
 
-          const gradedPairs = await Promise.all(
-            orderedParts.es.map(async (eq): Promise<[string, EssayQuestionGrade | null]> => {
-              const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
-              const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
-              const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
-              const imgs = uploadedMap[eq.id] || [];
+          const bundledItems = orderedParts.es.map((eq) => {
+            const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+            const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
+            const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+            const imgs = uploadedMap[eq.id] || [];
+            return {
+              questionId: eq.id,
+              questionNumber: eq.question_number,
+              questionPrompt: eq.content?.prompt || '',
+              solution: eq.answer?.solution || '',
+              rubric,
+              maxScore,
+              imageUrls: imgs,
+            };
+          });
 
-              if (imgs.length === 0) {
-                return [
-                  eq.id,
-                  {
-                    question_id: eq.id,
-                    question_number: eq.question_number,
-                    score: 0,
-                    max_score: maxScore,
-                    overall_comment: 'Học sinh chưa tải ảnh bài làm tự luận cho câu hỏi này.',
-                    steps: rubric.map((r, rIdx) => ({
-                      step: r.step || `Bước ${rIdx + 1}`,
-                      description: r.description,
-                      max_points: r.points,
-                      earned_points: 0,
-                      status: 'missing',
-                      feedback: 'Không có bài làm trong ảnh.',
-                    })),
-                    graded_at: new Date().toISOString(),
-                  },
-                ];
-              }
+          const bundleJson = await fetchGradeWithRetry<{
+            gradings?: Record<string, EssayQuestionGrade>;
+            error?: string;
+          }>({
+            items: bundledItems,
+            ...(geminiApiKey ? { geminiApiKey } : {}),
+          });
 
-              const gradeJson = await fetchGradeWithRetry<{
-                grading?: EssayQuestionGrade;
-                error?: string;
-              }>({
-                questionId: eq.id,
-                questionNumber: eq.question_number,
-                questionPrompt: eq.content?.prompt || '',
-                solution: eq.answer?.solution || '',
-                rubric,
-                maxScore,
-                imageUrls: imgs,
-                ...(geminiApiKey ? { geminiApiKey } : {}),
-              });
-
-              return [eq.id, gradeJson.grading || null];
-            })
-          );
-
-          for (const [eqId, grading] of gradedPairs) {
-            if (grading) essayGradingMap[eqId] = grading;
+          if (bundleJson.gradings) {
+            Object.entries(bundleJson.gradings).forEach(([eqId, grading]) => {
+              if (grading) essayGradingMap[eqId] = grading;
+            });
           }
 
           const rawRecomputed = gradeObjectiveQuestions(
