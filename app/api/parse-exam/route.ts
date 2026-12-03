@@ -163,7 +163,9 @@ export async function POST(request: NextRequest) {
     const rawParsedExam = await parseExamWithGemini({
       parts,
       fallbackTitle: titleHint,
+      teacherId: auth.session.teacherId,
       apiKey: clientApiKey,
+      apiKeys: auth.clientApiKeys,
       parseMode,
     });
 

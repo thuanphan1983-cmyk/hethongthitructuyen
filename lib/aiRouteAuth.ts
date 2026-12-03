@@ -4,16 +4,23 @@ import {
   ROOT_TEACHER_ID,
   getAdminSessionFromToken,
 } from '@/lib/adminAuth';
+import { MAX_TEACHER_GEMINI_KEYS, normalizeGeminiApiKeysList } from '@/lib/geminiKeyPool';
 import { isNeonConfigured } from '@/lib/neon';
-import { getTeacherByIdNeon, getTeacherGeminiKeyNeon } from '@/lib/neonDb';
+import { getTeacherByIdNeon, getTeacherGeminiKeysNeon } from '@/lib/neonDb';
 import type { TeacherSession } from '@/lib/types';
 
 export type TeacherAiAuthResult =
-  | { ok: true; session: TeacherSession; clientApiKey: string }
+  | {
+      ok: true;
+      session: TeacherSession;
+      clientApiKey: string;
+      clientApiKeys: string[];
+    }
   | { ok: false; response: NextResponse };
 
 /**
- * Xác thực phiên Giáo viên & ưu tiên lấy khóa Gemini API Key đã lưu trong DB của chính giáo viên đang đăng nhập.
+ * Xác thực phiên Giáo viên & ưu tiên lấy toàn bộ danh sách Gemini API Key đã lưu trong DB
+ * của chính giáo viên đang đăng nhập (kèm fallback key trình duyệt nếu DB chưa có).
  */
 export async function authenticateTeacherAiRequest(
   request: NextRequest,
@@ -31,7 +38,7 @@ export async function authenticateTeacherAiRequest(
     };
   }
 
-  let dbGeminiKey = '';
+  let dbGeminiKeys: string[] = [];
   let allowSystemKeyFallback = false;
 
   if (isNeonConfigured()) {
@@ -48,8 +55,8 @@ export async function authenticateTeacherAiRequest(
       }
     }
 
-    const keyInfo = await getTeacherGeminiKeyNeon(session.teacherId).catch(() => ({
-      apiKey: null,
+    const keyInfo = await getTeacherGeminiKeysNeon(session.teacherId).catch(() => ({
+      apiKeys: [] as string[],
       allowSystemKeyFallback: false,
       isActive: true,
     }));
@@ -62,15 +69,19 @@ export async function authenticateTeacherAiRequest(
         ),
       };
     }
-    dbGeminiKey = (keyInfo.apiKey || '').trim();
+    dbGeminiKeys = keyInfo.apiKeys;
     allowSystemKeyFallback = keyInfo.allowSystemKeyFallback;
   }
 
   const headerApiKey = request.headers.get('x-gemini-api-key')?.trim() || '';
   const bodyKey = (formOrBodyApiKey || '').trim();
-  const clientApiKey = dbGeminiKey || headerApiKey || bodyKey;
+  const clientApiKeys = normalizeGeminiApiKeysList(
+    [...dbGeminiKeys, headerApiKey, bodyKey],
+    MAX_TEACHER_GEMINI_KEYS
+  );
+  const clientApiKey = clientApiKeys[0] || '';
 
-  if (session.role === 'teacher' && !clientApiKey && !allowSystemKeyFallback) {
+  if (session.role === 'teacher' && clientApiKeys.length === 0 && !allowSystemKeyFallback) {
     return {
       ok: false,
       response: NextResponse.json(
@@ -84,5 +95,5 @@ export async function authenticateTeacherAiRequest(
     };
   }
 
-  return { ok: true, session, clientApiKey };
+  return { ok: true, session, clientApiKey, clientApiKeys };
 }

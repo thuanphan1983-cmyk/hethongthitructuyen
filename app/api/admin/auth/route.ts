@@ -36,6 +36,8 @@ export async function GET(request: NextRequest) {
   let keyExtras = {
     hasGeminiKey: false,
     geminiKeyMasked: null as string | null,
+    geminiKeysCount: 0,
+    geminiKeysMasked: [] as string[],
     allowSystemKeyFallback: false,
     serverGeminiConfigured,
   };
@@ -43,10 +45,15 @@ export async function GET(request: NextRequest) {
   if (isNeonConfigured()) {
     const keyInfo = await getTeacherGeminiKeyNeon(session.teacherId).catch(() => null);
     if (keyInfo) {
-      const masked = maskGeminiApiKey(keyInfo.apiKey);
+      const maskedKeys = keyInfo.apiKeys
+        .map((k) => maskGeminiApiKey(k))
+        .filter((m): m is string => Boolean(m));
+      const masked = maskedKeys[0] || maskGeminiApiKey(keyInfo.apiKey);
       keyExtras = {
         hasGeminiKey: Boolean(masked),
         geminiKeyMasked: masked,
+        geminiKeysCount: maskedKeys.length,
+        geminiKeysMasked: maskedKeys,
         allowSystemKeyFallback: keyInfo.allowSystemKeyFallback,
         serverGeminiConfigured,
       };
@@ -182,6 +189,8 @@ export async function POST(request: NextRequest) {
     let keyExtras = {
       hasGeminiKey: false,
       geminiKeyMasked: null as string | null,
+      geminiKeysCount: 0,
+      geminiKeysMasked: [] as string[],
       allowSystemKeyFallback: false,
       serverGeminiConfigured,
     };
@@ -189,10 +198,15 @@ export async function POST(request: NextRequest) {
     if (isNeonConfigured()) {
       const keyInfo = await getTeacherGeminiKeyNeon(sessionPayload.teacherId).catch(() => null);
       if (keyInfo) {
-        const masked = maskGeminiApiKey(keyInfo.apiKey);
+        const maskedKeys = keyInfo.apiKeys
+          .map((k) => maskGeminiApiKey(k))
+          .filter((m): m is string => Boolean(m));
+        const masked = maskedKeys[0] || maskGeminiApiKey(keyInfo.apiKey);
         keyExtras = {
           hasGeminiKey: Boolean(masked),
           geminiKeyMasked: masked,
+          geminiKeysCount: maskedKeys.length,
+          geminiKeysMasked: maskedKeys,
           allowSystemKeyFallback: keyInfo.allowSystemKeyFallback,
           serverGeminiConfigured,
         };

@@ -794,7 +794,7 @@ export function TeacherManager() {
                         {t.has_gemini_key ? (
                           <div className="space-y-0.5">
                             <span className="inline-flex rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                              Đã nhập
+                              Đã nhập {(t.gemini_keys_count ?? 1) > 1 ? `(${t.gemini_keys_count} key)` : ''}
                             </span>
                             {t.gemini_api_key_masked && (
                               <p className="font-mono text-[10px] text-slate-500">

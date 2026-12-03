@@ -16,10 +16,14 @@ import { isNeonConfigured } from '@/lib/neon';
 import {
   getSubmissionWithDetailsNeon,
   getTeacherByIdNeon,
-  getTeacherGeminiKeyNeon,
+  getTeacherGeminiKeysNeon,
   listExamQuestionsNeon,
   updateSubmissionScoreNeon,
 } from '@/lib/neonDb';
+import {
+  MAX_TEACHER_GEMINI_KEYS,
+  normalizeGeminiApiKeysList,
+} from '@/lib/geminiKeyPool';
 import {
   computeFinalScore,
   gradeObjectiveQuestions,
@@ -97,8 +101,9 @@ export async function POST(request: NextRequest) {
   try {
     const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
     const session = await getAdminSessionFromToken(token);
-    let sessionDbGeminiKey = '';
+    let sessionDbGeminiKeys: string[] = [];
     let allowSystemKeyFallback = false;
+    let effectiveTeacherId = session?.teacherId;
 
     if (session && isNeonConfigured()) {
       if (session.teacherId !== ROOT_TEACHER_ID) {
@@ -110,21 +115,24 @@ export async function POST(request: NextRequest) {
           );
         }
       }
-      const keyInfo = await getTeacherGeminiKeyNeon(session.teacherId).catch(() => ({
-        apiKey: null,
+      const keyInfo = await getTeacherGeminiKeysNeon(session.teacherId).catch(() => ({
+        apiKeys: [] as string[],
         allowSystemKeyFallback: false,
         isActive: true,
       }));
-      sessionDbGeminiKey = (keyInfo.apiKey || '').trim();
+      sessionDbGeminiKeys = keyInfo.apiKeys || [];
       allowSystemKeyFallback = keyInfo.allowSystemKeyFallback;
     }
 
     const body = (await request.json()) as DirectGradeRequest;
     const headerApiKey = request.headers.get('x-gemini-api-key')?.trim() || '';
-    let effectiveGeminiKey =
-      sessionDbGeminiKey || headerApiKey || (body.geminiApiKey || '').trim();
+    let effectiveGeminiKeys = normalizeGeminiApiKeysList(
+      [...sessionDbGeminiKeys, headerApiKey, (body.geminiApiKey || '').trim()],
+      MAX_TEACHER_GEMINI_KEYS
+    );
+    let effectiveGeminiKey = effectiveGeminiKeys[0] || '';
 
-    if (session?.role === 'teacher' && !effectiveGeminiKey && !allowSystemKeyFallback) {
+    if (session?.role === 'teacher' && effectiveGeminiKeys.length === 0 && !allowSystemKeyFallback) {
       return NextResponse.json(
         {
           code: 'MISSING_TEACHER_GEMINI_KEY',
@@ -222,14 +230,17 @@ export async function POST(request: NextRequest) {
         ? essayQuestions.filter((q) => q.id === body.questionId)
         : essayQuestions;
 
-      // Khi học sinh tự nộp bài (không có session giáo viên), ưu tiên lấy key của giáo viên sở hữu phòng thi
-      if (!effectiveGeminiKey && !session && isNeonConfigured()) {
+      // Khi học sinh tự nộp bài (không có session giáo viên), ưu tiên lấy danh sách key của giáo viên sở hữu phòng thi
+      if (effectiveGeminiKeys.length === 0 && !session && isNeonConfigured()) {
         const ownerTeacherId =
           submission.exam_assignments?.teacher_id || submission.teacher_id || '';
         if (ownerTeacherId) {
-          const ownerKeyInfo = await getTeacherGeminiKeyNeon(ownerTeacherId).catch(() => null);
-          if (ownerKeyInfo?.apiKey) {
-            effectiveGeminiKey = ownerKeyInfo.apiKey.trim();
+          effectiveTeacherId = ownerTeacherId;
+          const ownerKeyInfo = await getTeacherGeminiKeysNeon(ownerTeacherId).catch(() => null);
+          if (ownerKeyInfo?.apiKeys?.length) {
+            effectiveGeminiKeys = ownerKeyInfo.apiKeys;
+            effectiveGeminiKey = effectiveGeminiKeys[0] || '';
+            allowSystemKeyFallback = allowSystemKeyFallback || ownerKeyInfo.allowSystemKeyFallback;
           } else if (
             ownerTeacherId !== ROOT_TEACHER_ID &&
             ownerKeyInfo &&
@@ -297,7 +308,10 @@ export async function POST(request: NextRequest) {
 
       const bundleResult = await gradeStudentEssayBundleWithGemini({
         items: bundleInputs,
+        teacherId: effectiveTeacherId,
         apiKey: effectiveGeminiKey,
+        apiKeys: effectiveGeminiKeys,
+        allowSystemKeyFallback,
       });
 
       Object.entries(bundleResult.gradings).forEach(([eqId, graded]) => {
@@ -389,7 +403,10 @@ export async function POST(request: NextRequest) {
 
       const bundleResult = await gradeStudentEssayBundleWithGemini({
         items: bundleInputs,
+        teacherId: effectiveTeacherId,
         apiKey: effectiveGeminiKey,
+        apiKeys: effectiveGeminiKeys,
+        allowSystemKeyFallback,
       });
 
       return NextResponse.json({
@@ -443,7 +460,10 @@ export async function POST(request: NextRequest) {
           imageParts: validImageParts,
         },
       ],
+      teacherId: effectiveTeacherId,
       apiKey: effectiveGeminiKey,
+      apiKeys: effectiveGeminiKeys,
+      allowSystemKeyFallback,
     });
 
     return NextResponse.json({

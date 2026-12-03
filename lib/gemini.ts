@@ -18,6 +18,18 @@ import {
   isTimeoutErrorMessage,
 } from './geminiError';
 import {
+  MAX_TEACHER_GEMINI_KEYS,
+  buildAllKeysExhaustedMessage,
+  clearKeyCooldown,
+  cooldownKeys,
+  markKeyCooldown,
+  normalizeGeminiApiKeysList,
+  selectOrderedKeysRoundRobin,
+} from './geminiKeyPool';
+import { ROOT_TEACHER_ID } from './adminAuth';
+import { isNeonConfigured } from './neon';
+import { getTeacherGeminiKeysNeon } from './neonDb';
+import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
   normalizeQuestionContent,
@@ -84,6 +96,9 @@ export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
 
 export {
   GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
+  buildAllKeysExhaustedMessage,
+  clearKeyCooldown,
+  cooldownKeys,
   extractGeminiRawErrorText,
   formatUserFriendlyGeminiError,
   isAuthErrorMessage,
@@ -154,9 +169,87 @@ export function sanitizeParts(rawParts: Part[]): Part[] {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const DIRECT_AI_CLIENT_SENTINEL = '__direct_ai_client__';
+
+export interface TeacherKeyPoolResolution {
+  keys: string[];
+  allowSystemKeyFallback: boolean;
+}
+
+export async function resolveTeacherApiKeyPool(params: {
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+}): Promise<TeacherKeyPoolResolution> {
+  const explicitKeys = normalizeGeminiApiKeysList(
+    [...(params.apiKeys || []), params.apiKey || ''],
+    MAX_TEACHER_GEMINI_KEYS
+  );
+
+  let dbKeys: string[] = [];
+  let dbAllowFallback = Boolean(params.allowSystemKeyFallback);
+
+  if (params.teacherId && isNeonConfigured()) {
+    const dbInfo = await getTeacherGeminiKeysNeon(params.teacherId).catch(() => null);
+    if (dbInfo) {
+      dbKeys = dbInfo.apiKeys || [];
+      dbAllowFallback = dbAllowFallback || dbInfo.allowSystemKeyFallback;
+    }
+  }
+
+  let merged = normalizeGeminiApiKeysList([...dbKeys, ...explicitKeys], MAX_TEACHER_GEMINI_KEYS);
+
+  const canFallbackEnv =
+    merged.length === 0 &&
+    (dbAllowFallback || !params.teacherId || params.teacherId === ROOT_TEACHER_ID);
+
+  if (canFallbackEnv) {
+    const envKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (envKey && !envKey.includes('your-gemini-api-key')) {
+      merged = [envKey];
+    }
+  }
+
+  return {
+    keys: merged,
+    allowSystemKeyFallback: dbAllowFallback,
+  };
+}
+
+function selectActiveKeysForRequest(teacherId: string | undefined, allKeys: string[]): string[] {
+  if (allKeys.length === 0) {
+    throw new GeminiApiError(
+      'Tài khoản giáo viên chưa lưu Google Gemini API Key cá nhân. Vui lòng bấm "Cài đặt API Key" để dán mã AIzaSy... hoặc AQ.... miễn phí.',
+      400,
+      'MISSING_TEACHER_GEMINI_KEY'
+    );
+  }
+  const { orderedActiveKeys, cooldownEntries } = selectOrderedKeysRoundRobin(
+    teacherId || ROOT_TEACHER_ID,
+    allKeys
+  );
+  if (orderedActiveKeys.length === 0) {
+    const perMinuteOnly =
+      cooldownEntries.length > 0 &&
+      cooldownEntries.every(
+        (c) => c.entry.reason === 'per_minute' || c.entry.reason === 'overload'
+      );
+    throw new GeminiApiError(
+      buildAllKeysExhaustedMessage(allKeys.length, perMinuteOnly),
+      429,
+      perMinuteOnly ? 'GEMINI_RATE_LIMIT' : 'GEMINI_DAILY_QUOTA_EXHAUSTED'
+    );
+  }
+  return orderedActiveKeys;
+}
 
 export async function generateStructuredJsonWithFallback<T>(params: {
-  ai: GoogleGenAI;
+  ai?: GoogleGenAI;
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
   parts: Part[];
   systemInstruction: string;
   responseSchema?: Schema;
@@ -172,8 +265,35 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     throw new GeminiApiError('Nội dung gửi lên Gemini AI bị rỗng hoặc thiếu dữ liệu.', 400);
   }
 
+  const hasExplicitPool =
+    Boolean(params.teacherId) ||
+    Boolean(params.apiKeys && params.apiKeys.length > 0) ||
+    Boolean(params.apiKey && params.apiKey.trim());
+
+  let allKeys: string[] = [];
+  let orderedActiveKeys: string[] = [];
+  if (hasExplicitPool) {
+    const resolved = await resolveTeacherApiKeyPool({
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+    });
+    allKeys = resolved.keys;
+    orderedActiveKeys = selectActiveKeysForRequest(params.teacherId, allKeys);
+  } else if (params.ai) {
+    orderedActiveKeys = [DIRECT_AI_CLIENT_SENTINEL];
+    allKeys = [DIRECT_AI_CLIENT_SENTINEL];
+  } else {
+    const resolved = await resolveTeacherApiKeyPool({ allowSystemKeyFallback: true });
+    allKeys = resolved.keys;
+    orderedActiveKeys = selectActiveKeysForRequest(undefined, allKeys);
+  }
+
   let lastError: unknown = null;
   let sawPerDayQuota = false;
+  let stopModelChain = false;
+  const authFailedKeys = new Set<string>();
   const models: readonly GeminiModelCandidate[] = params.modelChain?.length
     ? params.modelChain
     : GEMINI_FREE_MODEL_CHAIN;
@@ -197,177 +317,211 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         : undefined
       : undefined;
     const isLastModel = i === models.length - 1;
-    const remainingMs = deadlineAt - Date.now();
 
-    if (remainingMs <= 2500) {
-      lastError =
-        lastError ||
-        new GeminiApiError(
-          'Hết thời gian chờ phản hồi từ Gemini AI (timeout). Vui lòng thử lại hoặc tách nhỏ đề thi.',
-          504
-        );
-      break;
-    }
+    const candidateKeys = orderedActiveKeys.filter((k) => !authFailedKeys.has(k));
+    if (candidateKeys.length === 0) break;
 
-    const overallMs = Math.max(remainingMs, 2500);
-    const controller = new AbortController();
-    const overallTimer = setTimeout(
-      () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
-      overallMs
-    );
-    let firstChunkTimer: ReturnType<typeof setTimeout> | null = !isLastModel
-      ? setTimeout(
-          () => controller.abort(new Error(`First chunk timeout on ${model}`)),
-          Math.min(overallMs, firstChunkLimit)
-        )
-      : null;
+    for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
+      const currentKey = candidateKeys[kIdx];
+      const isRealKey = currentKey !== DIRECT_AI_CLIENT_SENTINEL;
+      const aiClient =
+        isRealKey || !params.ai
+          ? new GoogleGenAI({ apiKey: currentKey })
+          : params.ai;
+      const isLastKey = kIdx === candidateKeys.length - 1;
+      const remainingMs = deadlineAt - Date.now();
 
-    const clearTimers = () => {
-      clearTimeout(overallTimer);
-      if (firstChunkTimer) {
-        clearTimeout(firstChunkTimer);
-        firstChunkTimer = null;
+      if (remainingMs <= 2500) {
+        lastError =
+          lastError ||
+          new GeminiApiError(
+            'Hết thời gian chờ phản hồi từ Gemini AI (timeout). Vui lòng thử lại hoặc tách nhỏ đề thi.',
+            504,
+            'GEMINI_TIMEOUT'
+          );
+        break;
       }
-    };
 
-    try {
-      const requestConfig = {
-        systemInstruction: params.systemInstruction,
-        temperature: params.temperature ?? 0.1,
-        maxOutputTokens: params.maxOutputTokens ?? 16_384,
-        responseMimeType: 'application/json' as const,
-        ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
-        ...(thinkingConfig ? { thinkingConfig } : {}),
-        abortSignal: controller.signal,
-        httpOptions: {
-          timeout: overallMs,
-          retryOptions: { attempts: 1 },
-        },
+      const overallMs = Math.max(remainingMs, 2500);
+      const controller = new AbortController();
+      const overallTimer = setTimeout(
+        () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
+        overallMs
+      );
+      let firstChunkTimer: ReturnType<typeof setTimeout> | null = !isLastModel
+        ? setTimeout(
+            () => controller.abort(new Error(`First chunk timeout on ${model}`)),
+            Math.min(overallMs, firstChunkLimit)
+          )
+        : null;
+
+      const clearTimers = () => {
+        clearTimeout(overallTimer);
+        if (firstChunkTimer) {
+          clearTimeout(firstChunkTimer);
+          firstChunkTimer = null;
+        }
       };
 
-      let rawText = '';
-      const streamedChunks: string[] = [];
+      try {
+        const requestConfig = {
+          systemInstruction: params.systemInstruction,
+          temperature: params.temperature ?? 0.1,
+          maxOutputTokens: params.maxOutputTokens ?? 16_384,
+          responseMimeType: 'application/json' as const,
+          ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+          ...(thinkingConfig ? { thinkingConfig } : {}),
+          abortSignal: controller.signal,
+          httpOptions: {
+            timeout: overallMs,
+            retryOptions: { attempts: 1 },
+          },
+        };
 
-      if (typeof params.ai.models.generateContentStream === 'function') {
-        try {
-          const stream = await params.ai.models.generateContentStream({
-            model,
-            contents: [{ role: 'user', parts: cleanParts }],
-            config: requestConfig,
-          });
-          for await (const chunk of stream) {
+        let rawText = '';
+        const streamedChunks: string[] = [];
+
+        if (typeof aiClient.models.generateContentStream === 'function') {
+          try {
+            const stream = await aiClient.models.generateContentStream({
+              model,
+              contents: [{ role: 'user', parts: cleanParts }],
+              config: requestConfig,
+            });
+            for await (const chunk of stream) {
+              if (firstChunkTimer) {
+                clearTimeout(firstChunkTimer);
+                firstChunkTimer = null;
+              }
+              if (chunk?.text) {
+                streamedChunks.push(chunk.text);
+              }
+            }
+            rawText = streamedChunks.join('');
+          } catch (streamErr) {
             if (firstChunkTimer) {
               clearTimeout(firstChunkTimer);
               firstChunkTimer = null;
             }
-            if (chunk?.text) {
-              streamedChunks.push(chunk.text);
-            }
-          }
-          rawText = streamedChunks.join('');
-        } catch (streamErr) {
-          if (firstChunkTimer) {
-            clearTimeout(firstChunkTimer);
-            firstChunkTimer = null;
-          }
-          const streamErrMsg =
-            streamErr instanceof Error ? streamErr.message : String(streamErr || '');
-          const partialStreamText = streamedChunks.join('');
+            const streamErrMsg =
+              streamErr instanceof Error ? streamErr.message : String(streamErr || '');
+            const partialStreamText = streamedChunks.join('');
 
-          const isStreamTruncated =
-            !controller.signal.aborted &&
-            !isAuthErrorMessage(streamErrMsg, streamErr) &&
-            /incomplete json segment|response body is empty|terminated|premature close|unexpected end/i.test(
-              streamErrMsg
-            );
+            const isStreamTruncated =
+              !controller.signal.aborted &&
+              !isAuthErrorMessage(streamErrMsg, streamErr) &&
+              /incomplete json segment|response body is empty|terminated|premature close|unexpected end/i.test(
+                streamErrMsg
+              );
 
-          if (isStreamTruncated) {
-            let recovered = false;
-            if (
-              deadlineAt - Date.now() > 4_000 &&
-              typeof params.ai.models.generateContent === 'function'
-            ) {
-              try {
-                const unaryResp = await params.ai.models.generateContent({
-                  model,
-                  contents: [{ role: 'user', parts: cleanParts }],
-                  config: requestConfig,
-                });
-                rawText = unaryResp.text || '';
-                recovered = Boolean(rawText);
-              } catch {
-                // Nếu non-stream cũng gặp lỗi, chuyển sang cứu phần stream đã nhận
+            if (isStreamTruncated) {
+              let recovered = false;
+              if (
+                deadlineAt - Date.now() > 4_000 &&
+                typeof aiClient.models.generateContent === 'function'
+              ) {
+                try {
+                  const unaryResp = await aiClient.models.generateContent({
+                    model,
+                    contents: [{ role: 'user', parts: cleanParts }],
+                    config: requestConfig,
+                  });
+                  rawText = unaryResp.text || '';
+                  recovered = Boolean(rawText);
+                } catch {
+                  // Tiếp tục cứu phần stream đã nhận nếu có
+                }
               }
-            }
 
-            if (!recovered && partialStreamText.trim().length > 40) {
-              rawText = partialStreamText;
-              recovered = true;
-            }
+              if (!recovered && partialStreamText.trim().length > 40) {
+                rawText = partialStreamText;
+                recovered = true;
+              }
 
-            if (!recovered) {
+              if (!recovered) {
+                throw streamErr;
+              }
+            } else {
               throw streamErr;
             }
-          } else {
-            throw streamErr;
           }
+        } else {
+          const response = await aiClient.models.generateContent({
+            model,
+            contents: [{ role: 'user', parts: cleanParts }],
+            config: requestConfig,
+          });
+          rawText = response.text || '';
         }
-      } else {
-        const response = await params.ai.models.generateContent({
-          model,
-          contents: [{ role: 'user', parts: cleanParts }],
-          config: requestConfig,
-        });
-        rawText = response.text || '';
-      }
 
-      if (!rawText) {
-        throw new Error(`Model ${model} returned empty response text.`);
-      }
+        if (!rawText) {
+          throw new Error(`Model ${model} returned empty response text.`);
+        }
 
-      const data = safeParseJson<T>(rawText);
-      const usedLabel = thinkingConfig
-        ? thinkingLevel
-          ? `${model} (thinking ${String(thinkingLevel).toLowerCase()})`
-          : `${model} (thinking ${thinkingBudget})`
-        : model;
-      return { data, modelUsed: usedLabel };
-    } catch (error) {
-      lastError = error;
-      const errMsg = extractGeminiRawErrorText(error);
-      console.warn(`[Gemini AI] Lỗi model ${model}:`, errMsg.slice(0, 260));
+        const data = safeParseJson<T>(rawText);
+        if (isRealKey) {
+          clearKeyCooldown(currentKey);
+        }
+        const usedLabel = thinkingConfig
+          ? thinkingLevel
+            ? `${model} (thinking ${String(thinkingLevel).toLowerCase()})`
+            : `${model} (thinking ${thinkingBudget})`
+          : model;
+        return { data, modelUsed: usedLabel };
+      } catch (error) {
+        lastError = error;
+        const errMsg = extractGeminiRawErrorText(error);
+        console.warn(`[Gemini AI] Lỗi model ${model} (Key ${kIdx + 1}/${candidateKeys.length}):`, errMsg.slice(0, 220));
 
-      if (isLastModel || !shouldFallbackModel(error)) {
+        if (isAuthErrorMessage(errMsg, error)) {
+          authFailedKeys.add(currentKey);
+          if (isRealKey) markKeyCooldown(currentKey, 'auth');
+          if (!isLastKey) continue; // Nhảy ngay sang key kế tiếp (< 0.5s)
+          break;
+        }
+
         if (isPerDayQuotaErrorMessage(errMsg)) {
           sawPerDayQuota = true;
+          if (isRealKey) markKeyCooldown(currentKey, 'per_day');
+          if (!isLastKey) continue; // Nhảy ngay sang key kế tiếp (< 0.5s)
+          break;
+        }
+
+        if (
+          isRateLimitOrOverloadMessage(errMsg) &&
+          !isModelNotFoundOrDeprecatedError(errMsg, error)
+        ) {
+          const is503 =
+            errMsg.includes('503') || /unavailable|overloaded|high demand/i.test(errMsg);
+          if (isRealKey) markKeyCooldown(currentKey, is503 ? 'overload' : 'per_minute');
+          if (!isLastKey) {
+            // Có key dự phòng -> nhảy ngay sang key kế tiếp (< 0.5s), không chờ vô ích
+            continue;
+          }
+          const msLeft = deadlineAt - Date.now();
+          if (
+            !isLastModel &&
+            candidateKeys.length === 1 &&
+            perMinuteDelayMs > 0 &&
+            msLeft > perMinuteDelayMs + 4_000
+          ) {
+            await sleep(Math.min(perMinuteDelayMs, msLeft - 4_000));
+          }
+          break;
+        }
+
+        if (!shouldFallbackModel(error)) {
+          stopModelChain = true;
+          break;
         }
         break;
+      } finally {
+        clearTimers();
       }
+    }
 
-      const msLeft = deadlineAt - Date.now();
-      if (msLeft <= 3000) {
-        break;
-      }
-
-      if (isPerDayQuotaErrorMessage(errMsg)) {
-        // Hạn mức ngày (PerDay) đã hết: KHÔNG chờ đợi — nhảy ngay sang model kế tiếp (< 0.5s)
-        sawPerDayQuota = true;
-      } else if (
-        isRateLimitOrOverloadMessage(errMsg) &&
-        !isModelNotFoundOrDeprecatedError(errMsg, error) &&
-        perMinuteDelayMs > 0 &&
-        msLeft > perMinuteDelayMs + 4_000
-      ) {
-        // Giới hạn phút (PerMinute) / 503: chờ tối đa 4 giây rồi mới chuyển
-        await sleep(Math.min(perMinuteDelayMs, msLeft - 4_000));
-      }
-
-      const nextCandidate = models[i + 1];
-      const nextModelName =
-        typeof nextCandidate === 'string' ? nextCandidate : nextCandidate.model;
-      console.info(`[Gemini AI] Chuyển sang model dự phòng ${nextModelName}...`);
-    } finally {
-      clearTimers();
+    if (stopModelChain || deadlineAt - Date.now() <= 3000) {
+      break;
     }
   }
 
@@ -376,11 +530,26 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   }
 
   const finalRawMsg = extractGeminiRawErrorText(lastError);
+  if (
+    orderedActiveKeys.length > 0 &&
+    authFailedKeys.size >= orderedActiveKeys.length
+  ) {
+    const authErr = formatUserFriendlyGeminiError(lastError);
+    throw new GeminiApiError(authErr.message, 401, authErr.code);
+  }
   const allDailyExhausted =
     sawPerDayQuota &&
     (isPerDayQuotaErrorMessage(finalRawMsg) || isRateLimitOrOverloadMessage(finalRawMsg));
+  if (allDailyExhausted) {
+    const realCount = allKeys.filter((k) => k !== DIRECT_AI_CLIENT_SENTINEL).length || 1;
+    throw new GeminiApiError(
+      buildAllKeysExhaustedMessage(realCount, false),
+      429,
+      'GEMINI_DAILY_QUOTA_EXHAUSTED'
+    );
+  }
   const friendly = formatUserFriendlyGeminiError(lastError, {
-    allDailyExhausted,
+    allDailyExhausted: false,
     fallbackMessage: 'Không thể nhận phản hồi từ Gemini AI. Vui lòng thử lại sau ít giây.',
   });
   throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
@@ -413,176 +582,250 @@ export interface GeminiModelFallbackResult<TTransformed = GenerateContentRespons
   rawModel: string;
   attemptIndex: number;
   fallbackFromDailyQuota: boolean;
+  keyIndexUsed?: number;
 }
 
 /**
- * Helper chuẩn chuyển đổi model thông minh theo chuỗi model ưu tiên:
- * - Gặp lỗi 429 có chứa "PerDay": KHÔNG chờ đợi vô ích, nhảy ngay sang model kế tiếp (< 0.5s).
- * - Gặp lỗi 429 giới hạn phút ("PerMinute") hoặc 503: chờ 4 giây rồi thử lại 1 lần (ở model ưu tiên) hoặc chuyển tiếp.
- * - Tuyệt đối không rò rỉ chuỗi JSON lỗi thô của Google ra giao diện.
+ * Cơ chế xoay vòng nhiều Key (Round-Robin) + Tự động chuyển Key & Model tức thì (`< 0.5s`):
+ * - Lấy danh sách key hoạt động của giáo viên (bỏ qua key đang trong `cooldownKeys`).
+ * - Luân phiên đều Key 1 -> Key 2 -> Key 3... qua mỗi lượt gọi để tránh chạm RPM.
+ * - Khi gặp 429 ("PerDay" -> nghỉ 1 giờ, "PerMinute" -> nghỉ 60s), 403 hoặc 503:
+ *   đánh dấu vào `cooldownKeys` và nhảy ngay sang key kế tiếp trong `< 0.5s`.
+ * - Khi mọi key đều hết hạn mức trên model đầu, dự phòng qua chuỗi model kế tiếp (`gemini-2.5-pro` -> `gemini-2.5-flash` -> `gemini-2.5-flash-lite`).
+ * - Tuyệt đối không rò rỉ JSON lỗi thô của Google ra giao diện.
  */
-export async function callGeminiWithModelFallback<TTransformed = GenerateContentResponse>(
-  apiKey: string | undefined,
+export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
+  teacherId: string | undefined,
   payload: GeminiModelFallbackPayload<TTransformed>,
-  modelChain: readonly GeminiModelCandidate[] = GEMINI_FREE_MODEL_CHAIN
+  modelChain: readonly GeminiModelCandidate[] = GEMINI_FREE_MODEL_CHAIN,
+  options?: {
+    apiKey?: string;
+    apiKeys?: string[];
+    allowSystemKeyFallback?: boolean;
+  }
 ): Promise<GeminiModelFallbackResult<TTransformed>> {
-  const ai = payload.aiClient ?? getGeminiClient(apiKey);
+  const hasExplicitPool =
+    Boolean(teacherId) ||
+    Boolean(options?.apiKeys && options.apiKeys.length > 0) ||
+    Boolean(options?.apiKey && options.apiKey.trim());
+
+  let allKeys: string[] = [];
+  let orderedActiveKeys: string[] = [];
+
+  if (hasExplicitPool) {
+    const resolved = await resolveTeacherApiKeyPool({
+      teacherId,
+      apiKey: options?.apiKey,
+      apiKeys: options?.apiKeys,
+      allowSystemKeyFallback: options?.allowSystemKeyFallback,
+    });
+    allKeys = resolved.keys;
+    orderedActiveKeys = selectActiveKeysForRequest(teacherId, allKeys);
+  } else if (payload.aiClient) {
+    orderedActiveKeys = [DIRECT_AI_CLIENT_SENTINEL];
+    allKeys = [DIRECT_AI_CLIENT_SENTINEL];
+  } else {
+    const resolved = await resolveTeacherApiKeyPool({ allowSystemKeyFallback: true });
+    allKeys = resolved.keys;
+    orderedActiveKeys = selectActiveKeysForRequest(undefined, allKeys);
+  }
+
   const models: readonly GeminiModelCandidate[] =
     modelChain && modelChain.length > 0 ? modelChain : GEMINI_FREE_MODEL_CHAIN;
   const deadlineAt = Date.now() + (payload.totalBudgetMs ?? 55_000);
   const perMinuteDelayMs = payload.perMinuteDelayMs ?? 4_000;
 
   let sawPerDay = false;
+  let stopSmartModelChain = false;
   let lastError: unknown = null;
+  let retriedSingleKeyPerMinute = false;
+  const authFailedKeys = new Set<string>();
 
   for (let i = 0; i < models.length; i += 1) {
     const candidate = models[i];
     const candidateObj = typeof candidate === 'string' ? null : candidate;
     const model = candidateObj ? candidateObj.model : (candidate as string);
     const isLastModel = i === models.length - 1;
-    const remainingMs = deadlineAt - Date.now();
 
-    if (remainingMs <= 2_500) {
-      lastError =
-        lastError ||
-        new GeminiApiError(
-          'Hết thời gian chờ phản hồi từ Gemini AI (timeout).',
-          504,
-          'GEMINI_TIMEOUT'
+    const candidateKeys = orderedActiveKeys.filter((k) => !authFailedKeys.has(k));
+    if (candidateKeys.length === 0) break;
+
+    for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
+      const currentKey = candidateKeys[kIdx];
+      const isRealKey = currentKey !== DIRECT_AI_CLIENT_SENTINEL;
+      const ai =
+        isRealKey || !payload.aiClient
+          ? new GoogleGenAI({ apiKey: currentKey })
+          : payload.aiClient;
+      const isLastKey = kIdx === candidateKeys.length - 1;
+      const remainingMs = deadlineAt - Date.now();
+
+      if (remainingMs <= 2_500) {
+        lastError =
+          lastError ||
+          new GeminiApiError(
+            'Hết thời gian chờ phản hồi từ Gemini AI (timeout).',
+            504,
+            'GEMINI_TIMEOUT'
+          );
+        break;
+      }
+
+      const computeTimeoutMs = (budgetLeft: number): number => {
+        if (typeof payload.perAttemptTimeoutMs === 'function') {
+          return Math.min(budgetLeft, payload.perAttemptTimeoutMs(model, budgetLeft, candidate));
+        }
+        if (typeof payload.perAttemptTimeoutMs === 'number' && payload.perAttemptTimeoutMs > 0) {
+          return Math.min(budgetLeft, payload.perAttemptTimeoutMs);
+        }
+        return Math.min(budgetLeft, model === 'gemini-2.5-pro' ? 22_000 : 18_000);
+      };
+
+      const runSingleAttempt = async (
+        timeoutMs: number
+      ): Promise<GeminiModelFallbackResult<TTransformed>> => {
+        const controller = new AbortController();
+        const timer = setTimeout(
+          () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
+          timeoutMs
         );
-      break;
-    }
+        try {
+          const baseConfig = { ...(payload.config || {}) } as Record<string, unknown>;
+          if (candidateObj?.useCodeExecution === false) {
+            delete baseConfig.tools;
+            baseConfig.responseMimeType = 'application/json';
+          } else if (candidateObj?.useCodeExecution === true) {
+            delete baseConfig.responseMimeType;
+            delete baseConfig.responseSchema;
+            baseConfig.tools = [{ codeExecution: {} }];
+          }
 
-    const computeTimeoutMs = (budgetLeft: number): number => {
-      if (typeof payload.perAttemptTimeoutMs === 'function') {
-        return Math.min(budgetLeft, payload.perAttemptTimeoutMs(model, budgetLeft, candidate));
-      }
-      if (typeof payload.perAttemptTimeoutMs === 'number' && payload.perAttemptTimeoutMs > 0) {
-        return Math.min(budgetLeft, payload.perAttemptTimeoutMs);
-      }
-      return Math.min(budgetLeft, model === 'gemini-2.5-pro' ? 22_000 : 18_000);
-    };
+          const isFlashLite = model.toLowerCase().includes('flash-lite');
+          if (!isFlashLite && candidateObj?.thinkingBudget && candidateObj.thinkingBudget > 0) {
+            baseConfig.thinkingConfig = { thinkingBudget: candidateObj.thinkingBudget };
+          } else if (!isFlashLite && candidateObj?.thinkingLevel) {
+            baseConfig.thinkingConfig = { thinkingLevel: candidateObj.thinkingLevel };
+          }
 
-    const runSingleAttempt = async (
-      timeoutMs: number
-    ): Promise<GeminiModelFallbackResult<TTransformed>> => {
-      const controller = new AbortController();
-      const timer = setTimeout(
-        () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
-        timeoutMs
-      );
+          const response = await ai.models.generateContent({
+            model,
+            contents: payload.contents,
+            config: {
+              ...baseConfig,
+              abortSignal: controller.signal,
+              httpOptions: {
+                timeout: timeoutMs,
+                retryOptions: { attempts: 1 },
+              },
+            } as NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>,
+          });
+
+          const transformed = payload.transformResponse
+            ? payload.transformResponse(response, model, candidate)
+            : (response as unknown as TTransformed);
+
+          if (isRealKey) {
+            clearKeyCooldown(currentKey);
+          }
+
+          return {
+            response,
+            transformed,
+            modelUsed: candidateObj?.label || model,
+            rawModel: model,
+            attemptIndex: i,
+            fallbackFromDailyQuota: sawPerDay,
+            keyIndexUsed: kIdx,
+          };
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
       try {
-        const baseConfig = { ...(payload.config || {}) } as Record<string, unknown>;
-        if (candidateObj?.useCodeExecution === false) {
-          delete baseConfig.tools;
-          baseConfig.responseMimeType = 'application/json';
-        } else if (candidateObj?.useCodeExecution === true) {
-          delete baseConfig.responseMimeType;
-          delete baseConfig.responseSchema;
-          baseConfig.tools = [{ codeExecution: {} }];
-        }
+        return await runSingleAttempt(computeTimeoutMs(remainingMs));
+      } catch (err) {
+        lastError = err;
+        const rawMsg = extractGeminiRawErrorText(err);
+        console.warn(
+          `[Gemini Smart] Lỗi ${model} (Key ${kIdx + 1}/${candidateKeys.length}):`,
+          rawMsg.slice(0, 240)
+        );
 
-        const isFlashLite = model.toLowerCase().includes('flash-lite');
-        if (!isFlashLite && candidateObj?.thinkingBudget && candidateObj.thinkingBudget > 0) {
-          baseConfig.thinkingConfig = { thinkingBudget: candidateObj.thinkingBudget };
-        } else if (!isFlashLite && candidateObj?.thinkingLevel) {
-          baseConfig.thinkingConfig = { thinkingLevel: candidateObj.thinkingLevel };
-        }
-
-        const response = await ai.models.generateContent({
-          model,
-          contents: payload.contents,
-          config: {
-            ...baseConfig,
-            abortSignal: controller.signal,
-            httpOptions: {
-              timeout: timeoutMs,
-              retryOptions: { attempts: 1 },
-            },
-          } as NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>,
-        });
-
-        const transformed = payload.transformResponse
-          ? payload.transformResponse(response, model, candidate)
-          : (response as unknown as TTransformed);
-
-        return {
-          response,
-          transformed,
-          modelUsed: candidateObj?.label || model,
-          rawModel: model,
-          attemptIndex: i,
-          fallbackFromDailyQuota: sawPerDay,
-        };
-      } finally {
-        clearTimeout(timer);
-      }
-    };
-
-    try {
-      return await runSingleAttempt(computeTimeoutMs(remainingMs));
-    } catch (err) {
-      lastError = err;
-      const rawMsg = extractGeminiRawErrorText(err);
-      console.warn(`[Gemini Fallback] Lỗi trên ${model}:`, rawMsg.slice(0, 260));
-
-      if (isAuthErrorMessage(rawMsg, err)) {
-        const authErr = formatUserFriendlyGeminiError(err);
-        throw new GeminiApiError(authErr.message, 401, authErr.code);
-      }
-
-      // 1. Lỗi 429 "PerDay" (hết lượt trong ngày): KHÔNG chờ đợi, nhảy sang model kế tiếp ngay lập tức (< 0.5s)
-      if (isPerDayQuotaErrorMessage(rawMsg)) {
-        sawPerDay = true;
-        if (isLastModel) {
+        // 1. Lỗi xác thực / 403 -> đưa vào cooldown 1 giờ và nhảy ngay sang key kế tiếp (< 0.5s)
+        if (isAuthErrorMessage(rawMsg, err)) {
+          authFailedKeys.add(currentKey);
+          if (isRealKey) markKeyCooldown(currentKey, 'auth');
+          if (!isLastKey) continue;
           break;
         }
-        continue;
-      }
 
-      // 2. Lỗi 429 "PerMinute" hoặc 503 overload: chờ 4 giây rồi thử lại 1 lần (trên model đầu) hoặc chuyển tiếp
-      if (isRateLimitOrOverloadMessage(rawMsg) && !isModelNotFoundOrDeprecatedError(rawMsg, err)) {
-        const allowSameRetry =
-          candidateObj?.allowPerMinuteRetry ??
-          (payload.allowSameModelPerMinuteRetry !== false && i === 0);
-        const msLeft = deadlineAt - Date.now();
+        // 2. Lỗi 429 "PerDay" -> đưa key vào cooldown 1 giờ và nhảy ngay sang key kế tiếp (hoặc model kế tiếp) trong < 0.5s
+        if (isPerDayQuotaErrorMessage(rawMsg)) {
+          sawPerDay = true;
+          if (isRealKey) markKeyCooldown(currentKey, 'per_day');
+          if (!isLastKey) continue;
+          break;
+        }
 
-        if (allowSameRetry && msLeft > perMinuteDelayMs + 6_000) {
-          await sleep(perMinuteDelayMs);
-          const retryBudget = Math.max(4_000, deadlineAt - Date.now() - (isLastModel ? 1_000 : 6_000));
-          try {
-            return await runSingleAttempt(Math.min(retryBudget, 18_000));
-          } catch (retryErr) {
-            lastError = retryErr;
-            const retryMsg = extractGeminiRawErrorText(retryErr);
-            console.warn(`[Gemini Fallback] Retry ${model} thất bại:`, retryMsg.slice(0, 260));
-            if (isAuthErrorMessage(retryMsg, retryErr)) {
-              const authErr = formatUserFriendlyGeminiError(retryErr);
-              throw new GeminiApiError(authErr.message, 401, authErr.code);
-            }
-            if (isPerDayQuotaErrorMessage(retryMsg)) {
-              sawPerDay = true;
-            }
-            if (isLastModel) {
-              break;
-            }
+        // 3. Lỗi 429 "PerMinute" hoặc 503 overload -> đưa key vào cooldown 60s
+        if (
+          isRateLimitOrOverloadMessage(rawMsg) &&
+          !isModelNotFoundOrDeprecatedError(rawMsg, err)
+        ) {
+          const is503 =
+            rawMsg.includes('503') || /unavailable|overloaded|high demand/i.test(rawMsg);
+          if (isRealKey) markKeyCooldown(currentKey, is503 ? 'overload' : 'per_minute');
+
+          // Nếu còn key hoạt động khác -> nhảy ngay sang key kế tiếp (< 0.5s), không cần chờ 4s!
+          if (!isLastKey) {
             continue;
           }
-        }
 
-        if (!isLastModel) {
-          const waitBeforeNext = Math.min(perMinuteDelayMs, Math.max(0, msLeft - 6_000));
-          if (waitBeforeNext >= 1_000 && msLeft > perMinuteDelayMs + 6_000) {
-            await sleep(waitBeforeNext);
+          // Nếu chỉ có 1 key duy nhất trên model đầu -> chờ 4s thử lại 1 lần trước khi hạ model
+          const msLeft = deadlineAt - Date.now();
+          const allowSameRetry =
+            candidateKeys.length === 1 &&
+            !retriedSingleKeyPerMinute &&
+            (candidateObj?.allowPerMinuteRetry ??
+              (payload.allowSameModelPerMinuteRetry !== false && i === 0));
+          if (allowSameRetry && msLeft > perMinuteDelayMs + 6_000) {
+            retriedSingleKeyPerMinute = true;
+            await sleep(perMinuteDelayMs);
+            const retryBudget = Math.max(
+              4_000,
+              deadlineAt - Date.now() - (isLastModel ? 1_000 : 6_000)
+            );
+            try {
+              return await runSingleAttempt(Math.min(retryBudget, 18_000));
+            } catch (retryErr) {
+              lastError = retryErr;
+              const retryMsg = extractGeminiRawErrorText(retryErr);
+              console.warn(`[Gemini Smart] Retry ${model} thất bại:`, retryMsg.slice(0, 220));
+              if (isAuthErrorMessage(retryMsg, retryErr)) {
+                authFailedKeys.add(currentKey);
+                if (isRealKey) markKeyCooldown(currentKey, 'auth');
+                break;
+              }
+              if (isPerDayQuotaErrorMessage(retryMsg)) {
+                sawPerDay = true;
+                if (isRealKey) markKeyCooldown(currentKey, 'per_day');
+              }
+            }
           }
-          continue;
+          break;
+        }
+
+        if (!shouldFallbackModel(err)) {
+          stopSmartModelChain = true;
+          break;
         }
         break;
       }
+    }
 
-      if (isLastModel || !shouldFallbackModel(err)) {
-        break;
-      }
+    if (stopSmartModelChain || deadlineAt - Date.now() <= 2_500) {
+      break;
     }
   }
 
@@ -593,12 +836,53 @@ export async function callGeminiWithModelFallback<TTransformed = GenerateContent
     throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
   }
 
+  if (
+    orderedActiveKeys.length > 0 &&
+    authFailedKeys.size >= orderedActiveKeys.length
+  ) {
+    const authErr = formatUserFriendlyGeminiError(lastError);
+    throw new GeminiApiError(authErr.message, 401, authErr.code);
+  }
+
   const finalRawMsg = extractGeminiRawErrorText(lastError);
   const allDailyExhausted =
     sawPerDay &&
     (isPerDayQuotaErrorMessage(finalRawMsg) || isRateLimitOrOverloadMessage(finalRawMsg));
-  const friendly = formatUserFriendlyGeminiError(lastError, { allDailyExhausted });
+  const realKeyCount = allKeys.filter((k) => k !== DIRECT_AI_CLIENT_SENTINEL).length || 1;
+
+  if (allDailyExhausted) {
+    throw new GeminiApiError(
+      buildAllKeysExhaustedMessage(realKeyCount, false),
+      429,
+      'GEMINI_DAILY_QUOTA_EXHAUSTED'
+    );
+  }
+
+  if (isRateLimitOrOverloadMessage(finalRawMsg) && realKeyCount > 1) {
+    throw new GeminiApiError(
+      buildAllKeysExhaustedMessage(realKeyCount, true),
+      429,
+      'GEMINI_RATE_LIMIT'
+    );
+  }
+
+  const friendly = formatUserFriendlyGeminiError(lastError, { allDailyExhausted: false });
   throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
+}
+
+/**
+ * Helper chuyển đổi model tương thích ngược — ủy quyền trực tiếp cho callGeminiSmart.
+ */
+export async function callGeminiWithModelFallback<TTransformed = GenerateContentResponse>(
+  apiKey: string | undefined,
+  payload: GeminiModelFallbackPayload<TTransformed>,
+  modelChain: readonly GeminiModelCandidate[] = GEMINI_FREE_MODEL_CHAIN
+): Promise<GeminiModelFallbackResult<TTransformed>> {
+  return callGeminiSmart<TTransformed>(undefined, payload, modelChain, {
+    apiKey,
+    apiKeys: apiKey ? [apiKey] : undefined,
+    allowSystemKeyFallback: !apiKey,
+  });
 }
 
 export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
@@ -2122,10 +2406,12 @@ export function detectSmartDifficultyRouting(
 export async function parseExamWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
   parseMode?: ExamParseMode;
 }): Promise<ParsedExamData> {
-  const ai = getGeminiClient(params.apiKey);
   const parseMode: ExamParseMode =
     params.parseMode === 'extract_and_solve' ? 'extract_and_solve' : 'extract_with_answers';
   const isLiteralFileAnswerMode = parseMode === 'extract_with_answers';
@@ -2193,7 +2479,10 @@ Nhiệm vụ của bạn:
 3. ${sharedFigureAndTableRules}`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: params.parts,
     systemInstruction,
     responseSchema: isLiteralFileAnswerMode ? EXAM_LITERAL_EXTRACTION_SCHEMA : EXAM_EXTRACTION_SCHEMA,
@@ -2486,7 +2775,10 @@ Nhiệm vụ của bạn:
             rubric?: EssayRubricStep[];
           }>;
         }>({
-          ai,
+          teacherId: params.teacherId,
+          apiKey: params.apiKey,
+          apiKeys: params.apiKeys,
+          allowSystemKeyFallback: params.allowSystemKeyFallback,
           parts: [
             {
               text: `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (trả JSON { "solved": [...] }):\n${JSON.stringify(missingPayload)}`,
@@ -2713,9 +3005,11 @@ function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unkn
 export async function planExamMatrixWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{ plan: ExamMatrixPlan; modelUsed: string }> {
-  const ai = getGeminiClient(params.apiKey);
 
   const systemInstruction = `Bạn là chuyên gia lập ma trận đề thi Toán THPT Việt Nam theo chương trình GDPT 2018 (Kết nối tri thức) và cấu trúc Bộ GD&ĐT.
 Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về DUY NHẤT một JSON object hợp lệ (không bọc markdown) đúng cấu trúc sau:
@@ -2762,7 +3056,10 @@ QUY TẮC:
 - Đảm bảo đúng phạm vi Học kỳ 1 / Học kỳ 2 theo yêu cầu, không đưa kiến thức vượt cấp hoặc kỳ sau vào ma trận.`;
 
   const { data: rawPlan, modelUsed } = await generateStructuredJsonWithFallback<ExamMatrixPlan>({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: params.parts,
     systemInstruction,
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
@@ -3152,13 +3449,15 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
   promptText: string;
   avoidTopics?: string[];
   extraParts?: Part[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   questions: ParsedExamData[ExamMatrixPartKey];
   modelUsed: string;
 }> {
-  const ai = getGeminiClient(params.apiKey);
   const startNum = Math.max(1, params.startQuestionNumber ?? 1);
   const resolvedLevelSlots =
     params.levelSlots && params.levelSlots.length > 0
@@ -3234,7 +3533,10 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
   let { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
     { questions?: unknown[]; [key: string]: unknown } | unknown[]
   >({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: requestParts,
     systemInstruction,
     modelChain: routing.modelChain,
@@ -3281,7 +3583,10 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
       const topUpRes = await generateStructuredJsonWithFallback<
         { questions?: unknown[]; [key: string]: unknown } | unknown[]
       >({
-        ai,
+        teacherId: params.teacherId,
+        apiKey: params.apiKey,
+        apiKeys: params.apiKeys,
+        allowSystemKeyFallback: params.allowSystemKeyFallback,
         parts: [{ text: topUpPrompt }, ...(params.extraParts || [])],
         systemInstruction,
         modelChain: routing.modelChain,
@@ -3344,7 +3649,10 @@ Hãy biên soạn lại ĐÚNG ${orphanIndices.length} câu hỏi này ở cùng
       const repaired = await generateStructuredJsonWithFallback<
         { questions?: unknown[]; [key: string]: unknown } | unknown[]
       >({
-        ai,
+        teacherId: params.teacherId,
+        apiKey: params.apiKey,
+        apiKeys: params.apiKeys,
+        allowSystemKeyFallback: params.allowSystemKeyFallback,
         parts: [{ text: repairPrompt }],
         systemInstruction,
         modelChain: routing.modelChain,
@@ -3421,7 +3729,10 @@ export async function generateExamBundleFromMatrixWithGemini(params: {
   promptText: string;
   avoidTopics?: string[];
   extraParts?: Part[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{
   sections: Partial<Record<ExamMatrixPartKey, ParsedExamData[ExamMatrixPartKey]>>;
   modelUsed: string;
@@ -3447,7 +3758,10 @@ export async function generateExamBundleFromMatrixWithGemini(params: {
       promptText: params.promptText,
       avoidTopics: params.avoidTopics,
       extraParts: params.extraParts,
+      teacherId: params.teacherId,
       apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
     });
     return {
       sections: { [single.part]: res.questions },
@@ -3455,7 +3769,6 @@ export async function generateExamBundleFromMatrixWithGemini(params: {
     };
   }
 
-  const ai = getGeminiClient(params.apiKey);
   const resolvedSpecs = validSpecs.map((spec) => {
     const startNum = Math.max(1, spec.startQuestionNumber ?? 1);
     const resolvedSlots =
@@ -3533,7 +3846,10 @@ ${schemaExamples}
   const { data: rawBundle, modelUsed: initialModelUsed } = await generateStructuredJsonWithFallback<
     Record<string, unknown>
   >({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: requestParts,
     systemInstruction,
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
@@ -3685,13 +4001,15 @@ export async function generateSimilarExamSectionWithGemini(params: {
   totalInSection?: number;
   sourceQuestions: SimilarSourceQuestionInput[];
   avoidTopics?: string[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   questions: ParsedExamData[ExamMatrixPartKey];
   modelUsed: string;
 }> {
-  const ai = getGeminiClient(params.apiKey);
   const startNum = Math.max(1, params.startQuestionNumber ?? 1);
   const count = params.sourceQuestions.length;
 
@@ -3804,7 +4122,10 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
     const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
       { questions?: unknown[]; [key: string]: unknown } | unknown[]
     >({
-      ai,
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
       parts: [{ text: userPrompt }, ...imageParts],
       systemInstruction,
       modelChain: routing.modelChain,
@@ -3873,7 +4194,10 @@ ${JSON.stringify(repairPayloads, null, 2)}`;
         const repaired = await generateStructuredJsonWithFallback<
           { questions?: unknown[]; [key: string]: unknown } | unknown[]
         >({
-          ai,
+          teacherId: params.teacherId,
+          apiKey: params.apiKey,
+          apiKeys: params.apiKeys,
+          allowSystemKeyFallback: params.allowSystemKeyFallback,
           parts: [{ text: repairText }, ...repairImageParts],
           systemInstruction,
           modelChain: routing.modelChain,
@@ -4001,13 +4325,15 @@ export async function regenerateSingleQuestionWithGemini(params: {
   customInstruction?: string;
   matrixContext?: string;
   avoidTopics?: string[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
   modelUsed: string;
 }> {
-  const ai = getGeminiClient(params.apiKey);
   const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const srcQ = params.currentQuestion;
@@ -4093,7 +4419,10 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
   const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
     { questions?: unknown[]; [key: string]: unknown } | unknown[]
   >({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: [{ text: userPrompt }],
     systemInstruction,
     modelChain: routing.modelChain,
@@ -4140,7 +4469,10 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   currentQuestionPrompt: string;
   matrixContext?: string;
   avoidTopics?: string[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -4160,7 +4492,10 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
     },
     matrixContext: params.matrixContext,
     avoidTopics: params.avoidTopics,
+    teacherId: params.teacherId,
     apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
   });
 }
 
@@ -4219,13 +4554,15 @@ export async function solveSingleQuestionProWithGemini(params: {
   examDescription: string;
   question: SimilarSourceQuestionInput;
   extraParts?: Part[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
   modelUsed: string;
 }> {
-  const ai = getGeminiClient(params.apiKey);
   const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const q = params.question;
@@ -4281,7 +4618,10 @@ ${getDeepSolveJsonTemplate(params.part)}`;
   const { data: rawSolved, modelUsed } = await generateStructuredJsonWithFallback<
     Record<string, unknown>
   >({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: requestParts,
     systemInstruction,
     modelChain: routing.modelChain,
@@ -4470,9 +4810,11 @@ ${getDeepSolveJsonTemplate(params.part)}`;
 export async function generateExamFromMatrixWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{ exam: ParsedExamData; modelUsed: string }> {
-  const ai = getGeminiClient(params.apiKey);
 
   const textSnippet = params.parts
     .map((p) => (typeof p.text === 'string' ? p.text : ''))
@@ -4509,7 +4851,10 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
 }`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: params.parts,
     systemInstruction,
     modelChain: routing.modelChain,
@@ -4752,7 +5097,10 @@ function normalizeClampedEssayGrade(
  */
 export async function gradeStudentEssayBundleWithGemini(params: {
   items: EssayGradeItemInput[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<StudentEssayBundleGradeResult> {
   const results: Record<string, EssayQuestionGrade> = {};
   const gradableItems: EssayGradeItemInput[] = [];
@@ -4852,11 +5200,11 @@ HƯỚNG DẪN CHẤM CHÍNH XÁC BẰNG PYTHON (codeExecution):
     }>;
   }
 
-  const outcome = await callGeminiWithModelFallback<{
+  const outcome = await callGeminiSmart<{
     parsed: ParsedBundlePayload;
     usedPythonTool: boolean;
   }>(
-    params.apiKey,
+    params.teacherId,
     {
       contents: [{ role: 'user', parts: cleanParts }],
       config: {
@@ -4883,7 +5231,12 @@ HƯỚNG DẪN CHẤM CHÍNH XÁC BẰNG PYTHON (codeExecution):
         return { parsed, usedPythonTool };
       },
     },
-    GEMINI_ESSAY_MODEL_CHAIN
+    GEMINI_ESSAY_MODEL_CHAIN,
+    {
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+    }
   );
 
   const chosenOutcome = outcome.transformed;
@@ -4937,7 +5290,10 @@ export async function gradeEssayWithGemini(params: {
   rubric: EssayRubricStep[];
   maxScore: number;
   imageParts: Part[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<EssayQuestionGrade> {
   const bundle = await gradeStudentEssayBundleWithGemini({
     items: [
@@ -4951,7 +5307,10 @@ export async function gradeEssayWithGemini(params: {
         imageParts: params.imageParts,
       },
     ],
+    teacherId: params.teacherId,
     apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
   });
 
   return bundle.gradings[params.questionId] || buildMissingImageGrade(params);

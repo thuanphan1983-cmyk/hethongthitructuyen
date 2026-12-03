@@ -130,6 +130,8 @@ export async function POST(request: NextRequest) {
         role: 'teacher' as const,
         hasGeminiKey: true,
         geminiKeyMasked: maskGeminiApiKey(geminiApiKey),
+        geminiKeysCount: 1,
+        geminiKeysMasked: [maskGeminiApiKey(geminiApiKey) || '••••••'],
         allowSystemKeyFallback: false,
         serverGeminiConfigured,
         exp: Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60,

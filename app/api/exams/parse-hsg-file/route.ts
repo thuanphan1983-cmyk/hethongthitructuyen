@@ -150,7 +150,9 @@ export async function POST(request: NextRequest) {
       parts,
       fallbackTitle: titleHint,
       hasFileAnswers,
+      teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
+      apiKeys: auth.clientApiKeys,
     });
 
     const parsedExam = await attachDocxEmbeddedFigures(

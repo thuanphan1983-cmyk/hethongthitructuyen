@@ -55,7 +55,9 @@ export async function POST(request: NextRequest) {
         totalPoints,
         questionCount: Number(body.questionCount) || 5,
         topicsPrompt: String(body.topicsPrompt || ''),
+        teacherId: auth.session.teacherId,
         apiKey: auth.clientApiKey,
+        apiKeys: auth.clientApiKeys,
       });
 
       return NextResponse.json({
@@ -92,7 +94,9 @@ export async function POST(request: NextRequest) {
       avoidTopics: Array.isArray(body.avoidTopics)
         ? body.avoidTopics.map((s) => String(s)).filter(Boolean)
         : [],
+      teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
+      apiKeys: auth.clientApiKeys,
     });
 
     return NextResponse.json({

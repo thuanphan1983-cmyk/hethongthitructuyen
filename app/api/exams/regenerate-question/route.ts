@@ -104,7 +104,9 @@ export async function POST(request: NextRequest) {
       matrixContext:
         typeof body.matrixContext === 'string' ? body.matrixContext.trim() : '',
       avoidTopics,
+      teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
+      apiKeys: auth.clientApiKeys,
     });
 
     return NextResponse.json({

@@ -361,7 +361,9 @@ export async function POST(request: NextRequest) {
         currentQuestionPrompt,
         matrixContext: matrixContext || matrixSummary || promptText,
         avoidTopics,
+        teacherId: auth.session.teacherId,
         apiKey: auth.clientApiKey,
+        apiKeys: auth.clientApiKeys,
       });
 
       return NextResponse.json({
@@ -392,7 +394,9 @@ export async function POST(request: NextRequest) {
         promptText,
         avoidTopics,
         extraParts,
+        teacherId: auth.session.teacherId,
         apiKey: auth.clientApiKey,
+        apiKeys: auth.clientApiKeys,
       });
 
       return NextResponse.json({
@@ -422,7 +426,9 @@ export async function POST(request: NextRequest) {
         promptText,
         avoidTopics,
         extraParts,
+        teacherId: auth.session.teacherId,
         apiKey: auth.clientApiKey,
+        apiKeys: auth.clientApiKeys,
       });
 
       return NextResponse.json({
@@ -470,7 +476,9 @@ export async function POST(request: NextRequest) {
       const { plan, modelUsed } = await planExamMatrixWithGemini({
         parts: planParts,
         fallbackTitle,
+        teacherId: auth.session.teacherId,
         apiKey: auth.clientApiKey,
+        apiKeys: auth.clientApiKeys,
       });
 
       return NextResponse.json({
@@ -494,7 +502,9 @@ export async function POST(request: NextRequest) {
     const { exam, modelUsed } = await generateExamFromMatrixWithGemini({
       parts: [{ text: introLines.join('\n\n') }, ...fileParts],
       fallbackTitle,
+      teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
+      apiKeys: auth.clientApiKeys,
     });
 
     return NextResponse.json({

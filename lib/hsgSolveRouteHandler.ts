@@ -155,7 +155,9 @@ export async function handleSolveHsgQuestionRequest(request: NextRequest) {
         typeof body.examDescription === 'string' ? body.examDescription.trim() : '',
       question: sanitized,
       extraParts,
+      teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
+      apiKeys: auth.clientApiKeys,
     });
 
     return NextResponse.json({

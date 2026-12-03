@@ -10,10 +10,9 @@ import {
   type SimilarSourceQuestionInput,
   VIETNAMESE_LIMIT_SUM_LATEX_RULE,
   VISUAL_JSON_SCHEMA_NOTE,
-  callGeminiWithModelFallback,
+  callGeminiSmart,
   enforceSingleQuestionPoints,
   generateStructuredJsonWithFallback,
-  getGeminiClient,
   normalizeParsedExam,
   safeParseGeminiJson,
   sanitizeParts,
@@ -153,7 +152,11 @@ function extractCleanTextFromResponse(response: {
  * - Gặp 429 "PerMinute" / 503: chờ 4 giây thử lại rồi mới chuyển model.
  */
 export async function generateCodeExecutionJsonWithValve<T>(params: {
-  ai: GoogleGenAI;
+  ai?: GoogleGenAI;
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
   parts: Part[];
   systemInstruction: string;
   temperature?: number;
@@ -164,14 +167,14 @@ export async function generateCodeExecutionJsonWithValve<T>(params: {
     throw new GeminiApiError('Nội dung gửi lên Gemini AI bị rỗng.', 400);
   }
 
-  const outcome = await callGeminiWithModelFallback<{
+  const outcome = await callGeminiSmart<{
     data: T;
     modelUsed: string;
     usedPythonTool: boolean;
   }>(
-    undefined,
+    params.teacherId,
     {
-      aiClient: params.ai,
+      ...(params.ai ? { aiClient: params.ai } : {}),
       contents: [{ role: 'user', parts: cleanParts }],
       config: {
         systemInstruction: params.systemInstruction,
@@ -199,7 +202,12 @@ export async function generateCodeExecutionJsonWithValve<T>(params: {
         return { data, modelUsed, usedPythonTool };
       },
     },
-    HSG_CODE_EXECUTION_ATTEMPTS
+    HSG_CODE_EXECUTION_ATTEMPTS,
+    {
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+    }
   );
 
   return outcome.transformed;
@@ -284,9 +292,11 @@ export async function parseHsgExamFromFileWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
   hasFileAnswers: boolean;
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<ParsedExamData> {
-  const ai = getGeminiClient(params.apiKey);
 
   const systemInstruction = params.hasFileAnswers
     ? `Bạn là chuyên gia số hóa đề thi Học sinh giỏi (HSG) môn Toán với độ trung thực nguyên văn 100%.
@@ -324,7 +334,10 @@ NHIỆM VỤ:
 ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: params.parts,
     systemInstruction,
     responseSchema: EXAM_LITERAL_EXTRACTION_SCHEMA,
@@ -440,9 +453,11 @@ export async function planHsgExamWithGemini(params: {
   totalPoints: 20 | 10;
   questionCount: number;
   topicsPrompt: string;
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{ plan: HsgExamPlan; modelUsed: string }> {
-  const ai = getGeminiClient(params.apiKey);
   const safeCount = Math.max(1, Math.min(12, Math.round(params.questionCount || 5)));
   const safeTotalPoints = params.totalPoints === 10 ? 10 : 20;
 
@@ -487,7 +502,10 @@ Trả về JSON hợp lệ theo mẫu:
       needs_figure?: boolean;
     }>;
   }>({
-    ai,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: [{ text: userPrompt }],
     systemInstruction,
     modelChain: GEMINI_FREE_MODEL_CHAIN,
@@ -580,13 +598,15 @@ export async function generateSingleHsgQuestionWithPythonGemini(params: {
   topicsDescription?: string;
   needsFigure?: boolean;
   avoidTopics?: string[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{
   question: ParsedExamData['essay'][number];
   modelUsed: string;
   usedPythonTool: boolean;
 }> {
-  const ai = getGeminiClient(params.apiKey);
   const qNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Math.round(Number(params.points) * 4) / 4 : 4.0;
 
@@ -645,7 +665,10 @@ Sau khi chạy Python xong, hãy bọc DUY NHẤT JSON kết quả cuối cùng 
 
   const { data: rawQ, modelUsed, usedPythonTool } =
     await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
-      ai,
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
       parts: [{ text: userPrompt }],
       systemInstruction,
       temperature: 0.05,
@@ -763,14 +786,16 @@ export async function solveHsgQuestionWithPythonGemini(params: {
   examDescription: string;
   question: SimilarSourceQuestionInput;
   extraParts?: Part[];
+  teacherId?: string;
   apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
   modelUsed: string;
   usedPythonTool: boolean;
 }> {
-  const ai = getGeminiClient(params.apiKey);
   const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const q = params.question;
@@ -818,7 +843,10 @@ ${getHsgSolveJsonTemplate(params.part, targetPoints)}
 
   const { data: rawSolved, modelUsed, usedPythonTool } =
     await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
-      ai,
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
       parts: requestParts,
       systemInstruction,
       temperature: 0.05,

@@ -88,7 +88,9 @@ export async function POST(request: NextRequest) {
           : undefined,
       sourceQuestions,
       avoidTopics,
+      teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
+      apiKeys: auth.clientApiKeys,
     });
 
     return NextResponse.json({

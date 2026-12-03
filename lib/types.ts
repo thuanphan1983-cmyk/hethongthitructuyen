@@ -161,6 +161,17 @@ export interface ParsedExamData {
 
 export type TeacherRole = 'super_admin' | 'teacher';
 
+export type TeacherGeminiKeyStatus = 'active' | 'cooldown_day' | 'cooldown_minute' | 'auth';
+
+export interface TeacherGeminiKeySummary {
+  index: number;
+  id: string;
+  maskedKey: string;
+  status: TeacherGeminiKeyStatus;
+  statusLabel: string;
+  cooldownRemainingSec: number;
+}
+
 export interface TeacherRecord {
   id: string;
   username: string;
@@ -170,6 +181,8 @@ export interface TeacherRecord {
   is_active: boolean;
   has_gemini_key?: boolean;
   gemini_api_key_masked?: string | null;
+  gemini_keys_count?: number;
+  gemini_keys_masked?: string[];
   allow_system_key_fallback?: boolean;
   invite_code_used?: string | null;
   exams_count?: number;
@@ -204,6 +217,8 @@ export interface TeacherSession {
   exp: number;
   hasGeminiKey?: boolean;
   geminiKeyMasked?: string | null;
+  geminiKeysCount?: number;
+  geminiKeysMasked?: string[];
   allowSystemKeyFallback?: boolean;
   serverGeminiConfigured?: boolean;
 }
