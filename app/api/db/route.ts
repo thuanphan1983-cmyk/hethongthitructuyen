@@ -12,6 +12,7 @@ import {
   deleteExamNeon,
   deleteStudentNeon,
   fetchDashboardDataNeon,
+  getClassCenterDataNeon,
   getOpenClassSubmissionsNeon,
   getStudentSubmissionNeon,
   getTeacherByIdNeon,
@@ -27,6 +28,8 @@ import {
   startRetakeSubmissionNeon,
   unlockSubmissionForRetakeNeon,
   updateAssignmentAntiCheatNeon,
+  updateClassNeon,
+  updateStudentNeon,
   updateSubmissionScoreNeon,
   upsertAssignmentsNeon,
   upsertClassByNameNeon,
@@ -43,7 +46,23 @@ type ActionHandler = (payload: any, session: TeacherSession | null) => Promise<u
 const ACTION_HANDLERS: Record<string, ActionHandler> = {
   fetchDashboardData: (_p, session) => fetchDashboardDataNeon(session!.teacherId),
   listClasses: (_p, session) => listClassesNeon(session!.teacherId),
-  createClass: (p, session) => createClassNeon(String(p?.name || ''), session!.teacherId),
+  createClass: (p, session) =>
+    createClassNeon(
+      String(p?.name || ''),
+      session!.teacherId,
+      typeof p?.schoolYear === 'string' ? p.schoolYear : undefined
+    ),
+  updateClass: (p, session) =>
+    updateClassNeon(
+      String(p?.classId || ''),
+      {
+        ...(p?.name !== undefined ? { name: String(p.name) } : {}),
+        ...(p?.school_year !== undefined
+          ? { school_year: p.school_year === null ? null : String(p.school_year) }
+          : {}),
+      },
+      session!.teacherId
+    ),
   upsertClassByName: (p, session) =>
     upsertClassByNameNeon(String(p?.name || ''), session!.teacherId),
   deleteClass: (p, session) => deleteClassNeon(String(p?.classId || ''), session!.teacherId),
@@ -54,8 +73,23 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     }),
   upsertStudents: (p, session) =>
     upsertStudentsNeon(Array.isArray(p?.rows) ? p.rows : [], session!.teacherId),
+  updateStudent: (p, session) =>
+    updateStudentNeon(
+      String(p?.studentId || ''),
+      {
+        ...(p?.full_name !== undefined ? { full_name: String(p.full_name) } : {}),
+        ...(p?.student_code !== undefined ? { student_code: String(p.student_code) } : {}),
+        ...(p?.access_code !== undefined
+          ? { access_code: p.access_code === null ? null : String(p.access_code) }
+          : {}),
+        ...(p?.order_index !== undefined ? { order_index: Number(p.order_index) } : {}),
+      },
+      session!.teacherId
+    ),
   deleteStudent: (p, session) =>
     deleteStudentNeon(String(p?.studentId || ''), session!.teacherId),
+  getClassCenterData: (p, session) =>
+    getClassCenterDataNeon(String(p?.classId || ''), session!.teacherId),
   listExams: (_p, session) => listExamsNeon(session!.teacherId),
   listExamQuestions: (p, session) =>
     listExamQuestionsNeon(String(p?.examId || ''), session!.teacherId),

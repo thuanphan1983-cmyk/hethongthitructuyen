@@ -7,6 +7,7 @@ import {
 } from './scoring';
 import type {
   AutoScoreBreakdown,
+  ClassCenterData,
   ClassRecord,
   ExamAssignmentRecord,
   ExamQuestionRecord,
@@ -211,26 +212,61 @@ export async function listClasses(
     return callNeonDbApi('listClasses');
   }
   if (!supabase) {
-    return [...readLocalDb().classes].sort((a, b) =>
-      a.name.localeCompare(b.name, 'vi')
-    );
+    const db = readLocalDb();
+    return [...db.classes]
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi'))
+      .map((c) => ({
+        ...c,
+        students_count: db.students.filter((s) => s.class_id === c.id).length,
+        assignments_count: db.exam_assignments.filter((a) => a.class_id === c.id).length,
+      }));
   }
-  const { data, error } = await supabase
-    .from('classes')
-    .select('*')
-    .eq('teacher_id', getActiveTeacherId())
-    .order('name', { ascending: true });
-  if (error) throw new Error(error.message);
-  return (data || []) as ClassRecord[];
+  const tid = getActiveTeacherId();
+  const [clsRes, stuRes, assignRes] = await Promise.all([
+    supabase
+      .from('classes')
+      .select('*')
+      .eq('teacher_id', tid)
+      .order('name', { ascending: true }),
+    supabase.from('students').select('class_id').eq('teacher_id', tid),
+    supabase
+      .from('exam_assignments')
+      .select('class_id')
+      .eq('teacher_id', tid)
+      .not('class_id', 'is', null),
+  ]);
+  if (clsRes.error) throw new Error(clsRes.error.message);
+
+  const studentCounts = new Map<string, number>();
+  ((stuRes.data || []) as Array<{ class_id: string }>).forEach((r) => {
+    studentCounts.set(r.class_id, (studentCounts.get(r.class_id) || 0) + 1);
+  });
+  const assignCounts = new Map<string, number>();
+  ((assignRes.data || []) as Array<{ class_id: string }>).forEach((r) => {
+    if (r.class_id) {
+      assignCounts.set(r.class_id, (assignCounts.get(r.class_id) || 0) + 1);
+    }
+  });
+
+  return ((clsRes.data || []) as ClassRecord[]).map((c) => ({
+    ...c,
+    students_count: studentCounts.get(c.id) || 0,
+    assignments_count: assignCounts.get(c.id) || 0,
+  }));
 }
 
 export async function createClass(
   supabase: DatabaseHandle,
-  name: string
+  name: string,
+  schoolYear?: string | null
 ): Promise<ClassRecord> {
   const trimmed = name.trim();
+  const cleanYear = schoolYear?.trim() || null;
   if (supabase === 'neon') {
-    return callNeonDbApi('createClass', { name: trimmed });
+    return callNeonDbApi('createClass', {
+      name: trimmed,
+      ...(cleanYear ? { schoolYear: cleanYear } : {}),
+    });
   }
   if (!supabase) {
     const db = readLocalDb();
@@ -240,7 +276,10 @@ export async function createClass(
     const created: ClassRecord = {
       id: makeUuid(),
       name: trimmed,
+      school_year: cleanYear,
       teacher_id: getActiveTeacherId(),
+      students_count: 0,
+      assignments_count: 0,
       created_at: new Date().toISOString(),
     };
     db.classes.push(created);
@@ -250,7 +289,7 @@ export async function createClass(
 
   const { data, error } = await supabase
     .from('classes')
-    .insert({ name: trimmed, teacher_id: getActiveTeacherId() })
+    .insert({ name: trimmed, school_year: cleanYear, teacher_id: getActiveTeacherId() })
     .select('*')
     .single();
   if (error) {
@@ -259,6 +298,60 @@ export async function createClass(
     }
     throw new Error(error.message);
   }
+  return data as ClassRecord;
+}
+
+export async function updateClass(
+  supabase: DatabaseHandle,
+  classId: string,
+  patch: { name?: string; school_year?: string | null }
+): Promise<ClassRecord> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('updateClass', { classId, ...patch });
+  }
+  if (!supabase) {
+    const db = readLocalDb();
+    const idx = db.classes.findIndex((c) => c.id === classId);
+    if (idx < 0) throw new Error('Không tìm thấy lớp học.');
+    const nextName =
+      patch.name !== undefined && patch.name.trim()
+        ? patch.name.trim()
+        : db.classes[idx].name;
+    if (
+      db.classes.some(
+        (c, i) => i !== idx && c.name.toLowerCase() === nextName.toLowerCase()
+      )
+    ) {
+      throw new Error(`Lớp "${nextName}" đã tồn tại.`);
+    }
+    const nextYear =
+      patch.school_year !== undefined
+        ? patch.school_year?.trim() || null
+        : db.classes[idx].school_year ?? null;
+    db.classes[idx] = {
+      ...db.classes[idx],
+      name: nextName,
+      school_year: nextYear,
+    };
+    writeLocalDb(db);
+    return db.classes[idx];
+  }
+
+  const updatePayload: Record<string, unknown> = {};
+  if (patch.name !== undefined && patch.name.trim()) {
+    updatePayload.name = patch.name.trim();
+  }
+  if (patch.school_year !== undefined) {
+    updatePayload.school_year = patch.school_year?.trim() || null;
+  }
+  const { data, error } = await supabase
+    .from('classes')
+    .update(updatePayload)
+    .eq('id', classId)
+    .eq('teacher_id', getActiveTeacherId())
+    .select('*')
+    .single();
+  if (error || !data) throw new Error(error?.message || 'Không thể cập nhật lớp học.');
   return data as ClassRecord;
 }
 
@@ -417,6 +510,82 @@ export async function upsertStudents(
     .from('students')
     .upsert(rowsWithTeacher, { onConflict: 'class_id,student_code' });
   if (error) throw new Error(error.message);
+}
+
+export async function updateStudent(
+  supabase: DatabaseHandle,
+  studentId: string,
+  patch: {
+    full_name?: string;
+    student_code?: string;
+    access_code?: string | null;
+    order_index?: number;
+  }
+): Promise<StudentRecord> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('updateStudent', { studentId, ...patch });
+  }
+  if (!supabase) {
+    const db = readLocalDb();
+    const idx = db.students.findIndex((s) => s.id === studentId);
+    if (idx < 0) throw new Error('Không tìm thấy học sinh.');
+    const cur = db.students[idx];
+    const nextCode =
+      patch.student_code !== undefined && patch.student_code.trim()
+        ? patch.student_code.trim().toUpperCase()
+        : cur.student_code;
+    if (
+      db.students.some(
+        (s, i) =>
+          i !== idx &&
+          s.class_id === cur.class_id &&
+          s.student_code.toUpperCase() === nextCode
+      )
+    ) {
+      throw new Error(`Số báo danh "${nextCode}" đã tồn tại trong lớp.`);
+    }
+    db.students[idx] = {
+      ...cur,
+      full_name:
+        patch.full_name !== undefined && patch.full_name.trim()
+          ? patch.full_name.trim()
+          : cur.full_name,
+      student_code: nextCode,
+      access_code:
+        patch.access_code !== undefined
+          ? patch.access_code?.trim() || null
+          : cur.access_code,
+      order_index:
+        patch.order_index !== undefined
+          ? Math.max(0, Number(patch.order_index) || 0)
+          : cur.order_index,
+    };
+    writeLocalDb(db);
+    return db.students[idx];
+  }
+
+  const updatePayload: Record<string, unknown> = {};
+  if (patch.full_name !== undefined && patch.full_name.trim()) {
+    updatePayload.full_name = patch.full_name.trim();
+  }
+  if (patch.student_code !== undefined && patch.student_code.trim()) {
+    updatePayload.student_code = patch.student_code.trim().toUpperCase();
+  }
+  if (patch.access_code !== undefined) {
+    updatePayload.access_code = patch.access_code?.trim() || null;
+  }
+  if (patch.order_index !== undefined) {
+    updatePayload.order_index = Math.max(0, Number(patch.order_index) || 0);
+  }
+  const { data, error } = await supabase
+    .from('students')
+    .update(updatePayload)
+    .eq('id', studentId)
+    .eq('teacher_id', getActiveTeacherId())
+    .select('*')
+    .single();
+  if (error || !data) throw new Error(error?.message || 'Không thể cập nhật học sinh.');
+  return data as StudentRecord;
 }
 
 export async function deleteStudent(
@@ -821,8 +990,10 @@ export async function upsertAssignments(
         record = {
           ...db.exam_assignments[idx],
           ...row,
+          created_at: now,
         };
-        db.exam_assignments[idx] = record;
+        db.exam_assignments.splice(idx, 1);
+        db.exam_assignments.unshift(record);
       } else {
         record = {
           id: makeUuid(),
@@ -842,9 +1013,10 @@ export async function upsertAssignments(
   }
 
   const tid = getActiveTeacherId();
+  const nowIso = new Date().toISOString();
   const regularRows = uniqueRows
     .filter((r) => !r.is_open_class && r.class_id)
-    .map((r) => ({ ...r, teacher_id: tid }));
+    .map((r) => ({ ...r, teacher_id: tid, created_at: nowIso }));
   const openRows = uniqueRows.filter((r) => r.is_open_class);
   const saved: ExamAssignmentRecord[] = [];
 
@@ -1770,6 +1942,114 @@ export async function listExamResultsData(
     exam: examRes.data as ExamRecord,
     questions: (questionsRes.data || []) as ExamQuestionRecord[],
     classes,
+    submissions,
+  };
+}
+
+export async function getClassCenterData(
+  supabase: DatabaseHandle,
+  classId: string
+): Promise<ClassCenterData> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('getClassCenterData', { classId });
+  }
+  if (!supabase) {
+    const db = readLocalDb();
+    const classInfo = db.classes.find((c) => c.id === classId);
+    if (!classInfo) {
+      throw new Error('Không tìm thấy lớp học.');
+    }
+    const students = db.students
+      .filter((s) => s.class_id === classId)
+      .sort(
+        (a, b) =>
+          (a.order_index || 0) - (b.order_index || 0) ||
+          a.full_name.localeCompare(b.full_name, 'vi')
+      );
+    const assignments = db.exam_assignments
+      .filter((a) => a.class_id === classId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((a) => ({
+        ...a,
+        exams: db.exams.find((e) => e.id === a.exam_id),
+        classes: classInfo,
+      }));
+    const assignIds = new Set(assignments.map((a) => a.id));
+    const submissions = db.submissions
+      .filter((s) => assignIds.has(s.assignment_id))
+      .sort((a, b) => (b.submitted_at || '').localeCompare(a.submitted_at || ''))
+      .map((sub) => {
+        const student = db.students.find((st) => st.id === sub.student_id);
+        const assign = assignments.find((a) => a.id === sub.assignment_id);
+        return {
+          ...sub,
+          students: student ? { ...student, classes: classInfo } : undefined,
+          exam_assignments: assign,
+        };
+      });
+    return {
+      classInfo: {
+        ...classInfo,
+        students_count: students.length,
+        assignments_count: assignments.length,
+      },
+      students,
+      assignments,
+      submissions,
+    };
+  }
+
+  const tid = getActiveTeacherId();
+  const [clsRes, stuRes, assignRes] = await Promise.all([
+    supabase
+      .from('classes')
+      .select('*')
+      .eq('id', classId)
+      .eq('teacher_id', tid)
+      .single(),
+    supabase
+      .from('students')
+      .select('*')
+      .eq('class_id', classId)
+      .eq('teacher_id', tid)
+      .order('order_index', { ascending: true })
+      .order('full_name', { ascending: true }),
+    supabase
+      .from('exam_assignments')
+      .select('*, exams(*), classes(*)')
+      .eq('class_id', classId)
+      .eq('teacher_id', tid)
+      .order('created_at', { ascending: false }),
+  ]);
+
+  if (clsRes.error || !clsRes.data) {
+    throw new Error(clsRes.error?.message || 'Không tìm thấy lớp học.');
+  }
+
+  const classInfo = clsRes.data as ClassRecord;
+  const students = (stuRes.data || []) as StudentRecord[];
+  const assignments = (assignRes.data || []) as ExamAssignmentRecord[];
+  const assignIds = assignments.map((a) => a.id);
+
+  let submissions: SubmissionRecord[] = [];
+  if (assignIds.length > 0) {
+    const { data: subData, error: subErr } = await supabase
+      .from('submissions')
+      .select('*, students(*), exam_assignments(*)')
+      .in('assignment_id', assignIds)
+      .order('submitted_at', { ascending: false });
+    if (subErr) throw new Error(subErr.message);
+    submissions = (subData || []) as SubmissionRecord[];
+  }
+
+  return {
+    classInfo: {
+      ...classInfo,
+      students_count: students.length,
+      assignments_count: assignments.length,
+    },
+    students,
+    assignments,
     submissions,
   };
 }

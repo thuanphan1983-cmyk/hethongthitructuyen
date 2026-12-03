@@ -39,6 +39,7 @@ ON CONFLICT (id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS classes (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name text NOT NULL,
+    school_year text,
     teacher_id text NOT NULL DEFAULT 'admin_thuan',
     created_at timestamp with time zone DEFAULT now(),
     UNIQUE (teacher_id, name)
@@ -137,6 +138,7 @@ ALTER TABLE teachers ADD COLUMN IF NOT EXISTS allow_system_key_fallback boolean 
 ALTER TABLE teachers ADD COLUMN IF NOT EXISTS invite_code_used text;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_invite_codes_code_upper ON invite_codes (UPPER(BTRIM(code)));
 ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
+ALTER TABLE classes ADD COLUMN IF NOT EXISTS school_year text;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';

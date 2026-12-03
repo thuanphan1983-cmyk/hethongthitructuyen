@@ -211,8 +211,18 @@ export interface TeacherSession {
 export interface ClassRecord {
   id: string;
   name: string;
+  school_year?: string | null;
   teacher_id?: string;
+  students_count?: number;
+  assignments_count?: number;
   created_at: string;
+}
+
+export interface ClassCenterData {
+  classInfo: ClassRecord;
+  students: StudentRecord[];
+  assignments: ExamAssignmentRecord[];
+  submissions: SubmissionRecord[];
 }
 
 export interface StudentRecord {

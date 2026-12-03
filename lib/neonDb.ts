@@ -16,6 +16,7 @@ import {
 import { hashTeacherPassword } from './passwordHash';
 import type {
   AutoScoreBreakdown,
+  ClassCenterData,
   ClassRecord,
   ExamAssignmentRecord,
   ExamQuestionRecord,
@@ -91,7 +92,21 @@ function mapClassRow(row: Record<string, unknown>): ClassRecord {
   return {
     id: String(row.id),
     name: String(row.name),
+    ...(row.school_year !== undefined
+      ? {
+          school_year:
+            typeof row.school_year === 'string' && row.school_year.trim()
+              ? row.school_year.trim()
+              : null,
+        }
+      : {}),
     ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
+    ...(row.students_count !== undefined
+      ? { students_count: Number(row.students_count) || 0 }
+      : {}),
+    ...(row.assignments_count !== undefined
+      ? { assignments_count: Number(row.assignments_count) || 0 }
+      : {}),
     created_at: toIso(row.created_at),
   };
 }
@@ -309,6 +324,7 @@ export async function ensureTeacherIsolationSchemaNeon(
       await sql.query(
         `ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
       );
+      await sql.query(`ALTER TABLE classes ADD COLUMN IF NOT EXISTS school_year text`);
       await sql.query(
         `ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
       );
@@ -1003,7 +1019,26 @@ export async function listClassesNeon(teacherId = ROOT_TEACHER_ID): Promise<Clas
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
   const rows = await sql.query(
-    `SELECT * FROM classes WHERE teacher_id = $1 ORDER BY name ASC`,
+    `
+    SELECT
+      c.*,
+      COALESCE(sc.students_count, 0)::int AS students_count,
+      COALESCE(ac.assignments_count, 0)::int AS assignments_count
+    FROM classes c
+    LEFT JOIN (
+      SELECT class_id, COUNT(*)::int AS students_count
+      FROM students
+      GROUP BY class_id
+    ) sc ON sc.class_id = c.id
+    LEFT JOIN (
+      SELECT class_id, COUNT(*)::int AS assignments_count
+      FROM exam_assignments
+      WHERE class_id IS NOT NULL AND teacher_id = $1
+      GROUP BY class_id
+    ) ac ON ac.class_id = c.id
+    WHERE c.teacher_id = $1
+    ORDER BY c.name ASC
+    `,
     [teacherId]
   );
   return (rows as Record<string, unknown>[]).map(mapClassRow);
@@ -1011,21 +1046,65 @@ export async function listClassesNeon(teacherId = ROOT_TEACHER_ID): Promise<Clas
 
 export async function createClassNeon(
   name: string,
-  teacherId = ROOT_TEACHER_ID
+  teacherId = ROOT_TEACHER_ID,
+  schoolYear?: string | null
 ): Promise<ClassRecord> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
   const trimmed = name.trim();
+  const cleanYear = schoolYear?.trim() || null;
   try {
     const rows = await sql.query(
-      `INSERT INTO classes (name, teacher_id) VALUES ($1, $2) RETURNING *`,
-      [trimmed, teacherId]
+      `INSERT INTO classes (name, school_year, teacher_id) VALUES ($1, $2, $3) RETURNING *`,
+      [trimmed, cleanYear, teacherId]
     );
     return mapClassRow(rows[0] as Record<string, unknown>);
   } catch (err) {
     const pgCode = (err as { code?: string })?.code;
     if (pgCode === '23505') {
       throw new Error(`Lớp "${trimmed}" đã tồn tại.`);
+    }
+    throw err;
+  }
+}
+
+export async function updateClassNeon(
+  classId: string,
+  patch: { name?: string; school_year?: string | null },
+  teacherId = ROOT_TEACHER_ID
+): Promise<ClassRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const existing = await sql.query(
+    `SELECT * FROM classes WHERE id = $1::uuid AND teacher_id = $2 LIMIT 1`,
+    [classId, teacherId]
+  );
+  if (existing.length === 0) {
+    throw new Error('Không tìm thấy lớp học hoặc bạn không có quyền chỉnh sửa.');
+  }
+  const cur = existing[0] as Record<string, unknown>;
+  const nextName =
+    patch.name !== undefined && patch.name.trim() ? patch.name.trim() : String(cur.name);
+  const nextYear =
+    patch.school_year !== undefined
+      ? patch.school_year?.trim() || null
+      : (cur.school_year as string | null) ?? null;
+
+  try {
+    const rows = await sql.query(
+      `
+      UPDATE classes
+      SET name = $3, school_year = $4
+      WHERE id = $1::uuid AND teacher_id = $2
+      RETURNING *
+      `,
+      [classId, teacherId, nextName, nextYear]
+    );
+    return mapClassRow(rows[0] as Record<string, unknown>);
+  } catch (err) {
+    const pgCode = (err as { code?: string })?.code;
+    if (pgCode === '23505') {
+      throw new Error(`Lớp "${nextName}" đã tồn tại.`);
     }
     throw err;
   }
@@ -1184,6 +1263,63 @@ export async function upsertStudentsNeon(
     `,
     values
   );
+}
+
+export async function updateStudentNeon(
+  studentId: string,
+  patch: {
+    full_name?: string;
+    student_code?: string;
+    access_code?: string | null;
+    order_index?: number;
+  },
+  teacherId = ROOT_TEACHER_ID
+): Promise<StudentRecord> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const existing = await sql.query(
+    `SELECT * FROM students WHERE id = $1::uuid AND teacher_id = $2 LIMIT 1`,
+    [studentId, teacherId]
+  );
+  if (existing.length === 0) {
+    throw new Error('Không tìm thấy học sinh hoặc bạn không có quyền chỉnh sửa.');
+  }
+  const cur = existing[0] as Record<string, unknown>;
+  const nextName =
+    patch.full_name !== undefined && patch.full_name.trim()
+      ? patch.full_name.trim()
+      : String(cur.full_name);
+  const nextCode =
+    patch.student_code !== undefined && patch.student_code.trim()
+      ? patch.student_code.trim().toUpperCase()
+      : String(cur.student_code);
+  const nextAccess =
+    patch.access_code !== undefined
+      ? patch.access_code?.trim() || null
+      : (cur.access_code as string | null) ?? null;
+  const nextOrder =
+    patch.order_index !== undefined
+      ? Math.max(0, Number(patch.order_index) || 0)
+      : Number(cur.order_index ?? 0);
+
+  try {
+    const rows = await sql.query(
+      `
+      UPDATE students
+      SET full_name = $3, student_code = $4, access_code = $5, order_index = $6
+      WHERE id = $1::uuid AND teacher_id = $2
+      RETURNING *
+      `,
+      [studentId, teacherId, nextName, nextCode, nextAccess, nextOrder]
+    );
+    return mapStudentRow(rows[0] as Record<string, unknown>);
+  } catch (err) {
+    const pgCode = (err as { code?: string })?.code;
+    if (pgCode === '23505') {
+      throw new Error(`Số báo danh / Mã học sinh "${nextCode}" đã tồn tại trong lớp.`);
+    }
+    throw err;
+  }
 }
 
 export async function deleteStudentNeon(
@@ -1559,7 +1695,8 @@ export async function upsertAssignmentsNeon(
         shuffle_questions = EXCLUDED.shuffle_questions,
         shuffle_options = EXCLUDED.shuffle_options,
         require_access_code = EXCLUDED.require_access_code,
-        anti_cheat_enabled = EXCLUDED.anti_cheat_enabled
+        anti_cheat_enabled = EXCLUDED.anti_cheat_enabled,
+        created_at = NOW()
       RETURNING id
       `,
       values
@@ -2762,6 +2899,97 @@ export async function listExamResultsDataNeon(
     exam: mapExamRow(examRows[0] as Record<string, unknown>),
     questions: (questionRows as Record<string, unknown>[]).map(mapQuestionRow),
     classes,
+    submissions,
+  };
+}
+
+export async function getClassCenterDataNeon(
+  classId: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<ClassCenterData> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await ensureSubmissionsAntiCheatColumnsNeon(sql);
+
+  const [classRows, studentRows, assignRows] = await Promise.all([
+    sql.query(
+      `SELECT * FROM classes WHERE id = $1::uuid AND teacher_id = $2 LIMIT 1`,
+      [classId, teacherId]
+    ),
+    sql.query(
+      `
+      SELECT st.*
+      FROM students st
+      INNER JOIN classes c ON c.id = st.class_id
+      WHERE st.class_id = $1::uuid AND c.teacher_id = $2
+      ORDER BY st.order_index ASC, st.full_name ASC
+      `,
+      [classId, teacherId]
+    ),
+    sql.query(
+      `
+      SELECT
+        a.*,
+        row_to_json(e.*) AS exams,
+        row_to_json(c.*) AS classes
+      FROM exam_assignments a
+      LEFT JOIN exams e ON e.id = a.exam_id
+      LEFT JOIN classes c ON c.id = a.class_id
+      WHERE a.class_id = $1::uuid AND a.teacher_id = $2
+      ORDER BY a.created_at DESC
+      `,
+      [classId, teacherId]
+    ),
+  ]);
+
+  if (classRows.length === 0) {
+    throw new Error('Không tìm thấy lớp học hoặc bạn không có quyền xem.');
+  }
+
+  const classInfo = mapClassRow(classRows[0] as Record<string, unknown>);
+  const students = (studentRows as Record<string, unknown>[]).map(mapStudentRow);
+  const assignments = (assignRows as Record<string, unknown>[]).map(mapAssignmentRow);
+  const assignIds = assignments.map((a) => a.id);
+
+  let submissions: SubmissionRecord[] = [];
+  if (assignIds.length > 0) {
+    const subRows = await sql.query(
+      `
+      SELECT
+        s.*,
+        NOW() AS server_now,
+        row_to_json(ea.*) AS exam_assignments,
+        (
+          SELECT json_build_object(
+            'id', st.id,
+            'class_id', st.class_id,
+            'order_index', st.order_index,
+            'full_name', st.full_name,
+            'student_code', st.student_code,
+            'access_code', st.access_code,
+            'created_at', st.created_at
+          )
+          FROM students st
+          WHERE st.id = s.student_id
+        ) AS students
+      FROM submissions s
+      LEFT JOIN exam_assignments ea ON ea.id = s.assignment_id
+      WHERE s.assignment_id = ANY($1::uuid[])
+      ORDER BY s.submitted_at DESC
+      `,
+      [assignIds]
+    );
+    submissions = (subRows as Record<string, unknown>[]).map(mapSubmissionRow);
+  }
+
+  return {
+    classInfo: {
+      ...classInfo,
+      students_count: students.length,
+      assignments_count: assignments.length,
+    },
+    students,
+    assignments,
     submissions,
   };
 }

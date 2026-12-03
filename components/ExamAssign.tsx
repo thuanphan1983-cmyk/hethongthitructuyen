@@ -46,7 +46,9 @@ export function ExamAssign() {
   const { db } = useSupabase();
   const searchParams = useSearchParams();
   const preselectedExamId = searchParams.get('examId') || '';
+  const preselectedClassId = searchParams.get('classId') || '';
   const appliedPreselectRef = useRef<string>('');
+  const appliedPreselectClassRef = useRef<string>('');
 
   const [exams, setExams] = useState<ExamRecord[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
@@ -100,12 +102,23 @@ export function ExamAssign() {
       } else if (examList.length > 0 && !selectedExamId) {
         setSelectedExamId(examList[0].id);
       }
+
+      if (
+        preselectedClassId &&
+        appliedPreselectClassRef.current !== preselectedClassId &&
+        classList.some((cls) => cls.id === preselectedClassId)
+      ) {
+        setSelectedClassIds((prev) =>
+          prev.includes(preselectedClassId) ? prev : [...prev, preselectedClassId]
+        );
+        appliedPreselectClassRef.current = preselectedClassId;
+      }
     } catch (err) {
       console.error('Lỗi tải dữ liệu giao đề:', err);
     } finally {
       setLoading(false);
     }
-  }, [db, selectedExamId, preselectedExamId]);
+  }, [db, selectedExamId, preselectedExamId, preselectedClassId]);
 
   useEffect(() => {
     loadData();
@@ -759,6 +772,14 @@ export function ExamAssign() {
                             <Users className="h-3 w-3" />
                             <span>Lớp tự do</span>
                           </span>
+                        ) : item.class_id ? (
+                          <Link
+                            href={`/admin/classes/${item.class_id}`}
+                            className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                            title="Mở chi tiết & thống kê lớp học này"
+                          >
+                            <span>Lớp {item.classes?.name || '—'}</span>
+                          </Link>
                         ) : (
                           <span className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">
                             {item.classes?.name || '—'}
@@ -878,7 +899,9 @@ export function ExamAssign() {
                           </Link>
 
                           <Link
-                            href={`/admin/results/${item.exam_id}`}
+                            href={`/admin/results/${item.exam_id}${
+                              item.class_id ? `?classId=${item.class_id}` : ''
+                            }`}
                             className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                           >
                             <BarChart3 className="h-3.5 w-3.5" />

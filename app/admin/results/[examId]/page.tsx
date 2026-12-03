@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { Suspense } from 'react';
 import Link from 'next/link';
 import { ArrowLeft } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
@@ -25,7 +25,15 @@ export default function ExamResultsPage({ params }: ExamResultsPageProps) {
           <span>Tất cả đề thi</span>
         </Link>
 
-        <ResultsTable examId={params.examId} />
+        <Suspense
+          fallback={
+            <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
+              Đang tải bảng điểm &amp; bài nộp...
+            </div>
+          }
+        >
+          <ResultsTable examId={params.examId} />
+        </Suspense>
       </main>
     </div>
   );

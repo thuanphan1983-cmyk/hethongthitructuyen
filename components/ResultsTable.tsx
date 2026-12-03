@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import * as XLSX from 'xlsx';
 import {
   Download,
@@ -122,6 +123,12 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
 
+  const searchParams = useSearchParams();
+  const queryClassId = searchParams.get('classId') || '';
+  const querySubmissionId = searchParams.get('submissionId') || '';
+  const appliedQueryClassRef = useRef<string>('');
+  const appliedQuerySubRef = useRef<string>('');
+
   const [selectedClassFilter, setSelectedClassFilter] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -213,29 +220,57 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     };
   }, [filteredSubmissions]);
 
-  const openDetailModal = (sub: SubmissionRecord) => {
-    setActiveSubmission(sub);
-    setModalTab(essayQuestions.length > 0 ? 'essay' : 'objective');
-    setActiveQuestionIdx(0);
-    setActiveImageIdx(0);
-    setImageZoom(1);
-    setImageRotation(0);
-    setModalNotice(null);
+  const openDetailModal = useCallback(
+    (sub: SubmissionRecord) => {
+      setActiveSubmission(sub);
+      setModalTab(essayQuestions.length > 0 ? 'essay' : 'objective');
+      setActiveQuestionIdx(0);
+      setActiveImageIdx(0);
+      setImageZoom(1);
+      setImageRotation(0);
+      setModalNotice(null);
 
-    const nextScores: Record<string, string> = {};
-    const nextNotes: Record<string, string> = {};
-    for (const eq of essayQuestions) {
-      const g = sub.auto_score?.essay_grading?.[eq.id];
-      const val =
-        typeof g?.teacher_adjusted_score === 'number'
-          ? g.teacher_adjusted_score
-          : g?.score ?? 0;
-      nextScores[eq.id] = String(val);
-      nextNotes[eq.id] = g?.teacher_note || '';
+      const nextScores: Record<string, string> = {};
+      const nextNotes: Record<string, string> = {};
+      for (const eq of essayQuestions) {
+        const g = sub.auto_score?.essay_grading?.[eq.id];
+        const val =
+          typeof g?.teacher_adjusted_score === 'number'
+            ? g.teacher_adjusted_score
+            : g?.score ?? 0;
+        nextScores[eq.id] = String(val);
+        nextNotes[eq.id] = g?.teacher_note || '';
+      }
+      setManualScores(nextScores);
+      setManualNotes(nextNotes);
+    },
+    [essayQuestions]
+  );
+
+  useEffect(() => {
+    if (
+      queryClassId &&
+      appliedQueryClassRef.current !== queryClassId &&
+      classes.some((c) => c.id === queryClassId)
+    ) {
+      setSelectedClassFilter(queryClassId);
+      appliedQueryClassRef.current = queryClassId;
     }
-    setManualScores(nextScores);
-    setManualNotes(nextNotes);
-  };
+  }, [queryClassId, classes]);
+
+  useEffect(() => {
+    if (
+      querySubmissionId &&
+      appliedQuerySubRef.current !== querySubmissionId &&
+      submissions.length > 0
+    ) {
+      const targetSub = submissions.find((s) => s.id === querySubmissionId);
+      if (targetSub) {
+        appliedQuerySubRef.current = querySubmissionId;
+        openDetailModal(targetSub);
+      }
+    }
+  }, [querySubmissionId, submissions, openDetailModal]);
 
   const handleSaveManualOverride = async () => {
     if (!activeSubmission) return;

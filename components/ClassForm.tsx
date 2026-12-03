@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { Plus, Loader2 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { createClass } from '@/lib/db';
+import { resolveClassSchoolYear } from '@/lib/classAnalytics';
 import type { ClassRecord } from '@/lib/types';
 
 interface ClassFormProps {
@@ -13,6 +14,7 @@ interface ClassFormProps {
 export function ClassForm({ onCreated }: ClassFormProps) {
   const { db } = useSupabase();
   const [name, setName] = useState('');
+  const [schoolYear, setSchoolYear] = useState(() => resolveClassSchoolYear(null));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -28,7 +30,7 @@ export function ClassForm({ onCreated }: ClassFormProps) {
     setError(null);
 
     try {
-      const created = await createClass(db, trimmed);
+      const created = await createClass(db, trimmed, schoolYear.trim() || null);
       onCreated(created);
       setName('');
     } catch (err) {
@@ -39,17 +41,25 @@ export function ClassForm({ onCreated }: ClassFormProps) {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-3">
+    <form onSubmit={handleSubmit} className="space-y-2.5">
       <label className="block text-sm font-medium text-slate-700">
         Tạo lớp học mới
       </label>
-      <div className="flex gap-2">
+      <div className="flex flex-wrap gap-2">
         <input
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="VD: 11A2, 12A10, 12A14..."
-          className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+          placeholder="Tên lớp (VD: 12A10)"
+          className="flex-1 min-w-[130px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+        />
+        <input
+          type="text"
+          value={schoolYear}
+          onChange={(e) => setSchoolYear(e.target.value)}
+          placeholder="Năm học (2025-2026)"
+          title="Năm học"
+          className="w-28 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
         />
         <button
           type="submit"
