@@ -27,9 +27,14 @@ import {
   tokenizeMathText,
   type ParsedTableModel,
 } from './questionContent';
+import {
+  classifySvgFigureKind,
+  type SvgFigureKind,
+} from './mathSvgRenderer';
 import type { ParsedExamData } from './types';
 
 export type DocxExportMode = 'full' | 'exam_only' | 'answers_only';
+type DocxFigureDisplayKind = SvgFigureKind | 'raster';
 
 const DEFAULT_FONT = 'Times New Roman';
 const BODY_FONT_SIZE_HALF_PTS = 24; // 12pt
@@ -55,6 +60,8 @@ interface LoadedDocxImage {
   data: Buffer;
   width: number;
   height: number;
+  naturalWidth: number;
+  naturalHeight: number;
 }
 
 function makeTextRun(
@@ -199,9 +206,44 @@ function detectRasterImageDimensions(
   return null;
 }
 
-function scaleToFitFigureBox(natWidth: number, natHeight: number): { width: number; height: number } {
+function scaleToFitFigureBox(
+  natWidth: number,
+  natHeight: number,
+  figureKind: DocxFigureDisplayKind = 'raster'
+): { width: number; height: number } {
   const safeW = natWidth > 0 ? natWidth : MAX_FIGURE_WIDTH_PX;
   const safeH = natHeight > 0 ? natHeight : 260;
+
+  if (figureKind === 'variation') {
+    // Bảng biến thiên: rộng 11–13 cm (416–491 px @ 96 DPI), cao cân đối
+    const aspect = safeW / safeH;
+    const targetW = aspect < 2.2 ? 430 : aspect < 2.7 ? 465 : 485;
+    const maxH = 225;
+    const scale = Math.min(targetW / safeW, maxH / safeH);
+    return {
+      width: Math.max(24, Math.round(safeW * scale)),
+      height: Math.max(24, Math.round(safeH * scale)),
+    };
+  }
+
+  if (figureKind === 'graph') {
+    // Đồ thị hàm số: rộng 6.5–7.5 cm (~7.0 cm = 265 px @ 96 DPI)
+    const scale = Math.min(265 / safeW, 265 / safeH);
+    return {
+      width: Math.max(24, Math.round(safeW * scale)),
+      height: Math.max(24, Math.round(safeH * scale)),
+    };
+  }
+
+  if (figureKind === 'geometry') {
+    // Hình học phẳng & không gian: rộng 6.5–7.5 cm (~7.2 cm = 272 px @ 96 DPI)
+    const scale = Math.min(272 / safeW, 272 / safeH);
+    return {
+      width: Math.max(24, Math.round(safeW * scale)),
+      height: Math.max(24, Math.round(safeH * scale)),
+    };
+  }
+
   const ratio = Math.min(1, MAX_FIGURE_WIDTH_PX / safeW, MAX_FIGURE_HEIGHT_PX / safeH);
   return {
     width: Math.max(24, Math.round(safeW * ratio)),
@@ -209,18 +251,33 @@ function scaleToFitFigureBox(natWidth: number, natHeight: number): { width: numb
   };
 }
 
-function parseSvgDimensions(svgText: string): { width: number; height: number } {
+function extractRawSvgDimensions(svgText: string): { width: number; height: number } {
   const vbMatch = svgText.match(/\bviewBox\s*=\s*["'][\s,]*[\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i);
   if (vbMatch) {
     const w = parseFloat(vbMatch[1]);
     const h = parseFloat(vbMatch[2]);
-    if (w > 0 && h > 0) return scaleToFitFigureBox(w, h);
+    if (w > 0 && h > 0) return { width: w, height: h };
   }
   const wMatch = svgText.match(/\bwidth\s*=\s*["']?([\d.]+)/i);
   const hMatch = svgText.match(/\bheight\s*=\s*["']?([\d.]+)/i);
-  const w = wMatch ? parseFloat(wMatch[1]) : MAX_FIGURE_WIDTH_PX;
-  const h = hMatch ? parseFloat(hMatch[1]) : 260;
-  return scaleToFitFigureBox(w, h);
+  const w = wMatch ? parseFloat(wMatch[1]) : 320;
+  const h = hMatch ? parseFloat(hMatch[1]) : 240;
+  return { width: w, height: h };
+}
+
+function parseSvgDimensions(svgText: string): {
+  width: number;
+  height: number;
+  naturalWidth: number;
+  naturalHeight: number;
+} {
+  const raw = extractRawSvgDimensions(svgText);
+  const fitted = scaleToFitFigureBox(raw.width, raw.height, 'raster');
+  return {
+    ...fitted,
+    naturalWidth: raw.width,
+    naturalHeight: raw.height,
+  };
 }
 
 async function loadImageFromSource(source: string): Promise<LoadedDocxImage | null> {
@@ -259,8 +316,15 @@ async function loadImageFromSource(source: string): Promise<LoadedDocxImage | nu
 
       const detected = detectRasterImageDimensions(buf, mime);
       if (!detected) return null;
-      const dims = scaleToFitFigureBox(detected.width, detected.height);
-      return { kind: 'raster', type: detected.type, data: buf, ...dims };
+      const dims = scaleToFitFigureBox(detected.width, detected.height, 'raster');
+      return {
+        kind: 'raster',
+        type: detected.type,
+        data: buf,
+        ...dims,
+        naturalWidth: detected.width,
+        naturalHeight: detected.height,
+      };
     }
 
     // Remote URL (Supabase Storage / Vercel Blob / HTTP)
@@ -290,16 +354,30 @@ async function loadImageFromSource(source: string): Promise<LoadedDocxImage | nu
 
     const detected = detectRasterImageDimensions(buf, contentType);
     if (!detected) return null;
-    const dims = scaleToFitFigureBox(detected.width, detected.height);
-    return { kind: 'raster', type: detected.type, data: buf, ...dims };
+    const dims = scaleToFitFigureBox(detected.width, detected.height, 'raster');
+    return {
+      kind: 'raster',
+      type: detected.type,
+      data: buf,
+      ...dims,
+      naturalWidth: detected.width,
+      naturalHeight: detected.height,
+    };
   } catch (err) {
     console.warn('Không thể tải ảnh minh họa khi xuất Word:', trimmed.slice(0, 100), err);
     return null;
   }
 }
 
-function buildImageRun(loaded: LoadedDocxImage, maxInlineWidthPx?: number): ImageRun {
-  let { width, height } = loaded;
+function buildImageRun(
+  loaded: LoadedDocxImage,
+  maxInlineWidthPx?: number,
+  figureKind: DocxFigureDisplayKind = 'raster'
+): ImageRun {
+  let { width, height } =
+    figureKind !== 'raster'
+      ? scaleToFitFigureBox(loaded.naturalWidth, loaded.naturalHeight, figureKind)
+      : { width: loaded.width, height: loaded.height };
   if (maxInlineWidthPx && width > maxInlineWidthPx) {
     const scale = maxInlineWidthPx / width;
     width = Math.max(16, Math.round(width * scale));
@@ -682,7 +760,11 @@ function buildQuestionContentElements(
   rawPrompt: string,
   figureUrl: string | undefined,
   figureSvg: string | undefined,
-  imageCache: Map<string, LoadedDocxImage | null>
+  imageCache: Map<string, LoadedDocxImage | null>,
+  figureMeta?: {
+    variation_table?: unknown;
+    function_graph?: unknown;
+  }
 ): Array<Paragraph | Table> {
   const cleanedPrompt = stripLeadingQuestionLabel(rawPrompt || '');
   const hasVisualFigure = Boolean((figureUrl || '').trim() || (figureSvg || '').trim());
@@ -727,7 +809,7 @@ function buildQuestionContentElements(
     }
   }
 
-  // Nhúng hình minh họa ngay dưới lời dẫn câu hỏi, căn giữa, giữ tỷ lệ, tối đa 11cm
+  // Nhúng hình minh họa ngay dưới lời dẫn câu hỏi, căn giữa, tỷ lệ chuẩn SGK (BBT 11–13cm; Đồ thị/Hình học 6.5–7.5cm)
   const trimmedUrl = (figureUrl || '').trim();
   const trimmedSvg = (figureSvg || '').trim();
   const showUrl =
@@ -738,6 +820,16 @@ function buildQuestionContentElements(
 
   const imgKey = showUrl ? trimmedUrl : trimmedSvg;
   const loadedFigure = imgKey ? imageCache.get(imgKey) : null;
+  const hasSvgSemantics = Boolean(
+    trimmedSvg || figureMeta?.variation_table || figureMeta?.function_graph
+  );
+  const figureDisplayKind: DocxFigureDisplayKind = hasSvgSemantics
+    ? classifySvgFigureKind({
+        figureSvg: trimmedSvg,
+        variationTable: figureMeta?.variation_table,
+        functionGraph: figureMeta?.function_graph,
+      })
+    : 'raster';
 
   if (loadedFigure) {
     elements.push(
@@ -747,7 +839,7 @@ function buildQuestionContentElements(
           before: 70,
           after: 80,
         }),
-        children: [buildImageRun(loadedFigure)],
+        children: [buildImageRun(loadedFigure, undefined, figureDisplayKind)],
       })
     );
   }
@@ -1300,7 +1392,11 @@ export async function generateExamDocxBuffer(
             q.prompt,
             q.figure_url,
             q.figure_svg,
-            imageCache
+            imageCache,
+            {
+              variation_table: q.variation_table,
+              function_graph: q.function_graph,
+            }
           )
         );
         docChildren.push(...buildMultipleChoiceOptionsElements(q.options || [], imageCache));
@@ -1320,7 +1416,11 @@ export async function generateExamDocxBuffer(
             q.prompt,
             q.figure_url,
             q.figure_svg,
-            imageCache
+            imageCache,
+            {
+              variation_table: q.variation_table,
+              function_graph: q.function_graph,
+            }
           )
         );
         (q.statements || []).forEach((st) => {
@@ -1351,7 +1451,11 @@ export async function generateExamDocxBuffer(
             q.prompt,
             q.figure_url,
             q.figure_svg,
-            imageCache
+            imageCache,
+            {
+              variation_table: q.variation_table,
+              function_graph: q.function_graph,
+            }
           )
         );
       });
@@ -1377,7 +1481,11 @@ export async function generateExamDocxBuffer(
             promptWithPoints,
             q.figure_url,
             q.figure_svg,
-            imageCache
+            imageCache,
+            {
+              variation_table: q.variation_table,
+              function_graph: q.function_graph,
+            }
           )
         );
       });

@@ -10,6 +10,7 @@ import {
   extractAutoFallbackFunctionGraph,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
+  stripAccidentalSvgOuterBorderFrame,
 } from './mathSvgRenderer';
 import type {
   AnswerSource,
@@ -1357,6 +1358,8 @@ export function sanitizeSvgMarkup(rawSvg: unknown): string | undefined {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
+  cleaned = stripAccidentalSvgOuterBorderFrame(cleaned);
+
   return cleaned || undefined;
 }
 
@@ -2475,7 +2478,7 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
    - Tuyệt đối KHÔNG viết "như hình vẽ dưới đây", "như bảng biến thiên dưới đây", "đồ thị", "đường cong" nếu KHÔNG sinh kèm dữ liệu hình trong \`variation_table\`, \`function_graph\` hoặc \`svg_code\`.
    - **Nếu câu hỏi dùng Bảng biến thiên / Bảng xét dấu:** BẮT BUỘC điền dữ liệu vào trường \`variation_table\`. **NGHIÊM CẤM chèn thêm bảng Markdown \`| x | ... |\`, bảng HTML hay ký tự mũi tên text vào trong trường \`question_text\`** khi đã dùng \`variation_table\` (chỉ viết phần lời dẫn câu hỏi trong \`question_text\`).
    - **Nếu câu hỏi nhắc đến "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc câu nhận diện đồ thị hàm số:** BẮT BUỘC điền ĐẦY ĐỦ trường \`function_graph\` (gồm \`expression\` chuẩn toán như \`x^3 - 3*x + 2\` hoặc \`(2*x - 1)/(x + 1)\`, miền \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\` và danh sách \`key_points\` để gióng nét đứt tọa độ). Không bao giờ để \`function_graph = null\` khi câu hỏi có nhắc đồ thị/đường cong!
-   - **Nếu câu hỏi Hình học không gian / Hình học phẳng cần hình minh họa:** điền \`svg_code\` là mã \`<svg viewBox="0 0 360 260" ...>...</svg>\` thuần nét liền \`#0f172a\` \`stroke-width="1.8"\`, nét khuất \`stroke-dasharray="5,4"\`, nhãn chữ cái in nghiêng ngoài hình (KHÔNG dùng \`<foreignObject>\` hay \`<script>\`).
+   - **Nếu câu hỏi Hình học không gian / Hình học phẳng cần hình minh họa:** điền \`svg_code\` là mã \`<svg viewBox="0 0 320 240" ...>...</svg>\` nền trắng tinh khiết (KHÔNG vẽ khung viền \`<rect>\` bao quanh hình), nét thấy \`#0f172a\` \`stroke-width="1.5"\`, nét khuất \`#475569\` \`stroke-dasharray="4,3"\`, ký hiệu góc vuông nhỏ gọn \`8x8\`, chấm đỉnh tròn nhỏ \`r="2"\`, nhãn đỉnh chữ in nghiêng \`Times New Roman\` \`14px\` đặt cách đỉnh \`12px\` hướng ra ngoài hình (KHÔNG dùng \`<foreignObject>\` hay \`<script>\`).
 2. ĐIỀU KIỆN XÁC ĐỊNH & TÍNH DUY NHẤT CỦA ĐÁP ÁN:
    - Mọi phương trình, bất phương trình, hàm số, bài toán thực tế đều phải có điều kiện xác định chặt chẽ.
    - Với Trắc nghiệm 4 lựa chọn (A, B, C, D): chỉ được phép có DUY NHẤT 1 phương án đúng; 3 phương án nhiễu phải sai rõ ràng về bản chất toán học (không mập mờ, không làm tròn gây trùng hoặc gần trùng đáp án).
@@ -2493,7 +2496,7 @@ export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHU�
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
 - \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
 - \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\`.
-- \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 360 260\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle>\`, \`<text>\` (không \`<foreignObject>\`, nét khuất dùng \`stroke-dasharray="5,4"\`).`;
+- \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 320 240\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền trắng không vẽ khung viền ngoài, thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle r=\\"2\\">\`, \`<text font-family=\\"Times New Roman, serif\\" font-style=\\"italic\\" font-size=\\"14\\">\` cách đỉnh \`12px\` ra ngoài hình (nét thấy \`1.5px\` \`#0f172a\`, nét khuất \`stroke-dasharray=\\"4,3\\"\` \`#475569\`, góc vuông \`8x8\`, không \`<foreignObject>\`).`;
 
 function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unknown>> {
   return (list || []).map((item) => {
@@ -3169,7 +3172,7 @@ ${JSON.stringify(brokenItems, null, 2)}
 Hãy biên soạn lại ĐÚNG ${orphanIndices.length} câu hỏi này ở cùng mức độ và dạng toán (giữ nguyên question_number, cognitive_level, points = ${params.pointsPerQuestion}) sao cho:
 - Nếu cần BBT -> BẮT BUỘC điền đầy đủ object "variation_table".
 - Nếu cần đồ thị -> BẮT BUỘC điền đầy đủ object "function_graph" (expression, x_min, x_max, y_min, y_max, key_points...).
-- Nếu cần hình học -> BẮT BUỘC điền "svg_code" (<svg viewBox="0 0 360 260" ...>...</svg>), hoặc viết lại đề bài đầy đủ giả thiết bằng văn bản/công thức KHÔNG phụ thuộc hình vẽ.`;
+- Nếu cần hình học -> BẮT BUỘC điền "svg_code" (<svg viewBox="0 0 320 240" ...>...</svg> nền trắng không khung viền ngoài, nét thấy 1.5px #0f172a, nét khuất 4,3 #475569, nhãn Times New Roman 14px in nghiêng ngoài đỉnh 12px), hoặc viết lại đề bài đầy đủ giả thiết bằng văn bản/công thức KHÔNG phụ thuộc hình vẽ.`;
 
       const repaired = await generateStructuredJsonWithFallback<
         { questions?: unknown[]; [key: string]: unknown } | unknown[]
@@ -3568,7 +3571,7 @@ QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ (ĐẶC BIỆT QUAN TRỌNG V�
    - Quan sát kỹ hình ảnh đính kèm (\`attached_image_ref\`) hoặc dữ liệu hình gốc (\`source_variation_table\`, \`source_function_graph\`, \`source_svg_code\`) để nhận diện đúng loại hình vẽ của câu gốc, sau đó BẮT BUỘC xuất dữ liệu hình MỚI khớp 100% với số liệu/hàm số/đáp án MỚI:
      + Nếu câu gốc là **Bảng biến thiên / Bảng xét dấu**: BẮT BUỘC xuất \`"variation_table"\` mới (\`x_values\`, \`y_prime_signs\`, \`y_values\`, \`asymptotes\`) để vẽ bảng biến thiên mới có mũi tên chéo lên/xuống chuẩn SGK (KHÔNG thay bằng chữ hay bảng Markdown).
      + Nếu câu gốc là **Đồ thị hàm số**: BẮT BUỘC xuất \`"function_graph"\` mới (\`expression\`, \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\`, \`oblique_asymptote\`, và \`key_points\` gồm tọa độ cực trị/giao trục mới kèm \`"dashed_to_axes": true\`) khớp tuyệt đối với hàm số mới và đáp án mới.
-     + Nếu câu gốc là **Hình học không gian (chóp, lăng trụ, nón, trụ, cầu...), Hình học phẳng hoặc Mô hình thực tế**: BẮT BUỘC tự vẽ lại \`"svg_code"\` mới (\`<svg viewBox="0 0 360 260" xmlns="http://www.w3.org/2000/svg">...</svg>\`) sắc nét: nét nhìn thấy \`#0f172a\` \`stroke-width="1.8"\`, nét khuất \`stroke-dasharray="5,4"\`, đầy đủ nhãn đỉnh in nghiêng (\`font-style="italic"\`) và số đo/tham số mới đặt phía ngoài hình!
+     + Nếu câu gốc là **Hình học không gian (chóp, lăng trụ, nón, trụ, cầu...), Hình học phẳng hoặc Mô hình thực tế**: BẮT BUỘC tự vẽ lại \`"svg_code"\` mới (\`<svg viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg">...</svg>\`) nền trắng không khung viền ngoài: nét nhìn thấy \`#0f172a\` \`stroke-width="1.5"\`, nét khuất \`#475569\` \`stroke-dasharray="4,3"\`, ký hiệu góc vuông \`8x8\`, chấm đỉnh \`r="2"\`, nhãn đỉnh in nghiêng (\`Times New Roman 14px\`) đặt cách đỉnh \`12px\` phía ngoài hình cùng số đo/tham số mới!
 3. ĐÚNG / SAI (nếu là Phần II): Thay đổi cân bằng & ngẫu nhiên tổ hợp Đúng/Sai giữa các mệnh đề a, b, c, d thay vì lặp máy móc chuỗi Đúng/Sai giống y câu gốc, và kiểm chứng riêng rẽ từng mệnh đề.
 4. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <br> hay <img>.
 
@@ -3696,7 +3699,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
 Hãy trả về ĐÚNG ${missingFigureIndices.length} câu hỏi này ở JSON \`"questions"\`, GIỮ NGUYÊN nội dung/số liệu/đáp án mới (hoặc đồng bộ nhẹ để khớp hình), và BẮT BUỘC điền ĐẦY ĐỦ:
 - \`variation_table\` (nếu câu gốc là Bảng biến thiên / Bảng xét dấu)
 - \`function_graph\` (nếu câu gốc là Đồ thị hàm số)
-- \`svg_code\` (nếu câu gốc là Hình học không gian / Hình phẳng / Mô hình thực tế — đầy đủ nét liền, nét khuất stroke-dasharray="5,4", nhãn đỉnh in nghiêng và số đo mới):
+- \`svg_code\` (nếu câu gốc là Hình học không gian / Hình phẳng / Mô hình thực tế — \`viewBox="0 0 320 240"\`, không viền khung ngoài, nét thấy 1.5px \`#0f172a\`, nét khuất \`stroke-dasharray="4,3"\` \`#475569\`, nhãn đỉnh \`Times New Roman 14px\` in nghiêng ngoài đỉnh \`12px\`):
 
 ${JSON.stringify(repairPayloads, null, 2)}`;
 

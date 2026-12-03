@@ -12,6 +12,7 @@ import type {
 import {
   renderFunctionGraphSvg,
   renderVariationTableSvg,
+  shouldPreferStructuredSvg,
 } from './mathSvgRenderer';
 
 const VALID_COGNITIVE_LEVELS = new Set<CognitiveLevel>(['NB', 'TH', 'VD', 'VDC']);
@@ -26,7 +27,12 @@ export function extractQuestionContentExtras(
   function_graph?: FunctionGraphData;
 } {
   if (!content) return {};
+  const preferStructured = shouldPreferStructuredSvg(content.figure_svg);
   const compiledSvg =
+    (preferStructured
+      ? (content.variation_table ? renderVariationTableSvg(content.variation_table) : '') ||
+        (content.function_graph ? renderFunctionGraphSvg(content.function_graph) : '')
+      : '') ||
     content.figure_svg ||
     (content.variation_table ? renderVariationTableSvg(content.variation_table) : '') ||
     (content.function_graph ? renderFunctionGraphSvg(content.function_graph) : '') ||

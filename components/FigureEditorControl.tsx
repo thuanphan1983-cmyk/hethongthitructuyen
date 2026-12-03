@@ -154,7 +154,7 @@ export function FigureEditorControl({
                 figure_svg: e.target.value || undefined,
               })
             }
-            placeholder="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 260'>...</svg>"
+            placeholder="<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 240'>...</svg>"
             className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-mono focus:border-blue-500 focus:bg-white focus:outline-none"
           />
           {figureUrl && figureSvg && (

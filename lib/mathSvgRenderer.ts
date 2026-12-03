@@ -151,18 +151,42 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     }
   }
 
-  // Tính tọa độ SVG chuẩn SGK
-  const padX = 12;
-  const padY = 10;
-  const labelColW = 64;
-  const intervalW = N <= 3 ? 96 : N <= 4 ? 86 : 74;
-  const dataInnerPad = 36;
-  const dataWidth = dataInnerPad * 2 + (N - 1) * intervalW;
-  const boxW = labelColW + dataWidth;
+  // Tính tọa độ SVG chuẩn SGK (gọn gàng, tối đa max-w-[560px], hàng x=34, y'=34, y=76)
+  const padX = 8;
+  const padY = 8;
+  const labelColW = 54;
+  const dataInnerPad = 30;
   const rowXH = 34;
   const rowYpH = 34;
-  const rowYH = 98;
+  const rowYH = 76;
   const boxH = rowXH + rowYpH + rowYH;
+
+  const baseIntervalW = N <= 3 ? 94 : N === 4 ? 84 : N === 5 ? 76 : N === 6 ? 68 : 60;
+  let requiredIntervalW = baseIntervalW;
+  for (let k = 0; k < N - 1; k += 1) {
+    const xW1 = estimateSvgMathTextWidth(formatMathSvgLabel(xValuesRaw[k]), 14);
+    const xW2 = estimateSvgMathTextWidth(formatMathSvgLabel(xValuesRaw[k + 1]), 14);
+    const needX = xW1 / 2 + xW2 / 2 + 18;
+
+    const yRightW = estimateSvgMathTextWidth(formatMathSvgLabel(yRightAtCol[k]), 14);
+    const yLeftW = estimateSvgMathTextWidth(formatMathSvgLabel(yLeftAtCol[k + 1]), 14);
+    const leftOverhang = isAsymptoteCol[k] ? 7 + yRightW : yRightW / 2;
+    const rightOverhang = isAsymptoteCol[k + 1] ? 7 + yLeftW : yLeftW / 2;
+    const needY = leftOverhang + rightOverhang + 44; // 12px an toàn mỗi đầu + tối thiểu 20px thân mũi tên
+
+    requiredIntervalW = Math.max(requiredIntervalW, Math.ceil(Math.max(needX, needY)));
+  }
+
+  const maxAllowedDataW = 560 - padX * 2 - labelColW;
+  const maxNaturalIntervalW =
+    N > 1 ? Math.floor((maxAllowedDataW - dataInnerPad * 2) / (N - 1)) : baseIntervalW;
+  const intervalW =
+    N > 1 && requiredIntervalW <= maxNaturalIntervalW
+      ? requiredIntervalW
+      : Math.max(baseIntervalW, Math.min(requiredIntervalW, Math.max(58, maxNaturalIntervalW)));
+
+  const dataWidth = dataInnerPad * 2 + (N - 1) * intervalW;
+  const boxW = labelColW + dataWidth;
 
   const svgW = padX * 2 + boxW;
   const svgH = padY * 2 + boxH;
@@ -181,51 +205,51 @@ export function renderVariationTableSvg(data: VariationTableData): string {
 
   const elements: string[] = [];
 
-  // Khung ngoài + 1 vạch dọc duy nhất phân tách cột tiêu đề + 2 vạch ngang phân tách hàng
+  // Khung ngoài + 1 vạch dọc duy nhất phân tách cột tiêu đề + 2 vạch ngang phân tách hàng (nét mảnh 1.2px)
   elements.push(
-    `<rect x="${x0}" y="${y0}" width="${boxW}" height="${boxH}" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>`
+    `<rect x="${x0}" y="${y0}" width="${boxW}" height="${boxH}" fill="#ffffff" stroke="#1e293b" stroke-width="1.2"/>`
   );
   elements.push(
-    `<line x1="${dataStartX}" y1="${y0}" x2="${dataStartX}" y2="${yBottom}" stroke="#0f172a" stroke-width="1.4"/>`
+    `<line x1="${dataStartX}" y1="${y0}" x2="${dataStartX}" y2="${yBottom}" stroke="#1e293b" stroke-width="1.2"/>`
   );
   elements.push(
-    `<line x1="${x0}" y1="${yRowYpTop}" x2="${x0 + boxW}" y2="${yRowYpTop}" stroke="#0f172a" stroke-width="1.3"/>`
+    `<line x1="${x0}" y1="${yRowYpTop}" x2="${x0 + boxW}" y2="${yRowYpTop}" stroke="#1e293b" stroke-width="1.2"/>`
   );
   elements.push(
-    `<line x1="${x0}" y1="${yRowYTop}" x2="${x0 + boxW}" y2="${yRowYTop}" stroke="#0f172a" stroke-width="1.3"/>`
-  );
-
-  // Nhãn cột tiêu đề (x, y', y)
-  elements.push(
-    `<text x="${x0 + labelColW / 2}" y="${y0 + rowXH / 2 + 5}" text-anchor="middle" font-family="Times New Roman, serif" font-style="italic" font-size="16" fill="#0f172a">${escapeXml(xLabelHeader)}</text>`
-  );
-  elements.push(
-    `<text x="${x0 + labelColW / 2}" y="${yRowYpTop + rowYpH / 2 + 5}" text-anchor="middle" font-family="Times New Roman, serif" font-style="italic" font-size="16" fill="#0f172a">${escapeXml(ypLabelHeader)}</text>`
-  );
-  elements.push(
-    `<text x="${x0 + labelColW / 2}" y="${yRowYTop + rowYH / 2 + 5}" text-anchor="middle" font-family="Times New Roman, serif" font-style="italic" font-size="16" fill="#0f172a">${escapeXml(yLabelHeader)}</text>`
+    `<line x1="${x0}" y1="${yRowYTop}" x2="${x0 + boxW}" y2="${yRowYTop}" stroke="#1e293b" stroke-width="1.2"/>`
   );
 
-  // Hàng x và ký hiệu 0 / || trên hàng y'
+  // Nhãn cột tiêu đề (x, y', y) chuẩn Times New Roman 14px, căn giữa ngang & dọc
+  elements.push(
+    `<text x="${x0 + labelColW / 2}" y="${(y0 + rowXH / 2 + 4.8).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">${escapeXml(xLabelHeader)}</text>`
+  );
+  elements.push(
+    `<text x="${x0 + labelColW / 2}" y="${(yRowYpTop + rowYpH / 2 + 4.8).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">${escapeXml(ypLabelHeader)}</text>`
+  );
+  elements.push(
+    `<text x="${x0 + labelColW / 2}" y="${(yRowYTop + rowYH / 2 + 4.8).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">${escapeXml(yLabelHeader)}</text>`
+  );
+
+  // Hàng x và ký hiệu 0 / || trên hàng y' (hai gạch đứng cách nhau đúng 4px, kéo xuyên từ y' xuống hết y)
   for (let i = 0; i < N; i += 1) {
     const cx = colX(i);
     const xText = formatMathSvgLabel(xValuesRaw[i]);
     elements.push(
-      `<text x="${cx}" y="${y0 + rowXH / 2 + 5}" text-anchor="middle" font-family="Times New Roman, serif" font-size="15" fill="#0f172a">${escapeXml(xText)}</text>`
+      `<text x="${cx}" y="${(y0 + rowXH / 2 + 4.8).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(xText)}</text>`
     );
 
     if (i > 0 && i < N - 1) {
       if (isAsymptoteCol[i]) {
         elements.push(
-          `<line x1="${cx - 2.2}" y1="${yRowYpTop}" x2="${cx - 2.2}" y2="${yBottom}" stroke="#0f172a" stroke-width="1.15"/>`
+          `<line x1="${cx - 2}" y1="${yRowYpTop}" x2="${cx - 2}" y2="${yBottom}" stroke="#1e293b" stroke-width="1.2"/>`
         );
         elements.push(
-          `<line x1="${cx + 2.2}" y1="${yRowYpTop}" x2="${cx + 2.2}" y2="${yBottom}" stroke="#0f172a" stroke-width="1.15"/>`
+          `<line x1="${cx + 2}" y1="${yRowYpTop}" x2="${cx + 2}" y2="${yBottom}" stroke="#1e293b" stroke-width="1.2"/>`
         );
       } else {
         const markText = formatMathSvgLabel(nodeMarks[i] || '0');
         elements.push(
-          `<text x="${cx}" y="${yRowYpTop + rowYpH / 2 + 5}" text-anchor="middle" font-family="Times New Roman, serif" font-size="15" fill="#0f172a">${escapeXml(markText)}</text>`
+          `<text x="${cx}" y="${(yRowYpTop + rowYpH / 2 + 4.8).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(markText)}</text>`
         );
       }
     }
@@ -256,42 +280,48 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     const signDisplay = isMinus && !isPlus ? '−' : isPlus && !isMinus ? '+' : formatMathSvgLabel(rawSign);
     if (signDisplay) {
       elements.push(
-        `<text x="${midX}" y="${yRowYpTop + rowYpH / 2 + 5}" text-anchor="middle" font-family="Times New Roman, serif" font-weight="bold" font-size="16" fill="#0f172a">${escapeXml(signDisplay)}</text>`
+        `<text x="${midX}" y="${(yRowYpTop + rowYpH / 2 + 4.8).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(signDisplay)}</text>`
       );
     }
   }
 
-  // Xác định cao độ (high / mid / low) của từng giá trị y tại các cột và vẽ mũi tên chéo ↗ ↘
-  const yTopPos = yRowYTop + 21;
-  const yMidPos = yRowYTop + rowYH / 2 + 5;
-  const yBotPos = yBottom - 13;
+  // Xác định cao độ (top / mid / bot) cho hàng y = 76px và đặt nhãn
+  const yTopCenter = yRowYTop + 15;
+  const yMidCenter = yRowYTop + rowYH / 2;
+  const yBotCenter = yBottom - 15;
+  const yCenterToBaseline = (centerY: number) => centerY + 4.8;
 
-  const getYAnchor = (val: string, dirHint: 'top' | 'bot' | 'mid') => {
+  const getYCenter = (val: string, dirHint: 'top' | 'bot' | 'mid') => {
     const comp = parseNumericComparable(val);
-    if (comp === Number.POSITIVE_INFINITY) return yTopPos;
-    if (comp === Number.NEGATIVE_INFINITY) return yBotPos;
-    if (dirHint === 'top') return yTopPos;
-    if (dirHint === 'bot') return yBotPos;
-    return yMidPos;
+    if (comp === Number.POSITIVE_INFINITY) return yTopCenter;
+    if (comp === Number.NEGATIVE_INFINITY) return yBotCenter;
+    if (dirHint === 'top') return yTopCenter;
+    if (dirHint === 'bot') return yBotCenter;
+    return yMidCenter;
   };
+
+  const yRightCenterAtCol: number[] = new Array(N).fill(yMidCenter);
+  const yLeftCenterAtCol: number[] = new Array(N).fill(yMidCenter);
 
   for (let i = 0; i < N; i += 1) {
     const cx = colX(i);
     if (isAsymptoteCol[i]) {
       const prevDir = i > 0 ? intervalDirs[i - 1] : 'up';
       const nextDir = i < N - 1 ? intervalDirs[i] : 'up';
-      const leftY = getYAnchor(yLeftAtCol[i], prevDir === 'up' ? 'top' : 'bot');
-      const rightY = getYAnchor(yRightAtCol[i], nextDir === 'up' ? 'bot' : 'top');
+      const leftCY = getYCenter(yLeftAtCol[i], prevDir === 'up' ? 'top' : 'bot');
+      const rightCY = getYCenter(yRightAtCol[i], nextDir === 'up' ? 'bot' : 'top');
+      yLeftCenterAtCol[i] = leftCY;
+      yRightCenterAtCol[i] = rightCY;
       const leftLabel = formatMathSvgLabel(yLeftAtCol[i]);
       const rightLabel = formatMathSvgLabel(yRightAtCol[i]);
       if (leftLabel) {
         elements.push(
-          `<text x="${cx - 8}" y="${leftY}" text-anchor="end" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(leftLabel)}</text>`
+          `<text x="${cx - 7}" y="${yCenterToBaseline(leftCY).toFixed(1)}" text-anchor="end" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(leftLabel)}</text>`
         );
       }
       if (rightLabel) {
         elements.push(
-          `<text x="${cx + 8}" y="${rightY}" text-anchor="start" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(rightLabel)}</text>`
+          `<text x="${cx + 7}" y="${yCenterToBaseline(rightCY).toFixed(1)}" text-anchor="start" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(rightLabel)}</text>`
         );
       }
     } else {
@@ -308,45 +338,46 @@ export function renderVariationTableSvg(data: VariationTableData): string {
         else hint = 'mid';
       }
       const label = formatMathSvgLabel(yLeftAtCol[i]);
+      const centerY = getYCenter(yLeftAtCol[i], hint);
+      yLeftCenterAtCol[i] = centerY;
+      yRightCenterAtCol[i] = centerY;
       if (label) {
-        const posY = getYAnchor(yLeftAtCol[i], hint);
         elements.push(
-          `<text x="${cx}" y="${posY}" text-anchor="middle" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(label)}</text>`
+          `<text x="${cx}" y="${yCenterToBaseline(centerY).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(label)}</text>`
         );
       }
     }
   }
 
-  // Vẽ các mũi tên biến thiên chéo nối giữa hai cột liên tiếp
+  // Vẽ các mũi tên biến thiên chéo nối giữa hai cột liên tiếp (1.3px, cách chữ >= 12px)
+  const safeGap = 12;
   for (let k = 0; k < N - 1; k += 1) {
     const dir = intervalDirs[k];
     const leftLabel = formatMathSvgLabel(yRightAtCol[k]);
     const rightLabel = formatMathSvgLabel(yLeftAtCol[k + 1]);
+    const leftW = leftLabel ? estimateSvgMathTextWidth(leftLabel, 14) : 0;
+    const rightW = rightLabel ? estimateSvgMathTextWidth(rightLabel, 14) : 0;
 
-    const leftPad = isAsymptoteCol[k]
-      ? Math.min(34, 12 + leftLabel.length * 6.5)
-      : Math.min(26, 8 + leftLabel.length * 4.2);
-    const rightPad = isAsymptoteCol[k + 1]
-      ? Math.min(34, 12 + rightLabel.length * 6.5)
-      : Math.min(26, 8 + rightLabel.length * 4.2);
+    const leftTextRightEdge = isAsymptoteCol[k] ? colX(k) + 7 + leftW : colX(k) + leftW / 2;
+    const rightTextLeftEdge = isAsymptoteCol[k + 1] ? colX(k + 1) - 7 - rightW : colX(k + 1) - rightW / 2;
 
-    const startX = colX(k) + leftPad;
-    const endX = colX(k + 1) - rightPad;
+    const startX = leftTextRightEdge + safeGap;
+    const endX = rightTextLeftEdge - safeGap;
 
-    const startY = dir === 'up' ? yBottom - 19 : yRowYTop + 17;
-    const endY = dir === 'up' ? yRowYTop + 17 : yBottom - 19;
+    const startY = yRightCenterAtCol[k] ?? (dir === 'up' ? yBotCenter : yTopCenter);
+    const endY = yLeftCenterAtCol[k + 1] ?? (dir === 'up' ? yTopCenter : yBotCenter);
 
-    if (endX - startX >= 14) {
+    if (endX - startX >= 10) {
       elements.push(
-        `<line x1="${startX}" y1="${startY}" x2="${endX}" y2="${endY}" stroke="#0f172a" stroke-width="1.35" marker-end="url(#vt-arrow)"/>`
+        `<line x1="${startX.toFixed(1)}" y1="${startY.toFixed(1)}" x2="${endX.toFixed(1)}" y2="${endY.toFixed(1)}" stroke="#1e293b" stroke-width="1.3" marker-end="url(#vt-arrow)"/>`
       );
     }
   }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
   <defs>
-    <marker id="vt-arrow" markerWidth="8" markerHeight="7" refX="7" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M0,0.5 L7.5,3.5 L0,6.5 z" fill="#0f172a"/>
+    <marker id="vt-arrow" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0.6 L6.5,3 L0,5.4 L1.4,3 z" fill="#1e293b"/>
     </marker>
   </defs>
   <rect x="0" y="0" width="${svgW}" height="${svgH}" fill="#ffffff"/>
@@ -590,6 +621,22 @@ function formatTickNum(v: number): string {
  * Sinh chuỗi SVG Đồ thị hàm số chuẩn hệ trục tọa độ Oxy (có mũi tên trục, vạch chia,
  * đường tiệm cận nét đứt, nét đứt gióng điểm cực trị/đặc biệt và đường cong mượt).
  */
+function estimateSvgMathTextWidth(txt: string, fontSize = 14): number {
+  let w = 0;
+  for (const ch of txt) {
+    if (ch === '∞' || ch === 'W' || ch === 'M') w += fontSize * 0.74;
+    else if (ch === '√') w += fontSize * 0.6;
+    else if ('−+='.includes(ch)) w += fontSize * 0.56;
+    else if (".,/'|!iIl1 ".includes(ch)) w += fontSize * 0.36;
+    else w += fontSize * 0.53;
+  }
+  return Math.max(fontSize * 0.55, w);
+}
+
+/**
+ * Render Đồ thị hàm số y = f(x) ra SVG chuẩn SGK 300x300 (hệ trục Oxy thanh thoát,
+ * chỉ chia vạch tại điểm đặc biệt, tự động tránh đè đường cong và nét đứt).
+ */
 export function renderFunctionGraphSvg(data: FunctionGraphData): string {
   const expr = String(data?.expression || '').trim();
   if (!expr) return '';
@@ -623,9 +670,9 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
     if (ky >= yMax) yMax = Math.ceil(ky) + 1;
   }
 
-  const svgW = 360;
-  const svgH = 280;
-  const pad = { left: 32, right: 26, top: 24, bottom: 26 };
+  const svgW = 300;
+  const svgH = 300;
+  const pad = { left: 26, right: 24, top: 24, bottom: 24 };
   const plotW = svgW - pad.left - pad.right;
   const plotH = svgH - pad.top - pad.bottom;
 
@@ -634,86 +681,95 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
 
   const elements: string[] = [];
 
-  // Lưới ô mờ nhẹ giúp đọc đồ thị chuẩn xác
-  const xStep = chooseNiceTickStep(xMax - xMin);
-  const yStep = chooseNiceTickStep(yMax - yMin);
-
-  for (let gx = Math.ceil(xMin / xStep) * xStep; gx <= xMax; gx += xStep) {
-    const px = toPxX(gx);
-    elements.push(
-      `<line x1="${px.toFixed(1)}" y1="${pad.top}" x2="${px.toFixed(1)}" y2="${pad.top + plotH}" stroke="#f1f5f9" stroke-width="1"/>`
-    );
-  }
-  for (let gy = Math.ceil(yMin / yStep) * yStep; gy <= yMax; gy += yStep) {
-    const py = toPxY(gy);
-    elements.push(
-      `<line x1="${pad.left}" y1="${py.toFixed(1)}" x2="${pad.left + plotW}" y2="${py.toFixed(1)}" stroke="#f1f5f9" stroke-width="1"/>`
-    );
-  }
-
-  // Trục Ox, Oy có mũi tên chuẩn
+  // Trục Ox, Oy nét mảnh 1.2px màu #334155 với mũi tên nhọn thanh thoát ở đầu dương
   const xAxisInView = yMin <= 0 && yMax >= 0;
   const yAxisInView = xMin <= 0 && xMax >= 0;
   const axisY = xAxisInView ? toPxY(0) : pad.top + plotH;
   const axisX = yAxisInView ? toPxX(0) : pad.left;
 
   elements.push(
-    `<line x1="${pad.left - 8}" y1="${axisY.toFixed(1)}" x2="${pad.left + plotW + 12}" y2="${axisY.toFixed(1)}" stroke="#0f172a" stroke-width="1.35" marker-end="url(#fg-arrow)"/>`
+    `<line x1="${pad.left - 8}" y1="${axisY.toFixed(1)}" x2="${pad.left + plotW + 12}" y2="${axisY.toFixed(1)}" stroke="#334155" stroke-width="1.2" marker-end="url(#fg-arrow)"/>`
   );
   elements.push(
-    `<line x1="${axisX.toFixed(1)}" y1="${pad.top + plotH + 8}" x2="${axisX.toFixed(1)}" y2="${pad.top - 12}" stroke="#0f172a" stroke-width="1.35" marker-end="url(#fg-arrow)"/>`
+    `<line x1="${axisX.toFixed(1)}" y1="${pad.top + plotH + 8}" x2="${axisX.toFixed(1)}" y2="${pad.top - 12}" stroke="#334155" stroke-width="1.2" marker-end="url(#fg-arrow)"/>`
   );
 
-  // Nhãn O, x, y
+  // Ghi nhận vùng chiếm chỗ của nhãn x, y, O để tránh đè nhãn số
+  interface BBox {
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  }
+  const placedLabelBoxes: BBox[] = [];
+
+  const xAxisLblX = pad.left + plotW + 14;
+  const xAxisLblY = axisY + 4;
   elements.push(
-    `<text x="${pad.left + plotW + 15}" y="${(axisY + 4).toFixed(1)}" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">x</text>`
+    `<text x="${xAxisLblX.toFixed(1)}" y="${xAxisLblY.toFixed(1)}" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">x</text>`
   );
+  placedLabelBoxes.push({ x1: xAxisLblX - 1, y1: xAxisLblY - 11, x2: xAxisLblX + 10, y2: xAxisLblY + 2 });
+
+  const yAxisLblX = axisX + 7;
+  const yAxisLblY = pad.top - 7;
   elements.push(
-    `<text x="${(axisX + 7).toFixed(1)}" y="${pad.top - 7}" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">y</text>`
+    `<text x="${yAxisLblX.toFixed(1)}" y="${yAxisLblY.toFixed(1)}" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">y</text>`
   );
+  placedLabelBoxes.push({ x1: yAxisLblX - 1, y1: yAxisLblY - 11, x2: yAxisLblX + 10, y2: yAxisLblY + 3 });
+
   if (xAxisInView && yAxisInView) {
+    // Chữ O đặt góc dưới bên trái gốc tọa độ, cách mỗi trục 6px
+    const ox = axisX - 6;
+    const oy = axisY + 15;
     elements.push(
-      `<text x="${(axisX - 11).toFixed(1)}" y="${(axisY + 14).toFixed(1)}" font-family="Times New Roman, serif" font-style="italic" font-size="13" fill="#0f172a">O</text>`
+      `<text x="${ox.toFixed(1)}" y="${oy.toFixed(1)}" text-anchor="end" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">O</text>`
     );
+    placedLabelBoxes.push({ x1: ox - 11, y1: oy - 11, x2: ox + 1, y2: oy + 2 });
   }
 
-  const labeledX = new Set<string>(['0']);
-  const labeledY = new Set<string>(['0']);
-
-  // Tiệm cận đứng / ngang / xiên nét đứt bên trong vùng vẽ
+  // Tiệm cận đứng / ngang / xiên nét đứt mảnh stroke-dasharray="4,3" màu #64748b
   const clippedElements: string[] = [];
+  const dashedSegments: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+
   const asymptotesX = Array.isArray(data.asymptotes_x) ? data.asymptotes_x : [];
   for (const ax of asymptotesX) {
     const val = Number(ax);
-    if (!Number.isFinite(val)) continue;
+    if (!Number.isFinite(val) || val < xMin || val > xMax) continue;
     const px = toPxX(val);
     clippedElements.push(
-      `<line x1="${px.toFixed(1)}" y1="${pad.top}" x2="${px.toFixed(1)}" y2="${pad.top + plotH}" stroke="#475569" stroke-width="1.2" stroke-dasharray="5,4"/>`
+      `<line x1="${px.toFixed(1)}" y1="${pad.top}" x2="${px.toFixed(1)}" y2="${pad.top + plotH}" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,3"/>`
     );
+    dashedSegments.push({ x1: px, y1: pad.top, x2: px, y2: pad.top + plotH });
   }
 
   const asymptotesY = Array.isArray(data.asymptotes_y) ? data.asymptotes_y : [];
   for (const ay of asymptotesY) {
     const val = Number(ay);
-    if (!Number.isFinite(val)) continue;
+    if (!Number.isFinite(val) || val < yMin || val > yMax) continue;
     const py = toPxY(val);
     clippedElements.push(
-      `<line x1="${pad.left}" y1="${py.toFixed(1)}" x2="${pad.left + plotW}" y2="${py.toFixed(1)}" stroke="#475569" stroke-width="1.2" stroke-dasharray="5,4"/>`
+      `<line x1="${pad.left}" y1="${py.toFixed(1)}" x2="${pad.left + plotW}" y2="${py.toFixed(1)}" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,3"/>`
     );
+    dashedSegments.push({ x1: pad.left, y1: py, x2: pad.left + plotW, y2: py });
   }
 
   if (data.oblique_asymptote) {
     const yL = evaluateMathExpression(data.oblique_asymptote, xMin);
     const yR = evaluateMathExpression(data.oblique_asymptote, xMax);
     if (yL !== null && yR !== null) {
+      const lx1 = toPxX(xMin);
+      const ly1 = toPxY(yL);
+      const lx2 = toPxX(xMax);
+      const ly2 = toPxY(yR);
       clippedElements.push(
-        `<line x1="${toPxX(xMin).toFixed(1)}" y1="${toPxY(yL).toFixed(1)}" x2="${toPxX(xMax).toFixed(1)}" y2="${toPxY(yR).toFixed(1)}" stroke="#475569" stroke-width="1.2" stroke-dasharray="5,4"/>`
+        `<line x1="${lx1.toFixed(1)}" y1="${ly1.toFixed(1)}" x2="${lx2.toFixed(1)}" y2="${ly2.toFixed(1)}" stroke="#64748b" stroke-width="1.2" stroke-dasharray="4,3"/>`
       );
+      dashedSegments.push({ x1: lx1, y1: ly1, x2: lx2, y2: ly2 });
     }
   }
 
-  // Vẽ đường cong hàm số y = f(x) với tự động ngắt nhánh tại tiệm cận
-  const samples = 420;
+  // Vẽ đường cong hàm số y = f(x) màu #0f172a nét 1.8px với tự động ngắt nhánh tại tiệm cận
+  const samples = 480;
   const ySpan = yMax - yMin;
   const yPadMargin = ySpan * 0.45;
   const segments: Array<Array<[number, number]>> = [];
@@ -722,7 +778,9 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
 
   for (let s = 0; s <= samples; s += 1) {
     const x = xMin + (s / samples) * (xMax - xMin);
-    const nearAsym = asymptotesX.some((ax) => Math.abs(x - Number(ax)) < (xMax - xMin) / (samples * 1.1));
+    const nearAsym = asymptotesX.some(
+      (ax) => Math.abs(x - Number(ax)) < (xMax - xMin) / (samples * 1.1)
+    );
     const y = nearAsym ? null : evaluateMathExpression(expr, x);
 
     if (y === null || !Number.isFinite(y) || y < yMin - yPadMargin || y > yMax + yPadMargin) {
@@ -744,12 +802,30 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
     segments.push(currentSeg);
   }
 
+  const curvePxPoints: Array<[number, number]> = [];
   for (const seg of segments) {
+    for (let idx = 0; idx < seg.length; idx += 1) {
+      const [px, py] = seg[idx];
+      if (px >= pad.left - 4 && px <= pad.left + plotW + 4 && py >= pad.top - 4 && py <= pad.top + plotH + 4) {
+        curvePxPoints.push([px, py]);
+      }
+      if (idx + 1 < seg.length) {
+        const [nx, ny] = seg[idx + 1];
+        const dist = Math.hypot(nx - px, ny - py);
+        if (dist > 3.5) {
+          const steps = Math.min(20, Math.ceil(dist / 3));
+          for (let k = 1; k < steps; k += 1) {
+            const t = k / steps;
+            curvePxPoints.push([px + (nx - px) * t, py + (ny - py) * t]);
+          }
+        }
+      }
+    }
     const d = seg
       .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${pt[0].toFixed(2)},${pt[1].toFixed(2)}`)
       .join(' ');
     clippedElements.push(
-      `<path d="${d}" fill="none" stroke="#1d4ed8" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>`
+      `<path d="${d}" fill="none" stroke="#0f172a" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`
     );
   }
 
@@ -766,83 +842,285 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
     if (drawDashed && Math.abs(kx) > 1e-6 && Math.abs(ky) > 1e-6) {
       if (xAxisInView) {
         elements.push(
-          `<line x1="${px.toFixed(1)}" y1="${py.toFixed(1)}" x2="${px.toFixed(1)}" y2="${axisY.toFixed(1)}" stroke="#475569" stroke-width="1.05" stroke-dasharray="4,3"/>`
+          `<line x1="${px.toFixed(1)}" y1="${py.toFixed(1)}" x2="${px.toFixed(1)}" y2="${axisY.toFixed(1)}" stroke="#64748b" stroke-width="1" stroke-dasharray="4,3"/>`
         );
+        dashedSegments.push({ x1: px, y1: py, x2: px, y2: axisY });
       }
       if (yAxisInView) {
         elements.push(
-          `<line x1="${px.toFixed(1)}" y1="${py.toFixed(1)}" x2="${axisX.toFixed(1)}" y2="${py.toFixed(1)}" stroke="#475569" stroke-width="1.05" stroke-dasharray="4,3"/>`
+          `<line x1="${px.toFixed(1)}" y1="${py.toFixed(1)}" x2="${axisX.toFixed(1)}" y2="${py.toFixed(1)}" stroke="#64748b" stroke-width="1" stroke-dasharray="4,3"/>`
         );
+        dashedSegments.push({ x1: px, y1: py, x2: axisX, y2: py });
       }
     }
 
     elements.push(
-      `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.2" fill="#0f172a"/>`
+      `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" fill="#0f172a"/>`
     );
+  }
 
-    if (Math.abs(kx) > 1e-6 && xAxisInView) {
-      const kLabel = formatTickNum(kx);
-      if (!labeledX.has(kLabel)) {
-        labeledX.add(kLabel);
-        const yTextPos = ky >= 0 ? axisY + 14 : axisY - 6;
-        elements.push(
-          `<line x1="${px.toFixed(1)}" y1="${(axisY - 2.5).toFixed(1)}" x2="${px.toFixed(1)}" y2="${(axisY + 2.5).toFixed(1)}" stroke="#0f172a" stroke-width="1.1"/>`
-        );
-        elements.push(
-          `<text x="${px.toFixed(1)}" y="${yTextPos.toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-size="11.5" fill="#0f172a">${escapeXml(kLabel)}</text>`
-        );
+  // Bộ đặt nhãn số chống va chạm: tuyệt đối không để đường cong hay nét đứt đè lên chữ số
+  const boxOverlaps = (a: BBox, b: BBox, margin = 1.5) =>
+    a.x1 < b.x2 + margin && a.x2 > b.x1 - margin && a.y1 < b.y2 + margin && a.y2 > b.y1 - margin;
+
+  const segmentHitsBox = (
+    seg: { x1: number; y1: number; x2: number; y2: number },
+    box: BBox
+  ): boolean => {
+    const minSx = Math.min(seg.x1, seg.x2);
+    const maxSx = Math.max(seg.x1, seg.x2);
+    const minSy = Math.min(seg.y1, seg.y2);
+    const maxSy = Math.max(seg.y1, seg.y2);
+    if (maxSx < box.x1 || minSx > box.x2 || maxSy < box.y1 || minSy > box.y2) return false;
+    const steps = Math.max(8, Math.ceil(Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1) / 4));
+    for (let s = 0; s <= steps; s += 1) {
+      const t = s / steps;
+      const sx = seg.x1 + (seg.x2 - seg.x1) * t;
+      const sy = seg.y1 + (seg.y2 - seg.y1) * t;
+      if (sx >= box.x1 && sx <= box.x2 && sy >= box.y1 && sy <= box.y2) {
+        return true;
       }
     }
-    if (Math.abs(ky) > 1e-6 && yAxisInView) {
-      const kLabel = formatTickNum(ky);
-      if (!labeledY.has(kLabel)) {
-        labeledY.add(kLabel);
-        const xTextPos = kx >= 0 ? axisX - 7 : axisX + 7;
-        const anchor = kx >= 0 ? 'end' : 'start';
-        elements.push(
-          `<line x1="${(axisX - 2.5).toFixed(1)}" y1="${py.toFixed(1)}" x2="${(axisX + 2.5).toFixed(1)}" y2="${py.toFixed(1)}" stroke="#0f172a" stroke-width="1.1"/>`
-        );
-        elements.push(
-          `<text x="${xTextPos.toFixed(1)}" y="${(py + 4).toFixed(1)}" text-anchor="${anchor}" font-family="Times New Roman, serif" font-size="11.5" fill="#0f172a">${escapeXml(kLabel)}</text>`
-        );
+    return false;
+  };
+
+  interface LabelCandidate {
+    x: number;
+    y: number;
+    anchor: 'start' | 'middle' | 'end';
+    bias: number;
+  }
+
+  const placeNonOverlappingAxisLabel = (
+    labelText: string,
+    candidates: LabelCandidate[],
+    fontSize = 11.5,
+    fillColor = '#0f172a'
+  ) => {
+    const w = estimateSvgMathTextWidth(labelText, fontSize);
+    let best: { cand: LabelCandidate; box: BBox; score: number } | null = null;
+
+    for (const cand of candidates) {
+      const x1 =
+        cand.anchor === 'middle'
+          ? cand.x - w / 2
+          : cand.anchor === 'end'
+            ? cand.x - w
+            : cand.x;
+      const x2 = x1 + w;
+      const y1 = cand.y - 9.5;
+      const y2 = cand.y + 1.5;
+      const box: BBox = { x1, y1, x2, y2 };
+
+      let score = cand.bias;
+      if (x1 < 3 || x2 > svgW - 3 || y1 < 3 || y2 > svgH - 3) {
+        score += 10000;
+      }
+      for (const prev of placedLabelBoxes) {
+        if (boxOverlaps(box, prev, 2)) score += 600;
+      }
+      // Không đè lên trục Ox hoặc trục Oy
+      if (xAxisInView && y1 - 1 <= axisY && y2 + 1 >= axisY) score += 400;
+      if (yAxisInView && x1 - 1 <= axisX && x2 + 1 >= axisX) score += 400;
+
+      // Không để đường cong đồ thị đè lên nhãn số
+      const curvePadBox: BBox = { x1: x1 - 2.5, y1: y1 - 2.5, x2: x2 + 2.5, y2: y2 + 2.5 };
+      for (const [cx, cy] of curvePxPoints) {
+        if (cx >= curvePadBox.x1 && cx <= curvePadBox.x2 && cy >= curvePadBox.y1 && cy <= curvePadBox.y2) {
+          score += 320;
+          break;
+        }
+      }
+
+      // Không để nét đứt gióng tọa độ hoặc đường tiệm cận cắt ngang chữ số
+      const dashPadBox: BBox = { x1: x1 - 2, y1: y1 - 2, x2: x2 + 2, y2: y2 + 2 };
+      for (const seg of dashedSegments) {
+        if (segmentHitsBox(seg, dashPadBox)) {
+          score += 260;
+        }
+      }
+
+      if (!best || score < best.score) {
+        best = { cand, box, score };
+      }
+    }
+
+    if (best) {
+      placedLabelBoxes.push(best.box);
+      elements.push(
+        `<text x="${best.cand.x.toFixed(1)}" y="${best.cand.y.toFixed(1)}" text-anchor="${best.cand.anchor}" font-family="Times New Roman, serif" font-size="${fontSize}" fill="${fillColor}">${escapeXml(labelText)}</text>`
+      );
+    }
+  };
+
+  // Thu thập điểm đặc biệt (cực trị, giao trục, tiệm cận) — KHÔNG rải nhãn dày đặc
+  const labeledX = new Set<string>(['0']);
+  const labeledY = new Set<string>(['0']);
+
+  const xTickSpecs: Array<{ val: number; preferAbove: boolean; isAsym: boolean }> = [];
+  const yTickSpecs: Array<{ val: number; preferRight: boolean; isAsym: boolean }> = [];
+
+  for (const kp of keyPoints) {
+    const kx = Number(kp.x);
+    const ky = Number(kp.y);
+    if (Math.abs(kx) > 1e-6) {
+      const lbl = formatTickNum(kx);
+      if (!labeledX.has(lbl)) {
+        labeledX.add(lbl);
+        xTickSpecs.push({ val: kx, preferAbove: ky < -1e-6, isAsym: false });
+      }
+    }
+    if (Math.abs(ky) > 1e-6) {
+      const lbl = formatTickNum(ky);
+      if (!labeledY.has(lbl)) {
+        labeledY.add(lbl);
+        yTickSpecs.push({ val: ky, preferRight: kx < -1e-6, isAsym: false });
       }
     }
   }
 
-  // Nhãn số trên vạch chia chuẩn nếu không có key_points
-  if (keyPoints.length === 0) {
-    for (let gx = Math.ceil(xMin / xStep) * xStep; gx <= xMax; gx += xStep) {
-      if (Math.abs(gx) < 1e-6) continue;
-      const lbl = formatTickNum(gx);
-      if (labeledX.has(lbl)) continue;
+  for (const ax of asymptotesX) {
+    const val = Number(ax);
+    if (!Number.isFinite(val) || Math.abs(val) <= 1e-6 || val < xMin || val > xMax) continue;
+    const lbl = formatTickNum(val);
+    if (!labeledX.has(lbl)) {
       labeledX.add(lbl);
-      const px = toPxX(gx);
-      elements.push(
-        `<line x1="${px.toFixed(1)}" y1="${(axisY - 2.5).toFixed(1)}" x2="${px.toFixed(1)}" y2="${(axisY + 2.5).toFixed(1)}" stroke="#0f172a" stroke-width="1"/>`
-      );
-      elements.push(
-        `<text x="${px.toFixed(1)}" y="${(axisY + 14).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-size="11" fill="#334155">${escapeXml(lbl)}</text>`
-      );
+      xTickSpecs.push({ val, preferAbove: false, isAsym: true });
     }
-    for (let gy = Math.ceil(yMin / yStep) * yStep; gy <= yMax; gy += yStep) {
-      if (Math.abs(gy) < 1e-6) continue;
-      const lbl = formatTickNum(gy);
-      if (labeledY.has(lbl)) continue;
+  }
+
+  for (const ay of asymptotesY) {
+    const val = Number(ay);
+    if (!Number.isFinite(val) || Math.abs(val) <= 1e-6 || val < yMin || val > yMax) continue;
+    const lbl = formatTickNum(val);
+    if (!labeledY.has(lbl)) {
       labeledY.add(lbl);
-      const py = toPxY(gy);
-      elements.push(
-        `<line x1="${(axisX - 2.5).toFixed(1)}" y1="${py.toFixed(1)}" x2="${(axisX + 2.5).toFixed(1)}" y2="${py.toFixed(1)}" stroke="#0f172a" stroke-width="1"/>`
-      );
-      elements.push(
-        `<text x="${(axisX - 6).toFixed(1)}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-family="Times New Roman, serif" font-size="11" fill="#334155">${escapeXml(lbl)}</text>`
-      );
+      yTickSpecs.push({ val, preferRight: false, isAsym: true });
+    }
+  }
+
+  for (const spec of xTickSpecs) {
+    if (!xAxisInView) continue;
+    const px = toPxX(spec.val);
+    if (px < pad.left - 2 || px > pad.left + plotW + 2) continue;
+    const lbl = formatTickNum(spec.val);
+    elements.push(
+      `<line x1="${px.toFixed(1)}" y1="${(axisY - 2.5).toFixed(1)}" x2="${px.toFixed(1)}" y2="${(axisY + 2.5).toFixed(1)}" stroke="#334155" stroke-width="1.1"/>`
+    );
+    const candidates: LabelCandidate[] = spec.isAsym
+      ? [
+          { x: px + 5, y: axisY + 14.5, anchor: 'start', bias: 0 },
+          { x: px - 5, y: axisY + 14.5, anchor: 'end', bias: 2 },
+          { x: px + 5, y: axisY - 6, anchor: 'start', bias: 4 },
+          { x: px - 5, y: axisY - 6, anchor: 'end', bias: 6 },
+          { x: px, y: axisY + 14.5, anchor: 'middle', bias: 10 },
+          { x: px, y: axisY - 6, anchor: 'middle', bias: 12 },
+        ]
+      : spec.preferAbove
+        ? [
+            { x: px, y: axisY - 6, anchor: 'middle', bias: 0 },
+            { x: px, y: axisY + 14.5, anchor: 'middle', bias: 2 },
+            { x: px + 5, y: axisY - 6, anchor: 'start', bias: 4 },
+            { x: px - 5, y: axisY - 6, anchor: 'end', bias: 6 },
+            { x: px + 5, y: axisY + 14.5, anchor: 'start', bias: 8 },
+            { x: px - 5, y: axisY + 14.5, anchor: 'end', bias: 10 },
+          ]
+        : [
+            { x: px, y: axisY + 14.5, anchor: 'middle', bias: 0 },
+            { x: px, y: axisY - 6, anchor: 'middle', bias: 2 },
+            { x: px + 5, y: axisY + 14.5, anchor: 'start', bias: 4 },
+            { x: px - 5, y: axisY + 14.5, anchor: 'end', bias: 6 },
+            { x: px + 5, y: axisY - 6, anchor: 'start', bias: 8 },
+            { x: px - 5, y: axisY - 6, anchor: 'end', bias: 10 },
+          ];
+    placeNonOverlappingAxisLabel(lbl, candidates, 11.5, '#0f172a');
+  }
+
+  for (const spec of yTickSpecs) {
+    if (!yAxisInView) continue;
+    const py = toPxY(spec.val);
+    if (py < pad.top - 2 || py > pad.top + plotH + 2) continue;
+    const lbl = formatTickNum(spec.val);
+    elements.push(
+      `<line x1="${(axisX - 2.5).toFixed(1)}" y1="${py.toFixed(1)}" x2="${(axisX + 2.5).toFixed(1)}" y2="${py.toFixed(1)}" stroke="#334155" stroke-width="1.1"/>`
+    );
+    const candidates: LabelCandidate[] = spec.isAsym
+      ? [
+          { x: axisX - 6, y: py - 4, anchor: 'end', bias: 0 },
+          { x: axisX + 6, y: py - 4, anchor: 'start', bias: 2 },
+          { x: axisX - 6, y: py + 12, anchor: 'end', bias: 4 },
+          { x: axisX + 6, y: py + 12, anchor: 'start', bias: 6 },
+          { x: axisX - 6, y: py + 4, anchor: 'end', bias: 10 },
+          { x: axisX + 6, y: py + 4, anchor: 'start', bias: 12 },
+        ]
+      : spec.preferRight
+        ? [
+            { x: axisX + 6, y: py + 4, anchor: 'start', bias: 0 },
+            { x: axisX - 6, y: py + 4, anchor: 'end', bias: 2 },
+            { x: axisX + 6, y: py - 4, anchor: 'start', bias: 4 },
+            { x: axisX - 6, y: py - 4, anchor: 'end', bias: 6 },
+            { x: axisX + 6, y: py + 12, anchor: 'start', bias: 8 },
+            { x: axisX - 6, y: py + 12, anchor: 'end', bias: 10 },
+          ]
+        : [
+            { x: axisX - 6, y: py + 4, anchor: 'end', bias: 0 },
+            { x: axisX + 6, y: py + 4, anchor: 'start', bias: 2 },
+            { x: axisX - 6, y: py - 4, anchor: 'end', bias: 4 },
+            { x: axisX + 6, y: py - 4, anchor: 'start', bias: 6 },
+            { x: axisX - 6, y: py + 12, anchor: 'end', bias: 8 },
+            { x: axisX + 6, y: py + 12, anchor: 'start', bias: 10 },
+          ];
+    placeNonOverlappingAxisLabel(lbl, candidates, 11.5, '#0f172a');
+  }
+
+  // Nếu đề hoàn toàn không có key_points lẫn tiệm cận, chỉ chia 1-2 mốc tối giản để đọc tỉ lệ
+  if (xTickSpecs.length === 0 && yTickSpecs.length === 0) {
+    const xStep = chooseNiceTickStep((xMax - xMin) / 2);
+    const yStep = chooseNiceTickStep((yMax - yMin) / 2);
+    if (xAxisInView) {
+      for (const gx of [-xStep, xStep]) {
+        if (gx <= xMin + 0.2 || gx >= xMax - 0.2 || Math.abs(gx) < 1e-6) continue;
+        const lbl = formatTickNum(gx);
+        const px = toPxX(gx);
+        elements.push(
+          `<line x1="${px.toFixed(1)}" y1="${(axisY - 2.5).toFixed(1)}" x2="${px.toFixed(1)}" y2="${(axisY + 2.5).toFixed(1)}" stroke="#334155" stroke-width="1"/>`
+        );
+        placeNonOverlappingAxisLabel(
+          lbl,
+          [
+            { x: px, y: axisY + 14.5, anchor: 'middle', bias: 0 },
+            { x: px, y: axisY - 6, anchor: 'middle', bias: 2 },
+          ],
+          11,
+          '#334155'
+        );
+      }
+    }
+    if (yAxisInView) {
+      for (const gy of [-yStep, yStep]) {
+        if (gy <= yMin + 0.2 || gy >= yMax - 0.2 || Math.abs(gy) < 1e-6) continue;
+        const lbl = formatTickNum(gy);
+        const py = toPxY(gy);
+        elements.push(
+          `<line x1="${(axisX - 2.5).toFixed(1)}" y1="${py.toFixed(1)}" x2="${(axisX + 2.5).toFixed(1)}" y2="${py.toFixed(1)}" stroke="#334155" stroke-width="1"/>`
+        );
+        placeNonOverlappingAxisLabel(
+          lbl,
+          [
+            { x: axisX - 6, y: py + 4, anchor: 'end', bias: 0 },
+            { x: axisX + 6, y: py + 4, anchor: 'start', bias: 2 },
+          ],
+          11,
+          '#334155'
+        );
+      }
     }
   }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
   <defs>
-    <marker id="fg-arrow" markerWidth="8" markerHeight="7" refX="7" refY="3.5" orient="auto" markerUnits="userSpaceOnUse">
-      <path d="M0,0.5 L7.5,3.5 L0,6.5 z" fill="#0f172a"/>
+    <marker id="fg-arrow" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0.6 L6.5,3 L0,5.4 L1.4,3 z" fill="#334155"/>
     </marker>
     <clipPath id="fg-clip">
       <rect x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}"/>
@@ -851,6 +1129,89 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
   <rect x="0" y="0" width="${svgW}" height="${svgH}" fill="#ffffff"/>
   ${elements.join('\n  ')}
 </svg>`;
+}
+
+export type SvgFigureKind = 'variation' | 'graph' | 'geometry';
+
+/**
+ * Phân loại tự động một hình SVG thuộc loại Bảng biến thiên, Đồ thị hàm số hay Hình học phẳng/không gian.
+ */
+export function classifySvgFigureKind(opts: {
+  figureSvg?: string | null;
+  variationTable?: unknown;
+  functionGraph?: unknown;
+}): SvgFigureKind {
+  const svg = opts.figureSvg || '';
+  if (opts.variationTable || /id\s*=\s*["']vt-arrow["']/i.test(svg)) {
+    return 'variation';
+  }
+  if (opts.functionGraph || /id\s*=\s*["'](?:fg-arrow|fg-clip)["']/i.test(svg)) {
+    return 'graph';
+  }
+  return 'geometry';
+}
+
+/**
+ * Cho biết có nên biên dịch lại SVG tươi từ dữ liệu cấu trúc (variation_table / function_graph) thay vì dùng
+ * figure_svg lưu sẵn hay không (chỉ ghi đè các SVG do trình render tự động tạo ra, giữ nguyên SVG sửa tay riêng).
+ */
+export function shouldPreferStructuredSvg(figureSvg?: string | null): boolean {
+  const trimmed = (figureSvg || '').trim();
+  if (!trimmed) return true;
+  return /id\s*=\s*["'](?:vt-arrow|fg-arrow)["']/i.test(trimmed);
+}
+
+/**
+ * Gỡ bỏ viền khung chữ nhật ngoài vô tình bao quanh hình học phẳng/không gian (svg_code)
+ * để hình hòa nhập tự nhiên vào trang đề thi như sách giáo khoa.
+ */
+export function stripAccidentalSvgOuterBorderFrame(svgMarkup: string): string {
+  if (!svgMarkup || /id\s*=\s*["']vt-arrow["']/i.test(svgMarkup)) {
+    return svgMarkup;
+  }
+
+  let vbW = 320;
+  let vbH = 240;
+  const vbMatch = svgMarkup.match(
+    /\bviewBox\s*=\s*["'][\s,]*[\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i
+  );
+  if (vbMatch) {
+    vbW = parseFloat(vbMatch[1]) || vbW;
+    vbH = parseFloat(vbMatch[2]) || vbH;
+  } else {
+    const wMatch = svgMarkup.match(/\bwidth\s*=\s*["']?([\d.]+)/i);
+    const hMatch = svgMarkup.match(/\bheight\s*=\s*["']?([\d.]+)/i);
+    if (wMatch) vbW = parseFloat(wMatch[1]) || vbW;
+    if (hMatch) vbH = parseFloat(hMatch[1]) || vbH;
+  }
+
+  return svgMarkup.replace(/<rect\b([^>]*?)\/?>/gi, (fullTag, attrs: string) => {
+    const xMatch = attrs.match(/\bx\s*=\s*["']?([\d.-]+)/i);
+    const yMatch = attrs.match(/\by\s*=\s*["']?([\d.-]+)/i);
+    const wMatch = attrs.match(/\bwidth\s*=\s*["']?([\d.]+%?)/i);
+    const hMatch = attrs.match(/\bheight\s*=\s*["']?([\d.]+%?)/i);
+    const x = xMatch ? parseFloat(xMatch[1]) : 0;
+    const y = yMatch ? parseFloat(yMatch[1]) : 0;
+    const isFullPctW = wMatch?.[1] === '100%';
+    const isFullPctH = hMatch?.[1] === '100%';
+    const w = wMatch ? (isFullPctW ? vbW : parseFloat(wMatch[1])) : 0;
+    const h = hMatch ? (isFullPctH ? vbH : parseFloat(hMatch[1])) : 0;
+
+    const coversOuterCanvas =
+      x <= vbW * 0.08 && y <= vbH * 0.08 && w >= vbW * 0.84 && h >= vbH * 0.84;
+
+    if (!coversOuterCanvas) return fullTag;
+
+    const hasVisibleStroke =
+      /\bstroke\s*=\s*["'](?!none\b|transparent\b)[^"']+["']/i.test(attrs);
+    if (!hasVisibleStroke) return fullTag;
+
+    const cleanAttrs = attrs
+      .replace(/\sstroke\s*=\s*["'][^"']*["']/gi, '')
+      .replace(/\sstroke-width\s*=\s*["'][^"']*["']/gi, '');
+    const isSelfClosing = /\/>\s*$/.test(fullTag);
+    return `<rect${cleanAttrs} stroke="none"${isSelfClosing ? '/>' : '>'}`;
+  });
 }
 
 function readBalancedGroup(

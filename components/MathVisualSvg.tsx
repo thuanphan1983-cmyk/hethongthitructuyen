@@ -19,7 +19,7 @@ export function VariationTableSVG({ data, className = '' }: VariationTableSVGPro
 
   return (
     <div
-      className={`question-figure-svg w-full overflow-x-auto ${className}`}
+      className={`question-figure-svg question-figure-svg--variation w-full max-w-[560px] mx-auto overflow-x-auto ${className}`}
       dangerouslySetInnerHTML={{ __html: svgMarkup }}
     />
   );
@@ -37,7 +37,7 @@ export function FunctionGraphSVG({ data, className = '' }: FunctionGraphSVGProps
 
   return (
     <div
-      className={`question-figure-svg w-full overflow-x-auto ${className}`}
+      className={`question-figure-svg question-figure-svg--graph w-[300px] max-w-full mx-auto overflow-x-auto ${className}`}
       dangerouslySetInnerHTML={{ __html: svgMarkup }}
     />
   );

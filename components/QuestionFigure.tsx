@@ -5,8 +5,11 @@ import { createPortal } from 'react-dom';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { hasNonVariationQuestionTable } from '@/lib/questionContent';
 import {
+  classifySvgFigureKind,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
+  shouldPreferStructuredSvg,
+  stripAccidentalSvgOuterBorderFrame,
 } from '@/lib/mathSvgRenderer';
 import type { FunctionGraphData, VariationTableData } from '@/lib/types';
 import { FunctionGraphSVG, VariationTableSVG } from '@/components/MathVisualSvg';
@@ -50,12 +53,14 @@ export function sanitizeClientSvg(rawSvg?: string | null): string | null {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
+  cleaned = stripAccidentalSvgOuterBorderFrame(cleaned);
+
   const openTagMatch = cleaned.match(/^<svg\b[^>]*>/i);
   if (openTagMatch && !/\bviewBox\s*=/i.test(openTagMatch[0])) {
     const widthMatch = openTagMatch[0].match(/\bwidth\s*=\s*['"]?(\d+(?:\.\d+)?)/i);
     const heightMatch = openTagMatch[0].match(/\bheight\s*=\s*['"]?(\d+(?:\.\d+)?)/i);
-    const w = widthMatch ? widthMatch[1] : '420';
-    const h = heightMatch ? heightMatch[1] : '260';
+    const w = widthMatch ? widthMatch[1] : '320';
+    const h = heightMatch ? heightMatch[1] : '240';
     cleaned = cleaned.replace(/^<svg\b/i, `<svg viewBox="0 0 ${w} ${h}"`);
   }
 
@@ -183,14 +188,24 @@ export function QuestionFigure({
   const [imgFailed, setImgFailed] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
+  const preferStructured = useMemo(() => shouldPreferStructuredSvg(figureSvg), [figureSvg]);
   const safeSvg = useMemo(() => sanitizeClientSvg(figureSvg), [figureSvg]);
   const structuredSvg = useMemo(() => {
-    if (safeSvg) return null;
+    if (!preferStructured && safeSvg) return null;
     if (variationTable) return sanitizeClientSvg(renderVariationTableSvg(variationTable));
     if (functionGraph) return sanitizeClientSvg(renderFunctionGraphSvg(functionGraph));
     return null;
-  }, [safeSvg, variationTable, functionGraph]);
-  const activeSvg = safeSvg || structuredSvg;
+  }, [preferStructured, safeSvg, variationTable, functionGraph]);
+  const activeSvg = structuredSvg || safeSvg;
+  const svgKind = useMemo(
+    () =>
+      classifySvgFigureKind({
+        figureSvg: activeSvg,
+        variationTable,
+        functionGraph,
+      }),
+    [activeSvg, variationTable, functionGraph]
+  );
   const promptAlreadyHasTable = useMemo(
     () => hasNonVariationQuestionTable(questionPrompt),
     [questionPrompt]
@@ -218,7 +233,11 @@ export function QuestionFigure({
           }
         }}
         title="Bấm vào hình để phóng to"
-        className={`question-figure-frame group relative cursor-zoom-in transition-shadow hover:border-blue-300 hover:shadow-md ${className}`}
+        className={`${
+          showImage
+            ? 'question-figure-frame transition-shadow hover:border-blue-300 hover:shadow-md'
+            : 'question-figure-frame--clean'
+        } group relative cursor-zoom-in ${className}`}
       >
         {showImage ? (
           <img
@@ -227,15 +246,15 @@ export function QuestionFigure({
             onError={() => setImgFailed(true)}
             className="question-figure-img rounded"
           />
+        ) : variationTable && (!safeSvg || preferStructured) ? (
+          <VariationTableSVG data={variationTable} />
+        ) : functionGraph && (!safeSvg || preferStructured) ? (
+          <FunctionGraphSVG data={functionGraph} />
         ) : safeSvg ? (
           <div
-            className="question-figure-svg w-full overflow-x-auto"
+            className={`question-figure-svg question-figure-svg--${svgKind} w-full overflow-x-auto`}
             dangerouslySetInnerHTML={{ __html: safeSvg }}
           />
-        ) : variationTable ? (
-          <VariationTableSVG data={variationTable} />
-        ) : functionGraph ? (
-          <FunctionGraphSVG data={functionGraph} />
         ) : null}
         <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
           <ZoomIn className="h-3 w-3" />

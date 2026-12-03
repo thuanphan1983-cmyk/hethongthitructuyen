@@ -65,7 +65,7 @@
   background-color: #f8fafc;
 }
 
-/* Hình ảnh minh họa câu hỏi: gọn gàng, giữ nguyên tỷ lệ gốc, không cắt/che khuất */
+/* Hình ảnh minh họa câu hỏi: gọn gàng chuẩn SGK, giữ tỷ lệ gốc */
 .question-figure-frame {
   display: flex;
   justify-content: center;
@@ -77,6 +77,18 @@
   background-color: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 8px;
+}
+
+/* SVG (Bảng biến thiên, Đồ thị, Hình học) hòa nhập trực tiếp vào trang đề trắng, không khung viền ngoài */
+.question-figure-frame--clean {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0.6rem auto;
+  padding: 2px 0;
+  background-color: transparent;
 }
 
 .question-figure-img {
@@ -94,16 +106,27 @@
   width: auto;
   height: auto;
   max-width: 100%;
-  max-height: 240px;
+}
+
+.question-figure-svg--variation > svg {
+  max-width: min(100%, 560px);
+  max-height: 220px;
+}
+
+.question-figure-svg--graph > svg {
+  width: 300px;
+  height: 300px;
+  max-width: 100%;
+  max-height: none;
+}
+
+.question-figure-svg--geometry > svg {
+  max-width: min(100%, 320px);
+  max-height: 260px;
 }
 
 @media (min-width: 640px) {
   .question-figure-img {
-    max-width: 420px;
-    max-height: 280px;
-  }
-
-  .question-figure-svg > svg {
     max-width: 420px;
     max-height: 280px;
   }

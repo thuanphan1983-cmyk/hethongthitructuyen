@@ -728,7 +728,7 @@ QUY CHUẨN LỜI GIẢI & THANG ĐIỂM HSG (KHÔNG ĐƯỢC VIẾT CHUNG CHUNG
 - Đề bài \`question_text\` bọc công thức Toán trong \`$...$\` hoặc \`$$...$$\`, KHÔNG ghi tiền tố \`Câu ${qNum}:\`.
 ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}
 - ${VISUAL_JSON_SCHEMA_NOTE}
-- Nếu đây là câu Hình học không gian/Hình học phẳng hoặc Khảo sát/Đồ thị cần hình minh họa, BẮT BUỘC điền \`svg_code\` (thuần SVG \`viewBox="0 0 360 260"\`, nét khuất \`stroke-dasharray="5,4"\`, không dùng \`<foreignObject>\`) hoặc \`function_graph\` / \`variation_table\`. Nếu không cần hình -> để \`null\`.
+- Nếu đây là câu Hình học không gian/Hình học phẳng hoặc Khảo sát/Đồ thị cần hình minh họa, BẮT BUỘC điền \`svg_code\` (thuần SVG \`viewBox="0 0 320 240"\`, nền trắng không viền ngoài, nét thấy \`1.5px #0f172a\`, nét khuất \`stroke-dasharray="4,3" #475569\`, góc vuông \`8x8\`, chấm đỉnh \`r="2"\`, nhãn đỉnh \`Times New Roman 14px\` in nghiêng đặt ngoài đỉnh \`12px\`, không dùng \`<foreignObject>\`) hoặc \`function_graph\` / \`variation_table\`. Nếu không cần hình -> để \`null\`.
 
 ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (ẨN CODE PYTHON KHỎI KẾT QUẢ CUỐI):
 Sau khi chạy Python xong, hãy bọc DUY NHẤT JSON kết quả cuối cùng trong cặp thẻ <FINAL_SOLUTION> và </FINAL_SOLUTION>. Không đặt code Python bên trong cặp thẻ này và nhớ escape hai dấu gạch chéo ngược JSON (\\\\frac, \\\\sqrt, \\\\mathbb{R}...).

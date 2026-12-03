@@ -9,6 +9,7 @@ import { sanitizeClientSvg } from '@/components/QuestionFigure';
 import {
   renderFunctionGraphSvg,
   renderVariationTableSvg,
+  shouldPreferStructuredSvg,
 } from '@/lib/mathSvgRenderer';
 import type { ExamRecord, ParsedExamData } from '@/lib/types';
 
@@ -104,13 +105,17 @@ async function enrichExamWithRasterizedPngs(
     q: T
   ): Promise<T> => {
     const existingUrl = q.figure_url?.trim();
-    const resolvedSvg =
-      q.figure_svg?.trim() ||
+    const structuredSvg =
       (q.variation_table ? renderVariationTableSvg(q.variation_table) : '') ||
       (q.function_graph ? renderFunctionGraphSvg(q.function_graph) : '');
+    const preferStructured = shouldPreferStructuredSvg(q.figure_svg);
+    const resolvedSvg =
+      preferStructured && structuredSvg
+        ? structuredSvg
+        : q.figure_svg?.trim() || structuredSvg;
 
     if (existingUrl || !resolvedSvg) {
-      return resolvedSvg && !q.figure_svg ? { ...q, figure_svg: resolvedSvg } : q;
+      return resolvedSvg && resolvedSvg !== q.figure_svg ? { ...q, figure_svg: resolvedSvg } : q;
     }
 
     const pngDataUrl = await rasterizeSvgTo300DpiPngDataUrl(resolvedSvg);
