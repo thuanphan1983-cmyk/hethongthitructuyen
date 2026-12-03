@@ -191,14 +191,9 @@ export async function generateCodeExecutionJsonWithValve<T>(params: {
           throw new Error(`Model ${model} trả về phản hồi rỗng.`);
         }
         const candidateObj = typeof candidate === 'string' ? null : candidate;
-        const usePython = candidateObj?.useCodeExecution !== false;
         const baseLabel = candidateObj?.label || model;
         const data = extractFinalSolutionPayload<T>(cleanText);
-        const modelUsed = usedPythonTool
-          ? baseLabel
-          : usePython
-          ? `${model} (Python ready)`
-          : model;
+        const modelUsed = usedPythonTool ? baseLabel : `${model} (Vision)`;
         return { data, modelUsed, usedPythonTool };
       },
     },
@@ -207,6 +202,7 @@ export async function generateCodeExecutionJsonWithValve<T>(params: {
       apiKey: params.apiKey,
       apiKeys: params.apiKeys,
       allowSystemKeyFallback: params.allowSystemKeyFallback,
+      taskMode: 'deep',
     }
   );
 

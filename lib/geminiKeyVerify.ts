@@ -4,10 +4,18 @@ import {
   isAuthErrorMessage,
   isPerDayQuotaErrorMessage,
 } from './geminiError';
+import {
+  clearDiscoveredModelsCache,
+  getAvailableGeminiModels,
+} from './geminiModels';
 
 export { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat };
 
-const VERIFY_KEY_MODEL_CHAIN = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'] as const;
+const DEFAULT_VERIFY_KEY_MODEL_CHAIN = [
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+] as const;
 
 export function classifyGeminiKeyTestError(err: unknown): string {
   const friendly = formatUserFriendlyGeminiError(err, {
@@ -17,9 +25,8 @@ export function classifyGeminiKeyTestError(err: unknown): string {
 }
 
 /**
- * Gọi trực tiếp endpoint REST chính thức của Google Gemini với ?key=...
- * theo chuỗi model free tier hạn mức cao nhất (gemini-2.5-flash-lite -> gemini-2.5-flash)
- * để xác thực cả định dạng key cũ (AIzaSy...) lẫn mới (AQ....).
+ * Tự động dò các model khả dụng trên Key từ v1beta/models rồi gọi thử endpoint chính thức
+ * để xác thực cả định dạng key cũ (AIzaSy...) lẫn mới (AQ....), tránh hoàn toàn GEMINI_MODEL_NOT_FOUND.
  */
 export async function verifyGeminiKeyWithFlashLite(apiKey: string): Promise<void> {
   const trimmedKey = apiKey.trim();
@@ -27,10 +34,16 @@ export async function verifyGeminiKeyWithFlashLite(apiKey: string): Promise<void
     throw new Error(GEMINI_KEY_FORMAT_ERROR);
   }
 
+  clearDiscoveredModelsCache(trimmedKey);
+  const discoveredFast = await getAvailableGeminiModels(trimmedKey, 'fast').catch(() => []);
+  const modelChain = Array.from(
+    new Set([...discoveredFast, ...DEFAULT_VERIFY_KEY_MODEL_CHAIN])
+  ).slice(0, 4);
+
   let lastErr: Error | null = null;
 
-  for (let i = 0; i < VERIFY_KEY_MODEL_CHAIN.length; i += 1) {
-    const model = VERIFY_KEY_MODEL_CHAIN[i];
+  for (let i = 0; i < modelChain.length; i += 1) {
+    const model = modelChain[i];
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
       trimmedKey
     )}`;
@@ -77,10 +90,13 @@ export async function verifyGeminiKeyWithFlashLite(apiKey: string): Promise<void
       if (isAuthErrorMessage(combined, errObj)) {
         throw errObj;
       }
-      // Nếu lỗi 429 PerDay hoặc 404/503 trên model đầu -> chuyển ngay sang model dự phòng trong chuỗi
       if (
-        i < VERIFY_KEY_MODEL_CHAIN.length - 1 &&
-        (isPerDayQuotaErrorMessage(combined) || res.status === 429 || res.status === 503 || res.status === 404)
+        i < modelChain.length - 1 &&
+        (isPerDayQuotaErrorMessage(combined) ||
+          res.status === 429 ||
+          res.status === 503 ||
+          res.status === 404 ||
+          res.status === 400)
       ) {
         continue;
       }
@@ -90,7 +106,7 @@ export async function verifyGeminiKeyWithFlashLite(apiKey: string): Promise<void
         throw err;
       }
       lastErr = err instanceof Error ? err : new Error(String(err || ''));
-      if (i === VERIFY_KEY_MODEL_CHAIN.length - 1) {
+      if (i === modelChain.length - 1) {
         throw lastErr;
       }
     } finally {

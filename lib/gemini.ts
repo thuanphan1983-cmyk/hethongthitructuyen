@@ -10,6 +10,7 @@ import {
   GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
   extractGeminiRawErrorText,
   formatUserFriendlyGeminiError,
+  getHttpStatusFromError,
   isAuthErrorMessage,
   isModelNotFoundOrDeprecatedError,
   isPerDayQuotaErrorMessage,
@@ -26,6 +27,12 @@ import {
   normalizeGeminiApiKeysList,
   selectOrderedKeysRoundRobin,
 } from './geminiKeyPool';
+import {
+  type GeminiTaskMode,
+  clearDiscoveredModelsCache,
+  getAvailableGeminiModels,
+  mergeDiscoveredWithConfiguredChain,
+} from './geminiModels';
 import { ROOT_TEACHER_ID } from './adminAuth';
 import { isNeonConfigured } from './neon';
 import { getTeacherGeminiKeysNeon } from './neonDb';
@@ -97,10 +104,12 @@ export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
 export {
   GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
   buildAllKeysExhaustedMessage,
+  clearDiscoveredModelsCache,
   clearKeyCooldown,
   cooldownKeys,
   extractGeminiRawErrorText,
   formatUserFriendlyGeminiError,
+  getAvailableGeminiModels,
   isAuthErrorMessage,
   isModelNotFoundOrDeprecatedError,
   isPerDayQuotaErrorMessage,
@@ -294,9 +303,29 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   let sawPerDayQuota = false;
   let stopModelChain = false;
   const authFailedKeys = new Set<string>();
-  const models: readonly GeminiModelCandidate[] = params.modelChain?.length
+  const baseModels: readonly GeminiModelCandidate[] = params.modelChain?.length
     ? params.modelChain
     : GEMINI_FREE_MODEL_CHAIN;
+  const inferredTaskMode: GeminiTaskMode = baseModels.some((m) =>
+    (typeof m === 'string' ? m : m.model).toLowerCase().includes('pro')
+  )
+    ? 'deep'
+    : 'fast';
+
+  let models: GeminiModelCandidate[] = Array.from(baseModels);
+  if (orderedActiveKeys[0] && orderedActiveKeys[0] !== DIRECT_AI_CLIENT_SENTINEL) {
+    const discovered = await getAvailableGeminiModels(
+      orderedActiveKeys[0],
+      inferredTaskMode
+    ).catch(() => []);
+    if (discovered.length > 0) {
+      models = mergeDiscoveredWithConfiguredChain(
+        discovered,
+        baseModels
+      ) as GeminiModelCandidate[];
+    }
+  }
+
   const deadlineAt = Date.now() + (params.totalBudgetMs ?? 52_000);
   const perMinuteDelayMs = params.overloadRetryDelayMs ?? 4_000;
   const firstChunkLimit = params.firstChunkTimeoutMs ?? 20_000;
@@ -602,6 +631,8 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     apiKey?: string;
     apiKeys?: string[];
     allowSystemKeyFallback?: boolean;
+    taskMode?: GeminiTaskMode;
+    skipAutoDiscovery?: boolean;
   }
 ): Promise<GeminiModelFallbackResult<TTransformed>> {
   const hasExplicitPool =
@@ -630,8 +661,54 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     orderedActiveKeys = selectActiveKeysForRequest(undefined, allKeys);
   }
 
-  const models: readonly GeminiModelCandidate[] =
+  const baseChain: readonly GeminiModelCandidate[] =
     modelChain && modelChain.length > 0 ? modelChain : GEMINI_FREE_MODEL_CHAIN;
+
+  const hasToolsInPayload =
+    Array.isArray((payload.config as Record<string, unknown> | undefined)?.tools) &&
+    ((payload.config as Record<string, unknown>).tools as unknown[]).length > 0;
+  const resolvedTaskMode: GeminiTaskMode =
+    options?.taskMode ||
+    (hasToolsInPayload ||
+    baseChain.some((c) =>
+      (typeof c === 'string' ? c : c.model).toLowerCase().includes('pro')
+    )
+      ? 'deep'
+      : 'fast');
+
+  // Tự động dò model khả dụng thật trên Google Gemini v1beta/models (cache 10 phút)
+  const discoveredByKey = new Map<string, string[]>();
+  let models: GeminiModelCandidate[] = Array.from(baseChain);
+
+  if (!options?.skipAutoDiscovery) {
+    const realKeysToDiscover = orderedActiveKeys.filter(
+      (k) => k !== DIRECT_AI_CLIENT_SENTINEL
+    );
+    if (realKeysToDiscover.length > 0) {
+      const discoveredLists = await Promise.all(
+        realKeysToDiscover.map((k) =>
+          getAvailableGeminiModels(k, resolvedTaskMode).catch(() => [] as string[])
+        )
+      );
+      const unionDiscovered: string[] = [];
+      realKeysToDiscover.forEach((k, idx) => {
+        const list = discoveredLists[idx] || [];
+        if (list.length > 0) {
+          discoveredByKey.set(k, list);
+          list.forEach((m) => {
+            if (!unionDiscovered.includes(m)) unionDiscovered.push(m);
+          });
+        }
+      });
+      if (unionDiscovered.length > 0) {
+        models = mergeDiscoveredWithConfiguredChain(
+          unionDiscovered,
+          baseChain
+        ) as GeminiModelCandidate[];
+      }
+    }
+  }
+
   const deadlineAt = Date.now() + (payload.totalBudgetMs ?? 55_000);
   const perMinuteDelayMs = payload.perMinuteDelayMs ?? 4_000;
 
@@ -647,8 +724,15 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     const model = candidateObj ? candidateObj.model : (candidate as string);
     const isLastModel = i === models.length - 1;
 
-    const candidateKeys = orderedActiveKeys.filter((k) => !authFailedKeys.has(k));
-    if (candidateKeys.length === 0) break;
+    const candidateKeys = orderedActiveKeys.filter((k) => {
+      if (authFailedKeys.has(k)) return false;
+      const keyDiscovered = discoveredByKey.get(k);
+      if (keyDiscovered && keyDiscovered.length > 0 && !keyDiscovered.includes(model)) {
+        return false;
+      }
+      return true;
+    });
+    if (candidateKeys.length === 0) continue;
 
     for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
       const currentKey = candidateKeys[kIdx];
@@ -684,61 +768,112 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
       const runSingleAttempt = async (
         timeoutMs: number
       ): Promise<GeminiModelFallbackResult<TTransformed>> => {
-        const controller = new AbortController();
-        const timer = setTimeout(
-          () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)),
-          timeoutMs
-        );
+        const invokeWithConfig = async (
+          stripCodeExecution: boolean,
+          budgetForCall: number
+        ): Promise<GeminiModelFallbackResult<TTransformed>> => {
+          const controller = new AbortController();
+          const timer = setTimeout(
+            () => controller.abort(new Error(`Timeout after ${budgetForCall}ms`)),
+            budgetForCall
+          );
+          try {
+            const baseConfig = { ...(payload.config || {}) } as Record<string, unknown>;
+            if (stripCodeExecution || candidateObj?.useCodeExecution === false) {
+              delete baseConfig.tools;
+            } else if (candidateObj?.useCodeExecution === true) {
+              delete baseConfig.responseMimeType;
+              delete baseConfig.responseSchema;
+              baseConfig.tools = [{ codeExecution: {} }];
+            }
+
+            if (candidateObj?.useCodeExecution === false && !stripCodeExecution) {
+              baseConfig.responseMimeType = 'application/json';
+            }
+
+            const isFlashLite = model.toLowerCase().includes('flash-lite');
+            if (
+              !isFlashLite &&
+              candidateObj?.thinkingBudget &&
+              candidateObj.thinkingBudget > 0
+            ) {
+              baseConfig.thinkingConfig = { thinkingBudget: candidateObj.thinkingBudget };
+            } else if (!isFlashLite && candidateObj?.thinkingLevel) {
+              baseConfig.thinkingConfig = { thinkingLevel: candidateObj.thinkingLevel };
+            }
+
+            const response = await ai.models.generateContent({
+              model,
+              contents: payload.contents,
+              config: {
+                ...baseConfig,
+                abortSignal: controller.signal,
+                httpOptions: {
+                  timeout: budgetForCall,
+                  retryOptions: { attempts: 1 },
+                },
+              } as NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>,
+            });
+
+            const transformed = payload.transformResponse
+              ? payload.transformResponse(response, model, candidate)
+              : (response as unknown as TTransformed);
+
+            if (isRealKey) {
+              clearKeyCooldown(currentKey);
+            }
+
+            return {
+              response,
+              transformed,
+              modelUsed: candidateObj?.label || model,
+              rawModel: model,
+              attemptIndex: i,
+              fallbackFromDailyQuota: sawPerDay,
+              keyIndexUsed: kIdx,
+            };
+          } finally {
+            clearTimeout(timer);
+          }
+        };
+
+        const usesCodeExecTool =
+          candidateObj?.useCodeExecution !== false &&
+          (candidateObj?.useCodeExecution === true ||
+            (Array.isArray((payload.config as Record<string, unknown> | undefined)?.tools) &&
+              ((payload.config as Record<string, unknown>).tools as Array<Record<string, unknown>>).some(
+                (t) => Boolean(t && typeof t === 'object' && 'codeExecution' in t)
+              )));
+
         try {
-          const baseConfig = { ...(payload.config || {}) } as Record<string, unknown>;
-          if (candidateObj?.useCodeExecution === false) {
-            delete baseConfig.tools;
-            baseConfig.responseMimeType = 'application/json';
-          } else if (candidateObj?.useCodeExecution === true) {
-            delete baseConfig.responseMimeType;
-            delete baseConfig.responseSchema;
-            baseConfig.tools = [{ codeExecution: {} }];
+          return await invokeWithConfig(false, timeoutMs);
+        } catch (attemptErr) {
+          const msg = extractGeminiRawErrorText(attemptErr);
+          const status = getHttpStatusFromError(attemptErr);
+          const isUnsupportedToolOr400or404 =
+            status === 400 ||
+            status === 404 ||
+            isModelNotFoundOrDeprecatedError(msg, attemptErr) ||
+            /\b(?:400|404)\b|invalid_argument|invalid argument|not supported|codeexecution|tool/i.test(
+              msg
+            );
+
+          // Xử lý an toàn khi bật codeExecution: nếu gặp 400/404 do model không hỗ trợ tool -> gọi lại NGAY không kèm codeExecution (Vision + suy luận chuẩn)
+          if (
+            usesCodeExecTool &&
+            !isAuthErrorMessage(msg, attemptErr) &&
+            !isRateLimitOrOverloadMessage(msg) &&
+            isUnsupportedToolOr400or404
+          ) {
+            const leftForVision = Math.max(4_000, deadlineAt - Date.now());
+            if (leftForVision > 3_500) {
+              console.warn(
+                `[Gemini Smart] Model ${model} không hỗ trợ codeExecution (${status || '400/404'}), tự động gọi lại chế độ Vision chuẩn...`
+              );
+              return await invokeWithConfig(true, Math.min(timeoutMs, leftForVision));
+            }
           }
-
-          const isFlashLite = model.toLowerCase().includes('flash-lite');
-          if (!isFlashLite && candidateObj?.thinkingBudget && candidateObj.thinkingBudget > 0) {
-            baseConfig.thinkingConfig = { thinkingBudget: candidateObj.thinkingBudget };
-          } else if (!isFlashLite && candidateObj?.thinkingLevel) {
-            baseConfig.thinkingConfig = { thinkingLevel: candidateObj.thinkingLevel };
-          }
-
-          const response = await ai.models.generateContent({
-            model,
-            contents: payload.contents,
-            config: {
-              ...baseConfig,
-              abortSignal: controller.signal,
-              httpOptions: {
-                timeout: timeoutMs,
-                retryOptions: { attempts: 1 },
-              },
-            } as NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>,
-          });
-
-          const transformed = payload.transformResponse
-            ? payload.transformResponse(response, model, candidate)
-            : (response as unknown as TTransformed);
-
-          if (isRealKey) {
-            clearKeyCooldown(currentKey);
-          }
-
-          return {
-            response,
-            transformed,
-            modelUsed: candidateObj?.label || model,
-            rawModel: model,
-            attemptIndex: i,
-            fallbackFromDailyQuota: sawPerDay,
-            keyIndexUsed: kIdx,
-          };
-        } finally {
-          clearTimeout(timer);
+          throw attemptErr;
         }
       };
 
@@ -5236,28 +5371,25 @@ HƯỚNG DẪN CHẤM CHÍNH XÁC BẰNG PYTHON (codeExecution):
       apiKey: params.apiKey,
       apiKeys: params.apiKeys,
       allowSystemKeyFallback: params.allowSystemKeyFallback,
+      taskMode: 'deep',
     }
   );
 
   const chosenOutcome = outcome.transformed;
   const gradedModel = outcome.rawModel;
-  const isLiteFallback = gradedModel === GEMINI_ESSAY_LITE_FALLBACK_MODEL;
-  const isFlashFallback =
-    gradedModel === GEMINI_ESSAY_FLASH_FALLBACK_MODEL || isLiteFallback;
+  const lowerModel = gradedModel.toLowerCase();
+  const isLiteFallback = lowerModel.includes('flash-lite') || lowerModel.includes('lite');
+  const isFlashModel = !isLiteFallback && lowerModel.includes('flash');
+  const isFlashFallback = isLiteFallback || isFlashModel;
+  const tierLabel = isLiteFallback ? 'Flash-Lite' : isFlashModel ? 'Flash' : 'Pro';
 
-  const fallbackBadge = isLiteFallback
-    ? chosenOutcome.usedPythonTool
-      ? 'Đã kiểm chứng Python (Flash-Lite)'
-      : 'Đã chấm AI (Flash-Lite)'
-    : isFlashFallback
-    ? chosenOutcome.usedPythonTool
-      ? 'Đã kiểm chứng Python (Flash)'
-      : 'Đã chấm AI (Flash)'
-    : chosenOutcome.usedPythonTool
-    ? 'Đã kiểm chứng Python (Pro)'
-    : 'Đã chấm AI (Pro)';
+  const fallbackBadge = chosenOutcome.usedPythonTool
+    ? `Đã kiểm chứng Python (${tierLabel})`
+    : `Đã chấm AI Vision (${tierLabel})`;
 
-  const modelLabel = `${gradedModel} (Python)`;
+  const modelLabel = chosenOutcome.usedPythonTool
+    ? `${gradedModel} (Python)`
+    : `${gradedModel} (Vision)`;
 
   const returnedItems = chosenOutcome.parsed.items || [];
   gradableItems.forEach((item, idx) => {

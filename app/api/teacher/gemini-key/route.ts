@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ADMIN_COOKIE_NAME, getAdminSessionFromToken } from '@/lib/adminAuth';
 import {
+  clearDiscoveredModelsCache,
+} from '@/lib/geminiModels';
+import {
   MAX_TEACHER_GEMINI_KEYS,
   buildTeacherKeySummaries,
   clearKeyCooldown,
@@ -148,6 +151,7 @@ export async function POST(request: NextRequest) {
       try {
         await verifyGeminiKeyWithFlashLite(candidateKey);
         clearKeyCooldown(candidateKey);
+        clearDiscoveredModelsCache(candidateKey);
       } catch (testErr) {
         const prefixLabel =
           incomingKeys.length > 1
