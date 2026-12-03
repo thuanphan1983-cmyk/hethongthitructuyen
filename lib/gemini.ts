@@ -10,6 +10,7 @@ import {
   extractAutoFallbackFunctionGraph,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
+  sanitizeVariationTableData,
   stripAccidentalSvgOuterBorderFrame,
 } from './mathSvgRenderer';
 import type {
@@ -1415,7 +1416,7 @@ export function normalizeVariationTableData(raw: unknown): VariationTableData | 
     ? obj.asymptotes.map((v) => String(v ?? '').trim()).filter(Boolean)
     : undefined;
 
-  const data: VariationTableData = {
+  const rawData: VariationTableData = {
     x_values,
     y_prime_signs,
     y_values,
@@ -1430,6 +1431,8 @@ export function normalizeVariationTableData(raw: unknown): VariationTableData | 
       ? { y_label: obj.y_label.trim() }
       : {}),
   };
+
+  const data = sanitizeVariationTableData(rawData);
 
   // Kiểm thử tạo SVG ngay để đảm bảo dữ liệu hợp lệ
   return renderVariationTableSvg(data) ? data : undefined;
@@ -2476,7 +2479,7 @@ export const VIETNAMESE_LIMIT_SUM_LATEX_RULE = `- Mọi ký hiệu giới hạn 
 const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHIÊM NGẶT (BẮT BUỘC TUÂN THỦ 100%):
 1. KHÔNG RA CÂU HỎI PHỤ THUỘC HÌNH VẼ THIẾU DỮ LIỆU, CẤM LẶP BẢNG MARKDOWN & ĐỒNG BỘ HÌNH SVG CHUẨN SGK:
    - Tuyệt đối KHÔNG viết "như hình vẽ dưới đây", "như bảng biến thiên dưới đây", "đồ thị", "đường cong" nếu KHÔNG sinh kèm dữ liệu hình trong \`variation_table\`, \`function_graph\` hoặc \`svg_code\`.
-   - **Nếu câu hỏi dùng Bảng biến thiên / Bảng xét dấu:** BẮT BUỘC điền dữ liệu vào trường \`variation_table\`. **NGHIÊM CẤM chèn thêm bảng Markdown \`| x | ... |\`, bảng HTML hay ký tự mũi tên text vào trong trường \`question_text\`** khi đã dùng \`variation_table\` (chỉ viết phần lời dẫn câu hỏi trong \`question_text\`).
+   - **Nếu câu hỏi dùng Bảng biến thiên / Bảng xét dấu:** BẮT BUỘC điền dữ liệu vào trường \`variation_table\` và **KIỂM TRA CHÉO TOÁN HỌC 100%**: trên mỗi khoảng mang dấu \`+\`, giá trị bên trái PHẢI nhỏ hơn giá trị bên phải (đặc biệt tại điểm không xác định \`||\`, giới hạn trái là \`+\\infty\` ở đỉnh và giới hạn phải là \`-\\infty\` ở đáy: \`"+\\infty||-\\infty"\`); trên mỗi khoảng mang dấu \`-\`, giá trị bên trái PHẢI lớn hơn giá trị bên phải (tại \`||\`, giới hạn trái là \`-\\infty\` ở đáy và giới hạn phải là \`+\\infty\` ở đỉnh: \`"-\\infty||+\\infty"\`). **NGHIÊM CẤM chèn thêm bảng Markdown \`| x | ... |\`, bảng HTML hay ký tự mũi tên text vào trong trường \`question_text\`** khi đã dùng \`variation_table\` (chỉ viết phần lời dẫn câu hỏi trong \`question_text\`).
    - **Nếu câu hỏi nhắc đến "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc câu nhận diện đồ thị hàm số:** BẮT BUỘC điền ĐẦY ĐỦ trường \`function_graph\` (gồm \`expression\` chuẩn toán như \`x^3 - 3*x + 2\` hoặc \`(2*x - 1)/(x + 1)\`, miền \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\` và danh sách \`key_points\` để gióng nét đứt tọa độ). Không bao giờ để \`function_graph = null\` khi câu hỏi có nhắc đồ thị/đường cong!
    - **Nếu câu hỏi Hình học không gian / Hình học phẳng cần hình minh họa:** điền \`svg_code\` là mã \`<svg viewBox="0 0 320 240" ...>...</svg>\` nền trắng tinh khiết (KHÔNG vẽ khung viền \`<rect>\` bao quanh hình), nét thấy \`#0f172a\` \`stroke-width="1.5"\`, nét khuất \`#475569\` \`stroke-dasharray="4,3"\`, ký hiệu góc vuông nhỏ gọn \`8x8\`, chấm đỉnh tròn nhỏ \`r="2"\`, nhãn đỉnh chữ in nghiêng \`Times New Roman\` \`14px\` đặt cách đỉnh \`12px\` hướng ra ngoài hình (KHÔNG dùng \`<foreignObject>\` hay \`<script>\`).
 2. ĐIỀU KIỆN XÁC ĐỊNH & TÍNH DUY NHẤT CỦA ĐÁP ÁN:
@@ -2494,7 +2497,7 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
 
 export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
-- \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
+- \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu. Mẫu hàm đa thức: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. Mẫu hàm phân thức có tiệm cận đứng \`x = 1\`: nếu \`y'\` mang dấu \`+\` thì \`{ "x_values": ["-\\\\infty", "1", "+\\\\infty"], "y_prime_signs": ["+", "||", "+"], "y_values": ["4", "+\\\\infty||-\\\\infty", "4"], "asymptotes": ["1"] }\` (nếu \`y'\` mang dấu \`-\` thì \`y_values\` tại \`||\` PHẢI là \`"-\\\\infty||+\\\\infty"\`). Kiểm tra chéo: khoảng dấu \`+\` giá trị trái < phải; khoảng dấu \`-\` giá trị trái > phải. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
 - \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\`.
 - \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 320 240\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền trắng không vẽ khung viền ngoài, thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle r=\\"2\\">\`, \`<text font-family=\\"Times New Roman, serif\\" font-style=\\"italic\\" font-size=\\"14\\">\` cách đỉnh \`12px\` ra ngoài hình (nét thấy \`1.5px\` \`#0f172a\`, nét khuất \`stroke-dasharray=\\"4,3\\"\` \`#475569\`, góc vuông \`8x8\`, không \`<foreignObject>\`).`;
 
@@ -3569,7 +3572,7 @@ QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ (ĐẶC BIỆT QUAN TRỌNG V�
 1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu thống kê/mẫu số liệu ghép nhóm dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc BẢNG NẰM NGANG 2-3 HÀNG (Hàng 1 là nhóm/khoảng hoặc giá trị, Hàng 2 là tần số, ngăn cách mỗi hàng bằng \\n), thay TOÀN BỘ các con số bên trong bảng và tính lại đáp án theo bảng mới.
 2. BẮT BUỘC VẼ LẠI HÌNH MINH HỌA MỚI KHI \`has_original_figure = true\` (KHÔNG ĐƯỢC CHUYỂN THÀNH CÂU THUẦN CHỮ BỎ HÌNH):
    - Quan sát kỹ hình ảnh đính kèm (\`attached_image_ref\`) hoặc dữ liệu hình gốc (\`source_variation_table\`, \`source_function_graph\`, \`source_svg_code\`) để nhận diện đúng loại hình vẽ của câu gốc, sau đó BẮT BUỘC xuất dữ liệu hình MỚI khớp 100% với số liệu/hàm số/đáp án MỚI:
-     + Nếu câu gốc là **Bảng biến thiên / Bảng xét dấu**: BẮT BUỘC xuất \`"variation_table"\` mới (\`x_values\`, \`y_prime_signs\`, \`y_values\`, \`asymptotes\`) để vẽ bảng biến thiên mới có mũi tên chéo lên/xuống chuẩn SGK (KHÔNG thay bằng chữ hay bảng Markdown).
+     + Nếu câu gốc là **Bảng biến thiên / Bảng xét dấu**: BẮT BUỘC xuất \`"variation_table"\` mới (\`x_values\`, \`y_prime_signs\`, \`y_values\`, \`asymptotes\`) khớp chiều biến thiên (khoảng dấu \`+\` giá trị trái < phải, tại \`||\` dùng \`"+\\\\infty||-\\\\infty"\`; khoảng dấu \`-\` giá trị trái > phải, tại \`||\` dùng \`"-\\\\infty||+\\\\infty"\`) để vẽ mũi tên chéo lên/xuống chuẩn SGK (KHÔNG thay bằng chữ hay bảng Markdown).
      + Nếu câu gốc là **Đồ thị hàm số**: BẮT BUỘC xuất \`"function_graph"\` mới (\`expression\`, \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\`, \`oblique_asymptote\`, và \`key_points\` gồm tọa độ cực trị/giao trục mới kèm \`"dashed_to_axes": true\`) khớp tuyệt đối với hàm số mới và đáp án mới.
      + Nếu câu gốc là **Hình học không gian (chóp, lăng trụ, nón, trụ, cầu...), Hình học phẳng hoặc Mô hình thực tế**: BẮT BUỘC tự vẽ lại \`"svg_code"\` mới (\`<svg viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg">...</svg>\`) nền trắng không khung viền ngoài: nét nhìn thấy \`#0f172a\` \`stroke-width="1.5"\`, nét khuất \`#475569\` \`stroke-dasharray="4,3"\`, ký hiệu góc vuông \`8x8\`, chấm đỉnh \`r="2"\`, nhãn đỉnh in nghiêng (\`Times New Roman 14px\`) đặt cách đỉnh \`12px\` phía ngoài hình cùng số đo/tham số mới!
 3. ĐÚNG / SAI (nếu là Phần II): Thay đổi cân bằng & ngẫu nhiên tổ hợp Đúng/Sai giữa các mệnh đề a, b, c, d thay vì lặp máy móc chuỗi Đúng/Sai giống y câu gốc, và kiểm chứng riêng rẽ từng mệnh đề.

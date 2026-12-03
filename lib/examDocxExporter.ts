@@ -217,8 +217,8 @@ function scaleToFitFigureBox(
   if (figureKind === 'variation') {
     // Bảng biến thiên: rộng 11–13 cm (416–491 px @ 96 DPI), cao cân đối
     const aspect = safeW / safeH;
-    const targetW = aspect < 2.2 ? 430 : aspect < 2.7 ? 465 : 485;
-    const maxH = 225;
+    const targetW = aspect < 2.15 ? 430 : aspect < 2.6 ? 465 : 485;
+    const maxH = 245;
     const scale = Math.min(targetW / safeW, maxH / safeH);
     return {
       width: Math.max(24, Math.round(safeW * scale)),

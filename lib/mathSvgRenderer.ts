@@ -66,14 +66,38 @@ function splitAsymptotePair(rawVal: string): [string, string] | null {
   return [parts[0] || '', parts[1] || ''];
 }
 
-/**
- * Sinh chuỗi SVG Bảng biến thiên chuẩn SGK Việt Nam (chỉ 1 vạch dọc sau cột tiêu đề,
- * 3 đường ngang trên/giữa/dưới, vạch kép || tại điểm không xác định và mũi tên chéo ↗ ↘).
- */
-export function renderVariationTableSvg(data: VariationTableData): string {
+function parseIntervalDirection(
+  rawSign: string,
+  leftVal: string,
+  rightVal: string
+): { dir: 'up' | 'down'; explicit: boolean } {
+  const isMinus = rawSign.includes('-');
+  const isPlus = rawSign.includes('+');
+  if (isMinus && !isPlus) return { dir: 'down', explicit: true };
+  if (isPlus && !isMinus) return { dir: 'up', explicit: true };
+  const leftNum = parseNumericComparable(leftVal);
+  const rightNum = parseNumericComparable(rightVal);
+  if (leftNum !== null && rightNum !== null && rightNum < leftNum) {
+    return { dir: 'down', explicit: false };
+  }
+  return { dir: 'up', explicit: false };
+}
+
+interface ParsedVariationTableLayout {
+  N: number;
+  xValuesRaw: string[];
+  intervalSigns: string[];
+  nodeMarks: string[];
+  isAsymptoteCol: boolean[];
+  yLeftAtCol: string[];
+  yRightAtCol: string[];
+  intervalDirs: Array<'up' | 'down'>;
+}
+
+function parseAndSanitizeVariationTable(data: VariationTableData): ParsedVariationTableLayout | null {
   const xValuesRaw = Array.isArray(data?.x_values) ? data.x_values.map((v) => String(v ?? '')) : [];
   if (xValuesRaw.length < 2) {
-    return '';
+    return null;
   }
 
   const N = xValuesRaw.length;
@@ -81,7 +105,6 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     (Array.isArray(data.asymptotes) ? data.asymptotes : []).map((a) => normalizeTokenKey(String(a)))
   );
 
-  // Phân tích y_prime_signs: hỗ trợ cả mảng xen kẽ [sign, mark, sign...] và mảng chỉ gồm dấu [sign, sign...]
   const rawSigns = Array.isArray(data.y_prime_signs)
     ? data.y_prime_signs.map((v) => String(v ?? '').trim())
     : [];
@@ -90,7 +113,6 @@ export function renderVariationTableSvg(data: VariationTableData): string {
   const nodeMarks: string[] = new Array(N).fill('');
 
   if (rawSigns.length >= 2 * N - 3 && N >= 3) {
-    // Dạng xen kẽ: sign0, mark1, sign1, mark2, ..., sign(N-2)
     for (let i = 0; i < N - 1; i += 1) {
       intervalSigns.push(rawSigns[i * 2] || '');
       if (i < N - 2) {
@@ -98,7 +120,6 @@ export function renderVariationTableSvg(data: VariationTableData): string {
       }
     }
   } else {
-    // Dạng chỉ chứa dấu giữa các khoảng (N - 1 phần tử)
     for (let i = 0; i < N - 1; i += 1) {
       intervalSigns.push(rawSigns[i] || '');
     }
@@ -108,7 +129,6 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     }
   }
 
-  // Đánh dấu những cột x_i là tiệm cận đứng / không xác định
   const isAsymptoteCol: boolean[] = xValuesRaw.map((xv, i) => {
     if (i === 0 || i === N - 1) return false;
     const key = normalizeTokenKey(xv);
@@ -116,7 +136,6 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     return asymptoteSet.has(key) || mark === '||' || mark === 'kxđ';
   });
 
-  // Căn chỉnh y_values theo N cột (hỗ trợ ô tách "left || right" hoặc mảng dài hơn khi tách 2 phía tiệm cận)
   const rawY = Array.isArray(data.y_values) ? data.y_values.map((v) => String(v ?? '')) : [];
   const yLeftAtCol: string[] = new Array(N).fill('');
   const yRightAtCol: string[] = new Array(N).fill('');
@@ -151,17 +170,130 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     }
   }
 
-  // Tính tọa độ SVG chuẩn SGK (gọn gàng, tối đa max-w-[560px], hàng x=34, y'=34, y=76)
+  const dirInfos = [];
+  for (let k = 0; k < N - 1; k += 1) {
+    dirInfos.push(parseIntervalDirection(intervalSigns[k] || '', yRightAtCol[k], yLeftAtCol[k + 1]));
+  }
+  const intervalDirs = dirInfos.map((d) => d.dir);
+
+  // Ràng buộc toán học: tại tiệm cận đứng || và hai biên vô cực, giới hạn ±∞ BẮT BUỘC khớp chiều biến thiên của dấu y'
+  // (Nếu y' = +: nhánh trái tiệm cận phải -> +∞, nhánh phải xuất phát từ -∞; ngược lại với dấu -)
+  for (let i = 0; i < N; i += 1) {
+    if (isAsymptoteCol[i]) {
+      const leftInfo = dirInfos[i - 1];
+      const rightInfo = dirInfos[i];
+      if (leftInfo?.explicit) {
+        const leftComp = parseNumericComparable(yLeftAtCol[i]);
+        if (leftComp === Number.NEGATIVE_INFINITY && leftInfo.dir === 'up') {
+          yLeftAtCol[i] = '+\\infty';
+        } else if (leftComp === Number.POSITIVE_INFINITY && leftInfo.dir === 'down') {
+          yLeftAtCol[i] = '-\\infty';
+        }
+      }
+      if (rightInfo?.explicit) {
+        const rightComp = parseNumericComparable(yRightAtCol[i]);
+        if (rightComp === Number.POSITIVE_INFINITY && rightInfo.dir === 'up') {
+          yRightAtCol[i] = '-\\infty';
+        } else if (rightComp === Number.NEGATIVE_INFINITY && rightInfo.dir === 'down') {
+          yRightAtCol[i] = '+\\infty';
+        }
+      }
+    } else if (i === 0 && dirInfos[0]?.explicit) {
+      const comp0 = parseNumericComparable(yRightAtCol[0]);
+      if (comp0 === Number.POSITIVE_INFINITY && dirInfos[0].dir === 'up') {
+        yLeftAtCol[0] = '-\\infty';
+        yRightAtCol[0] = '-\\infty';
+      } else if (comp0 === Number.NEGATIVE_INFINITY && dirInfos[0].dir === 'down') {
+        yLeftAtCol[0] = '+\\infty';
+        yRightAtCol[0] = '+\\infty';
+      }
+    } else if (i === N - 1 && dirInfos[N - 2]?.explicit) {
+      const compLast = parseNumericComparable(yLeftAtCol[N - 1]);
+      if (compLast === Number.NEGATIVE_INFINITY && dirInfos[N - 2].dir === 'up') {
+        yLeftAtCol[N - 1] = '+\\infty';
+        yRightAtCol[N - 1] = '+\\infty';
+      } else if (compLast === Number.POSITIVE_INFINITY && dirInfos[N - 2].dir === 'down') {
+        yLeftAtCol[N - 1] = '-\\infty';
+        yRightAtCol[N - 1] = '-\\infty';
+      }
+    }
+  }
+
+  return {
+    N,
+    xValuesRaw,
+    intervalSigns,
+    nodeMarks,
+    isAsymptoteCol,
+    yLeftAtCol,
+    yRightAtCol,
+    intervalDirs,
+  };
+}
+
+/**
+ * Chuẩn hóa dữ liệu VariationTableData (tự sửa chiều vô cực tại tiệm cận || nếu lệch dấu y') trước khi lưu hoặc vẽ.
+ */
+export function sanitizeVariationTableData(data: VariationTableData): VariationTableData {
+  const layout = parseAndSanitizeVariationTable(data);
+  if (!layout) return data;
+  const { N, isAsymptoteCol, yLeftAtCol, yRightAtCol } = layout;
+  const nextYValues = Array.isArray(data.y_values) ? [...data.y_values] : [];
+  const asymCount = isAsymptoteCol.filter(Boolean).length;
+  if (asymCount > 0 && nextYValues.length === N + asymCount) {
+    let cursor = 0;
+    for (let i = 0; i < N; i += 1) {
+      if (isAsymptoteCol[i]) {
+        nextYValues[cursor] = yLeftAtCol[i];
+        nextYValues[cursor + 1] = yRightAtCol[i];
+        cursor += 2;
+      } else {
+        nextYValues[cursor] = yLeftAtCol[i];
+        cursor += 1;
+      }
+    }
+  } else {
+    for (let i = 0; i < N; i += 1) {
+      nextYValues[i] = isAsymptoteCol[i]
+        ? `${yLeftAtCol[i]}||${yRightAtCol[i]}`
+        : yLeftAtCol[i];
+    }
+  }
+  return {
+    ...data,
+    y_values: nextYValues,
+  };
+}
+
+/**
+ * Sinh chuỗi SVG Bảng biến thiên chuẩn SGK Việt Nam (chỉ 1 vạch dọc sau cột tiêu đề,
+ * 3 đường ngang trên/giữa/dưới, vạch kép || tại điểm không xác định và mũi tên chéo ↗ ↘).
+ */
+export function renderVariationTableSvg(data: VariationTableData): string {
+  const layout = parseAndSanitizeVariationTable(data);
+  if (!layout) return '';
+  const {
+    N,
+    xValuesRaw,
+    intervalSigns,
+    nodeMarks,
+    isAsymptoteCol,
+    yLeftAtCol,
+    yRightAtCol,
+    intervalDirs,
+  } = layout;
+
+  // Tính tọa độ SVG chuẩn SGK (max-w-[560px], hàng x=34, y'=34, y=96 với 3 mức cao độ Đỉnh=20, Giữa=49, Đáy=78)
   const padX = 8;
   const padY = 8;
   const labelColW = 54;
-  const dataInnerPad = 30;
+  const dataInnerPad = 32;
   const rowXH = 34;
   const rowYpH = 34;
-  const rowYH = 76;
+  const rowYH = 96;
   const boxH = rowXH + rowYpH + rowYH;
 
-  const baseIntervalW = N <= 3 ? 94 : N === 4 ? 84 : N === 5 ? 76 : N === 6 ? 68 : 60;
+  const baseIntervalW = N <= 3 ? 104 : N === 4 ? 90 : N === 5 ? 78 : N === 6 ? 70 : 62;
   let requiredIntervalW = baseIntervalW;
   for (let k = 0; k < N - 1; k += 1) {
     const xW1 = estimateSvgMathTextWidth(formatMathSvgLabel(xValuesRaw[k]), 14);
@@ -172,7 +304,7 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     const yLeftW = estimateSvgMathTextWidth(formatMathSvgLabel(yLeftAtCol[k + 1]), 14);
     const leftOverhang = isAsymptoteCol[k] ? 7 + yRightW : yRightW / 2;
     const rightOverhang = isAsymptoteCol[k + 1] ? 7 + yLeftW : yLeftW / 2;
-    const needY = leftOverhang + rightOverhang + 44; // 12px an toàn mỗi đầu + tối thiểu 20px thân mũi tên
+    const needY = leftOverhang + rightOverhang + 46; // 14px rút ngắn hai đầu + tối thiểu 18px mũi tên chéo
 
     requiredIntervalW = Math.max(requiredIntervalW, Math.ceil(Math.max(needX, needY)));
   }
@@ -256,27 +388,11 @@ export function renderVariationTableSvg(data: VariationTableData): string {
   }
 
   // Dấu +, - ở chính giữa từng khoảng trên hàng y'
-  const intervalDirs: Array<'up' | 'down'> = [];
   for (let k = 0; k < N - 1; k += 1) {
     const midX = (colX(k) + colX(k + 1)) / 2;
     const rawSign = (intervalSigns[k] || '').trim();
     const isMinus = rawSign.includes('-');
     const isPlus = rawSign.includes('+');
-
-    let dir: 'up' | 'down' = 'up';
-    if (isMinus && !isPlus) {
-      dir = 'down';
-    } else if (isPlus && !isMinus) {
-      dir = 'up';
-    } else {
-      const leftNum = parseNumericComparable(yRightAtCol[k]);
-      const rightNum = parseNumericComparable(yLeftAtCol[k + 1]);
-      if (leftNum !== null && rightNum !== null && rightNum < leftNum) {
-        dir = 'down';
-      }
-    }
-    intervalDirs.push(dir);
-
     const signDisplay = isMinus && !isPlus ? '−' : isPlus && !isMinus ? '+' : formatMathSvgLabel(rawSign);
     if (signDisplay) {
       elements.push(
@@ -285,72 +401,171 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     }
   }
 
-  // Xác định cao độ (top / mid / bot) cho hàng y = 76px và đặt nhãn
-  const yTopCenter = yRowYTop + 15;
-  const yMidCenter = yRowYTop + rowYH / 2;
-  const yBotCenter = yBottom - 15;
+  // 3 mức cao độ chuẩn SGK trong hàng y = 96px: ĐỈNH = 20px, GIỮA = 49px, ĐÁY = 78px
+  const yPeak = yRowYTop + 20;
+  const yMid = yRowYTop + 49;
+  const yValley = yRowYTop + 78;
   const yCenterToBaseline = (centerY: number) => centerY + 4.8;
 
-  const getYCenter = (val: string, dirHint: 'top' | 'bot' | 'mid') => {
-    const comp = parseNumericComparable(val);
-    if (comp === Number.POSITIVE_INFINITY) return yTopCenter;
-    if (comp === Number.NEGATIVE_INFINITY) return yBotCenter;
-    if (dirHint === 'top') return yTopCenter;
-    if (dirHint === 'bot') return yBotCenter;
-    return yMidCenter;
-  };
+  const yRightCenterAtCol: number[] = new Array(N).fill(yMid);
+  const yLeftCenterAtCol: number[] = new Array(N).fill(yMid);
 
-  const yRightCenterAtCol: number[] = new Array(N).fill(yMidCenter);
-  const yLeftCenterAtCol: number[] = new Array(N).fill(yMidCenter);
-
+  // Bước 1: Đặt vị trí các cột bên trong (cực trị / điểm uốn / tiệm cận đứng ||)
   for (let i = 0; i < N; i += 1) {
-    const cx = colX(i);
     if (isAsymptoteCol[i]) {
       const prevDir = i > 0 ? intervalDirs[i - 1] : 'up';
       const nextDir = i < N - 1 ? intervalDirs[i] : 'up';
-      const leftCY = getYCenter(yLeftAtCol[i], prevDir === 'up' ? 'top' : 'bot');
-      const rightCY = getYCenter(yRightAtCol[i], nextDir === 'up' ? 'bot' : 'top');
-      yLeftCenterAtCol[i] = leftCY;
-      yRightCenterAtCol[i] = rightCY;
+      const leftComp = parseNumericComparable(yLeftAtCol[i]);
+      const rightComp = parseNumericComparable(yRightAtCol[i]);
+      yLeftCenterAtCol[i] =
+        leftComp === Number.POSITIVE_INFINITY
+          ? yPeak
+          : leftComp === Number.NEGATIVE_INFINITY
+            ? yValley
+            : prevDir === 'up'
+              ? yPeak
+              : yValley;
+      yRightCenterAtCol[i] =
+        rightComp === Number.POSITIVE_INFINITY
+          ? yPeak
+          : rightComp === Number.NEGATIVE_INFINITY
+            ? yValley
+            : nextDir === 'up'
+              ? yValley
+              : yPeak;
+    } else if (i > 0 && i < N - 1) {
+      const leftDir = intervalDirs[i - 1];
+      const rightDir = intervalDirs[i];
+      const comp = parseNumericComparable(yLeftAtCol[i]);
+      let cy = yMid;
+      if (comp === Number.POSITIVE_INFINITY) cy = yPeak;
+      else if (comp === Number.NEGATIVE_INFINITY) cy = yValley;
+      else if (leftDir === 'up' && rightDir === 'down') cy = yPeak;
+      else if (leftDir === 'down' && rightDir === 'up') cy = yValley;
+      else cy = yMid;
+      yLeftCenterAtCol[i] = cy;
+      yRightCenterAtCol[i] = cy;
+    }
+  }
+
+  // Bước 2: Đặt hai cột biên (i = 0 và i = N - 1), dùng yMid khi đầu kia là ±∞ hoặc cực trị Đỉnh/Đáy
+  if (N >= 2) {
+    // Cột trái i = 0
+    if (!isAsymptoteCol[0]) {
+      const comp0 = parseNumericComparable(yRightAtCol[0]);
+      const dir0 = intervalDirs[0];
+      const rightPartnerComp = parseNumericComparable(yLeftAtCol[1]);
+      const partnerIsInfOrPeakValley =
+        N > 2
+          ? yLeftCenterAtCol[1] === yPeak || yLeftCenterAtCol[1] === yValley
+          : rightPartnerComp === Number.POSITIVE_INFINITY || rightPartnerComp === Number.NEGATIVE_INFINITY;
+
+      let cy0 = yMid;
+      if (comp0 === Number.POSITIVE_INFINITY) {
+        cy0 = yPeak;
+      } else if (comp0 === Number.NEGATIVE_INFINITY) {
+        cy0 = yValley;
+      } else if (dir0 === 'up') {
+        cy0 =
+          partnerIsInfOrPeakValley && (N > 2 ? yLeftCenterAtCol[1] === yPeak : rightPartnerComp === Number.POSITIVE_INFINITY)
+            ? yMid
+            : yValley;
+      } else {
+        cy0 =
+          partnerIsInfOrPeakValley && (N > 2 ? yLeftCenterAtCol[1] === yValley : rightPartnerComp === Number.NEGATIVE_INFINITY)
+            ? yMid
+            : yPeak;
+      }
+      yLeftCenterAtCol[0] = cy0;
+      yRightCenterAtCol[0] = cy0;
+    }
+
+    // Cột phải i = N - 1
+    const last = N - 1;
+    if (!isAsymptoteCol[last]) {
+      const compLast = parseNumericComparable(yLeftAtCol[last]);
+      const dirLast = intervalDirs[N - 2];
+      const leftPartnerY = yRightCenterAtCol[N - 2];
+      const leftPartnerIsExtremum = leftPartnerY === yPeak || leftPartnerY === yValley;
+
+      let cyLast = yMid;
+      if (compLast === Number.POSITIVE_INFINITY) {
+        cyLast = yPeak;
+      } else if (compLast === Number.NEGATIVE_INFINITY) {
+        cyLast = yValley;
+      } else if (dirLast === 'up') {
+        // Nếu đầu trái ở mức ĐÁY (yValley), đặt biên phải ở mức GIỮA (yMid) khi có ±∞/cực tiểu, hoặc ĐỈNH nếu đầu trái là GIỮA
+        cyLast = leftPartnerIsExtremum && leftPartnerY === yValley ? yMid : yPeak;
+      } else {
+        // Nếu đầu trái ở mức ĐỈNH (yPeak), đặt biên phải ở mức GIỮA (yMid) khi có +∞/cực đại, hoặc ĐÁY nếu đầu trái là GIỮA
+        cyLast = leftPartnerIsExtremum && leftPartnerY === yPeak ? yMid : yValley;
+      }
+      yLeftCenterAtCol[last] = cyLast;
+      yRightCenterAtCol[last] = cyLast;
+    }
+  }
+
+  // Bước 3: Ràng buộc cứng — CẤM mũi tên ngang (yStart !== yEnd) & ép đúng dấu y' trên từng khoảng
+  for (let k = 0; k < N - 1; k += 1) {
+    const dir = intervalDirs[k];
+    const startY = yRightCenterAtCol[k];
+    const endY = yLeftCenterAtCol[k + 1];
+    if (dir === 'up' && !(startY > endY)) {
+      if (endY <= yPeak + 1) {
+        yRightCenterAtCol[k] = yMid;
+        if (!isAsymptoteCol[k]) yLeftCenterAtCol[k] = yMid;
+      } else if (startY >= yValley - 1) {
+        yLeftCenterAtCol[k + 1] = yMid;
+        if (!isAsymptoteCol[k + 1]) yRightCenterAtCol[k + 1] = yMid;
+      } else {
+        yRightCenterAtCol[k] = yValley;
+        yLeftCenterAtCol[k + 1] = yPeak;
+        if (!isAsymptoteCol[k]) yLeftCenterAtCol[k] = yValley;
+        if (!isAsymptoteCol[k + 1]) yRightCenterAtCol[k + 1] = yPeak;
+      }
+    } else if (dir === 'down' && !(startY < endY)) {
+      if (endY >= yValley - 1) {
+        yRightCenterAtCol[k] = yMid;
+        if (!isAsymptoteCol[k]) yLeftCenterAtCol[k] = yMid;
+      } else if (startY <= yPeak + 1) {
+        yLeftCenterAtCol[k + 1] = yMid;
+        if (!isAsymptoteCol[k + 1]) yRightCenterAtCol[k + 1] = yMid;
+      } else {
+        yRightCenterAtCol[k] = yPeak;
+        yLeftCenterAtCol[k + 1] = yValley;
+        if (!isAsymptoteCol[k]) yLeftCenterAtCol[k] = yPeak;
+        if (!isAsymptoteCol[k + 1]) yRightCenterAtCol[k + 1] = yValley;
+      }
+    }
+  }
+
+  // Xuất các nhãn giá trị hàng y theo cao độ chuẩn Đỉnh / Giữa / Đáy đã kiểm định
+  for (let i = 0; i < N; i += 1) {
+    const cx = colX(i);
+    if (isAsymptoteCol[i]) {
       const leftLabel = formatMathSvgLabel(yLeftAtCol[i]);
       const rightLabel = formatMathSvgLabel(yRightAtCol[i]);
       if (leftLabel) {
         elements.push(
-          `<text x="${cx - 7}" y="${yCenterToBaseline(leftCY).toFixed(1)}" text-anchor="end" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(leftLabel)}</text>`
+          `<text x="${cx - 7}" y="${yCenterToBaseline(yLeftCenterAtCol[i]).toFixed(1)}" text-anchor="end" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(leftLabel)}</text>`
         );
       }
       if (rightLabel) {
         elements.push(
-          `<text x="${cx + 7}" y="${yCenterToBaseline(rightCY).toFixed(1)}" text-anchor="start" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(rightLabel)}</text>`
+          `<text x="${cx + 7}" y="${yCenterToBaseline(yRightCenterAtCol[i]).toFixed(1)}" text-anchor="start" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(rightLabel)}</text>`
         );
       }
     } else {
-      let hint: 'top' | 'bot' | 'mid' = 'mid';
-      if (i === 0) {
-        hint = intervalDirs[0] === 'up' ? 'bot' : 'top';
-      } else if (i === N - 1) {
-        hint = intervalDirs[N - 2] === 'up' ? 'top' : 'bot';
-      } else {
-        const leftDir = intervalDirs[i - 1];
-        const rightDir = intervalDirs[i];
-        if (leftDir === 'up' && rightDir === 'down') hint = 'top';
-        else if (leftDir === 'down' && rightDir === 'up') hint = 'bot';
-        else hint = 'mid';
-      }
       const label = formatMathSvgLabel(yLeftAtCol[i]);
-      const centerY = getYCenter(yLeftAtCol[i], hint);
-      yLeftCenterAtCol[i] = centerY;
-      yRightCenterAtCol[i] = centerY;
       if (label) {
         elements.push(
-          `<text x="${cx}" y="${yCenterToBaseline(centerY).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(label)}</text>`
+          `<text x="${cx}" y="${yCenterToBaseline(yLeftCenterAtCol[i]).toFixed(1)}" text-anchor="middle" font-family="Times New Roman, serif" font-size="14" fill="#0f172a">${escapeXml(label)}</text>`
         );
       }
     }
   }
 
-  // Vẽ các mũi tên biến thiên chéo nối giữa hai cột liên tiếp (1.3px, cách chữ >= 12px)
-  const safeGap = 12;
+  // Bước 4: Vẽ các mũi tên chéo ↗ / ↘ mảnh 1.3px, rút ngắn >= 14px từ tâm chữ hai đầu
   for (let k = 0; k < N - 1; k += 1) {
     const dir = intervalDirs[k];
     const leftLabel = formatMathSvgLabel(yRightAtCol[k]);
@@ -358,16 +573,43 @@ export function renderVariationTableSvg(data: VariationTableData): string {
     const leftW = leftLabel ? estimateSvgMathTextWidth(leftLabel, 14) : 0;
     const rightW = rightLabel ? estimateSvgMathTextWidth(rightLabel, 14) : 0;
 
-    const leftTextRightEdge = isAsymptoteCol[k] ? colX(k) + 7 + leftW : colX(k) + leftW / 2;
-    const rightTextLeftEdge = isAsymptoteCol[k + 1] ? colX(k + 1) - 7 - rightW : colX(k + 1) - rightW / 2;
+    const xStartCenter = isAsymptoteCol[k] ? colX(k) + 7 + leftW / 2 : colX(k);
+    const xEndCenter = isAsymptoteCol[k + 1] ? colX(k + 1) - 7 - rightW / 2 : colX(k + 1);
 
-    const startX = leftTextRightEdge + safeGap;
-    const endX = rightTextLeftEdge - safeGap;
+    let yStartCenter = yRightCenterAtCol[k];
+    let yEndCenter = yLeftCenterAtCol[k + 1];
+    // Đảm bảo tuyệt đối không bao giờ xảy ra mũi tên ngang yStart === yEnd
+    if (dir === 'up' && yStartCenter <= yEndCenter) {
+      yStartCenter = yValley;
+      yEndCenter = yPeak;
+    } else if (dir === 'down' && yStartCenter >= yEndCenter) {
+      yStartCenter = yPeak;
+      yEndCenter = yValley;
+    }
 
-    const startY = yRightCenterAtCol[k] ?? (dir === 'up' ? yBotCenter : yTopCenter);
-    const endY = yLeftCenterAtCol[k + 1] ?? (dir === 'up' ? yTopCenter : yBotCenter);
+    const dx = xEndCenter - xStartCenter;
+    const dy = yEndCenter - yStartCenter;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 20) continue;
 
-    if (endX - startX >= 10) {
+    const ux = dx / dist;
+    const uy = dy / dist;
+
+    let trimStart = Math.max(14, leftW / 2 + 10);
+    let trimEnd = Math.max(14, rightW / 2 + 10);
+    if (dist - trimStart - trimEnd < 18) {
+      const budget = Math.max(0, dist - 18);
+      const scale = budget / Math.max(1, trimStart + trimEnd);
+      trimStart = Math.max(12, trimStart * scale);
+      trimEnd = Math.max(12, trimEnd * scale);
+    }
+
+    const startX = xStartCenter + ux * trimStart;
+    const startY = yStartCenter + uy * trimStart;
+    const endX = xEndCenter - ux * trimEnd;
+    const endY = yEndCenter - uy * trimEnd;
+
+    if (endX - startX >= 10 && startY !== endY) {
       elements.push(
         `<line x1="${startX.toFixed(1)}" y1="${startY.toFixed(1)}" x2="${endX.toFixed(1)}" y2="${endY.toFixed(1)}" stroke="#1e293b" stroke-width="1.3" marker-end="url(#vt-arrow)"/>`
       );
