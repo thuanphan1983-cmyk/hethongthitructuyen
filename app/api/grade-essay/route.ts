@@ -7,8 +7,7 @@ import {
 } from '@/lib/adminAuth';
 import {
   GeminiApiError,
-  gradeStudentEssayBundleWithGemini,
-  type EssayGradeItemInput,
+  gradeEssayWithGemini,
 } from '@/lib/gemini';
 import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import { getEnvSupabaseCredentials, getSupabaseClient } from '@/lib/supabase';
@@ -262,61 +261,51 @@ export async function POST(request: NextRequest) {
         ...(submission.auto_score?.essay_grading || {}),
       };
 
-      // Tầng 2: Gom toàn bộ câu tự luận + ảnh bài làm của 1 học sinh vào 1 lượt tải ảnh + 1 lượt gọi Gemini
-      const bundleInputs: EssayGradeItemInput[] = await Promise.all(
-        targetEssayQuestions.map(async (eq): Promise<EssayGradeItemInput> => {
-          const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
-          const rubricSum = rubric.reduce((acc, step) => acc + (Number(step.points) || 0), 0);
-          const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
-          const imageUrls = Array.isArray(submission!.essay_images?.[eq.id])
-            ? submission!.essay_images[eq.id]
-            : [];
+      for (const eq of targetEssayQuestions) {
+        const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+        const rubricSum = rubric.reduce((acc, step) => acc + (Number(step.points) || 0), 0);
+        const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+        const imageUrls = Array.isArray(submission.essay_images?.[eq.id])
+          ? submission.essay_images[eq.id]
+          : [];
 
-          if (imageUrls.length === 0) {
-            return {
-              questionId: eq.id,
-              questionNumber: eq.question_number,
-              questionPrompt: eq.content?.prompt || '',
-              solution: eq.answer?.solution || '',
-              rubric,
-              maxScore,
-              imageParts: [],
-            };
-          }
-
-          const fetchedParts = await Promise.all(imageUrls.map((url) => fetchImageUrlAsPart(url)));
-          const validImageParts = fetchedParts.filter((p): p is Part => p !== null);
-
-          if (validImageParts.length === 0) {
-            throw new GeminiApiError(
-              `Không tải được ảnh bài làm từ Storage cho câu tự luận ${eq.question_number}.`,
-              500
-            );
-          }
-
-          return {
-            questionId: eq.id,
-            questionNumber: eq.question_number,
-            questionPrompt: eq.content?.prompt || '',
-            solution: eq.answer?.solution || '',
-            rubric,
-            maxScore,
-            imageParts: validImageParts,
+        if (imageUrls.length === 0) {
+          updatedEssayGrading[eq.id] = {
+            question_id: eq.id,
+            question_number: eq.question_number,
+            score: 0,
+            max_score: maxScore,
+            overall_comment: 'Học sinh chưa nộp ảnh bài làm cho câu hỏi này.',
+            steps: [],
+            graded_at: new Date().toISOString(),
           };
-        })
-      );
+          continue;
+        }
 
-      const bundleResult = await gradeStudentEssayBundleWithGemini({
-        items: bundleInputs,
-        teacherId: effectiveTeacherId,
-        apiKey: effectiveGeminiKey,
-        apiKeys: effectiveGeminiKeys,
-        allowSystemKeyFallback,
-      });
+        const fetchedParts = await Promise.all(imageUrls.map((url) => fetchImageUrlAsPart(url)));
+        const validImageParts = fetchedParts.filter((p): p is Part => p !== null);
 
-      Object.entries(bundleResult.gradings).forEach(([eqId, graded]) => {
-        updatedEssayGrading[eqId] = graded;
-      });
+        if (validImageParts.length === 0) {
+          throw new GeminiApiError(
+            `Không tải được ảnh bài làm từ Storage cho câu tự luận ${eq.question_number}.`,
+            500
+          );
+        }
+
+        updatedEssayGrading[eq.id] = await gradeEssayWithGemini({
+          questionId: eq.id,
+          questionNumber: eq.question_number,
+          questionPrompt: eq.content?.prompt || '',
+          solution: eq.answer?.solution || '',
+          rubric,
+          maxScore,
+          imageParts: validImageParts,
+          teacherId: effectiveTeacherId,
+          apiKey: effectiveGeminiKey,
+          apiKeys: effectiveGeminiKeys,
+          allowSystemKeyFallback,
+        });
+      }
 
       const rawAutoScore = gradeObjectiveQuestions(
         questions,
@@ -369,53 +358,42 @@ export async function POST(request: NextRequest) {
         auto_score: recomputedAutoScore,
         final_score: finalScore,
         submission: updatedSubmission,
-        gradedModel: bundleResult.gradedModel,
-        usedPythonTool: bundleResult.usedPythonTool,
-        isFlashFallback: bundleResult.isFlashFallback,
-        fallbackBadge: bundleResult.fallbackBadge,
       });
     }
 
-    // Trường hợp 2: Chấm gom nhiều câu (Local DB mode) hoặc chấm 1 câu trực tiếp từ payload
+    // Trường hợp 2: Chấm danh sách câu trực tiếp (Local DB mode)
     if (Array.isArray(body.items) && body.items.length > 0) {
-      const bundleInputs: EssayGradeItemInput[] = await Promise.all(
-        body.items.map(async (item, idx) => {
-          const rubric = Array.isArray(item.rubric) ? item.rubric : [];
-          const maxScore =
-            Number(item.maxScore) ||
-            rubric.reduce((sum, r) => sum + (Number(r.points) || 0), 0) ||
-            1;
-          const urls = Array.isArray(item.imageUrls) ? item.imageUrls : [];
-          const fetchedParts = await Promise.all(urls.map((u) => fetchImageUrlAsPart(u)));
-          const validImageParts = fetchedParts.filter((p): p is Part => p !== null);
+      const gradings: Record<string, EssayQuestionGrade> = {};
 
-          return {
-            questionId: item.questionId,
-            questionNumber: Number(item.questionNumber) || idx + 1,
-            questionPrompt: item.questionPrompt || '',
-            solution: item.solution || '',
-            rubric,
-            maxScore,
-            imageParts: validImageParts,
-          };
-        })
-      );
+      for (let idx = 0; idx < body.items.length; idx += 1) {
+        const item = body.items[idx];
+        const rubric = Array.isArray(item.rubric) ? item.rubric : [];
+        const maxScore =
+          Number(item.maxScore) ||
+          rubric.reduce((sum, r) => sum + (Number(r.points) || 0), 0) ||
+          1;
+        const urls = Array.isArray(item.imageUrls) ? item.imageUrls : [];
+        const fetchedParts = await Promise.all(urls.map((u) => fetchImageUrlAsPart(u)));
+        const validImageParts = fetchedParts.filter((p): p is Part => p !== null);
 
-      const bundleResult = await gradeStudentEssayBundleWithGemini({
-        items: bundleInputs,
-        teacherId: effectiveTeacherId,
-        apiKey: effectiveGeminiKey,
-        apiKeys: effectiveGeminiKeys,
-        allowSystemKeyFallback,
-      });
+        gradings[item.questionId] = await gradeEssayWithGemini({
+          questionId: item.questionId,
+          questionNumber: Number(item.questionNumber) || idx + 1,
+          questionPrompt: item.questionPrompt || '',
+          solution: item.solution || '',
+          rubric,
+          maxScore,
+          imageParts: validImageParts,
+          teacherId: effectiveTeacherId,
+          apiKey: effectiveGeminiKey,
+          apiKeys: effectiveGeminiKeys,
+          allowSystemKeyFallback,
+        });
+      }
 
       return NextResponse.json({
         success: true,
-        gradings: bundleResult.gradings,
-        gradedModel: bundleResult.gradedModel,
-        usedPythonTool: bundleResult.usedPythonTool,
-        isFlashFallback: bundleResult.isFlashFallback,
-        fallbackBadge: bundleResult.fallbackBadge,
+        gradings,
       });
     }
 
@@ -423,7 +401,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           error:
-            'Thiếu thông tin chấm bài: cần submissionId, items hoặc (questionPrompt + rubric + imageUrls).',
+            'Thiếu thông tin chấm bài: cần submissionId hoặc (questionPrompt + imageUrls).',
         },
         { status: 400 }
       );
@@ -448,18 +426,14 @@ export async function POST(request: NextRequest) {
       1;
 
     const singleQId = body.questionId || 'direct';
-    const singleBundle = await gradeStudentEssayBundleWithGemini({
-      items: [
-        {
-          questionId: singleQId,
-          questionNumber: Number(body.questionNumber) || 1,
-          questionPrompt: body.questionPrompt,
-          solution: body.solution || '',
-          rubric,
-          maxScore,
-          imageParts: validImageParts,
-        },
-      ],
+    const grading = await gradeEssayWithGemini({
+      questionId: singleQId,
+      questionNumber: Number(body.questionNumber) || 1,
+      questionPrompt: body.questionPrompt,
+      solution: body.solution || '',
+      rubric,
+      maxScore,
+      imageParts: validImageParts,
       teacherId: effectiveTeacherId,
       apiKey: effectiveGeminiKey,
       apiKeys: effectiveGeminiKeys,
@@ -468,11 +442,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      grading: singleBundle.gradings[singleQId],
-      gradedModel: singleBundle.gradedModel,
-      usedPythonTool: singleBundle.usedPythonTool,
-      isFlashFallback: singleBundle.isFlashFallback,
-      fallbackBadge: singleBundle.fallbackBadge,
+      grading,
     });
   } catch (error) {
     console.error('Lỗi /api/grade-essay:', error);

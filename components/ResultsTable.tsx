@@ -18,9 +18,6 @@ import {
   RefreshCw,
   ShieldAlert,
   Unlock,
-  Pause,
-  Play,
-  Clock,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
@@ -42,12 +39,9 @@ import {
 } from '@/lib/db';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import {
-  GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
   isDailyQuotaExhaustedError,
-  isRateLimitOrOverloadMessage,
   sanitizeFriendlyErrorMessage,
 } from '@/lib/geminiError';
-import { compressHandwritingToBase64 } from '@/lib/imageCompression';
 import type {
   ClassRecord,
   EssayQuestionGrade,
@@ -60,65 +54,14 @@ interface ResultsTableProps {
   examId: string;
 }
 
-interface BatchGradingState {
-  queue: SubmissionRecord[];
-  nextIndex: number;
-  savedCount: number;
-  total: number;
-  currentStudentName: string;
-  phase: 'grading' | 'pacing' | 'cooldown' | 'paused';
-  cooldownSeconds: number;
-  lastError?: string;
-}
-
-const AUTO_PACING_MS = 3000;
-const COOLDOWN_SECONDS = 45;
-
-class EssayGradeHttpError extends Error {
-  status: number;
-  code?: string;
-
-  constructor(message: string, status: number, code?: string) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
-function isCooldownEligibleError(err: unknown): boolean {
-  if (isDailyQuotaExhaustedError(err)) {
-    return false;
-  }
-  if (err instanceof EssayGradeHttpError) {
-    if (err.status === 401 || err.status === 403 || err.code === 'MISSING_TEACHER_GEMINI_KEY') {
-      return false;
-    }
-    if (err.status === 429 || err.status === 503 || err.status === 504 || err.status >= 500) {
-      return true;
-    }
-  }
-  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
-  if (/api key|không hợp lệ|chưa lưu google gemini/i.test(msg)) return false;
-  return (
-    isRateLimitOrOverloadMessage(msg) ||
-    msg.includes('504') ||
-    msg.includes('quá tải') ||
-    msg.includes('hạn mức') ||
-    msg.includes('network') ||
-    msg.includes('fetch') ||
-    msg.includes('timeout') ||
-    msg.includes('abort')
-  );
-}
-
-async function postGradeEssayOnce<T>(body: Record<string, unknown>): Promise<T> {
+async function postGradeEssayRequest<T>(body: Record<string, unknown>): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
   if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) {
     headers['x-gemini-api-key'] = body.geminiApiKey.trim();
   }
-  const response = await fetch('/api/submissions/grade-essay', {
+  const response = await fetch('/api/grade-essay', {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -132,13 +75,13 @@ async function postGradeEssayOnce<T>(body: Record<string, unknown>): Promise<T> 
   if (!response.ok) {
     const cleanErr = sanitizeFriendlyErrorMessage(
       {
-        message: payload.error || `Lỗi chấm bài tự luận bằng AI (HTTP ${response.status}).`,
+        message: payload.error || `Không thể chấm tự luận AI (HTTP ${response.status}).`,
         status: response.status,
         code: payload.code,
       },
-      `Lỗi chấm bài tự luận bằng AI (HTTP ${response.status}).`
+      `Không thể chấm tự luận AI (HTTP ${response.status}). Giáo viên vẫn có thể chấm tay trực tiếp.`
     );
-    throw new EssayGradeHttpError(cleanErr, response.status, payload.code);
+    throw new Error(cleanErr);
   }
 
   return payload;
@@ -181,35 +124,12 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const [savingManual, setSavingManual] = useState(false);
   const [regradingId, setRegradingId] = useState<string | null>(null);
   const [modalNotice, setModalNotice] = useState<string | null>(null);
-  const [batchState, setBatchState] = useState<BatchGradingState | null>(null);
-  const batchPausedRef = useRef(false);
-  const pacingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pacingResolveRef = useRef<(() => void) | null>(null);
-  const cooldownTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [batchGradingProgress, setBatchGradingProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
   const [tableNotice, setTableNotice] = useState<string | null>(null);
   const [unlockingId, setUnlockingId] = useState<string | null>(null);
-
-  const clearBatchTimers = useCallback(() => {
-    if (pacingTimerRef.current) {
-      clearTimeout(pacingTimerRef.current);
-      pacingTimerRef.current = null;
-    }
-    if (pacingResolveRef.current) {
-      pacingResolveRef.current();
-      pacingResolveRef.current = null;
-    }
-    if (cooldownTimerRef.current) {
-      clearInterval(cooldownTimerRef.current);
-      cooldownTimerRef.current = null;
-    }
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      batchPausedRef.current = true;
-      clearBatchTimers();
-    };
-  }, [clearBatchTimers]);
 
   const loadResults = useCallback(async () => {
     setLoading(true);
@@ -401,11 +321,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     }
   };
 
-  const gradeLocalSubmissionBundled = async (
+  const gradeLocalSubmission = async (
     targetSub: SubmissionRecord,
     geminiApiKey: string | null,
     questionId?: string
-  ): Promise<{ updatedSub: SubmissionRecord; fallbackBadge?: string }> => {
+  ): Promise<SubmissionRecord> => {
     const targetQuestions = questionId
       ? essayQuestions.filter((q) => q.id === questionId)
       : essayQuestions;
@@ -414,55 +334,44 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       ...(targetSub.auto_score?.essay_grading || {}),
     };
 
-    // Tầng 1 & Tầng 2: Nén ảnh inline (1280px, JPEG 0.82) và gom toàn bộ câu tự luận của 1 học sinh vào 1 lượt gọi API
-    const bundledItems = await Promise.all(
-      targetQuestions.map(async (eq) => {
-        const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
-        const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
-        const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
-        const rawImgs = targetSub.essay_images?.[eq.id] || [];
+    for (const eq of targetQuestions) {
+      const rubric = Array.isArray(eq.answer?.rubric) ? eq.answer.rubric : [];
+      const rubricSum = rubric.reduce((acc, r) => acc + (Number(r.points) || 0), 0);
+      const maxScore = rubricSum > 0 ? rubricSum : Number(eq.points) || 1;
+      const imgs = targetSub.essay_images?.[eq.id] || [];
 
-        const preparedImgs = await Promise.all(
-          rawImgs.map(async (imgSrc) => {
-            if (imgSrc.startsWith('data:image/')) {
-              try {
-                return await compressHandwritingToBase64(imgSrc, 1280, 0.82);
-              } catch {
-                return imgSrc;
-              }
-            }
-            return imgSrc;
-          })
-        );
-
-        return {
-          questionId: eq.id,
-          questionNumber: eq.question_number,
-          questionPrompt: eq.content?.prompt || '',
-          solution: eq.answer?.solution || '',
-          rubric,
-          maxScore,
-          imageUrls: preparedImgs,
+      if (imgs.length === 0) {
+        updatedEssayGrading[eq.id] = {
+          question_id: eq.id,
+          question_number: eq.question_number,
+          score: 0,
+          max_score: maxScore,
+          overall_comment: 'Học sinh chưa nộp ảnh bài làm cho câu hỏi này.',
+          steps: [],
+          graded_at: new Date().toISOString(),
         };
-      })
-    );
+        continue;
+      }
 
-    const data = await postGradeEssayOnce<{
-      gradings?: Record<string, EssayQuestionGrade>;
-      fallbackBadge?: string;
-      error?: string;
-    }>({
-      items: bundledItems,
-      ...(geminiApiKey ? { geminiApiKey } : {}),
-    });
+      const data = await postGradeEssayRequest<{
+        grading?: EssayQuestionGrade;
+        error?: string;
+      }>({
+        questionId: eq.id,
+        questionNumber: eq.question_number,
+        questionPrompt: eq.content?.prompt || '',
+        solution: eq.answer?.solution || '',
+        rubric,
+        maxScore,
+        imageUrls: imgs,
+        ...(geminiApiKey ? { geminiApiKey } : {}),
+      });
 
-    if (!data.gradings) {
-      throw new Error(data.error || 'Lỗi chấm bài tự luận AI.');
+      if (!data.grading) {
+        throw new Error(data.error || 'Không nhận được kết quả chấm gợi ý từ AI.');
+      }
+      updatedEssayGrading[eq.id] = data.grading;
     }
-
-    Object.entries(data.gradings).forEach(([eqId, grading]) => {
-      if (grading) updatedEssayGrading[eqId] = grading;
-    });
 
     const rawRecomputed = gradeObjectiveQuestions(
       questions,
@@ -474,7 +383,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     const recomputedAuto = preserveSubmissionAntiCheat(rawRecomputed, targetSub);
     const recomputedFinal = computeFinalScore(recomputedAuto);
 
-    const updatedSub = await updateSubmissionScore(null, targetSub.id, {
+    return updateSubmissionScore(null, targetSub.id, {
       auto_score: recomputedAuto,
       final_score: recomputedFinal,
       status: 'graded',
@@ -482,8 +391,6 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       penalty_percent: recomputedAuto.penalty_percent ?? 0,
       violation_note: recomputedAuto.violation_note || null,
     });
-
-    return { updatedSub, fallbackBadge: data.fallbackBadge };
   };
 
   const handleRegradeWithAI = async (submissionId: string, questionId?: string) => {
@@ -494,22 +401,19 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       !geminiApiKey
     ) {
       openGeminiKeyModal(
-        'Vui lòng nhập và kiểm tra Google Gemini API Key cá nhân (4 bước, miễn phí) trước khi sử dụng tính năng Chấm tự luận AI.'
+        'Vui lòng lưu Google Gemini API Key cá nhân trước khi sử dụng gợi ý chấm AI. Bạn vẫn có thể nhập điểm tay trực tiếp.'
       );
       return;
     }
 
     setRegradingId(questionId || submissionId);
-    setModalNotice(
-      'Đang chấm tự luận bằng Gemini 2.5 Pro + Python (tự động retry ngầm 5s & dự phòng Flash nếu quá tải)...'
-    );
+    setModalNotice('Đang gửi bài làm sang Gemini AI để lấy điểm gợi ý và nhận xét...');
     try {
       if (db) {
         const browserCreds =
           dbProvider === 'supabase' ? getBrowserSavedSupabaseCredentials() : null;
-        const payload = await postGradeEssayOnce<{
+        const payload = await postGradeEssayRequest<{
           submission?: SubmissionRecord;
-          fallbackBadge?: string;
           error?: string;
         }>({
           submissionId,
@@ -521,7 +425,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         });
 
         if (!payload.submission) {
-          throw new Error(payload.error || 'Lỗi chấm lại bằng AI.');
+          throw new Error(payload.error || 'Không nhận được kết quả chấm gợi ý từ AI.');
         }
 
         const refreshed = payload.submission;
@@ -563,9 +467,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           }
           setManualScores(nextScores);
           setModalNotice(
-            `Gemini AI đã chấm xong${
-              payload.fallbackBadge ? ` (${payload.fallbackBadge})` : ''
-            } và lưu vào Database.`
+            'Gemini AI đã gợi ý điểm và nhận xét xong. Giáo viên có thể kiểm tra và chỉnh sửa điểm tay bên dưới.'
           );
         }
         return;
@@ -578,11 +480,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           : submissions.find((s) => s.id === submissionId);
       if (!targetSub) throw new Error('Không tìm thấy bài nộp.');
 
-      const { updatedSub, fallbackBadge } = await gradeLocalSubmissionBundled(
-        targetSub,
-        geminiApiKey,
-        questionId
-      );
+      const updatedSub = await gradeLocalSubmission(targetSub, geminiApiKey, questionId);
 
       setSubmissions((prev) =>
         prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
@@ -596,30 +494,26 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         }
         setManualScores(nextScores);
         setModalNotice(
-          `Gemini AI đã chấm xong${
-            fallbackBadge ? ` (${fallbackBadge})` : ''
-          } và lưu vào Database.`
+          'Gemini AI đã gợi ý điểm và nhận xét xong. Giáo viên có thể kiểm tra và chỉnh sửa điểm tay bên dưới.'
         );
       }
     } catch (err) {
-      const msg = sanitizeFriendlyErrorMessage(err, 'Lỗi khi gọi AI chấm lại.');
+      const msg = sanitizeFriendlyErrorMessage(err, 'Không thể gọi AI chấm tự luận.');
       if (
         isDailyQuotaExhaustedError(err) ||
         /chưa lưu google gemini api key|gemini api key cá nhân/i.test(msg)
       ) {
         openGeminiKeyModal(msg);
       }
-      setModalNotice(msg);
+      setModalNotice(`${msg} Giáo viên vẫn có thể sửa/nhập điểm tay trực tiếp bên dưới.`);
     } finally {
       setRegradingId(null);
     }
   };
 
-  const runBatchQueue = async (
-    queue: SubmissionRecord[],
-    startIndex: number,
-    initialSavedCount: number
-  ) => {
+  const handleBatchGradePending = async () => {
+    if (pendingSubmissions.length === 0 || batchGradingProgress) return;
+
     const geminiApiKey = getSavedGeminiKey(teacherSession?.teacherId);
     if (
       teacherSession?.role === 'teacher' &&
@@ -627,53 +521,28 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       !geminiApiKey
     ) {
       openGeminiKeyModal(
-        'Vui lòng nhập và kiểm tra Google Gemini API Key cá nhân (4 bước, miễn phí) trước khi Chấm tự luận AI hàng loạt.'
+        'Vui lòng lưu Google Gemini API Key cá nhân trước khi Chấm AI hàng loạt. Bạn vẫn có thể mở từng bài để chấm tay trực tiếp.'
       );
-      setBatchState(null);
       return;
     }
 
+    const queue = [...pendingSubmissions];
     const browserCreds =
       dbProvider === 'supabase' ? getBrowserSavedSupabaseCredentials() : null;
 
-    clearBatchTimers();
-    batchPausedRef.current = false;
     setTableNotice(null);
+    let savedCount = 0;
+    let stoppedError: string | null = null;
 
-    let savedCount = initialSavedCount;
-
-    for (let i = startIndex; i < queue.length; i += 1) {
+    for (let i = 0; i < queue.length; i += 1) {
       const sub = queue[i];
       const studentName = getSubmissionDisplayStudent(sub).fullName;
-
-      if (batchPausedRef.current) {
-        setBatchState({
-          queue,
-          nextIndex: i,
-          savedCount,
-          total: queue.length,
-          currentStudentName: studentName,
-          phase: 'paused',
-          cooldownSeconds: 0,
-        });
-        return;
-      }
-
-      setBatchState({
-        queue,
-        nextIndex: i,
-        savedCount,
-        total: queue.length,
-        currentStudentName: studentName,
-        phase: 'grading',
-        cooldownSeconds: 0,
-      });
+      setBatchGradingProgress({ current: i + 1, total: queue.length });
 
       try {
         if (db) {
-          const payload = await postGradeEssayOnce<{
+          const payload = await postGradeEssayRequest<{
             submission?: SubmissionRecord;
-            fallbackBadge?: string;
             error?: string;
           }>({
             submissionId: sub.id,
@@ -683,7 +552,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
               : {}),
           });
           if (!payload.submission) {
-            throw new Error(payload.error || 'Lỗi chấm tự luận AI.');
+            throw new Error(payload.error || 'Không nhận được kết quả chấm gợi ý từ AI.');
           }
           const refreshed = payload.submission;
           setSubmissions((prev) =>
@@ -702,160 +571,42 @@ export function ResultsTable({ examId }: ResultsTableProps) {
             )
           );
         } else {
-          const { updatedSub } = await gradeLocalSubmissionBundled(sub, geminiApiKey);
+          const updatedSub = await gradeLocalSubmission(sub, geminiApiKey);
           setSubmissions((prev) =>
             prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
           );
         }
-
         savedCount += 1;
-
-        if (batchPausedRef.current) {
-          const nextIdx = Math.min(queue.length, i + 1);
-          const nextName =
-            nextIdx < queue.length
-              ? getSubmissionDisplayStudent(queue[nextIdx]).fullName
-              : studentName;
-          setBatchState({
-            queue,
-            nextIndex: nextIdx,
-            savedCount,
-            total: queue.length,
-            currentStudentName: nextName,
-            phase: 'paused',
-            cooldownSeconds: 0,
-          });
-          return;
-        }
-
-        // Tầng 2: Auto-Pacing 3000ms (3 giây) giữa các bài học sinh liên tiếp
-        if (i < queue.length - 1) {
-          setBatchState({
-            queue,
-            nextIndex: i + 1,
-            savedCount,
-            total: queue.length,
-            currentStudentName: getSubmissionDisplayStudent(queue[i + 1]).fullName,
-            phase: 'pacing',
-            cooldownSeconds: Math.ceil(AUTO_PACING_MS / 1000),
-          });
-          await new Promise<void>((resolve) => {
-            pacingResolveRef.current = resolve;
-            pacingTimerRef.current = setTimeout(() => {
-              pacingTimerRef.current = null;
-              pacingResolveRef.current = null;
-              resolve();
-            }, AUTO_PACING_MS);
-          });
-        }
       } catch (err) {
-        const errMsg = sanitizeFriendlyErrorMessage(err, 'Lỗi kết nối.');
-        if (isDailyQuotaExhaustedError(err)) {
-          clearBatchTimers();
-          setBatchState({
-            queue,
-            nextIndex: i,
-            savedCount,
-            total: queue.length,
-            currentStudentName: studentName,
-            phase: 'paused',
-            cooldownSeconds: 0,
-            lastError: GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
-          });
-          setTableNotice(GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE);
-          openGeminiKeyModal(GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE);
-          return;
+        const cleanMsg = sanitizeFriendlyErrorMessage(
+          err,
+          `Lỗi khi chấm bài em ${studentName}.`
+        );
+        if (
+          isDailyQuotaExhaustedError(err) ||
+          /hết hạn mức|chưa lưu google gemini|api key/i.test(cleanMsg)
+        ) {
+          stoppedError = cleanMsg;
+          break;
         }
-        if (/chưa lưu google gemini api key|gemini api key cá nhân/i.test(errMsg)) {
-          openGeminiKeyModal(errMsg);
-          setBatchState(null);
-          return;
-        }
-
-        // Tầng 4: Điểm dừng an toàn & Tự động đếm ngược 45 giây nếu cả 2 model đều bị giới hạn / nghẽn mạng
-        if (isCooldownEligibleError(err)) {
-          let remain = COOLDOWN_SECONDS;
-          setBatchState({
-            queue,
-            nextIndex: i,
-            savedCount,
-            total: queue.length,
-            currentStudentName: studentName,
-            phase: 'cooldown',
-            cooldownSeconds: remain,
-            lastError: errMsg,
-          });
-
-          cooldownTimerRef.current = setInterval(() => {
-            remain -= 1;
-            if (remain <= 0) {
-              clearBatchTimers();
-              void runBatchQueue(queue, i, savedCount);
-              return;
-            }
-            setBatchState((prev) =>
-              prev && prev.phase === 'cooldown'
-                ? { ...prev, cooldownSeconds: remain }
-                : prev
-            );
-          }, 1000);
-          return;
-        }
-
-        // Lỗi dữ liệu riêng lẻ của 1 bài -> giữ tiến trình tiếp tục sau 1s
-        setTableNotice(`Bài em ${studentName} gặp lỗi (${errMsg}); đang tiếp tục các bài còn lại.`);
+        stoppedError = `Bài em ${studentName}: ${cleanMsg}`;
       }
     }
 
-    clearBatchTimers();
-    if (db) {
+    if (db && savedCount > 0) {
       await loadResults();
     }
-    setBatchState(null);
-    setTableNotice(
-      `Đã chấm tự luận AI và lưu vào Database hoàn tất cho ${savedCount}/${queue.length} bài.`
-    );
-  };
+    setBatchGradingProgress(null);
 
-  const handleBatchGradePending = () => {
-    if (pendingSubmissions.length === 0) return;
-    if (batchState && (batchState.phase === 'grading' || batchState.phase === 'pacing')) {
-      return;
-    }
-    const queue = [...pendingSubmissions];
-    void runBatchQueue(queue, 0, 0);
-  };
-
-  const handleResumeBatchNow = () => {
-    if (!batchState) return;
-    const { queue, nextIndex, savedCount } = batchState;
-    clearBatchTimers();
-    void runBatchQueue(queue, nextIndex, savedCount);
-  };
-
-  const handlePauseBatch = () => {
-    batchPausedRef.current = true;
-    clearBatchTimers();
-    setBatchState((prev) =>
-      prev
-        ? {
-            ...prev,
-            phase: 'paused',
-            cooldownSeconds: 0,
-          }
-        : null
-    );
-  };
-
-  const handleCancelBatch = () => {
-    batchPausedRef.current = true;
-    clearBatchTimers();
-    if (batchState && batchState.savedCount > 0) {
+    if (stoppedError) {
       setTableNotice(
-        `Đã lưu an toàn ${batchState.savedCount}/${batchState.total} bài đã chấm vào Database.`
+        `Đã chấm AI ${savedCount}/${queue.length} bài. ${stoppedError} Giáo viên có thể bấm "Xem bài & Sửa điểm" để chấm tay trực tiếp các bài còn lại.`
+      );
+    } else {
+      setTableNotice(
+        `Đã chấm gợi ý AI xong ${savedCount}/${queue.length} bài. Giáo viên có thể xem lại và chỉnh sửa điểm tay nếu cần.`
       );
     }
-    setBatchState(null);
   };
 
   const handleUnlockSubmission = async (sub: SubmissionRecord) => {
@@ -1006,16 +757,14 @@ export function ResultsTable({ examId }: ResultsTableProps) {
             <button
               type="button"
               onClick={handleBatchGradePending}
-              disabled={Boolean(batchState && batchState.phase !== 'paused')}
+              disabled={batchGradingProgress !== null}
               className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60 shadow-sm"
             >
-              {batchState && batchState.phase !== 'paused' ? (
+              {batchGradingProgress ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>
-                    {batchState.phase === 'cooldown'
-                      ? `Tạm nghỉ ${batchState.cooldownSeconds}s...`
-                      : `Đang chấm AI (${batchState.nextIndex + 1}/${batchState.total})...`}
+                    Đang chấm AI ({batchGradingProgress.current}/{batchGradingProgress.total})...
                   </span>
                 </>
               ) : (
@@ -1029,7 +778,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           <button
             type="button"
             onClick={loadResults}
-            disabled={Boolean(batchState && batchState.phase !== 'paused')}
+            disabled={batchGradingProgress !== null}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
           >
             <RefreshCw className="h-4 w-4" />
@@ -1046,112 +795,6 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           </button>
         </div>
       </div>
-
-      {/* Thanh tiến trình trực tiếp & Tầng 4 đồng hồ đếm ngược 45s */}
-      {batchState && (
-        <div
-          className={`rounded-2xl border p-4 shadow-sm space-y-3 ${
-            batchState.phase === 'cooldown' || batchState.phase === 'paused'
-              ? 'border-amber-300 bg-amber-50/90'
-              : 'border-blue-200 bg-blue-50/80'
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              {batchState.phase === 'cooldown' ? (
-                <Clock className="h-5 w-5 text-amber-600 shrink-0 animate-pulse" />
-              ) : batchState.phase === 'paused' ? (
-                <Pause className="h-5 w-5 text-amber-700 shrink-0" />
-              ) : (
-                <Loader2 className="h-5 w-5 text-blue-600 shrink-0 animate-spin" />
-              )}
-              <div className="text-xs sm:text-sm font-semibold text-slate-900">
-                {batchState.phase === 'cooldown' ? (
-                  <span className="text-amber-950">
-                    Tạm nghỉ <span className="font-mono font-bold text-red-700">{batchState.cooldownSeconds}s</span> để Google nhả hạn mức, hệ thống sẽ tự động chấm tiếp từ bài {batchState.nextIndex + 1} ({batchState.currentStudentName})...{' '}
-                    <span className="font-normal text-amber-800">
-                      (Đã lưu {batchState.savedCount}/{batchState.total} bài)
-                    </span>
-                  </span>
-                ) : batchState.phase === 'paused' ? (
-                  <span className="text-amber-950">
-                    Đã tạm dừng ở bài {batchState.nextIndex + 1}/{batchState.total} ({batchState.currentStudentName}). Đã lưu {batchState.savedCount} bài vào Database.
-                  </span>
-                ) : batchState.phase === 'pacing' ? (
-                  <span>
-                    Đang điều tiết nhịp 3s sang bài em {batchState.currentStudentName} ({batchState.nextIndex + 1}/{batchState.total})... Đã lưu {batchState.savedCount} bài.
-                  </span>
-                ) : (
-                  <span>
-                    Đang chấm bài em {batchState.currentStudentName} ({batchState.nextIndex + 1}/{batchState.total})... Đã lưu {batchState.savedCount} bài.
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2">
-              {(batchState.phase === 'cooldown' || batchState.phase === 'paused') && (
-                <button
-                  type="button"
-                  onClick={handleResumeBatchNow}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 shadow-sm"
-                >
-                  <Play className="h-3.5 w-3.5" />
-                  <span>
-                    {batchState.phase === 'paused'
-                      ? `Chấm tiếp từ bài ${batchState.nextIndex + 1}`
-                      : 'Tiếp tục ngay'}
-                  </span>
-                </button>
-              )}
-              {batchState.phase !== 'paused' && (
-                <button
-                  type="button"
-                  onClick={handlePauseBatch}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                >
-                  <Pause className="h-3.5 w-3.5" />
-                  <span>Tạm dừng</span>
-                </button>
-              )}
-              {batchState.phase === 'paused' && (
-                <button
-                  type="button"
-                  onClick={handleCancelBatch}
-                  className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>Kết thúc</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-            <div className="space-y-1">
-              <div className="h-2 w-full rounded-full bg-white/80 border border-slate-200 overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    batchState.phase === 'cooldown' || batchState.phase === 'paused'
-                      ? 'bg-amber-500'
-                      : 'bg-blue-600'
-                  }`}
-                  style={{
-                    width: `${
-                      batchState.total > 0
-                        ? Math.min(100, Math.round((batchState.savedCount / batchState.total) * 100))
-                        : 0
-                    }%`,
-                  }}
-                />
-              </div>
-              {batchState.lastError && batchState.phase === 'paused' && (
-                <p className="text-xs text-rose-700 font-medium pt-1">
-                  {batchState.lastError}
-                </p>
-              )}
-            </div>
-        </div>
-      )}
 
       {tableNotice && (
         <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-800">
@@ -1810,24 +1453,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <h3 className="text-sm font-bold text-indigo-950 flex items-center gap-1.5">
                                 <Sparkles className="h-4 w-4 text-indigo-600" />
-                                <span>Kết quả chấm chi tiết của Gemini AI</span>
+                                <span>Gợi ý chấm từ Gemini AI</span>
                               </h3>
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                {currentEssayGrade.fallback_badge && (
-                                  <span
-                                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
-                                      currentEssayGrade.fallback_badge.includes('Flash')
-                                        ? 'bg-sky-50 text-sky-800 border-sky-200'
-                                        : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    }`}
-                                  >
-                                    {currentEssayGrade.fallback_badge}
-                                  </span>
-                                )}
-                                <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-800">
-                                  AI chấm: {currentEssayGrade.score} / {currentEssayGrade.max_score} đ
-                                </span>
-                              </div>
+                              <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-800">
+                                AI gợi ý: {currentEssayGrade.score} / {currentEssayGrade.max_score} đ
+                              </span>
                             </div>
 
                             {currentEssayGrade.overall_comment && (
@@ -1836,34 +1466,37 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                               </div>
                             )}
 
-                            <div className="space-y-2">
-                              {currentEssayGrade.steps.map((st, sIdx) => (
-                                <div
-                                  key={sIdx}
-                                  className="rounded-lg border border-slate-200 p-2.5 text-xs space-y-1"
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="font-bold text-slate-900">
-                                      {st.step}: <MathRenderer content={st.description} inline />
-                                    </span>
-                                    <span
-                                      className={`shrink-0 rounded px-2 py-0.5 font-bold ${
-                                        st.status === 'correct'
-                                          ? 'bg-emerald-100 text-emerald-800'
-                                          : st.status === 'partial'
-                                          ? 'bg-amber-100 text-amber-800'
-                                          : 'bg-rose-100 text-rose-800'
-                                      }`}
+                            {Array.isArray(currentEssayGrade.steps) &&
+                              currentEssayGrade.steps.length > 0 && (
+                                <div className="space-y-2">
+                                  {currentEssayGrade.steps.map((st, sIdx) => (
+                                    <div
+                                      key={sIdx}
+                                      className="rounded-lg border border-slate-200 p-2.5 text-xs space-y-1"
                                     >
-                                      {st.earned_points} / {st.max_points} đ
-                                    </span>
-                                  </div>
-                                  <p className="text-slate-600">
-                                    <MathRenderer content={st.feedback} inline />
-                                  </p>
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-bold text-slate-900">
+                                          {st.step}: <MathRenderer content={st.description} inline />
+                                        </span>
+                                        <span
+                                          className={`shrink-0 rounded px-2 py-0.5 font-bold ${
+                                            st.status === 'correct'
+                                              ? 'bg-emerald-100 text-emerald-800'
+                                              : st.status === 'partial'
+                                              ? 'bg-amber-100 text-amber-800'
+                                              : 'bg-rose-100 text-rose-800'
+                                          }`}
+                                        >
+                                          {st.earned_points} / {st.max_points} đ
+                                        </span>
+                                      </div>
+                                      <p className="text-slate-600">
+                                        <MathRenderer content={st.feedback} inline />
+                                      </p>
+                                    </div>
+                                  ))}
                                 </div>
-                              ))}
-                            </div>
+                              )}
                           </div>
                         ) : (
                           <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 flex items-center justify-between">
