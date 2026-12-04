@@ -21,6 +21,31 @@ const ALLOWED_IMAGE_MIME: Record<string, string> = {
   webp: 'image/webp',
 };
 
+interface UploadManifestEntry {
+  order: number;
+  name: string;
+  kind: 'image' | 'pdf' | 'docx';
+  pageStart?: number;
+  pageEnd?: number;
+  docxIndex?: number;
+}
+
+function buildDocxLeadInstructions(
+  fileName: string,
+  subjectLabel: string,
+  isFileAnswerPriority: boolean
+): string[] {
+  return [
+    isFileAnswerPriority
+      ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}" và bảo toàn 100% nguyên văn câu hỏi, phương án, công thức LaTeX ($...$, $$...$$).`
+      : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc và tự giải chi tiết toàn bộ đáp án.`,
+    isFileAnswerPriority
+      ? `Lưu ý 1 (Ưu tiên tuyệt đối đáp án sẵn trong file — KHÔNG tự giải lại): Quét kỹ cuối đề xem có Bảng đáp án (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, biểu điểm Tự luận) / Hướng dẫn giải chi tiết không, đồng thời kiểm tra dấu gạch chân <u>, in đậm <strong> và mục dấu hiệu màu/tô nền bên dưới. Khớp đúng question_number với từng câu hỏi, gán answer_source="file" (nếu file chỉ có bảng đáp án ngắn gọn thì để step_by_step_solution="" để tăng tốc tối đa). Chỉ gán answer_source="missing" nếu câu hoàn toàn không có đáp án trong file.`
+      : `Lưu ý 1 (Tự giải & kiểm chứng): Giải chi tiết từng bước toàn bộ câu hỏi và lập Rubric tự luận (nếu đề có đánh dấu đáp án sẵn vẫn tham chiếu để đảm bảo khớp).`,
+    `Lưu ý 2 (Bảo toàn 100% ảnh gốc từ XML/media Word): Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học, sơ đồ hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
+  ];
+}
+
 export async function POST(request: NextRequest) {
   try {
     const formData = await request.formData().catch(() => null);
@@ -41,9 +66,30 @@ export async function POST(request: NextRequest) {
     }
 
     const file = formData.get('file');
+    const directFiles = formData
+      .getAll('files')
+      .filter((entry): entry is File => entry instanceof File);
     const pageFiles = formData
       .getAll('pages')
       .filter((entry): entry is File => entry instanceof File && entry.size > 0);
+    const docxFiles = formData
+      .getAll('docxFiles')
+      .filter((entry): entry is File => entry instanceof File && entry.size > 0);
+    const rawManifest = formData.get('manifest');
+    let manifestItems: UploadManifestEntry[] = [];
+    if (typeof rawManifest === 'string' && rawManifest.trim()) {
+      try {
+        const parsed = JSON.parse(rawManifest) as UploadManifestEntry[];
+        if (Array.isArray(parsed)) {
+          manifestItems = parsed.filter(
+            (m) => m && typeof m.name === 'string' && ['image', 'pdf', 'docx'].includes(m.kind)
+          );
+        }
+      } catch {
+        manifestItems = [];
+      }
+    }
+
     const customTitle = formData.get('title');
     const subject =
       typeof formData.get('subject') === 'string' ? String(formData.get('subject')).trim() : '';
@@ -60,7 +106,12 @@ export async function POST(request: NextRequest) {
       rawParseMode === 'extract_and_solve' ? 'extract_and_solve' : 'extract_with_answers';
     const isFileAnswerPriority = parseMode === 'extract_with_answers';
 
-    if (pageFiles.length === 0 && !(file instanceof File)) {
+    if (
+      manifestItems.length === 0 &&
+      directFiles.length === 0 &&
+      pageFiles.length === 0 &&
+      !(file instanceof File)
+    ) {
       return NextResponse.json(
         { error: 'Vui lòng tải lên tệp đề thi (.pdf, .jpg, .png hoặc .docx).' },
         { status: 400 }
@@ -68,7 +119,11 @@ export async function POST(request: NextRequest) {
     }
 
     const fileName =
-      (file instanceof File ? file.name : '') || rawOriginalName || 'de-thi';
+      (file instanceof File ? file.name : '') ||
+      directFiles[0]?.name ||
+      rawOriginalName ||
+      manifestItems[0]?.name ||
+      'de-thi';
     const ext = fileName.split('.').pop()?.toLowerCase() || '';
 
     const parts: Part[] = [];
@@ -77,9 +132,145 @@ export async function POST(request: NextRequest) {
         ? customTitle.trim()
         : fileName.replace(/\.[^.]+$/, '');
 
-    let docxImageMap = new Map<string, DocxExtractedImage>();
+    const docxImageMap = new Map<string, DocxExtractedImage>();
+    let nextDocxImageIndex = 1;
+    const processedFiles: string[] = [];
+    const warnings: string[] = [];
 
-    if (pageFiles.length > 0) {
+    if (manifestItems.length > 0) {
+      parts.push({
+        text: isFileAnswerPriority
+          ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ NHIỀU TỆP/ẢNH GỐC THEO ĐÚNG THỨ TỰ] Xử lý tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét kỹ bảng đáp án / hướng dẫn giải (kể cả khi nằm ở tệp Word hoặc ảnh trang cuối) để khớp vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG giải lại câu đã có đáp án sẵn; chỉ đặt "missing" nếu hoàn toàn khuyết đáp án). Đối với trang ảnh/PDF chỉ trả figure_page và figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) khi có hình vẽ/đồ thị/BBT có mũi tên (bảng số liệu trích Markdown, figure_page=0). Đối với tệp Word (.docx) chỉ điền source_image_ref="DOCX_IMG_k" khi là hình vẽ minh họa.`
+          : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ TỪ NHIỀU TỆP/ẢNH THEO ĐÚNG THỨ TỰ] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Gộp mạch lạc toàn bộ các câu hỏi 4 phần, bảo toàn nguyên văn đề bài & công thức LaTeX, tự giải chi tiết và kiểm chứng đáp án (lập Rubric Tự luận). Với trang ảnh/PDF trả figure_page & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000); với tệp Word (.docx) trả source_image_ref="DOCX_IMG_k". Bảng số liệu trích Markdown, cấm vẽ SVG/ASCII.`,
+      });
+
+      for (const item of manifestItems) {
+        if (item.kind === 'docx') {
+          const docxFile =
+            typeof item.docxIndex === 'number' ? docxFiles[item.docxIndex] : undefined;
+          if (!docxFile) {
+            warnings.push(`${item.name}: không tìm thấy dữ liệu tệp Word khi tải lên.`);
+            continue;
+          }
+          try {
+            const buffer = Buffer.from(await docxFile.arrayBuffer());
+            if (buffer.length === 0) {
+              warnings.push(`${item.name}: tệp Word bị rỗng.`);
+              continue;
+            }
+            const extracted = await extractDocxPartsFromBuffer({
+              buffer,
+              fileName: item.name,
+              startImageIndex: nextDocxImageIndex,
+              leadInstructions: [
+                `[Tệp #${item.order}: Tài liệu Word (.docx) "${item.name}"]`,
+                ...buildDocxLeadInstructions(item.name, subjectLabel, isFileAnswerPriority),
+              ],
+            });
+            nextDocxImageIndex = extracted.nextImageIndex;
+            extracted.docxImageMap.forEach((v, k) => docxImageMap.set(k, v));
+            parts.push(...extracted.parts);
+            processedFiles.push(item.name);
+          } catch (docxErr) {
+            warnings.push(
+              `${item.name}: ${docxErr instanceof Error ? docxErr.message : 'không thể đọc tệp .docx.'}`
+            );
+          }
+        } else {
+          const startIdx = Math.max(1, Number(item.pageStart) || 1);
+          const endIdx = Math.max(startIdx, Number(item.pageEnd) || startIdx);
+          const slice = pageFiles.slice(startIdx - 1, endIdx);
+          if (slice.length === 0) {
+            warnings.push(`${item.name}: không có trang ảnh hợp lệ nào được nạp.`);
+            continue;
+          }
+          parts.push({
+            text: `[Tệp #${item.order}: ${item.kind === 'pdf' ? 'PDF' : 'Ảnh đề thi'} "${item.name}" — gồm Trang ${startIdx}..${startIdx + slice.length - 1}]`,
+          });
+          for (let j = 0; j < slice.length; j += 1) {
+            const globalPage = startIdx + j;
+            const pageFile = slice[j];
+            const pageBuf = Buffer.from(await pageFile.arrayBuffer());
+            const mimeType = pageFile.type || 'image/jpeg';
+            parts.push({
+              text: `[Trang ${globalPage} (từ "${item.name}") — Hệ quy chiếu tọa độ riêng của trang ${globalPage}: 0..1000]`,
+            });
+            parts.push({
+              inlineData: {
+                data: pageBuf.toString('base64'),
+                mimeType,
+              },
+            });
+          }
+          processedFiles.push(item.name);
+        }
+      }
+    } else if (directFiles.length > 0) {
+      parts.push({
+        text: isFileAnswerPriority
+          ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ NHIỀU TỆP] Đọc tổng hợp ${directFiles.length} tệp đề thi ${subjectLabel} theo đúng thứ tự từ Tệp #1 đến Tệp #${directFiles.length}, bảo toàn 100% nguyên văn câu hỏi & khớp đáp án sẵn (answer_source="file", chỉ đặt "missing" nếu hoàn toàn không có đáp án).`
+          : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ TỪ NHIỀU TỆP] Đọc tổng hợp ${directFiles.length} tệp đề thi ${subjectLabel} theo đúng thứ tự từ Tệp #1 đến Tệp #${directFiles.length}, bảo toàn nguyên văn câu hỏi và tự giải chi tiết toàn bộ.`,
+      });
+      let directPageSeq = 1;
+      for (let idx = 0; idx < directFiles.length; idx += 1) {
+        const dFile = directFiles[idx];
+        const dName = dFile.name || `tep-${idx + 1}`;
+        const dExt = dName.split('.').pop()?.toLowerCase() || '';
+        const buf = Buffer.from(await dFile.arrayBuffer());
+        if (buf.length === 0) {
+          warnings.push(`${dName}: tệp bị rỗng.`);
+          continue;
+        }
+        if (dExt === 'docx') {
+          try {
+            const extracted = await extractDocxPartsFromBuffer({
+              buffer: buf,
+              fileName: dName,
+              startImageIndex: nextDocxImageIndex,
+              leadInstructions: [
+                `[Tệp #${idx + 1}: Tài liệu Word (.docx) "${dName}"]`,
+                ...buildDocxLeadInstructions(dName, subjectLabel, isFileAnswerPriority),
+              ],
+            });
+            nextDocxImageIndex = extracted.nextImageIndex;
+            extracted.docxImageMap.forEach((v, k) => docxImageMap.set(k, v));
+            parts.push(...extracted.parts);
+            processedFiles.push(dName);
+          } catch (docxErr) {
+            warnings.push(
+              `${dName}: ${docxErr instanceof Error ? docxErr.message : 'lỗi đọc tệp Word.'}`
+            );
+          }
+        } else if (dExt === 'pdf' || dFile.type === 'application/pdf') {
+          parts.push({
+            text: `[Tệp #${idx + 1}: PDF "${dName}" — Trang ${directPageSeq} trở đi]`,
+          });
+          parts.push({
+            inlineData: {
+              data: buf.toString('base64'),
+              mimeType: 'application/pdf',
+            },
+          });
+          directPageSeq += 1;
+          processedFiles.push(dName);
+        } else if (dExt in ALLOWED_IMAGE_MIME || dFile.type.startsWith('image/')) {
+          const mimeType = ALLOWED_IMAGE_MIME[dExt] || dFile.type || 'image/jpeg';
+          parts.push({
+            text: `[Tệp #${idx + 1}: Ảnh "${dName}" — Trang ${directPageSeq} (hệ quy chiếu 0..1000)]`,
+          });
+          parts.push({
+            inlineData: {
+              data: buf.toString('base64'),
+              mimeType,
+            },
+          });
+          directPageSeq += 1;
+          processedFiles.push(dName);
+        } else {
+          warnings.push(`${dName}: định dạng không được hỗ trợ.`);
+        }
+      }
+    } else if (pageFiles.length > 0) {
       parts.push({
         text: isFileAnswerPriority
           ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc toàn bộ ${pageFiles.length} trang đề thi ${subjectLabel} "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét toàn bộ bảng đáp án cuối đề (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, Tự luận), hướng dẫn giải sẵn hoặc đáp án đánh dấu trực tiếp để khớp thẳng vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG tự giải lại câu đã có đáp án; chỉ đặt answer_source="missing" nếu câu hoàn toàn không có đáp án trong file). Bảng số liệu trích thành bảng Markdown chuẩn (|...| xuống dòng từng hàng) trong prompt với figure_page=0, figure_bbox=[]. CHỈ trả figure_page và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát khi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên. CẤM vẽ SVG/ASCII.`
@@ -100,6 +291,7 @@ export async function POST(request: NextRequest) {
           },
         });
       }
+      processedFiles.push(fileName);
     } else if (ext === 'docx' && file instanceof File) {
       const buffer = Buffer.from(await file.arrayBuffer());
       if (buffer.length === 0) {
@@ -109,18 +301,15 @@ export async function POST(request: NextRequest) {
       const extracted = await extractDocxPartsFromBuffer({
         buffer,
         fileName,
-        leadInstructions: [
+        leadInstructions: buildDocxLeadInstructions(
+          fileName,
+          subjectLabel,
           isFileAnswerPriority
-            ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}" và bảo toàn 100% nguyên văn câu hỏi, phương án, công thức LaTeX ($...$, $$...$$).`
-            : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc và tự giải chi tiết toàn bộ đáp án.`,
-          isFileAnswerPriority
-            ? `Lưu ý 1 (Ưu tiên tuyệt đối đáp án sẵn trong file — KHÔNG tự giải lại): Quét kỹ cuối đề xem có Bảng đáp án (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, biểu điểm Tự luận) / Hướng dẫn giải chi tiết không, đồng thời kiểm tra dấu gạch chân <u>, in đậm <strong> và mục dấu hiệu màu/tô nền bên dưới. Khớp đúng question_number với từng câu hỏi, gán answer_source="file" (nếu file chỉ có bảng đáp án ngắn gọn thì để step_by_step_solution="" để tăng tốc tối đa). Chỉ gán answer_source="missing" nếu câu hoàn toàn không có đáp án trong file.`
-            : `Lưu ý 1 (Tự giải & kiểm chứng): Giải chi tiết từng bước toàn bộ câu hỏi và lập Rubric tự luận (nếu đề có đánh dấu đáp án sẵn vẫn tham chiếu để đảm bảo khớp).`,
-          `Lưu ý 2 (Bảo toàn 100% ảnh gốc từ XML/media Word): Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học, sơ đồ hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
-        ],
+        ),
       });
-      docxImageMap = extracted.docxImageMap;
+      extracted.docxImageMap.forEach((v, k) => docxImageMap.set(k, v));
       parts.push(...extracted.parts);
+      processedFiles.push(fileName);
     } else if (file instanceof File) {
       const buffer = Buffer.from(await file.arrayBuffer());
       if (buffer.length === 0) {
@@ -139,6 +328,7 @@ export async function POST(request: NextRequest) {
             mimeType: 'application/pdf',
           },
         });
+        processedFiles.push(fileName);
       } else if (ext in ALLOWED_IMAGE_MIME || file.type.startsWith('image/')) {
         const mimeType = ALLOWED_IMAGE_MIME[ext] || file.type || 'image/jpeg';
         parts.push({
@@ -152,6 +342,7 @@ export async function POST(request: NextRequest) {
             mimeType,
           },
         });
+        processedFiles.push(fileName);
       } else {
         return NextResponse.json(
           {
@@ -161,6 +352,18 @@ export async function POST(request: NextRequest) {
           { status: 400 }
         );
       }
+    }
+
+    if (processedFiles.length === 0) {
+      return NextResponse.json(
+        {
+          error:
+            warnings.length > 0
+              ? `Không có tệp hợp lệ nào để phân tích (${warnings.join('; ')}).`
+              : 'Không có nội dung tệp hợp lệ để phân tích.',
+        },
+        { status: 400 }
+      );
     }
 
     const rawParsedExam = await parseExamWithGemini({
@@ -185,6 +388,8 @@ export async function POST(request: NextRequest) {
       parseMode,
       modelUsed: parsedExam.model_used || 'gemini-2.5-flash-lite',
       skippedDeepSolve: Boolean(parsedExam.skipped_deep_solve),
+      processedFiles,
+      ...(warnings.length > 0 ? { warnings } : {}),
     });
   } catch (err: unknown) {
     console.error('Lỗi /api/parse-exam:', err);

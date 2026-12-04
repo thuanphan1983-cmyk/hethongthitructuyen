@@ -116,7 +116,8 @@ async function encodeCanvasForUpload(
  */
 export async function renderPdfToPages(
   pdfFile: File,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  startPageNumber = 1
 ): Promise<RenderedExamPage[]> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
@@ -128,9 +129,10 @@ export async function renderPdfToPages(
   const pageCount = Math.min(pdf.numPages, 12);
   const pages: RenderedExamPage[] = [];
 
-  for (let pageNumber = 1; pageNumber <= pageCount; pageNumber += 1) {
-    onProgress?.(`Đang render trang PDF ${pageNumber}/${pageCount} ở độ phân giải cao...`);
-    const page = await pdf.getPage(pageNumber);
+  for (let i = 1; i <= pageCount; i += 1) {
+    const globalPageNumber = startPageNumber + i - 1;
+    onProgress?.(`Đang render trang PDF ${i}/${pageCount} (${pdfFile.name}) ở độ phân giải cao...`);
+    const page = await pdf.getPage(i);
     const baseViewport = page.getViewport({ scale: 1.0 });
     // Đảm bảo tối thiểu scale >= 2.0 để giữ sắc nét chữ và nét vẽ mảnh của bảng biến thiên / đồ thị
     const hiResScale = Math.max(2.0, Math.min(2.6, 2200 / Math.max(1, baseViewport.width)));
@@ -151,39 +153,63 @@ export async function renderPdfToPages(
 
     const uploadFile = await encodeCanvasForUpload(
       hiResCanvas,
-      `page-${pageNumber}.jpg`,
+      `page-${globalPageNumber}.jpg`,
       1500,
       0.86
     );
-    pages.push({ pageNumber, hiResCanvas, uploadFile });
+    pages.push({ pageNumber: globalPageNumber, hiResCanvas, uploadFile });
   }
 
-  // Bảo đảm tổng dung lượng ảnh các trang gửi lên Vercel không vượt 3.8 MB
-  let totalSize = pages.reduce((sum, p) => sum + p.uploadFile.size, 0);
-  if (totalSize > 3.8 * 1024 * 1024) {
+  return fitRenderedPagesIntoBudget(pages, 3.8 * 1024 * 1024);
+}
+
+/**
+ * Nén nhẹ danh sách ảnh trang (giữ nguyên hiResCanvas gốc để cắt hình sắc nét)
+ * sao cho tổng dung lượng gửi lên Vercel luôn nằm gọn dưới ngưỡng giới hạn (~3.8 MB).
+ */
+export async function fitRenderedPagesIntoBudget(
+  pages: RenderedExamPage[],
+  maxTotalBytes = 3.7 * 1024 * 1024
+): Promise<RenderedExamPage[]> {
+  if (pages.length === 0) return pages;
+  const totalSize = () => pages.reduce((sum, p) => sum + p.uploadFile.size, 0);
+  if (totalSize() <= maxTotalBytes) return pages;
+
+  const tiers = [
+    { maxWidth: 1400, quality: 0.78 },
+    { maxWidth: 1150, quality: 0.68 },
+    { maxWidth: 960, quality: 0.56 },
+  ];
+
+  for (const tier of tiers) {
     for (let i = 0; i < pages.length; i += 1) {
       pages[i].uploadFile = await encodeCanvasForUpload(
         pages[i].hiResCanvas,
         `page-${pages[i].pageNumber}.jpg`,
-        1250,
-        0.72
+        tier.maxWidth,
+        tier.quality
       );
     }
-    totalSize = pages.reduce((sum, p) => sum + p.uploadFile.size, 0);
-    if (totalSize > 4.2 * 1024 * 1024) {
-      throw new Error(
-        'File PDF có quá nhiều trang vượt giới hạn tải lên 4.2 MB. Vui lòng tách nhỏ PDF (khoảng 6-10 trang mỗi lần).'
-      );
+    if (totalSize() <= maxTotalBytes) {
+      return pages;
     }
   }
 
+  if (totalSize() > 4.25 * 1024 * 1024) {
+    throw new Error(
+      `Tổng dung lượng sau nén (${(totalSize() / (1024 * 1024)).toFixed(1)} MB) vượt quá giới hạn tải lên 4.25 MB của Vercel. Vui lòng giảm bớt số trang trong 1 lượt (khuyên dùng tối đa 8–10 trang/ảnh).`
+    );
+  }
   return pages;
 }
 
 /**
  * Đọc ảnh đề thi gốc vào Canvas độ phân giải nguyên bản để cắt hình minh họa chuẩn xác.
  */
-export async function renderImageFileToPage(imageFile: File): Promise<RenderedExamPage[]> {
+export async function renderImageFileToPage(
+  imageFile: File,
+  pageNumber = 1
+): Promise<RenderedExamPage[]> {
   const objectUrl = URL.createObjectURL(imageFile);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
@@ -207,11 +233,11 @@ export async function renderImageFileToPage(imageFile: File): Promise<RenderedEx
     ctx.drawImage(img, 0, 0, w, h);
 
     const uploadFile =
-      imageFile.size <= 3.5 * 1024 * 1024
-        ? new File([imageFile], 'page-1.jpg', { type: imageFile.type || 'image/jpeg' })
-        : await encodeCanvasForUpload(hiResCanvas, 'page-1.jpg', 1800, 0.85);
+      imageFile.size <= 1.8 * 1024 * 1024
+        ? new File([imageFile], `page-${pageNumber}.jpg`, { type: imageFile.type || 'image/jpeg' })
+        : await encodeCanvasForUpload(hiResCanvas, `page-${pageNumber}.jpg`, 1600, 0.84);
 
-    return [{ pageNumber: 1, hiResCanvas, uploadFile }];
+    return [{ pageNumber, hiResCanvas, uploadFile }];
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

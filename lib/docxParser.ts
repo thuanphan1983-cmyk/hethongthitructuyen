@@ -154,13 +154,16 @@ export async function extractDocxPartsFromBuffer(params: {
   buffer: Buffer;
   fileName: string;
   leadInstructions: string[];
+  startImageIndex?: number;
 }): Promise<{
   parts: Part[];
   docxImageMap: Map<string, DocxExtractedImage>;
+  nextImageIndex: number;
 }> {
   const docxImageMap = new Map<string, DocxExtractedImage>();
   const candidateImages: Array<DocxExtractedImage & { isTinyFormulaIcon: boolean }> = [];
   let nonRasterSeq = 0;
+  let imageSeq = Math.max(1, Math.round(params.startImageIndex ?? 1));
 
   const wordAnswerMarkers = await extractWordAnswerMarkers(params.buffer);
   const htmlResult = await mammoth.convertToHtml(
@@ -171,7 +174,8 @@ export async function extractDocxPartsFromBuffer(params: {
         const rawMime = (image.contentType || '').toLowerCase().trim();
 
         if (docxImageMap.size < 80 && SUPPORTED_DOCX_IMAGE_MIME.has(rawMime)) {
-          const refId = `DOCX_IMG_${docxImageMap.size + 1}`;
+          const refId = `DOCX_IMG_${imageSeq}`;
+          imageSeq += 1;
           const base64 = await image.readAsBase64String();
           const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
           const imgBuf = Buffer.from(base64, 'base64');
@@ -253,7 +257,7 @@ export async function extractDocxPartsFromBuffer(params: {
     }
   }
 
-  return { parts, docxImageMap };
+  return { parts, docxImageMap, nextImageIndex: imageSeq };
 }
 
 async function resolveDocxImageUrl(

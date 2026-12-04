@@ -24,6 +24,10 @@ import {
   ShieldCheck,
   ShieldAlert,
   Play,
+  ArrowUp,
+  ArrowDown,
+  FileText,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
@@ -48,6 +52,7 @@ import {
 } from '@/lib/generationCheckpoint';
 import {
   attachCroppedFiguresFromPages,
+  fitRenderedPagesIntoBudget,
   renderImageFileToPage,
   renderPdfToPages,
   type RenderedExamPage,
@@ -80,6 +85,27 @@ import {
   type SerializedLessonPlanExamBridgePayload,
 } from '@/lib/lessonPlan5512';
 import type { CognitiveLevel, ExamParseMode, ExamRecord, ParsedExamData, QuestionPart } from '@/lib/types';
+
+interface QueuedExamFile {
+  id: string;
+  file: File;
+  name: string;
+  size: number;
+  ext: string;
+  kind: 'image' | 'pdf' | 'docx' | 'invalid';
+  previewUrl?: string;
+  error?: string;
+}
+
+function formatUploadFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) {
+    return `${Math.max(0, Math.round(bytes))} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 type MatrixSlotAuditState = 'verified' | 'adjusted' | 'warning';
 
@@ -343,7 +369,10 @@ export default function CreateExamPage() {
   const [createMode, setCreateMode] = useState<'upload' | 'matrix'>('upload');
   const [hsgSourceFilename, setHsgSourceFilename] = useState<string | null>(null);
 
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [queuedFiles, setQueuedFiles] = useState<QueuedExamFile[]>([]);
+  const queuedFilesRef = useRef<QueuedExamFile[]>([]);
+  queuedFilesRef.current = queuedFiles;
+  const [isDragOverUpload, setIsDragOverUpload] = useState(false);
   const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
   const [parseSummary, setParseSummary] = useState<{
     fileCount: number;
@@ -351,11 +380,21 @@ export default function CreateExamPage() {
     skippedDeepSolve: boolean;
     modelUsed: string;
     mode: ExamParseMode;
+    processedFiles: string[];
+    warnings: string[];
   } | null>(null);
   const [sourcePages, setSourcePages] = useState<RenderedExamPage[]>([]);
   const [parsing, setParsing] = useState(false);
   const [parsingStatus, setParsingStatus] = useState<string>('');
   const [parseError, setParseError] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      queuedFilesRef.current.forEach((item) => {
+        if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+      });
+    };
+  }, []);
 
   // Matrix / Prompt AI Exam Generation state
   const [matrixTitle, setMatrixTitle] = useState('');
@@ -576,7 +615,98 @@ export default function CreateExamPage() {
     setTimeout(() => setGeminiSavedToast(false), 2500);
   };
 
-  const handleParseFile = async (rawFile: File) => {
+  const classifyUploadFile = (rawFile: File): QueuedExamFile => {
+    const ext = (rawFile.name.split('.').pop() || '').toLowerCase();
+    const isPdf = ext === 'pdf' || rawFile.type === 'application/pdf';
+    const isDocx =
+      ext === 'docx' ||
+      rawFile.type ===
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const isImage =
+      ['jpg', 'jpeg', 'png', 'webp'].includes(ext) ||
+      (rawFile.type.startsWith('image/') && !rawFile.type.includes('svg'));
+
+    let kind: QueuedExamFile['kind'] = 'invalid';
+    let error: string | undefined;
+
+    if (isImage) kind = 'image';
+    else if (isPdf) kind = 'pdf';
+    else if (isDocx) kind = 'docx';
+
+    if (rawFile.size === 0) {
+      error = 'Tệp bị rỗng (0 B).';
+    } else if (kind === 'invalid') {
+      error = 'Định dạng chưa hỗ trợ (chỉ nhận .pdf, .docx, .jpg, .jpeg, .png, .webp).';
+    } else if (kind === 'docx' && rawFile.size > 4.4 * 1024 * 1024) {
+      error = 'File Word vượt quá 4.4 MB (giới hạn Vercel). Nên nén ảnh hoặc tách/xuất PDF.';
+    } else if (kind === 'pdf' && rawFile.size > 45 * 1024 * 1024) {
+      error = 'File PDF vượt quá 45 MB.';
+    }
+
+    const previewUrl =
+      kind === 'image' && !error ? URL.createObjectURL(rawFile) : undefined;
+
+    return {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      file: rawFile,
+      name: rawFile.name,
+      size: rawFile.size,
+      ext,
+      kind,
+      previewUrl,
+      error,
+    };
+  };
+
+  const handleAddFilesToQueue = (filesInput: FileList | File[]) => {
+    const list = Array.from(filesInput || []);
+    if (list.length === 0) return;
+    const mapped = list.map(classifyUploadFile);
+    setQueuedFiles((prev) => [...prev, ...mapped]);
+    setParseError(null);
+    setParseSummary(null);
+  };
+
+  const handleMoveQueuedFile = (index: number, delta: -1 | 1) => {
+    setQueuedFiles((prev) => {
+      const target = index + delta;
+      if (index < 0 || index >= prev.length || target < 0 || target >= prev.length) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(target, 0, moved);
+      return next;
+    });
+  };
+
+  const handleRemoveQueuedFile = (id: string) => {
+    setQueuedFiles((prev) => {
+      const removed = prev.find((f) => f.id === id);
+      if (removed?.previewUrl) {
+        URL.revokeObjectURL(removed.previewUrl);
+      }
+      return prev.filter((f) => f.id !== id);
+    });
+  };
+
+  const handleClearQueuedFiles = () => {
+    setQueuedFiles((prev) => {
+      prev.forEach((f) => {
+        if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+      });
+      return [];
+    });
+    setParseError(null);
+    setParseSummary(null);
+  };
+
+  const handleParseQueuedFiles = async () => {
+    if (queuedFiles.length === 0) {
+      setParseError('Vui lòng chọn hoặc kéo thả ít nhất 1 file/ảnh đề thi.');
+      return;
+    }
+
     const inlineOrLocalKey =
       getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
     if (
@@ -590,9 +720,8 @@ export default function CreateExamPage() {
       return;
     }
 
-    setSelectedFile(rawFile);
     setParsing(true);
-    setParsingStatus('Đang chuẩn bị tài liệu đề thi...');
+    setParsingStatus(`Đang chuẩn bị ${queuedFiles.length} tệp đính kèm...`);
     setParseError(null);
     setParseSummary(null);
     setSavedExamId(null);
@@ -600,46 +729,133 @@ export default function CreateExamPage() {
     setEditingExamId(null);
 
     try {
-      const ext = (rawFile.name.split('.').pop() || '').toLowerCase();
-      const isPdf = ext === 'pdf' || rawFile.type === 'application/pdf';
-      const isImage =
-        rawFile.type.startsWith('image/') ||
-        ['jpg', 'jpeg', 'png', 'webp'].includes(ext);
+      const warnings: string[] = [];
+      const allRenderedPages: RenderedExamPage[] = [];
+      const docxFiles: File[] = [];
+      const manifest: Array<{
+        order: number;
+        name: string;
+        kind: 'image' | 'pdf' | 'docx';
+        pageStart?: number;
+        pageEnd?: number;
+        docxIndex?: number;
+      }> = [];
 
-      let renderedPages: RenderedExamPage[] = [];
-      if (isPdf) {
-        renderedPages = await renderPdfToPages(rawFile, (msg) => setParsingStatus(msg));
-      } else if (isImage) {
-        setParsingStatus('Đang nạp ảnh đề thi vào Canvas độ phân giải gốc...');
-        renderedPages = await renderImageFileToPage(rawFile);
-      } else if (rawFile.size > 4.4 * 1024 * 1024) {
+      for (let i = 0; i < queuedFiles.length; i += 1) {
+        const item = queuedFiles[i];
+        setParsingStatus(
+          `Đang xử lý ${i + 1}/${queuedFiles.length} tệp đính kèm (${item.name})...`
+        );
+
+        if (item.error || item.kind === 'invalid') {
+          warnings.push(`${item.name}: ${item.error || 'Tệp không hợp lệ.'}`);
+          continue;
+        }
+
+        try {
+          if (item.kind === 'pdf') {
+            const startPage = allRenderedPages.length + 1;
+            const rendered = await renderPdfToPages(
+              item.file,
+              (msg) =>
+                setParsingStatus(
+                  `Đang xử lý ${i + 1}/${queuedFiles.length} tệp · ${msg}`
+                ),
+              startPage
+            );
+            if (rendered.length === 0) {
+              warnings.push(`${item.name}: không trích xuất được trang PDF nào.`);
+              continue;
+            }
+            allRenderedPages.push(...rendered);
+            manifest.push({
+              order: manifest.length + 1,
+              name: item.name,
+              kind: 'pdf',
+              pageStart: startPage,
+              pageEnd: startPage + rendered.length - 1,
+            });
+          } else if (item.kind === 'image') {
+            const pageNum = allRenderedPages.length + 1;
+            const rendered = await renderImageFileToPage(item.file, pageNum);
+            allRenderedPages.push(...rendered);
+            manifest.push({
+              order: manifest.length + 1,
+              name: item.name,
+              kind: 'image',
+              pageStart: pageNum,
+              pageEnd: pageNum,
+            });
+          } else if (item.kind === 'docx') {
+            const docxIdx = docxFiles.length;
+            docxFiles.push(item.file);
+            manifest.push({
+              order: manifest.length + 1,
+              name: item.name,
+              kind: 'docx',
+              docxIndex: docxIdx,
+            });
+          }
+        } catch (fileErr) {
+          warnings.push(
+            `${item.name}: ${fileErr instanceof Error ? fileErr.message : 'Lỗi đọc tệp.'}`
+          );
+        }
+      }
+
+      if (manifest.length === 0) {
         throw new Error(
-          'Dung lượng tệp Word vượt quá 4.4 MB (giới hạn serverless Vercel). Vui lòng nén nhẹ ảnh trong file Word hoặc xuất sang PDF.'
+          warnings.length > 0
+            ? `Không có tệp hợp lệ nào để xử lý: ${warnings.join(' · ')}`
+            : 'Không có tệp hợp lệ nào để xử lý.'
         );
       }
 
+      const docxTotalBytes = docxFiles.reduce((sum, f) => sum + f.size, 0);
+      if (docxTotalBytes > 4.2 * 1024 * 1024) {
+        throw new Error(
+          `Tổng dung lượng các tệp Word (${formatUploadFileSize(docxTotalBytes)}) vượt giới hạn 4.2 MB của Vercel. Vui lòng tách thành các lượt nhỏ hơn.`
+        );
+      }
+
+      if (allRenderedPages.length > 0) {
+        const pageBudgetBytes = Math.max(
+          750 * 1024,
+          Math.floor(3.85 * 1024 * 1024 - docxTotalBytes)
+        );
+        setParsingStatus(
+          `Đang tối ưu dung lượng ${allRenderedPages.length} trang ảnh trước khi gửi AI...`
+        );
+        await fitRenderedPagesIntoBudget(allRenderedPages, pageBudgetBytes);
+      }
+
+      const summaryTitleName =
+        manifest.length === 1
+          ? manifest[0].name
+          : `${manifest.length} tệp (${manifest
+              .slice(0, 2)
+              .map((m) => m.name)
+              .join(', ')}${manifest.length > 2 ? ', ...' : ''})`;
+
       setParsingStatus(
         parseMode === 'extract_with_answers'
-          ? renderedPages.length > 0
-            ? `Gemini 3.5 Flash-Lite đang bóc tách nguyên văn ${renderedPages.length} trang & khớp đáp án có sẵn từ file (3–5 giây)...`
-            : 'Gemini 3.5 Flash-Lite đang bóc tách nguyên văn Word, giữ ảnh gốc & ghép đáp án từ file (3–5 giây)...'
-          : renderedPages.length > 0
-            ? `Gemini AI đang đọc ${renderedPages.length} trang đề, giải toán & xác định tọa độ hình minh họa...`
-            : 'Gemini AI đang bóc tách nội dung Word, giữ ảnh gốc & tự giải toàn bộ đáp án...'
+          ? `Gemini AI đang đọc ${manifest.length} tệp (${allRenderedPages.length} trang ảnh · ${docxFiles.length} file Word) & khớp đáp án sẵn có...`
+          : `Gemini AI đang đọc ${manifest.length} tệp (${allRenderedPages.length} trang ảnh · ${docxFiles.length} file Word) & tự giải toàn bộ...`
       );
 
       const sendParseRequest = async () => {
         const formData = new FormData();
-        formData.append('fileName', rawFile.name);
+        formData.append('fileName', summaryTitleName);
         formData.append('parseMode', parseMode);
         formData.append('subject', selectedSubject);
-        if (renderedPages.length > 0) {
-          renderedPages.forEach((p) => {
-            formData.append('pages', p.uploadFile);
-          });
-        } else {
-          formData.append('file', rawFile);
-        }
+        formData.append('manifest', JSON.stringify(manifest));
+
+        allRenderedPages.forEach((p) => {
+          formData.append('pages', p.uploadFile);
+        });
+        docxFiles.forEach((docxFile) => {
+          formData.append('docxFiles', docxFile);
+        });
 
         const savedKey =
           getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
@@ -659,20 +875,17 @@ export default function CreateExamPage() {
           error?: string;
           modelUsed?: string;
           skippedDeepSolve?: boolean;
+          processedFiles?: string[];
+          warnings?: string[];
         } = {};
         try {
           payload = rawResponseText
-            ? (JSON.parse(rawResponseText) as {
-                exam?: ParsedExamData;
-                error?: string;
-                modelUsed?: string;
-                skippedDeepSolve?: boolean;
-              })
+            ? (JSON.parse(rawResponseText) as typeof payload)
             : {};
         } catch {
           throw new Error(
             response.status === 504 || /timeout|an error occurred/i.test(rawResponseText)
-              ? 'Máy chủ xử lý đề thi quá thời gian cho phép (timeout). Vui lòng thử lại hoặc tách nhỏ tệp đề.'
+              ? 'Máy chủ xử lý đề thi quá thời gian cho phép (timeout). Vui lòng thử lại hoặc tách nhỏ số tệp/trang mỗi lượt.'
               : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng thử lại.`
           );
         }
@@ -704,11 +917,11 @@ export default function CreateExamPage() {
         ...payload.exam,
         subject: payload.exam.subject || selectedSubject,
       };
-      setSourcePages(renderedPages);
-      if (renderedPages.length > 0) {
+      setSourcePages(allRenderedPages);
+      if (allRenderedPages.length > 0) {
         finalExam = await attachCroppedFiguresFromPages(
           finalExam,
-          renderedPages,
+          allRenderedPages,
           (msg) => setParsingStatus(msg)
         );
       }
@@ -720,12 +933,20 @@ export default function CreateExamPage() {
         ...finalExam.essay,
       ];
       const fileCount = allQs.filter((q) => q.answer_source === 'file').length;
+      const mergedWarnings = [...warnings, ...(payload.warnings || [])];
+      const processedNames =
+        payload.processedFiles && payload.processedFiles.length > 0
+          ? payload.processedFiles
+          : manifest.map((m) => m.name);
+
       setParseSummary({
         fileCount,
         totalCount: allQs.length,
         skippedDeepSolve: Boolean(payload.skippedDeepSolve ?? finalExam.skipped_deep_solve),
         modelUsed: payload.modelUsed || finalExam.model_used || 'gemini-2.5-flash-lite',
         mode: parseMode,
+        processedFiles: processedNames,
+        warnings: mergedWarnings,
       });
 
       setExamData(finalExam);
@@ -1233,7 +1454,7 @@ export default function CreateExamPage() {
     setSavedExamId(null);
     setSaveMessage(null);
     setEditingExamId(null);
-    setSelectedFile(null);
+    setParseSummary(null);
 
     try {
       let matrixPages: RenderedExamPage[] = [];
@@ -1413,7 +1634,10 @@ export default function CreateExamPage() {
         editingExamId,
         examData: normalizedExamToSave,
         sourceFilename:
-          selectedFile?.name ||
+          (parseSummary?.processedFiles && parseSummary.processedFiles.length > 0
+            ? parseSummary.processedFiles.join(', ')
+            : undefined) ||
+          queuedFiles.find((f) => !f.error)?.name ||
           matrixFile?.name ||
           hsgSourceFilename ||
           (generatedModelInfo ? 'AI-Matrix-Generated' : null),
@@ -1755,9 +1979,34 @@ export default function CreateExamPage() {
             </div>
 
             <label
-              className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-10 text-center cursor-pointer transition-colors ${
+              onDragEnter={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!parsing) setIsDragOverUpload(true);
+              }}
+              onDragOver={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (!parsing && !isDragOverUpload) setIsDragOverUpload(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDragOverUpload(false);
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsDragOverUpload(false);
+                if (!parsing && e.dataTransfer?.files?.length) {
+                  handleAddFilesToQueue(e.dataTransfer.files);
+                }
+              }}
+              className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-9 text-center cursor-pointer transition-colors ${
                 parsing
                   ? 'border-blue-400 bg-blue-50/40'
+                  : isDragOverUpload
+                  ? 'border-blue-600 bg-blue-50/80 ring-2 ring-blue-500/20'
                   : 'border-slate-300 bg-slate-50 hover:border-blue-400 hover:bg-blue-50/30'
               }`}
             >
@@ -1765,10 +2014,10 @@ export default function CreateExamPage() {
                 <>
                   <Loader2 className="h-10 w-10 animate-spin text-blue-600 mb-3" />
                   <p className="text-sm font-bold text-blue-800">
-                    {parsingStatus || 'Gemini AI đang đọc tài liệu & bóc tách đề Toán...'}
+                    {parsingStatus || 'Gemini AI đang đọc tài liệu & bóc tách đề thi...'}
                   </p>
                   <p className="text-xs text-slate-600 mt-1">
-                    Hình minh họa sẽ được giữ nguyên bản từ file Word hoặc cắt sắc nét từ trang PDF gốc.
+                    Hình minh họa sẽ được giữ nguyên bản từ file Word hoặc cắt sắc nét từ các trang PDF/ảnh gốc theo đúng thứ tự.
                   </p>
                 </>
               ) : (
@@ -1777,25 +2026,30 @@ export default function CreateExamPage() {
                     <FileUp className="h-6 w-6" />
                   </div>
                   <p className="text-sm font-bold text-slate-800">
-                    Nhấn để chọn hoặc kéo thả file đề thi (.pdf, .docx, .jpg, .png)
+                    Nhấn để chọn hoặc kéo thả nhiều file / nhiều ảnh đề thi (.pdf, .docx, .jpg, .png...)
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
-                    <Sparkles className="h-3.5 w-3.5 text-blue-600" />
+                  <p className="text-xs text-slate-500 mt-1 flex items-center gap-1 justify-center">
+                    <Sparkles className="h-3.5 w-3.5 text-blue-600 shrink-0" />
                     <span>
                       File Word (.docx) được trích xuất nguyên văn + ảnh gốc từ XML trước khi gửi AI ({parseMode === 'extract_with_answers' ? 'Ưu tiên lấy đáp án sẵn' : 'AI tự giải toàn bộ'})
                     </span>
                   </p>
+                  {queuedFiles.length > 0 && (
+                    <span className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-blue-100/90 px-3 py-1 text-[11px] font-semibold text-blue-800">
+                      + Đã chọn {queuedFiles.length} tệp/ảnh — có thể chọn hoặc kéo thả thêm để cộng dồn
+                    </span>
+                  )}
                 </>
               )}
 
               <input
                 type="file"
+                multiple
                 accept=".pdf,.docx,.jpg,.jpeg,.png,.webp"
                 disabled={parsing}
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    handleParseFile(file);
+                  if (e.target.files && e.target.files.length > 0) {
+                    handleAddFilesToQueue(e.target.files);
                   }
                   e.target.value = '';
                 }}
@@ -1803,28 +2057,201 @@ export default function CreateExamPage() {
               />
             </label>
 
-            {selectedFile && !parsing && !parseError && parseSummary && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                  <span>
-                    Đã bóc tách <strong className="font-bold">{selectedFile.name}</strong> ({parseSummary.totalCount} câu · <code className="font-mono font-semibold">{parseSummary.modelUsed}</code>):{' '}
-                    {parseSummary.mode === 'extract_with_answers' ? (
-                      parseSummary.skippedDeepSolve && parseSummary.fileCount === parseSummary.totalCount ? (
-                        <>
-                          <strong className="text-emerald-800">{parseSummary.fileCount}/{parseSummary.totalCount} câu</strong> đã lấy đúng <strong>&quot;Đáp án từ file gốc&quot;</strong> (bỏ qua bước tự giải lại để hiển thị tức thì).
-                        </>
+            {queuedFiles.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div>
+                    <p className="text-xs sm:text-sm font-bold text-slate-800">
+                      Danh sách tệp/ảnh đã chọn ({queuedFiles.filter((f) => !f.error).length}/{queuedFiles.length} hợp lệ · Tổng{' '}
+                      {formatUploadFileSize(queuedFiles.reduce((s, f) => s + f.size, 0))})
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Sắp xếp thứ tự 1, 2, 3... theo đúng trình tự trang đề trước khi bấm gửi AI xử lý.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={parsing}
+                      onClick={handleClearQueuedFiles}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 disabled:opacity-50 transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Xóa tất cả</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={parsing || queuedFiles.filter((f) => !f.error).length === 0}
+                      onClick={handleParseQueuedFiles}
+                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-1.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 transition-colors"
+                    >
+                      {parsing ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <>
-                          <strong>{parseSummary.fileCount}/{parseSummary.totalCount} câu</strong> lấy đáp án từ file gốc;{' '}
-                          <strong>{Math.max(0, parseSummary.totalCount - parseSummary.fileCount)} câu</strong> bị khuyết đã được AI tự giải bổ sung.
-                        </>
-                      )
-                    ) : (
-                      <>đã bóc tách nguyên văn và tự giải toàn bộ bằng AI.</>
-                    )}
-                  </span>
+                        <Sparkles className="h-4 w-4" />
+                      )}
+                      <span>
+                        {parsing
+                          ? 'Đang gửi AI xử lý...'
+                          : `Tạo đề từ ${queuedFiles.filter((f) => !f.error).length} tệp/ảnh`}
+                      </span>
+                    </button>
+                  </div>
                 </div>
+
+                <ul className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                  {queuedFiles.map((item, idx) => (
+                    <li
+                      key={item.id}
+                      className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
+                        item.error
+                          ? 'border-red-200 bg-red-50/70'
+                          : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                            item.error
+                              ? 'bg-red-100 text-red-700'
+                              : 'bg-blue-100 text-blue-700'
+                          }`}
+                        >
+                          {idx + 1}
+                        </span>
+
+                        {item.kind === 'image' && item.previewUrl ? (
+                          <img
+                            src={item.previewUrl}
+                            alt={item.name}
+                            className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 object-cover bg-white"
+                          />
+                        ) : (
+                          <div
+                            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border text-[11px] font-bold uppercase ${
+                              item.error
+                                ? 'border-red-200 bg-red-100 text-red-700'
+                                : item.kind === 'pdf'
+                                ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                : item.kind === 'docx'
+                                ? 'border-blue-200 bg-blue-50 text-blue-700'
+                                : 'border-slate-200 bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {item.error ? (
+                              <AlertCircle className="h-5 w-5" />
+                            ) : item.kind === 'image' ? (
+                              <ImageIcon className="h-5 w-5" />
+                            ) : item.kind === 'pdf' ? (
+                              'PDF'
+                            ) : item.kind === 'docx' ? (
+                              'DOCX'
+                            ) : (
+                              <FileText className="h-5 w-5" />
+                            )}
+                          </div>
+                        )}
+
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs sm:text-sm font-semibold text-slate-800">
+                            {item.name}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                            <span>{formatUploadFileSize(item.size)}</span>
+                            <span>·</span>
+                            <span>
+                              {item.kind === 'image'
+                                ? 'Ảnh trang đề'
+                                : item.kind === 'pdf'
+                                ? 'Tài liệu PDF'
+                                : item.kind === 'docx'
+                                ? 'Word (.docx XML)'
+                                : 'Không hợp lệ'}
+                            </span>
+                          </div>
+                          {item.error && (
+                            <p className="text-[11px] font-semibold text-red-700 mt-0.5">
+                              {item.error}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={parsing || idx === 0}
+                          onClick={() => handleMoveQueuedFile(idx, -1)}
+                          className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                          title="Di chuyển lên"
+                        >
+                          <ArrowUp className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={parsing || idx === queuedFiles.length - 1}
+                          onClick={() => handleMoveQueuedFile(idx, 1)}
+                          className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                          title="Di chuyển xuống"
+                        >
+                          <ArrowDown className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={parsing}
+                          onClick={() => handleRemoveQueuedFile(item.id)}
+                          className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-rose-600 hover:bg-rose-50 hover:border-rose-200 disabled:opacity-35"
+                          title="Xóa tệp này"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {!parsing && !parseError && parseSummary && (
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-950">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>
+                      Đã bóc tách{' '}
+                      <strong className="font-bold">
+                        {parseSummary.processedFiles.length > 1
+                          ? `${parseSummary.processedFiles.length} tệp (${parseSummary.processedFiles.join(', ')})`
+                          : parseSummary.processedFiles[0] || 'đề thi'}
+                      </strong>{' '}
+                      ({parseSummary.totalCount} câu · <code className="font-mono font-semibold">{parseSummary.modelUsed}</code>):{' '}
+                      {parseSummary.mode === 'extract_with_answers' ? (
+                        parseSummary.skippedDeepSolve && parseSummary.fileCount === parseSummary.totalCount ? (
+                          <>
+                            <strong className="text-emerald-800">{parseSummary.fileCount}/{parseSummary.totalCount} câu</strong> đã lấy đúng <strong>&quot;Đáp án từ file gốc&quot;</strong> (bỏ qua bước tự giải lại để hiển thị tức thì).
+                          </>
+                        ) : (
+                          <>
+                            <strong>{parseSummary.fileCount}/{parseSummary.totalCount} câu</strong> lấy đáp án từ file gốc;{' '}
+                            <strong>{Math.max(0, parseSummary.totalCount - parseSummary.fileCount)} câu</strong> bị khuyết đã được AI tự giải bổ sung.
+                          </>
+                        )
+                      ) : (
+                        <>đã bóc tách nguyên văn và tự giải toàn bộ bằng AI.</>
+                      )}
+                    </span>
+                  </div>
+                </div>
+                {parseSummary.warnings.length > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
+                    <p className="font-bold">Một số tệp bị bỏ qua nhưng không ảnh hưởng các tệp hợp lệ khác:</p>
+                    <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                      {parseSummary.warnings.map((w, wIdx) => (
+                        <li key={wIdx}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
 
