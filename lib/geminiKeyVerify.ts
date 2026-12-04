@@ -9,6 +9,7 @@ import {
 import {
   clearDiscoveredModelsCache,
   getAvailableGeminiModels,
+  isAllowedGenerativeGeminiModel,
   mergeDiscoveredWithConfiguredChain,
 } from './geminiModels';
 import { markKeyModelDeprecated } from './geminiKeyPool';
@@ -187,7 +188,8 @@ export async function probeGeminiKeyHealth(apiKey: string): Promise<GeminiKeyPro
     () => [] as string[]
   );
   const suggestedMatch = primary.rawMessage.match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
-  const suggestedModel = suggestedMatch?.[1]?.trim() || '';
+  const rawSuggestedModel = suggestedMatch?.[1]?.trim() || '';
+  const suggestedModel = isAllowedGenerativeGeminiModel(rawSuggestedModel) ? rawSuggestedModel : '';
 
   const fallbackPool = Array.from(
     new Set([

@@ -32,7 +32,7 @@ if (!globalForModelsCache.__geminiAvailableModelsCache) {
 const DISALLOWED_MODEL_RE =
   /(?:^gemini-pro$|^gemini-1\.0|gemini-3\.5|gemini-3\.6|vision|embedding|imagen|veo|tts|native-audio|\baudio\b|\blive\b|\baqa\b|robotics|computer-use|deep-research|nano|gemma|bison|gecko)/i;
 
-function isAllowedGenerativeGeminiModel(name: string): boolean {
+export function isAllowedGenerativeGeminiModel(name: string): boolean {
   const clean = (name || '').replace(/^models\//, '').trim();
   if (!clean || !/^gemini-/i.test(clean)) return false;
   if (DISALLOWED_MODEL_RE.test(clean)) return false;

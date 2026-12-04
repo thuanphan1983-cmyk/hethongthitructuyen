@@ -38,6 +38,7 @@ import {
   type GeminiTaskMode,
   clearDiscoveredModelsCache,
   getAvailableGeminiModels,
+  isAllowedGenerativeGeminiModel,
   mergeDiscoveredWithConfiguredChain,
 } from './geminiModels';
 import { ROOT_TEACHER_ID } from './adminAuth';
@@ -408,7 +409,7 @@ function promoteSuggestedModelInPlace(
 ): void {
   const match = (rawMessage || '').match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
   const suggested = match?.[1]?.trim();
-  if (!suggested) return;
+  if (!suggested || !isAllowedGenerativeGeminiModel(suggested)) return;
 
   const existingIdx = models.findIndex(
     (c) => (typeof c === 'string' ? c : c.model) === suggested
