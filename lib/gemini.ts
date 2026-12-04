@@ -97,12 +97,13 @@ export interface GeminiModelAttempt {
 
 export type GeminiModelCandidate = string | GeminiModelAttempt;
 
-// Chuỗi Model ổn định mặc định: ưu tiên tuyệt đối gemini-2.5-flash, dự phòng gemini-2.5-flash-lite (bỏ 3.5)
+// Chuỗi Model ổn định mặc định: ưu tiên gemini-2.5-flash -> gemini-2.5-flash-lite -> latest -> 3.1-flash-lite (bỏ 3.5)
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
+  'gemini-3.1-flash-lite',
 ] as const;
 
 export const GEMINI_MATRIX_MODEL_CHAIN = [
@@ -110,6 +111,7 @@ export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
+  'gemini-3.1-flash-lite',
 ] as const;
 
 export const GEMINI_STANDARD_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
@@ -117,6 +119,7 @@ export const GEMINI_STANDARD_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-flash-lite' },
   { model: 'gemini-flash-lite-latest' },
   { model: 'gemini-flash-latest' },
+  { model: 'gemini-3.1-flash-lite' },
 ] as const;
 
 export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
@@ -856,11 +859,14 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         !isLastModel && remainingMs > reserveForBackupModels + 4_000
           ? remainingMs - reserveForBackupModels
           : remainingMs;
+      const singleKeyMinBudget = hasInlineMedia ? 14_000 : 11_000;
       const singleKeyBudgetCap =
         !isLastKey
-          ? Math.min(18_000, Math.max(8_000, Math.floor(usableBudgetForAttempt * 0.55)))
+          ? Math.min(20_000, Math.max(singleKeyMinBudget, Math.floor(usableBudgetForAttempt * 0.6)))
           : usableBudgetForAttempt;
       const overallMs = Math.max(Math.min(usableBudgetForAttempt, singleKeyBudgetCap), 2500);
+      // Google Gemini API từ chối HTTP 400 nếu X-Server-Timeout / httpOptions.timeout < 10s
+      const serverHttpTimeoutMs = Math.max(overallMs, 11_500);
       const controller = new AbortController();
       let rejectAbort: ((reason?: unknown) => void) | null = null;
       const abortPromise = new Promise<never>((_, reject) => {
@@ -880,10 +886,14 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
         overallMs
       );
-      const maxFirstChunkCap = hasInlineMedia ? 15_000 : 10_000;
+      const maxFirstChunkCap = hasInlineMedia ? 16_000 : 12_000;
       const effectiveFirstChunkLimit =
         candidateKeys.length > 1 || !isLastModel
-          ? Math.min(firstChunkLimit, maxFirstChunkCap, Math.max(4_500, Math.floor(overallMs * 0.7)))
+          ? Math.min(
+              firstChunkLimit,
+              maxFirstChunkCap,
+              Math.max(hasInlineMedia ? 11_000 : 5_500, Math.floor(overallMs * 0.85))
+            )
           : firstChunkLimit;
       let firstChunkTimer: ReturnType<typeof setTimeout> | null =
         !isLastModel || !isLastKey
@@ -912,7 +922,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
           ...(thinkingConfig ? { thinkingConfig } : {}),
           abortSignal: controller.signal,
           httpOptions: {
-            timeout: overallMs,
+            timeout: serverHttpTimeoutMs,
             retryOptions: { attempts: 1 },
           },
         };
@@ -1311,7 +1321,7 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
                 ...baseConfig,
                 abortSignal: controller.signal,
                 httpOptions: {
-                  timeout: budgetForCall,
+                  timeout: Math.max(budgetForCall, 11_500),
                   retryOptions: { attempts: 1 },
                 },
               } as NonNullable<Parameters<GoogleGenAI['models']['generateContent']>[0]['config']>,
@@ -3624,6 +3634,7 @@ const HANDWRITTEN_SGK_FIGURE_SCHEMA: Schema = {
           },
           variation_table: {
             type: Type.OBJECT,
+            required: ['x_values', 'y_prime_signs', 'y_values'],
             properties: {
               x_values: { type: Type.ARRAY, items: { type: Type.STRING } },
               y_prime_signs: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -3635,6 +3646,7 @@ const HANDWRITTEN_SGK_FIGURE_SCHEMA: Schema = {
           },
           function_graph: {
             type: Type.OBJECT,
+            required: ['expression'],
             properties: {
               expression: { type: Type.STRING },
               x_min: { type: Type.NUMBER },
@@ -3661,6 +3673,7 @@ const HANDWRITTEN_SGK_FIGURE_SCHEMA: Schema = {
           },
           geometry_figure: {
             type: Type.OBJECT,
+            required: ['points', 'segments'],
             properties: {
               y_down: { type: Type.BOOLEAN },
               points: {
@@ -3930,8 +3943,8 @@ ${JSON.stringify(targets, null, 2)}`;
       responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
       modelChain: GEMINI_FREE_MODEL_CHAIN,
       temperature: 0.1,
-      firstChunkTimeoutMs: 12_000,
-      totalBudgetMs: 28_000,
+      firstChunkTimeoutMs: 16_000,
+      totalBudgetMs: 48_000,
     });
 
     const nextExam: ParsedExamData = {
@@ -4016,35 +4029,74 @@ export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
   }
 
   const resolvedSubject = normalizeExamSubject(params.subject, params.prompt || '');
-  const { data, modelUsed } = await generateStructuredJsonWithFallback<{
+  const baseParts: Part[] = [
+    {
+      inlineData: {
+        data: base64,
+        mimeType: mimeType || 'image/png',
+      },
+    },
+    {
+      text: `Môn học: ${resolvedSubject}.
+Hãy đọc hình vẽ tay đính kèm${params.prompt ? ` (ngữ cảnh đề bài: ${params.prompt.slice(0, 700)})` : ''} và dựng lại thành đúng 1 hình chuẩn Sách giáo khoa trong \`figures[0]\` với \`part: "multiple_choice", index: 0\`.
+BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "geometry"\` phải có đủ danh sách \`points\` >= 3 điểm và \`segments\` / \`circles\`; KHÔNG trả object rỗng; không giữ nét vẽ tay nguệch ngoạc).`,
+    },
+  ];
+
+  const primaryRes = await generateStructuredJsonWithFallback<{
     figures?: HandwrittenFigureRebuildCandidate[];
   }>({
     teacherId: params.teacherId,
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,
     allowSystemKeyFallback: params.allowSystemKeyFallback,
-    parts: [
-      {
-        inlineData: {
-          data: base64,
-          mimeType: mimeType || 'image/png',
-        },
-      },
-      {
-        text: `Môn học: ${resolvedSubject}.
-Hãy đọc hình vẽ tay đính kèm${params.prompt ? ` (ngữ cảnh đề bài: ${params.prompt.slice(0, 700)})` : ''} và dựng lại thành đúng 1 hình chuẩn Sách giáo khoa trong \`figures[0]\` với \`part: "multiple_choice", index: 0\`. Không giữ nét vẽ tay nguệch ngoạc.`,
-      },
-    ],
+    parts: baseParts,
     systemInstruction: HANDWRITTEN_SGK_SYSTEM_RULES,
     responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
     modelChain: GEMINI_FREE_MODEL_CHAIN,
     temperature: 0.1,
-    firstChunkTimeoutMs: 12_000,
-    totalBudgetMs: 28_000,
+    firstChunkTimeoutMs: 16_000,
+    totalBudgetMs: 42_000,
   });
 
-  const first = data?.figures?.[0] || {};
-  const compiled = compileHandwrittenSgkFigure(first, { prompt: params.prompt });
+  let modelUsed = primaryRes.modelUsed;
+  const first = primaryRes.data?.figures?.[0] || {};
+  let compiled = compileHandwrittenSgkFigure(first, { prompt: params.prompt });
+
+  // Nếu lần gọi đầu trả khung rỗng thiếu points/segments, tự động thử lại 1 lượt rõ ràng trên model dự phòng ổn định
+  if (!compiled.figure_svg) {
+    try {
+      const retryRes = await generateStructuredJsonWithFallback<{
+        figures?: HandwrittenFigureRebuildCandidate[];
+      }>({
+        teacherId: params.teacherId,
+        apiKey: params.apiKey,
+        apiKeys: params.apiKeys,
+        allowSystemKeyFallback: params.allowSystemKeyFallback,
+        parts: [
+          baseParts[0],
+          {
+            text: `${baseParts[1].text}\nLƯU Ý QUAN TRỌNG: Lần trích xuất trước bị thiếu dữ liệu điểm/nét vẽ. Hãy liệt kê đầy đủ từng đỉnh (tên, x, y), các cạnh nối (from, to, dashed) hoặc variation_table/function_graph hoàn chỉnh trong \`figures[0]\`.`,
+          },
+        ],
+        systemInstruction: HANDWRITTEN_SGK_SYSTEM_RULES,
+        responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
+        modelChain: ['gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'],
+        temperature: 0.2,
+        firstChunkTimeoutMs: 16_000,
+        totalBudgetMs: 28_000,
+      });
+      const retryCandidate = retryRes.data?.figures?.[0] || {};
+      const retryCompiled = compileHandwrittenSgkFigure(retryCandidate, { prompt: params.prompt });
+      if (retryCompiled.figure_svg) {
+        compiled = retryCompiled;
+        modelUsed = retryRes.modelUsed;
+      }
+    } catch {
+      // Giữ lỗi chuẩn phía dưới nếu lượt dự phòng cũng không dựng được hình
+    }
+  }
+
   if (!compiled.figure_svg) {
     throw new Error('AI chưa nhận diện được cấu trúc hình học/đồ thị để dựng lại chuẩn SGK từ ảnh này.');
   }
