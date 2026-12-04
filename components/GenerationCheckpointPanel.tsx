@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Clock, Loader2, PauseCircle, Play } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Loader2, PauseCircle, Play } from 'lucide-react';
 
 export interface GenerationCheckpointPanelProps {
   completedCount: number;
@@ -20,52 +20,29 @@ export function GenerationCheckpointPanel({
   totalCount,
   completedLabels = [],
   errorDetail,
-  waitSeconds = 45,
   actionVerb = 'tạo',
   disabled = false,
   onResume,
   onStopAndUseCompleted,
 }: GenerationCheckpointPanelProps) {
-  const [countdown, setCountdown] = useState<number | null>(null);
   const [triggeringResume, setTriggeringResume] = useState(false);
-  const onResumeRef = useRef(onResume);
-  onResumeRef.current = onResume;
 
   const remainingCount = Math.max(1, totalCount - completedCount);
 
-  // Đặt lại bộ đếm khi có checkpoint mới (lỗi mới ở bước tiếp theo)
   useEffect(() => {
-    setCountdown(null);
     setTriggeringResume(false);
   }, [completedCount, totalCount, errorDetail]);
 
-  useEffect(() => {
-    if (countdown === null) return;
-
-    if (countdown <= 0) {
-      setCountdown(null);
-      setTriggeringResume(true);
-      void Promise.resolve(onResumeRef.current()).finally(() => {
-        setTriggeringResume(false);
-      });
-      return;
-    }
-
-    const timer = window.setInterval(() => {
-      setCountdown((prev) => (prev === null ? null : prev - 1));
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, [countdown]);
-
-  const handleStartCountdown = () => {
-    if (disabled || triggeringResume || countdown !== null) return;
-    setCountdown(waitSeconds);
+  const handleResumeNow = () => {
+    if (disabled || triggeringResume) return;
+    setTriggeringResume(true);
+    void Promise.resolve(onResume()).finally(() => {
+      setTriggeringResume(false);
+    });
   };
 
   const handleStopAndKeep = () => {
     if (disabled || triggeringResume) return;
-    setCountdown(null);
     void onStopAndUseCompleted();
   };
 
@@ -106,25 +83,20 @@ export function GenerationCheckpointPanel({
       <div className="flex flex-wrap items-center gap-2.5 pt-1">
         <button
           type="button"
-          disabled={disabled || triggeringResume || countdown !== null}
-          onClick={handleStartCountdown}
+          disabled={disabled || triggeringResume}
+          onClick={handleResumeNow}
           className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-90 transition-colors"
         >
           {triggeringResume ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              <span>Đang kết nối lại để tiếp tục...</span>
-            </>
-          ) : countdown !== null ? (
-            <>
-              <Clock className="h-4 w-4 animate-pulse" />
-              <span>Đang chờ nhả hạn mức: {countdown}s...</span>
+              <span>Đang kết nối lại để tiếp tục ngay...</span>
             </>
           ) : (
             <>
               <Play className="h-4 w-4" />
               <span>
-                Đợi {waitSeconds} giây &amp; Tiếp tục {actionVerb} nốt {remainingCount} câu còn lại
+                Tiếp tục ngay lập tức ({actionVerb} nốt {remainingCount} câu còn lại)
               </span>
             </>
           )}

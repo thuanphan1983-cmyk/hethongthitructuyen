@@ -6,10 +6,12 @@ import {
   ExamBundleSectionSpec,
   ExamMatrixPartKey,
   GeminiApiError,
+  generateAndAuditMatrixBatchWithGemini,
   generateAndAuditSingleMatrixQuestionWithGemini,
   generateExamBundleFromMatrixWithGemini,
   generateExamFromMatrixWithGemini,
   generateExamSectionFromMatrixWithGemini,
+  type MatrixBatchSlotInput,
   normalizeCognitiveLevel,
   planExamMatrixWithGemini,
   regenerateSingleQuestionFromMatrixWithGemini,
@@ -224,6 +226,8 @@ export async function POST(request: NextRequest) {
     let tfLevelBreakdown = '';
     let sharedPassageInstruction: 'create' | 'reuse' | undefined = undefined;
     let existingSharedPassage: { id: string; title?: string; text: string } | undefined = undefined;
+    let batchSlots: MatrixBatchSlotInput[] = [];
+    let resumeNow = false;
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
@@ -280,6 +284,19 @@ export async function POST(request: NextRequest) {
         tfLevelBreakdown?: string;
         sharedPassageInstruction?: 'create' | 'reuse';
         existingSharedPassage?: { id?: string; title?: string; text?: string };
+        resumeNow?: boolean;
+        slots?: Array<{
+          slotCode?: string;
+          questionNumber?: number;
+          points?: number;
+          cognitiveLevel?: string;
+          chapterName?: string;
+          unitName?: string;
+          yccd?: string;
+          tfLevelBreakdown?: string;
+          sharedPassageGroup?: string;
+          sharedPassageRole?: 'create' | 'reuse';
+        }>;
         avoidTopics?: string[];
         levelSlots?: string[];
         bundle?: Array<{
@@ -355,6 +372,36 @@ export async function POST(request: NextRequest) {
       avoidTopics = Array.isArray(body.avoidTopics)
         ? body.avoidTopics.map((t) => String(t).trim()).filter(Boolean).slice(0, 30)
         : [];
+      resumeNow = Boolean(body.resumeNow);
+      if (Array.isArray(body.slots)) {
+        batchSlots = body.slots
+          .filter((s) => s && typeof s === 'object')
+          .slice(0, 6)
+          .map((s, idx) => ({
+            ...(typeof s.slotCode === 'string' && s.slotCode.trim()
+              ? { slotCode: s.slotCode.trim() }
+              : {}),
+            questionNumber: Math.max(1, Math.round(Number(s.questionNumber) || idx + 1)),
+            points: Number(s.points) > 0 ? Number(s.points) : pointsPerQuestion,
+            cognitiveLevel: normalizeCognitiveLevel(s.cognitiveLevel) || 'TH',
+            ...(typeof s.chapterName === 'string' && s.chapterName.trim()
+              ? { chapterName: s.chapterName.trim() }
+              : {}),
+            ...(typeof s.unitName === 'string' && s.unitName.trim()
+              ? { unitName: s.unitName.trim() }
+              : {}),
+            ...(typeof s.yccd === 'string' && s.yccd.trim() ? { yccd: s.yccd.trim() } : {}),
+            ...(typeof s.tfLevelBreakdown === 'string' && s.tfLevelBreakdown.trim()
+              ? { tfLevelBreakdown: s.tfLevelBreakdown.trim() }
+              : {}),
+            ...(typeof s.sharedPassageGroup === 'string' && s.sharedPassageGroup.trim()
+              ? { sharedPassageGroup: s.sharedPassageGroup.trim() }
+              : {}),
+            ...(s.sharedPassageRole === 'create' || s.sharedPassageRole === 'reuse'
+              ? { sharedPassageRole: s.sharedPassageRole }
+              : {}),
+          }));
+      }
       if (Array.isArray(body.levelSlots)) {
         const parsedSlots = body.levelSlots
           .map((s) => normalizeCognitiveLevel(s))
@@ -418,6 +465,7 @@ export async function POST(request: NextRequest) {
         avoidTopics,
         sharedPassageInstruction,
         existingSharedPassage,
+        bypassRateLimitCooldown: resumeNow,
         teacherId: auth.session.teacherId,
         apiKey: auth.clientApiKey,
         apiKeys: auth.clientApiKeys,
@@ -429,6 +477,45 @@ export async function POST(request: NextRequest) {
         part: result.part,
         question: result.question,
         audit: result.audit,
+        modelUsed: result.modelUsed,
+        ...(result.auditModelUsed ? { auditModelUsed: result.auditModelUsed } : {}),
+      });
+    }
+
+    // ==================== MODE 2D: TẠO THEO CỤM NHỎ (4–5 CÂU) -> GIẢI CHI TIẾT -> KIỂM CHỨNG NHANH ====================
+    if (mode === 'batch_pipeline') {
+      if (batchSlots.length === 0) {
+        return NextResponse.json(
+          { error: 'Thiếu danh sách câu hỏi (slots) cần tạo trong cụm.' },
+          { status: 400 }
+        );
+      }
+
+      const result = await generateAndAuditMatrixBatchWithGemini({
+        part: sectionPart,
+        subject: subject || undefined,
+        slots: batchSlots,
+        totalInSection,
+        examTitle: examTitle || customTitle || `Đề kiểm tra${subject ? ` ${subject}` : ''}`,
+        examDescription,
+        matrixSummary,
+        sectionInstruction,
+        promptText,
+        extractedMatrixText,
+        avoidTopics,
+        existingSharedPassage,
+        bypassRateLimitCooldown: resumeNow,
+        teacherId: auth.session.teacherId,
+        apiKey: auth.clientApiKey,
+        apiKeys: auth.clientApiKeys,
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: 'batch_pipeline',
+        part: result.part,
+        questions: result.questions,
+        audits: result.audits,
         modelUsed: result.modelUsed,
         ...(result.auditModelUsed ? { auditModelUsed: result.auditModelUsed } : {}),
       });

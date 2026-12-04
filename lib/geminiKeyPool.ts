@@ -2,8 +2,8 @@ import type { TeacherGeminiKeyStatus, TeacherGeminiKeySummary } from './types';
 
 export const MAX_TEACHER_GEMINI_KEYS = 5;
 export const COOLDOWN_PER_DAY_MS = 60 * 60 * 1000; // 1 giờ
-export const COOLDOWN_PER_MINUTE_MS = 60 * 1000; // 60 giây
-export const COOLDOWN_OVERLOAD_MS = 60 * 1000; // 60 giây
+export const COOLDOWN_PER_MINUTE_MS = 10 * 1000; // 10 giây (tránh khóa key quá lâu)
+export const COOLDOWN_OVERLOAD_MS = 8 * 1000; // 8 giây
 export const COOLDOWN_AUTH_MS = 60 * 60 * 1000; // 1 giờ
 
 export type KeyCooldownReason = 'per_day' | 'per_minute' | 'overload' | 'auth';
@@ -193,6 +193,19 @@ export function clearKeyCooldown(apiKey: string): void {
   const trimmed = (apiKey || '').trim();
   if (trimmed) {
     cooldownKeys.delete(trimmed);
+  }
+}
+
+export function clearTransientRateLimitCooldowns(keys?: string[]): void {
+  const targetKeys =
+    Array.isArray(keys) && keys.length > 0
+      ? keys.map((k) => String(k || '').trim()).filter(Boolean)
+      : Array.from(cooldownKeys.keys());
+  for (const k of targetKeys) {
+    const entry = cooldownKeys.get(k);
+    if (entry && (entry.reason === 'per_minute' || entry.reason === 'overload')) {
+      cooldownKeys.delete(k);
+    }
   }
 }
 

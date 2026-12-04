@@ -22,6 +22,7 @@ import {
   MAX_TEACHER_GEMINI_KEYS,
   buildAllKeysExhaustedMessage,
   clearKeyCooldown,
+  clearTransientRateLimitCooldowns,
   cooldownKeys,
   markKeyCooldown,
   normalizeGeminiApiKeysList,
@@ -230,13 +231,20 @@ export async function resolveTeacherApiKeyPool(params: {
   };
 }
 
-function selectActiveKeysForRequest(teacherId: string | undefined, allKeys: string[]): string[] {
+function selectActiveKeysForRequest(
+  teacherId: string | undefined,
+  allKeys: string[],
+  bypassRateLimitCooldown = false
+): string[] {
   if (allKeys.length === 0) {
     throw new GeminiApiError(
       'Tài khoản giáo viên chưa lưu Google Gemini API Key cá nhân. Vui lòng bấm "Cài đặt API Key" để dán mã AIzaSy... hoặc AQ.... miễn phí.',
       400,
       'MISSING_TEACHER_GEMINI_KEY'
     );
+  }
+  if (bypassRateLimitCooldown) {
+    clearTransientRateLimitCooldowns(allKeys);
   }
   const { orderedActiveKeys, cooldownEntries } = selectOrderedKeysRoundRobin(
     teacherId || ROOT_TEACHER_ID,
@@ -263,6 +271,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  bypassRateLimitCooldown?: boolean;
   parts: Part[];
   systemInstruction: string;
   responseSchema?: Schema;
@@ -293,14 +302,22 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       allowSystemKeyFallback: params.allowSystemKeyFallback,
     });
     allKeys = resolved.keys;
-    orderedActiveKeys = selectActiveKeysForRequest(params.teacherId, allKeys);
+    orderedActiveKeys = selectActiveKeysForRequest(
+      params.teacherId,
+      allKeys,
+      Boolean(params.bypassRateLimitCooldown)
+    );
   } else if (params.ai) {
     orderedActiveKeys = [DIRECT_AI_CLIENT_SENTINEL];
     allKeys = [DIRECT_AI_CLIENT_SENTINEL];
   } else {
     const resolved = await resolveTeacherApiKeyPool({ allowSystemKeyFallback: true });
     allKeys = resolved.keys;
-    orderedActiveKeys = selectActiveKeysForRequest(undefined, allKeys);
+    orderedActiveKeys = selectActiveKeysForRequest(
+      undefined,
+      allKeys,
+      Boolean(params.bypassRateLimitCooldown)
+    );
   }
 
   let lastError: unknown = null;
@@ -331,7 +348,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   }
 
   const deadlineAt = Date.now() + (params.totalBudgetMs ?? 52_000);
-  const perMinuteDelayMs = params.overloadRetryDelayMs ?? 4_000;
+  const perMinuteDelayMs = params.overloadRetryDelayMs ?? 3_500;
   const firstChunkLimit = params.firstChunkTimeoutMs ?? 20_000;
 
   for (let i = 0; i < models.length; i += 1) {
@@ -543,6 +560,13 @@ export async function generateStructuredJsonWithFallback<T>(params: {
           break;
         }
 
+        const isTransientNetErr =
+          isTimeoutErrorMessage(errMsg) ||
+          /fetch\s*failed|econnreset|etimedout|socket\s*hang\s*up|network/i.test(errMsg);
+        if (isTransientNetErr && !isLastKey) {
+          continue;
+        }
+
         if (!shouldFallbackModel(error)) {
           stopModelChain = true;
           break;
@@ -635,6 +659,7 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     apiKey?: string;
     apiKeys?: string[];
     allowSystemKeyFallback?: boolean;
+    bypassRateLimitCooldown?: boolean;
     taskMode?: GeminiTaskMode;
     skipAutoDiscovery?: boolean;
   }
@@ -655,14 +680,22 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
       allowSystemKeyFallback: options?.allowSystemKeyFallback,
     });
     allKeys = resolved.keys;
-    orderedActiveKeys = selectActiveKeysForRequest(teacherId, allKeys);
+    orderedActiveKeys = selectActiveKeysForRequest(
+      teacherId,
+      allKeys,
+      Boolean(options?.bypassRateLimitCooldown)
+    );
   } else if (payload.aiClient) {
     orderedActiveKeys = [DIRECT_AI_CLIENT_SENTINEL];
     allKeys = [DIRECT_AI_CLIENT_SENTINEL];
   } else {
     const resolved = await resolveTeacherApiKeyPool({ allowSystemKeyFallback: true });
     allKeys = resolved.keys;
-    orderedActiveKeys = selectActiveKeysForRequest(undefined, allKeys);
+    orderedActiveKeys = selectActiveKeysForRequest(
+      undefined,
+      allKeys,
+      Boolean(options?.bypassRateLimitCooldown)
+    );
   }
 
   const baseChain: readonly GeminiModelCandidate[] =
@@ -714,7 +747,7 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
   }
 
   const deadlineAt = Date.now() + (payload.totalBudgetMs ?? 55_000);
-  const perMinuteDelayMs = payload.perMinuteDelayMs ?? 4_000;
+  const perMinuteDelayMs = payload.perMinuteDelayMs ?? 3_500;
 
   let sawPerDay = false;
   let stopSmartModelChain = false;
@@ -4619,6 +4652,7 @@ export async function generateSimilarExamSectionWithGemini(params: {
   totalInSection?: number;
   sourceQuestions: SimilarSourceQuestionInput[];
   avoidTopics?: string[];
+  bypassRateLimitCooldown?: boolean;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
@@ -5311,6 +5345,7 @@ async function reconcileQuestionConflictWithGemini(params: {
   blindAnswerHint: string;
   conflictReason: string;
   avoidTopics?: string[];
+  bypassRateLimitCooldown?: boolean;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
@@ -5433,6 +5468,7 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
   draftQuestion: ParsedExamData[ExamMatrixPartKey][number];
   existingSharedPassage?: { id: string; title?: string; text: string };
   avoidTopics?: string[];
+  bypassRateLimitCooldown?: boolean;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
@@ -5822,6 +5858,7 @@ export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
   avoidTopics?: string[];
   sharedPassageInstruction?: 'create' | 'reuse';
   existingSharedPassage?: { id: string; title?: string; text: string };
+  bypassRateLimitCooldown?: boolean;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
@@ -5950,6 +5987,7 @@ ${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,
     allowSystemKeyFallback: params.allowSystemKeyFallback,
+    bypassRateLimitCooldown: params.bypassRateLimitCooldown,
     parts: [{ text: userPrompt }],
     systemInstruction,
     modelChain: draftChain,
@@ -6026,6 +6064,673 @@ ${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
   };
 }
 
+export interface MatrixBatchSlotInput {
+  slotCode?: string;
+  questionNumber: number;
+  points: number;
+  cognitiveLevel: CognitiveLevel;
+  chapterName?: string;
+  unitName?: string;
+  yccd?: string;
+  tfLevelBreakdown?: string;
+  sharedPassageGroup?: string;
+  sharedPassageRole?: 'create' | 'reuse';
+}
+
+function buildVerbatimQuestionForBlindVerify(params: {
+  rec: Record<string, unknown>;
+  questionNumber: number;
+  points: number;
+  expectedLevel: CognitiveLevel;
+  slotCode?: string;
+  unitName?: string;
+  yccd?: string;
+  includePassage?: boolean;
+}): Record<string, unknown> {
+  const { rec } = params;
+  return {
+    ...(params.slotCode ? { slot_code: params.slotCode } : {}),
+    question_number: params.questionNumber,
+    points: params.points,
+    expected_level: params.expectedLevel,
+    ...(params.unitName ? { unit_name: params.unitName } : {}),
+    ...(params.yccd ? { yccd: params.yccd } : {}),
+    ...(params.includePassage !== false && rec.shared_passage_title
+      ? { shared_passage_title: rec.shared_passage_title }
+      : {}),
+    ...(params.includePassage !== false && rec.shared_passage
+      ? { shared_passage: rec.shared_passage }
+      : {}),
+    prompt: rec.prompt,
+    ...(rec.variation_table ? { variation_table: rec.variation_table } : {}),
+    ...(rec.function_graph ? { function_graph: rec.function_graph } : {}),
+    ...(rec.figure_svg ? { has_svg_figure: true } : {}),
+    ...(Array.isArray(rec.options)
+      ? {
+          options: (rec.options as Array<{ label: string; text: string }>).map((o) => ({
+            label: o.label,
+            text: o.text,
+          })),
+        }
+      : {}),
+    ...(Array.isArray(rec.statements)
+      ? {
+          statements: (rec.statements as Array<{ label: string; text: string }>).map((s) => ({
+            label: s.label,
+            text: s.text,
+          })),
+        }
+      : {}),
+  };
+}
+
+/**
+ * Sinh và kiểm chứng theo cụm nhỏ 4–5 câu theo đúng thứ tự Ma trận/Đặc tả:
+ * - Đợt 1 (1 lệnh gọi): Biên soạn trọn vẹn cụm 4–5 câu + lời giải chi tiết từng câu (hợp lý thực tế, không ép số chẵn).
+ * - Đợt 2 (1 lệnh gọi): Giải lại ĐỘC LẬP từ đầu không nhìn đáp án cũ + kiểm tra thực tiễn + đối chiếu mức độ cho cả cụm.
+ * - Đợt 3 (chỉ khi phát hiện lệch đáp án / lỗi): Đối chiếu & tự sửa riêng câu bị lệch trước khi trả về.
+ */
+export async function generateAndAuditMatrixBatchWithGemini(params: {
+  part: ExamMatrixPartKey;
+  subject?: string;
+  slots: MatrixBatchSlotInput[];
+  totalInSection?: number;
+  examTitle: string;
+  examDescription: string;
+  matrixSummary?: string;
+  sectionInstruction?: string;
+  promptText?: string;
+  extractedMatrixText?: string;
+  avoidTopics?: string[];
+  existingSharedPassage?: { id: string; title?: string; text: string };
+  bypassRateLimitCooldown?: boolean;
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+}): Promise<{
+  part: ExamMatrixPartKey;
+  questions: ParsedExamData[ExamMatrixPartKey];
+  audits: QuestionAuditMeta[];
+  modelUsed: string;
+  auditModelUsed?: string;
+}> {
+  const slots = (params.slots || []).slice(0, 6);
+  if (slots.length === 0) {
+    throw new GeminiApiError('Danh sách câu hỏi trong cụm bị rỗng.', 400);
+  }
+
+  // Nếu cụm chỉ có đúng 1 câu -> tái sử dụng pipeline 1 câu chuẩn chỉnh
+  if (slots.length === 1) {
+    const s = slots[0];
+    const single = await generateAndAuditSingleMatrixQuestionWithGemini({
+      part: params.part,
+      subject: params.subject,
+      slotCode: s.slotCode,
+      questionNumber: s.questionNumber,
+      totalInSection: params.totalInSection,
+      points: s.points,
+      cognitiveLevel: s.cognitiveLevel,
+      chapterName: s.chapterName,
+      unitName: s.unitName,
+      yccd: s.yccd,
+      tfLevelBreakdown: s.tfLevelBreakdown,
+      examTitle: params.examTitle,
+      examDescription: params.examDescription,
+      matrixSummary: params.matrixSummary,
+      sectionInstruction: params.sectionInstruction,
+      promptText: params.promptText,
+      extractedMatrixText: params.extractedMatrixText,
+      avoidTopics: params.avoidTopics,
+      sharedPassageInstruction: s.sharedPassageRole,
+      existingSharedPassage: params.existingSharedPassage,
+      bypassRateLimitCooldown: params.bypassRateLimitCooldown,
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+    });
+    return {
+      part: single.part,
+      questions: [single.question] as ParsedExamData[ExamMatrixPartKey],
+      audits: [single.audit],
+      modelUsed: single.modelUsed,
+      ...(single.auditModelUsed ? { auditModelUsed: single.auditModelUsed } : {}),
+    };
+  }
+
+  const batchStartedAt = Date.now();
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixSummary || ''} ${params.promptText || ''}`
+  );
+  const startNum = slots[0].questionNumber;
+  const endNum = slots[slots.length - 1].questionNumber;
+  const defaultPts = slots[0].points || 0.25;
+  const domainRules = getSubjectDomainQualityRules(resolvedSubject);
+  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, false);
+
+  const subjectLatexNote =
+    resolvedSubject === 'Hóa học'
+      ? `- Bọc mọi công thức hóa học/phản ứng trong \`$\\\\ce{...}$\` hoặc \`$$\\\\ce{...}$$\`, công thức toán/mol trong \`$...$\` (escape backslash chuẩn JSON: \\\\frac, \\\\ce).`
+      : resolvedSubject === 'Tiếng Anh'
+      ? `- Với câu Phát âm giữ thẻ \`<u>...</u>\` gạch chân đúng âm tiết kiểm tra; nhóm Cloze/Reading điền \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\`.`
+      : resolvedSubject === 'Ngữ văn'
+      ? `- Nhóm Đọc hiểu điền \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\` (nếu tiếp nối ngữ liệu có sẵn hãy bám sát nguyên văn); bám chính xác điểm số từng câu.`
+      : `- Mọi công thức Toán/KHTN bọc bằng $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).`;
+
+  const formatSpecificSolveRules: Record<ExamMatrixPartKey, string> = {
+    multiple_choice:
+      '- PHẦN I (TN NHIỀU LỰA CHỌN): Mỗi câu chỉ có DUY NHẤT 01 đáp án đúng (`correct_answer`: A/B/C/D) và `explanation` nêu rõ cách tính/căn cứ đúng và bẫy sai thường gặp (3–5 dòng gọn rõ).',
+    true_false:
+      '- PHẦN II (ĐÚNG – SAI): Với cả 4 ý `a, b, c, d`, xác định chính xác `is_true` (true/false) và trong `explanation` BẮT BUỘC chốt lập luận/tính toán cho từng ý `a) Đúng/Sai — ...`, `b) ...`, `c) ...`, `d) ...`.',
+    short_answer:
+      '- PHẦN III (TRẢ LỜI NGẮN): `explanation` nêu đầy đủ bước tính ra đáp số cuối; ghi rõ quy tắc làm tròn ngay cuối đề nếu thập phân; KHÔNG chèn dòng "Đáp số: ..."; `correct_answer` chỉ gồm 1 con số duy nhất không kèm đơn vị.',
+    essay:
+      '- PHẦN IV (TỰ LUẬN): `solution` trình bày đủ các bước giải chi tiết (kết thúc bằng `**Vậy ...**` với KHTN) và `rubric` chia điểm thành phần bằng ĐÚNG `points` của từng câu.',
+  };
+
+  const slotSpecList = slots
+    .map((s) => {
+      const lvLabel = COGNITIVE_LEVEL_LABEL_VI[s.cognitiveLevel] || s.cognitiveLevel;
+      const parts = [
+        `${s.slotCode || `Câu ${s.questionNumber}`} (question_number=${s.questionNumber}, points=${s.points}, cognitive_level="${s.cognitiveLevel}" [${lvLabel}])`,
+        s.unitName ? `Chủ đề: "${s.unitName}"` : '',
+        s.yccd ? `YCCĐ: ${s.yccd}` : '',
+        s.tfLevelBreakdown ? `Phân bổ ý a,b,c,d: ${s.tfLevelBreakdown}` : '',
+        s.sharedPassageRole === 'create'
+          ? `[MỞ ĐẦU NGỮ LIỆU CHUNG nhóm "${s.sharedPassageGroup}": tạo shared_passage_id="${s.sharedPassageGroup}", shared_passage_title, shared_passage]`
+          : s.sharedPassageRole === 'reuse'
+          ? `[DÙNG CHUNG NGỮ LIỆU nhóm "${s.sharedPassageGroup}" — giữ cùng shared_passage_id]`
+          : '',
+      ].filter(Boolean);
+      return `- ${parts.join(' · ')}`;
+    })
+    .join('\n');
+
+  const passageInjection = params.existingSharedPassage?.text
+    ? `NGỮ LIỆU ĐỌC HIỂU CÓ SẴN BẮT BUỘC DÙNG CHUNG (KHÔNG bịa ngữ liệu mới cho các câu đánh dấu dùng chung):\n[shared_passage_id="${params.existingSharedPassage.id}" · ${params.existingSharedPassage.title || 'Ngữ liệu đọc hiểu'}]\n${params.existingSharedPassage.text}`
+    : '';
+
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
+
+MÔN HỌC: ${resolvedSubject}
+NHIỆM VỤ BƯỚC 1 & 2 (TẠO CỤM ${slots.length} CÂU + GIẢI CHI TIẾT CHUẨN XÁC):
+- Biên soạn ĐÚNG ${slots.length} câu hỏi theo đúng thứ tự dưới đây cho ${EXAM_PART_NAME_MAP[params.part]} (question_number từ ${startNum} đến ${endNum}), không lặp ý, không ghép nhầm mức độ.
+- TÍNH THỰC TIỄN & QUY ƯỚC LÀM TRÒN: Với bài toán gắn bối cảnh thực tế, KHÔNG gượng ép số liệu phải ra số chẵn/đẹp nhân tạo; ưu tiên số liệu hợp lý đời sống, đúng bản chất vật lý/thực tế, không vi phạm điều kiện bài toán và nêu rõ quy tắc làm tròn cuối đề nếu kết quả lẻ.
+
+${domainRules}
+
+${solutionRules}
+
+${formatSpecificSolveRules[params.part]}
+
+${VISUAL_JSON_SCHEMA_NOTE}
+
+ĐỊNH DẠNG WEB & DOCX:
+${subjectLatexNote}
+- Không ghi tiền tố "Câu X:" ở đầu "question_text"; không chèn dòng "Đáp số: ...".
+- Bảng số liệu viết dạng BẢNG NGANG Markdown; chỉ dùng \`svg_code\`, \`variation_table\`, \`function_graph\` (không sinh <br> hay <img>).
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ CHỨA ĐÚNG ${slots.length} PHẦN TỬ TRONG "questions":
+${getSectionJsonTemplate(params.part, false, false, resolvedSubject)}`;
+
+  const batchPrompt = [
+    `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+    `MÔN HỌC BẮT BUỘC: ${resolvedSubject}`,
+    `DANH SÁCH ĐÚNG ${slots.length} CÂU CẦN BIÊN SOẠN (TUÂN THỦ 100% TỪNG VỊ TRÍ, ĐIỂM SỐ & MỨC ĐỘ):\n${slotSpecList}`,
+    passageInjection,
+    params.sectionInstruction ? `HƯỚNG DẪN CHUNG CỦA PHẦN:\n${params.sectionInstruction}` : '',
+    params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary}` : '',
+    params.promptText ? `YÊU CẦU TỪ GIÁO VIÊN:\n${params.promptText}` : '',
+    params.extractedMatrixText
+      ? `CHI TIẾT BẢNG MA TRẬN & ĐẶC TẢ:\n${params.extractedMatrixText.slice(0, 5000)}`
+      : '',
+    params.avoidTopics && params.avoidTopics.length > 0
+      ? `TRÁNH TRÙNG LẶP NỘI DUNG VỚI CÁC CÂU ĐÃ TẠO:\n- ${params.avoidTopics.slice(-24).join('\n- ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const hasVdc = slots.some((s) => s.cognitiveLevel === 'VDC');
+  const draftChain: readonly GeminiModelCandidate[] =
+    hasVdc && subjectUsesPythonCodeExecution(resolvedSubject) && slots.length <= 3
+      ? GEMINI_DEEP_REASONING_CHAIN
+      : GEMINI_MATRIX_MODEL_CHAIN;
+
+  const { data: rawBatch, modelUsed } = await generateStructuredJsonWithFallback<
+    { questions?: unknown[]; [key: string]: unknown } | unknown[]
+  >({
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+    bypassRateLimitCooldown: params.bypassRateLimitCooldown,
+    parts: [{ text: batchPrompt }],
+    systemInstruction,
+    modelChain: draftChain,
+    temperature: 0.15,
+    maxOutputTokens: 16_384,
+    firstChunkTimeoutMs: 14_000,
+    totalBudgetMs: 28_000,
+  });
+
+  let normalizedList = normalizeSectionQuestions({
+    part: params.part,
+    rawSection: rawBatch,
+    startNum,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    subject: resolvedSubject,
+  });
+
+  // Bù phần thiếu nếu JSON cụm bị cắt bớt giữa chừng
+  if (normalizedList.length < slots.length) {
+    try {
+      const missingSlots = slots.slice(normalizedList.length);
+      const existingSnips = normalizedList
+        .map((q) => String((q as { prompt?: string }).prompt || '').replace(/\s+/g, ' ').trim().slice(0, 80))
+        .filter(Boolean);
+      const missingListText = missingSlots
+        .map(
+          (s) =>
+            `- ${s.slotCode || `Câu ${s.questionNumber}`} (question_number=${s.questionNumber}, points=${s.points}, cognitive_level="${s.cognitiveLevel}", Chủ đề: "${s.unitName || ''}")`
+        )
+        .join('\n');
+
+      const topUp = await generateStructuredJsonWithFallback<
+        { questions?: unknown[]; [key: string]: unknown } | unknown[]
+      >({
+        teacherId: params.teacherId,
+        apiKey: params.apiKey,
+        apiKeys: params.apiKeys,
+        allowSystemKeyFallback: params.allowSystemKeyFallback,
+        bypassRateLimitCooldown: false,
+        parts: [
+          {
+            text: `SINH BÙ ĐÚNG ${missingSlots.length} CÂU CÒN THIẾU:\n${missingListText}\n${passageInjection}\n${existingSnips.length ? `TRÁNH TRÙNG:\n- ${existingSnips.join('\n- ')}` : ''}`,
+          },
+        ],
+        systemInstruction,
+        modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+        temperature: 0.15,
+        maxOutputTokens: 12_288,
+        firstChunkTimeoutMs: 12_000,
+        totalBudgetMs: 20_000,
+      });
+
+      const topped = normalizeSectionQuestions({
+        part: params.part,
+        rawSection: topUp.data,
+        startNum: missingSlots[0].questionNumber,
+        examTitle: params.examTitle,
+        examDescription: params.examDescription,
+        subject: resolvedSubject,
+      });
+      if (topped.length > 0) {
+        normalizedList = [
+          ...normalizedList,
+          ...topped.slice(0, missingSlots.length),
+        ] as ParsedExamData[ExamMatrixPartKey];
+      }
+    } catch {
+      // Giữ toàn bộ các câu đã tạo được trong cụm
+    }
+  }
+
+  if (normalizedList.length === 0) {
+    throw new GeminiApiError(
+      `AI chưa trả về cụm câu hỏi hợp lệ cho ${EXAM_PART_NAME_MAP[params.part]}. Vui lòng thử lại.`,
+      500
+    );
+  }
+
+  // Lan truyền shared_passage trong nội bộ cụm nếu câu mở nhóm vừa tạo ngữ liệu
+  const inBatchPassages: Record<string, { id: string; title?: string; text: string }> = {};
+  if (params.existingSharedPassage?.text) {
+    inBatchPassages[params.existingSharedPassage.id] = params.existingSharedPassage;
+  }
+
+  const effectiveSlots = slots.slice(0, normalizedList.length);
+  const cleanDrafts = effectiveSlots.map((slot, idx) => {
+    const rawQ = normalizedList[idx] as unknown as Record<string, unknown>;
+    const grpKey = slot.sharedPassageGroup;
+
+    if (
+      slot.sharedPassageRole === 'create' &&
+      grpKey &&
+      typeof rawQ.shared_passage === 'string' &&
+      rawQ.shared_passage.trim()
+    ) {
+      inBatchPassages[grpKey] = {
+        id: String(rawQ.shared_passage_id || grpKey),
+        ...(typeof rawQ.shared_passage_title === 'string' && rawQ.shared_passage_title.trim()
+          ? { title: rawQ.shared_passage_title.trim() }
+          : {}),
+        text: rawQ.shared_passage.trim(),
+      };
+    }
+
+    const pinnedPassage =
+      slot.sharedPassageRole === 'reuse' && grpKey
+        ? inBatchPassages[grpKey] || params.existingSharedPassage
+        : undefined;
+
+    return applySingleQuestionSpecAndCleanup({
+      part: params.part,
+      question: rawQ as unknown as { question_number: number; points: number; prompt?: string },
+      questionNumber: slot.questionNumber,
+      points: slot.points || defaultPts,
+      cognitiveLevel: slot.cognitiveLevel,
+      specCode: slot.slotCode,
+      specUnit: slot.unitName,
+      specYccd: slot.yccd,
+      existingSharedPassage: pinnedPassage,
+    });
+  });
+
+  // BƯỚC B: KIỂM CHỨNG ĐỘC LẬP THEO CỤM (TÁCH BIỆT HOÀN TOÀN ĐÁP ÁN & LỜI GIẢI CŨ)
+  const seenPassageGroupsInVerify = new Set<string>();
+  const verbatimBatch = cleanDrafts.map((q, idx) => {
+    const slot = effectiveSlots[idx];
+    const rec = q as unknown as Record<string, unknown>;
+    const grp = slot.sharedPassageGroup || (typeof rec.shared_passage_id === 'string' ? rec.shared_passage_id : '');
+    const firstInGroup = !grp || !seenPassageGroupsInVerify.has(grp);
+    if (grp) seenPassageGroupsInVerify.add(grp);
+
+    return buildVerbatimQuestionForBlindVerify({
+      rec,
+      questionNumber: slot.questionNumber,
+      points: slot.points || defaultPts,
+      expectedLevel: slot.cognitiveLevel,
+      slotCode: slot.slotCode,
+      unitName: slot.unitName,
+      yccd: slot.yccd,
+      includePassage: firstInGroup,
+    });
+  });
+
+  const blindItemFormatHint =
+    params.part === 'multiple_choice'
+      ? `"solved_correct_answer": "B",`
+      : params.part === 'true_false'
+      ? `"solved_statements": [{ "label": "a", "is_true": true }, { "label": "b", "is_true": false }, { "label": "c", "is_true": true }, { "label": "d", "is_true": false }],`
+      : params.part === 'short_answer'
+      ? `"solved_correct_answer": "41,8", "solved_accepted_variants": ["41.8"],`
+      : `"solved_correct_answer": "Kết quả/kết luận cốt lõi",`;
+
+  const verifySystemInstruction = `Bạn là CHUYÊN GIA GIẢI ĐỀ & KIỂM CHỨNG ĐỘC LẬP môn ${resolvedSubject}.
+NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI của ${cleanDrafts.length} câu hỏi (KHÔNG hề có đáp án hay lời giải cũ). Hãy đọc từng câu, tự giải độc lập từ đầu và thẩm định nhanh từng câu:
+1. TỰ GIẢI ĐỘC LẬP TỪ ĐẦU: Tính/xét đáp án cho TỪNG câu trong "independent_solution" rồi chốt rõ "solved_correct_answer" (hoặc "solved_statements" cho Đúng-Sai).
+2. TÍNH HỢP LÝ THỰC TIỄN ("realism_ok"): KHÔNG ép buộc số liệu thực tế phải chẵn/đẹp nhân tạo; chỉ kiểm tra số liệu đúng bản chất, hợp lý thực tiễn, không vi phạm điều kiện và có quy ước làm tròn nếu thập phân.
+3. MỨC ĐỘ NHẬN THỨC ("matches_level") & ĐẶC TẢ ("matches_spec"): Đối chiếu đúng mức NB / TH / VD / VDC và YCCĐ mục tiêu. Nếu câu có lỗi giả thiết/phi thực tế/lệch mức nghiêm trọng -> "question_has_flaw": true và nêu ngắn gọn "flaw_reason".
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần tử theo thứ tự):
+{
+  "results": [
+    {
+      "question_number": ${startNum},
+      "realism_ok": true,
+      "matches_level": true,
+      "matches_spec": true,
+      "actual_level": "${effectiveSlots[0].cognitiveLevel}",
+      "question_has_flaw": false,
+      "flaw_reason": "",
+      "independent_solution": "Các bước giải độc lập súc tích dẫn tới đáp án.",
+      ${blindItemFormatHint}
+      "audit_note": "1 câu xác nhận kết quả giải độc lập, tính thực tiễn và mức độ."
+    }
+  ]
+}`;
+
+  let auditModelUsed: string | undefined;
+  const finalQuestions: ParsedExamData[ExamMatrixPartKey] = [] as unknown as ParsedExamData[ExamMatrixPartKey];
+  const audits: QuestionAuditMeta[] = [];
+
+  try {
+    const verifyBudgetLeft = Math.max(12_000, 44_000 - (Date.now() - batchStartedAt));
+    const { data: rawVerifyBatch, modelUsed: usedVerifyModel } =
+      await generateStructuredJsonWithFallback<{
+        results?: Array<{
+          question_number?: number;
+          realism_ok?: boolean;
+          matches_level?: boolean;
+          matches_spec?: boolean;
+          actual_level?: string;
+          question_has_flaw?: boolean;
+          flaw_reason?: string;
+          independent_solution?: string;
+          solved_correct_answer?: string;
+          solved_accepted_variants?: string[];
+          solved_statements?: Array<{ label?: string; is_true?: boolean }>;
+          audit_note?: string;
+        }>;
+      }>({
+        teacherId: params.teacherId,
+        apiKey: params.apiKey,
+        apiKeys: params.apiKeys,
+        allowSystemKeyFallback: params.allowSystemKeyFallback,
+        bypassRateLimitCooldown: false,
+        parts: [
+          {
+            text: [
+              `ĐỀ THI: ${params.examTitle} · MÔN: ${resolvedSubject} · ${EXAM_PART_NAME_MAP[params.part]}`,
+              params.existingSharedPassage?.text
+                ? `NGỮ LIỆU ĐỌC HIỂU CHUNG:\n${params.existingSharedPassage.text}`
+                : '',
+              `NGUYÊN VĂN ${cleanDrafts.length} CÂU HỎI CẦN GIẢI ĐỘC LẬP & KIỂM CHỨNG:\n${JSON.stringify(verbatimBatch, null, 2)}`,
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
+          },
+        ],
+        systemInstruction: verifySystemInstruction,
+        modelChain: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+        temperature: 0.1,
+        maxOutputTokens: 12_288,
+        firstChunkTimeoutMs: 14_000,
+        totalBudgetMs: Math.min(22_000, verifyBudgetLeft),
+      });
+
+    auditModelUsed = usedVerifyModel;
+    const verifyItems = Array.isArray(rawVerifyBatch?.results) ? rawVerifyBatch.results : [];
+
+    let reconcileAttemptsLeft = 2;
+
+    for (let idx = 0; idx < cleanDrafts.length; idx += 1) {
+      const slot = effectiveSlots[idx];
+      const draftQ = cleanDrafts[idx];
+      const draftObj = draftQ as unknown as Record<string, unknown>;
+      const blindItem =
+        verifyItems.find((r) => Number(r?.question_number) === slot.questionNumber) ||
+        verifyItems[idx];
+
+      if (!blindItem) {
+        const warnMeta = buildQuestionAuditMeta({
+          expectedLevel: slot.cognitiveLevel,
+          actualLevel: slot.cognitiveLevel,
+          matchesLevel: true,
+          matchesSpec: true,
+          accuracyOk: false,
+          realismOk: true,
+          adjusted: false,
+          note: 'Chưa nhận được phản hồi kiểm chứng cho câu này. Giáo viên vui lòng rà soát thêm.',
+        });
+        audits.push(warnMeta);
+        finalQuestions.push({ ...draftObj, audit: warnMeta } as never);
+        continue;
+      }
+
+      const rawRealismOk = blindItem.realism_ok !== false;
+      const rawMatchesLevel = blindItem.matches_level !== false;
+      const rawMatchesSpec = blindItem.matches_spec !== false;
+      const rawHasFlaw = Boolean(blindItem.question_has_flaw);
+      const parsedActualLevel =
+        normalizeCognitiveLevel(blindItem.actual_level) || slot.cognitiveLevel;
+
+      const comparison = compareDraftWithBlindSolve({
+        part: params.part,
+        subject: resolvedSubject,
+        cleanDraft: draftObj,
+        blindData: blindItem,
+      });
+
+      const needsReconcile =
+        !comparison.matched || rawHasFlaw || !rawRealismOk || !rawMatchesLevel;
+
+      if (!needsReconcile) {
+        const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[slot.cognitiveLevel] || 'Thông hiểu';
+        const verifiedMeta = buildQuestionAuditMeta({
+          expectedLevel: slot.cognitiveLevel,
+          actualLevel: parsedActualLevel,
+          matchesLevel: true,
+          matchesSpec: rawMatchesSpec,
+          accuracyOk: true,
+          realismOk: true,
+          independentMatch: true,
+          adjusted: false,
+          note:
+            String(blindItem.audit_note || '').trim() ||
+            `Giải độc lập trùng khớp kết quả, hợp lý thực tế và đúng mức ${expectedLevelVi}.`,
+        });
+        audits.push(verifiedMeta);
+        finalQuestions.push({ ...draftObj, audit: verifiedMeta } as never);
+        continue;
+      }
+
+      // Chỉ đối chiếu & tự sửa cho câu thực sự bị lệch hoặc có lỗi (trong giới hạn thời gian serverless)
+      const msElapsed = Date.now() - batchStartedAt;
+      if (reconcileAttemptsLeft > 0 && msElapsed < 43_000) {
+        reconcileAttemptsLeft -= 1;
+        const conflictSummary = [
+          !comparison.matched ? comparison.mismatchSummary : '',
+          rawHasFlaw && blindItem.flaw_reason ? blindItem.flaw_reason : '',
+          !rawRealismOk ? 'Cần điều chỉnh hợp lý thực tế.' : '',
+          !rawMatchesLevel ? `Lệch mức độ (thực tế: ${parsedActualLevel}).` : '',
+        ]
+          .filter(Boolean)
+          .join(' | ');
+
+        const blindAnswerHint =
+          params.part === 'true_false' && Array.isArray(blindItem.solved_statements)
+            ? blindItem.solved_statements
+                .map((s) => `${s.label}) ${s.is_true ? 'Đúng' : 'Sai'}`)
+                .join(', ')
+            : String(blindItem.solved_correct_answer || '(Xem lời giải độc lập)');
+
+        const grpKey = slot.sharedPassageGroup;
+        const pinnedPassage =
+          slot.sharedPassageRole === 'reuse' && grpKey
+            ? inBatchPassages[grpKey] || params.existingSharedPassage
+            : undefined;
+
+        const reconciled = await reconcileQuestionConflictWithGemini({
+          part: params.part,
+          subject: resolvedSubject,
+          questionNumber: slot.questionNumber,
+          points: slot.points || defaultPts,
+          expectedLevel: slot.cognitiveLevel,
+          slotCode: slot.slotCode,
+          unitName: slot.unitName,
+          yccd: slot.yccd,
+          examTitle: params.examTitle,
+          examDescription: params.examDescription,
+          matrixContext: [params.matrixSummary, params.sectionInstruction].filter(Boolean).join('\n'),
+          verbatimQuestionOnly: verbatimBatch[idx],
+          draftQuestion: draftObj,
+          blindSolution: String(blindItem.independent_solution || ''),
+          blindAnswerHint,
+          conflictReason: conflictSummary || 'Cần kiểm chứng lại tính đúng & mức độ.',
+          avoidTopics: params.avoidTopics,
+          teacherId: params.teacherId,
+          apiKey: params.apiKey,
+          apiKeys: params.apiKeys,
+          allowSystemKeyFallback: params.allowSystemKeyFallback,
+        }).catch(() => null);
+
+        if (reconciled) {
+          const fixedQ = applySingleQuestionSpecAndCleanup({
+            part: params.part,
+            question: reconciled.question as { question_number: number; points: number; prompt?: string },
+            questionNumber: slot.questionNumber,
+            points: slot.points || defaultPts,
+            cognitiveLevel: slot.cognitiveLevel,
+            specCode: slot.slotCode,
+            specUnit: slot.unitName,
+            specYccd: slot.yccd,
+            existingSharedPassage: pinnedPassage,
+          });
+          const adjustedMeta = buildQuestionAuditMeta({
+            expectedLevel: slot.cognitiveLevel,
+            actualLevel: slot.cognitiveLevel,
+            matchesLevel: true,
+            matchesSpec: true,
+            accuracyOk: true,
+            realismOk: true,
+            independentMatch: true,
+            adjusted: true,
+            note: reconciled.revisionReason,
+          });
+          audits.push(adjustedMeta);
+          finalQuestions.push({
+            ...(fixedQ as unknown as Record<string, unknown>),
+            audit: adjustedMeta,
+          } as never);
+          continue;
+        }
+      }
+
+      const warnMeta = buildQuestionAuditMeta({
+        expectedLevel: slot.cognitiveLevel,
+        actualLevel: parsedActualLevel,
+        matchesLevel: rawMatchesLevel,
+        matchesSpec: rawMatchesSpec,
+        accuracyOk: comparison.matched && !rawHasFlaw,
+        realismOk: rawRealismOk,
+        independentMatch: comparison.matched,
+        adjusted: false,
+        note:
+          (!comparison.matched ? comparison.mismatchSummary : '') ||
+          String(blindItem.flaw_reason || blindItem.audit_note || 'Cần giáo viên rà soát thêm.'),
+      });
+      audits.push(warnMeta);
+      finalQuestions.push({ ...draftObj, audit: warnMeta } as never);
+    }
+  } catch (verifyErr) {
+    const errNote =
+      verifyErr instanceof Error && verifyErr.message
+        ? `Chưa hoàn tất kiểm chứng cụm (${verifyErr.message.slice(0, 100)}). Giáo viên vui lòng rà soát thêm.`
+        : 'Chưa hoàn tất bước kiểm chứng độc lập do tạm nghẽn kết nối. Giáo viên vui lòng rà soát thêm.';
+    cleanDrafts.forEach((draftQ, idx) => {
+      const slot = effectiveSlots[idx];
+      const warnMeta = buildQuestionAuditMeta({
+        expectedLevel: slot.cognitiveLevel,
+        actualLevel: slot.cognitiveLevel,
+        matchesLevel: true,
+        matchesSpec: true,
+        accuracyOk: false,
+        realismOk: true,
+        adjusted: false,
+        note: errNote,
+      });
+      audits.push(warnMeta);
+      finalQuestions.push({
+        ...(draftQ as unknown as Record<string, unknown>),
+        audit: warnMeta,
+      } as never);
+    });
+  }
+
+  return {
+    part: params.part,
+    questions: finalQuestions,
+    audits,
+    modelUsed,
+    ...(auditModelUsed ? { auditModelUsed } : {}),
+  };
+}
+
 export async function regenerateSingleQuestionWithGemini(params: {
   part: ExamMatrixPartKey;
   subject?: string;
@@ -6043,6 +6748,7 @@ export async function regenerateSingleQuestionWithGemini(params: {
   customInstruction?: string;
   matrixContext?: string;
   avoidTopics?: string[];
+  bypassRateLimitCooldown?: boolean;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
@@ -6167,6 +6873,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,
     allowSystemKeyFallback: params.allowSystemKeyFallback,
+    bypassRateLimitCooldown: params.bypassRateLimitCooldown,
     parts: [{ text: userPrompt }],
     systemInstruction,
     modelChain: routing.modelChain,
@@ -6261,6 +6968,7 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   currentQuestionPrompt: string;
   matrixContext?: string;
   avoidTopics?: string[];
+  bypassRateLimitCooldown?: boolean;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];

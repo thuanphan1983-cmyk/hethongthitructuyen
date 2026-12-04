@@ -100,6 +100,15 @@ interface MatrixQuestionJob {
   sharedPassageRole?: 'create' | 'reuse';
 }
 
+interface MatrixSlotBatch {
+  id: string;
+  part: QuestionPart;
+  slots: MatrixQuestionJob[];
+  totalInSection: number;
+  sectionInstruction: string;
+  rangeLabel: string;
+}
+
 interface MatrixCheckpointState {
   subject?: ExamSubject;
   examTitle: string;
@@ -108,7 +117,9 @@ interface MatrixCheckpointState {
   promptText: string;
   extractedMatrixText: string;
   jobs: MatrixQuestionJob[];
+  batches?: MatrixSlotBatch[];
   nextJobIndex: number;
+  nextBatchIndex?: number;
   accumulatedExam: ParsedExamData;
   slotStates: Record<string, MatrixSlotAuditState>;
   completedLabels: string[];
@@ -244,6 +255,60 @@ function buildSequentialMatrixJobs(
   return jobs;
 }
 
+function getMatrixBatchSize(part: QuestionPart, subject: ExamSubject): number {
+  if (part === 'multiple_choice') return 5;
+  if (part === 'true_false') return 4;
+  if (part === 'short_answer') return 5;
+  return subject === 'Ngữ văn' ? 2 : 3;
+}
+
+function buildMatrixBatches(
+  jobs: MatrixQuestionJob[],
+  subject: ExamSubject
+): MatrixSlotBatch[] {
+  const batches: MatrixSlotBatch[] = [];
+  let currentSlots: MatrixQuestionJob[] = [];
+
+  const flushBatch = () => {
+    if (currentSlots.length === 0) return;
+    const first = currentSlots[0];
+    const last = currentSlots[currentSlots.length - 1];
+    batches.push({
+      id: `${first.part}-${first.questionNumber}-${last.questionNumber}`,
+      part: first.part,
+      slots: currentSlots,
+      totalInSection: first.totalInSection,
+      sectionInstruction: first.sectionInstruction,
+      rangeLabel: currentSlots.length === 1 ? first.code : `${first.code}–${last.code}`,
+    });
+    currentSlots = [];
+  };
+
+  for (const job of jobs) {
+    if (currentSlots.length === 0) {
+      currentSlots.push(job);
+      continue;
+    }
+
+    const head = currentSlots[0];
+    const samePart = head.part === job.part;
+    const headGroup = head.sharedPassageGroup || '';
+    const jobGroup = job.sharedPassageGroup || '';
+    const sameGroup = headGroup === jobGroup;
+    const maxLen = jobGroup ? 6 : getMatrixBatchSize(job.part, subject);
+
+    if (samePart && sameGroup && currentSlots.length < maxLen) {
+      currentSlots.push(job);
+    } else {
+      flushBatch();
+      currentSlots.push(job);
+    }
+  }
+
+  flushBatch();
+  return batches;
+}
+
 const MATRIX_PART_DISPLAY: Record<QuestionPart, string> = {
   multiple_choice: 'Trắc nghiệm nhiều lựa chọn',
   true_false: 'Trắc nghiệm Đúng/Sai',
@@ -308,6 +373,7 @@ export default function CreateExamPage() {
     percent: number;
     completedLabels: string[];
     currentCode?: string;
+    activeCodes?: string[];
     slots?: Array<{
       id: string;
       code: string;
@@ -688,7 +754,7 @@ export default function CreateExamPage() {
   };
 
   const callMatrixWithOverloadRetry = async <T extends { error?: string; code?: string }>(
-    doFetch: () => Promise<Response>,
+    doFetch: (attempt: number) => Promise<Response>,
     retryNotice: string,
     signal?: AbortSignal
   ): Promise<T> => {
@@ -709,39 +775,82 @@ export default function CreateExamPage() {
         signal?.addEventListener('abort', onAbort, { once: true });
       });
 
-    let response = await doFetch();
-    let payload = await parseMatrixJsonResponse<T>(response);
+    // Tự động xoay vòng Key & thử lại nhanh trong 3–5 giây (tối đa 2 lần)
+    const retryDelays = [3200, 4500];
+    let lastPayload: T = {} as T;
+    let lastStatus = 0;
 
-    const retryDelays = [1400, 3200];
-    for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+    for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
       if (signal?.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
-      if (
-        (response.status === 503 || response.status === 429) &&
-        payload.error &&
-        !isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })
-      ) {
-        setMatrixStatus(retryNotice);
-        await waitWithAbort(retryDelays[attempt]);
-        response = await doFetch();
-        payload = await parseMatrixJsonResponse<T>(response);
-      } else {
-        break;
+      try {
+        const response = await doFetch(attempt);
+        lastStatus = response.status;
+        const payload = await parseMatrixJsonResponse<T>(response);
+        lastPayload = payload;
+
+        if (response.ok) {
+          return payload;
+        }
+
+        const isTransientHttp =
+          response.status === 429 ||
+          response.status === 503 ||
+          response.status === 502 ||
+          response.status === 504;
+        const dailyExhausted = isDailyQuotaExhaustedError({
+          message: payload.error,
+          code: payload.code,
+        });
+
+        if (isTransientHttp && !dailyExhausted && attempt < retryDelays.length) {
+          setMatrixStatus(
+            `${retryNotice} (thử lại lần ${attempt + 1}/${retryDelays.length} sau ${Math.round(retryDelays[attempt] / 1000)}s)...`
+          );
+          await waitWithAbort(retryDelays[attempt]);
+          continue;
+        }
+
+        const cleanErr = sanitizeFriendlyErrorMessage(
+          { message: payload.error, status: response.status, code: payload.code },
+          `Không thể sinh đề thi từ ma trận (HTTP ${response.status}).`
+        );
+        if (dailyExhausted) {
+          openGeminiKeyModal(cleanErr);
+        }
+        throw new Error(cleanErr);
+      } catch (err) {
+        const isAbort =
+          signal?.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          (err instanceof Error && err.name === 'AbortError');
+        if (isAbort) {
+          throw err;
+        }
+        const isTransientNetwork =
+          err instanceof TypeError ||
+          (err instanceof Error &&
+            /timeout|failed to fetch|network|econn|tạm hết hạn mức|quá tải|429|503|504/i.test(
+              err.message
+            ) &&
+            !isDailyQuotaExhaustedError({ message: err.message }));
+        if (isTransientNetwork && attempt < retryDelays.length) {
+          setMatrixStatus(
+            `${retryNotice} (đang đổi key / thử lại lần ${attempt + 1}/${retryDelays.length} sau ${Math.round(retryDelays[attempt] / 1000)}s)...`
+          );
+          await waitWithAbort(retryDelays[attempt]);
+          continue;
+        }
+        throw err;
       }
     }
 
-    if (!response.ok) {
-      const cleanErr = sanitizeFriendlyErrorMessage(
-        { message: payload.error, status: response.status, code: payload.code },
-        `Không thể sinh đề thi từ ma trận (HTTP ${response.status}).`
-      );
-      if (isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })) {
-        openGeminiKeyModal(cleanErr);
-      }
-      throw new Error(cleanErr);
-    }
-    return payload;
+    const fallbackErr = sanitizeFriendlyErrorMessage(
+      { message: lastPayload.error, status: lastStatus || 503, code: lastPayload.code },
+      `Không thể sinh đề thi từ ma trận (HTTP ${lastStatus || 503}).`
+    );
+    throw new Error(fallbackErr);
   };
 
   const handleStopMatrixGeneration = () => {
@@ -749,11 +858,27 @@ export default function CreateExamPage() {
     matrixAbortRef.current?.abort();
   };
 
-  const runSequentialMatrixPipeline = async (
+  const runBatchMatrixPipeline = async (
     initialState: MatrixCheckpointState,
-    savedKey: string
+    savedKey: string,
+    forceResumeNow = false
   ) => {
     const { jobs } = initialState;
+    const effectiveSubject = initialState.subject || selectedSubject;
+    const hasPrebuiltBatches =
+      Array.isArray(initialState.batches) && initialState.batches.length > 0;
+    const batches = hasPrebuiltBatches
+      ? initialState.batches!
+      : buildMatrixBatches(jobs, effectiveSubject);
+    const resolvedStartBatchIndex = hasPrebuiltBatches
+      ? Math.max(0, Math.min(batches.length, initialState.nextBatchIndex ?? 0))
+      : (() => {
+          const idx = batches.findIndex((b) =>
+            b.slots.some((s) => !initialState.slotStates[s.id])
+          );
+          return idx === -1 ? batches.length : idx;
+        })();
+
     const totalCount = Math.max(1, jobs.length);
     let currentExam = initialState.accumulatedExam;
     const completedLabels = [...initialState.completedLabels];
@@ -763,7 +888,10 @@ export default function CreateExamPage() {
     };
     let generatedTopics = collectExamTopicSnippets(currentExam, 28);
     let lastModelUsed = initialState.lastModelUsed || 'gemini-2.5-flash-lite';
-    let currentJobIdx = initialState.nextJobIndex;
+    let currentBatchIdx = resolvedStartBatchIndex;
+    let currentJobIdx = batches
+      .slice(0, resolvedStartBatchIndex)
+      .reduce((sum, batch) => sum + batch.slots.length, 0);
 
     const slotsMeta = jobs.map((j) => ({
       id: j.id,
@@ -784,44 +912,72 @@ export default function CreateExamPage() {
     setExamData({ ...currentExam });
 
     try {
-      for (let i = initialState.nextJobIndex; i < jobs.length; i += 1) {
+      for (let b = resolvedStartBatchIndex; b < batches.length; b += 1) {
         if (matrixStopRequestedRef.current || controller.signal.aborted) {
           throw new DOMException('Aborted', 'AbortError');
         }
 
-        currentJobIdx = i;
-        const job = jobs[i];
-        const unitLabel = job.unitName ? ` — ${job.unitName}` : '';
-        const lvlLabel = COGNITIVE_LEVEL_VI[job.cognitiveLevel] || job.cognitiveLevel;
+        currentBatchIdx = b;
+        const batch = batches[b];
+        const slotsBefore = batches
+          .slice(0, b)
+          .reduce((sum, item) => sum + item.slots.length, 0);
+        currentJobIdx = slotsBefore;
+
+        const batchStartPos = slotsBefore + 1;
+        const batchEndPos = Math.min(totalCount, slotsBefore + batch.slots.length);
+        const unitPreview = Array.from(
+          new Set(batch.slots.map((s) => s.unitName).filter(Boolean))
+        )
+          .slice(0, 2)
+          .join(' / ');
+        const levelTags = Array.from(
+          new Set(batch.slots.map((s) => s.cognitiveLevel))
+        ).join('-');
 
         setMatrixStatus(
-          `Đang tạo, giải chi tiết & kiểm duyệt câu ${job.code} (${i + 1}/${totalCount})${unitLabel} · Mức: ${lvlLabel}...`
+          `Đang tạo cụm ${batch.rangeLabel} (${batchStartPos}–${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] kèm giải chi tiết & kiểm chứng...`
         );
         setMatrixProgress({
-          currentStep: i + 1,
+          currentStep: Math.min(totalCount, batchEndPos),
           totalSteps: totalCount,
-          percent: Math.min(97, Math.max(5, Math.round((i / totalCount) * 90) + 5)),
+          percent: Math.min(97, Math.max(6, Math.round((slotsBefore / totalCount) * 90) + 6)),
           completedLabels: [...completedLabels],
-          currentCode: job.code,
+          currentCode: batch.slots[0]?.code,
+          activeCodes: batch.slots.map((s) => s.code),
           slots: slotsMeta,
           slotStates: { ...slotStates },
         });
 
+        const reuseSlot = batch.slots.find(
+          (s) =>
+            s.sharedPassageRole === 'reuse' &&
+            s.sharedPassageGroup &&
+            !batch.slots.some(
+              (other) =>
+                other.sharedPassageGroup === s.sharedPassageGroup &&
+                other.sharedPassageRole === 'create'
+            )
+        );
         const existingSharedPassage =
-          job.sharedPassageRole === 'reuse' && job.sharedPassageGroup
-            ? activePassages[job.sharedPassageGroup]
-            : undefined;
+          reuseSlot?.sharedPassageGroup ? activePassages[reuseSlot.sharedPassageGroup] : undefined;
 
-        const qPayload = await callMatrixWithOverloadRetry<{
+        const batchPayload = await callMatrixWithOverloadRetry<{
           part?: QuestionPart;
-          question?: ParsedExamData[QuestionPart][number];
-          audit?: { status?: MatrixSlotAuditState };
+          questions?: Array<
+            ParsedExamData[QuestionPart][number] & {
+              shared_passage_id?: string;
+              shared_passage_title?: string;
+              shared_passage?: string;
+            }
+          >;
+          audits?: Array<{ status?: MatrixSlotAuditState }>;
           modelUsed?: string;
           auditModelUsed?: string;
           error?: string;
           code?: string;
         }>(
-          () =>
+          (attempt) =>
             fetch('/api/exams/generate-from-matrix', {
               method: 'POST',
               signal: controller.signal,
@@ -830,84 +986,102 @@ export default function CreateExamPage() {
                 ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
               },
               body: JSON.stringify({
-                mode: 'question_pipeline',
-                subject: initialState.subject || currentExam.subject || selectedSubject,
-                part: job.part,
-                slotCode: job.code,
-                questionNumber: job.questionNumber,
-                totalInSection: job.totalInSection,
-                points: job.points,
-                cognitiveLevel: job.cognitiveLevel,
-                chapterName: job.chapterName,
-                unitName: job.unitName,
-                yccd: job.yccd,
-                tfLevelBreakdown: job.tfLevelBreakdown,
+                mode: 'batch_pipeline',
+                subject: effectiveSubject || currentExam.subject || selectedSubject,
+                part: batch.part,
+                slots: batch.slots.map((s) => ({
+                  slotCode: s.code,
+                  questionNumber: s.questionNumber,
+                  points: s.points,
+                  cognitiveLevel: s.cognitiveLevel,
+                  chapterName: s.chapterName,
+                  unitName: s.unitName,
+                  yccd: s.yccd,
+                  tfLevelBreakdown: s.tfLevelBreakdown,
+                  sharedPassageGroup: s.sharedPassageGroup,
+                  sharedPassageRole: s.sharedPassageRole,
+                })),
+                totalInSection: batch.totalInSection,
                 examTitle: currentExam.title,
                 examDescription: currentExam.description,
                 matrixSummary: initialState.matrixSummary,
-                sectionInstruction: job.sectionInstruction,
+                sectionInstruction: batch.sectionInstruction,
                 promptText: initialState.promptText,
                 extractedMatrixText: initialState.extractedMatrixText,
                 avoidTopics: generatedTopics.slice(-26),
-                ...(job.sharedPassageRole ? { sharedPassageInstruction: job.sharedPassageRole } : {}),
                 ...(existingSharedPassage ? { existingSharedPassage } : {}),
+                resumeNow: Boolean((forceResumeNow && b === resolvedStartBatchIndex) || attempt > 0),
                 geminiApiKey: savedKey || undefined,
               }),
             }),
-          `Model đang chạm ngưỡng phút — chờ ít giây để tạo và kiểm duyệt tiếp câu ${job.code}...`,
+          `Đang xoay vòng Key & thử lại cụm ${batch.rangeLabel}`,
           controller.signal
         );
 
-        if (!qPayload.question) {
-          throw new Error(`AI chưa trả về dữ liệu cho câu ${job.code}.`);
+        const returnedQuestions = Array.isArray(batchPayload.questions)
+          ? batchPayload.questions
+          : [];
+        if (returnedQuestions.length === 0) {
+          throw new Error(`AI chưa trả về dữ liệu cho cụm ${batch.rangeLabel}.`);
         }
 
-        const savedQuestion = qPayload.question as ParsedExamData[QuestionPart][number] & {
-          shared_passage_id?: string;
-          shared_passage_title?: string;
-          shared_passage?: string;
-        };
+        const savedBatchQuestions: Array<
+          ParsedExamData[QuestionPart][number] & {
+            shared_passage_id?: string;
+            shared_passage_title?: string;
+            shared_passage?: string;
+          }
+        > = [];
 
-        if (
-          job.sharedPassageRole === 'create' &&
-          job.sharedPassageGroup &&
-          savedQuestion.shared_passage &&
-          savedQuestion.shared_passage.trim()
-        ) {
-          activePassages[job.sharedPassageGroup] = {
-            id: savedQuestion.shared_passage_id || job.sharedPassageGroup,
-            ...(savedQuestion.shared_passage_title
-              ? { title: savedQuestion.shared_passage_title }
-              : {}),
-            text: savedQuestion.shared_passage.trim(),
-          };
-        }
+        batch.slots.forEach((slot, idx) => {
+          const savedQuestion = returnedQuestions[idx];
+          if (!savedQuestion) return;
 
-        currentExam = appendPartQuestionsImmutable(currentExam, job.part, [savedQuestion]);
-        const auditStatus: MatrixSlotAuditState =
-          qPayload.audit?.status || savedQuestion.audit?.status || 'verified';
-        slotStates[job.id] = auditStatus;
+          if (
+            slot.sharedPassageRole === 'create' &&
+            slot.sharedPassageGroup &&
+            savedQuestion.shared_passage &&
+            savedQuestion.shared_passage.trim()
+          ) {
+            activePassages[slot.sharedPassageGroup] = {
+              id: savedQuestion.shared_passage_id || slot.sharedPassageGroup,
+              ...(savedQuestion.shared_passage_title
+                ? { title: savedQuestion.shared_passage_title }
+                : {}),
+              text: savedQuestion.shared_passage.trim(),
+            };
+          }
 
-        if (qPayload.auditModelUsed || qPayload.modelUsed) {
-          lastModelUsed = [qPayload.modelUsed, qPayload.auditModelUsed]
+          savedBatchQuestions.push(savedQuestion);
+          const auditStatus: MatrixSlotAuditState =
+            batchPayload.audits?.[idx]?.status || savedQuestion.audit?.status || 'verified';
+          slotStates[slot.id] = auditStatus;
+
+          const slotTag =
+            auditStatus === 'adjusted'
+              ? `${slot.code} (✓ tự sửa)`
+              : auditStatus === 'warning'
+              ? `${slot.code} (⚠ rà soát)`
+              : `${slot.code} ✓`;
+          completedLabels.push(slotTag);
+        });
+
+        currentExam = appendPartQuestionsImmutable(currentExam, batch.part, savedBatchQuestions);
+        if (batchPayload.auditModelUsed || batchPayload.modelUsed) {
+          lastModelUsed = [batchPayload.modelUsed, batchPayload.auditModelUsed]
             .filter(Boolean)
             .join(' + Kiểm duyệt ');
         }
 
-        const slotTag =
-          auditStatus === 'adjusted'
-            ? `${job.code} (✓ tự sửa & kiểm tra)`
-            : auditStatus === 'warning'
-            ? `${job.code} (⚠ rà soát)`
-            : `${job.code} ✓`;
-        completedLabels.push(slotTag);
-
         generatedTopics = collectExamTopicSnippets(currentExam, 28);
         setExamData({ ...currentExam });
 
+        const completedAfterBatch = Math.min(totalCount, slotsBefore + savedBatchQuestions.length);
         const nextCheckpoint: MatrixCheckpointState = {
           ...initialState,
-          nextJobIndex: i + 1,
+          batches,
+          nextBatchIndex: b + 1,
+          nextJobIndex: completedAfterBatch,
           accumulatedExam: currentExam,
           slotStates: { ...slotStates },
           completedLabels: [...completedLabels],
@@ -920,17 +1094,17 @@ export default function CreateExamPage() {
         saveSessionCheckpoint(MATRIX_CHECKPOINT_STORAGE_KEY, nextCheckpoint);
 
         setMatrixProgress({
-          currentStep: i + 1,
+          currentStep: completedAfterBatch,
           totalSteps: totalCount,
-          percent: Math.min(99, Math.round(((i + 1) / totalCount) * 100)),
+          percent: Math.min(99, Math.round((completedAfterBatch / totalCount) * 100)),
           completedLabels: [...completedLabels],
-          currentCode: job.code,
+          currentCode: batch.slots[batch.slots.length - 1]?.code,
           slots: slotsMeta,
           slotStates: { ...slotStates },
         });
 
-        if (i < jobs.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
+        if (b < batches.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
         }
       }
 
@@ -953,9 +1127,11 @@ export default function CreateExamPage() {
       const completedCount = countParsedExamQuestions(currentExam);
 
       if (isAbort) {
-        if (completedCount > 0 && currentJobIdx < jobs.length) {
+        if (completedCount > 0 && currentBatchIdx < batches.length) {
           const stoppedCheckpoint: MatrixCheckpointState = {
             ...initialState,
+            batches,
+            nextBatchIndex: currentBatchIdx,
             nextJobIndex: currentJobIdx,
             accumulatedExam: currentExam,
             slotStates: { ...slotStates },
@@ -978,6 +1154,8 @@ export default function CreateExamPage() {
       if (shouldActivateCheckpoint(completedCount, initialState.totalCount, currentJobIdx)) {
         const pausedCheckpoint: MatrixCheckpointState = {
           ...initialState,
+          batches,
+          nextBatchIndex: currentBatchIdx,
           nextJobIndex: currentJobIdx,
           accumulatedExam: currentExam,
           slotStates: { ...slotStates },
@@ -1126,6 +1304,7 @@ export default function CreateExamPage() {
       if (jobs.length === 0) {
         throw new Error('Ma trận chưa có câu hỏi nào (số câu = 0).');
       }
+      const batches = buildMatrixBatches(jobs, selectedSubject);
 
       const initialExam: ParsedExamData = {
         title: matrixTitle.trim() || plan.title,
@@ -1137,7 +1316,7 @@ export default function CreateExamPage() {
         essay: [],
       };
 
-      await runSequentialMatrixPipeline(
+      await runBatchMatrixPipeline(
         {
           subject: selectedSubject,
           examTitle: initialExam.title,
@@ -1146,7 +1325,9 @@ export default function CreateExamPage() {
           promptText: trimmedPrompt,
           extractedMatrixText,
           jobs,
+          batches,
           nextJobIndex: 0,
+          nextBatchIndex: 0,
           accumulatedExam: initialExam,
           slotStates: {},
           completedLabels: [],
@@ -1155,7 +1336,8 @@ export default function CreateExamPage() {
           totalCount: jobs.length,
           lastModelUsed: planModelUsed,
         },
-        savedKey
+        savedKey,
+        false
       );
     } catch (err) {
       setMatrixError(
@@ -1170,7 +1352,7 @@ export default function CreateExamPage() {
     if (!matrixCheckpoint) return;
     const savedKey =
       getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
-    await runSequentialMatrixPipeline(matrixCheckpoint, savedKey);
+    await runBatchMatrixPipeline(matrixCheckpoint, savedKey, true);
   };
 
   const handleStopAndUseMatrixCheckpoint = () => {
@@ -1882,7 +2064,7 @@ export default function CreateExamPage() {
                   <div className="flex items-center gap-2.5 font-semibold min-w-0 flex-1">
                     <Loader2 className="h-4 w-4 animate-spin text-indigo-600 shrink-0" />
                     <span className="truncate sm:whitespace-normal">
-                      {matrixStatus || 'Gemini AI đang tạo từng câu, giải chi tiết & kiểm duyệt...'}
+                      {matrixStatus || 'Gemini AI đang tạo cụm câu hỏi, giải chi tiết & kiểm chứng nhanh...'}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -1903,10 +2085,10 @@ export default function CreateExamPage() {
                   </div>
                 </div>
 
-                {/* Thanh quy trình 3 bước cho mỗi câu */}
+                {/* Thanh quy trình 3 bước cho mỗi cụm 4–5 câu */}
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-indigo-800">
                   <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
-                    1. Tạo câu đúng thứ tự Ma trận
+                    1. Tạo cụm 4–5 câu đúng Ma trận
                   </span>
                   <span>→</span>
                   <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
@@ -1914,7 +2096,7 @@ export default function CreateExamPage() {
                   </span>
                   <span>→</span>
                   <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
-                    3. Giải độc lập &amp; Kiểm chứng thực tế
+                    3. Kiểm chứng độc lập &amp; Thực tế
                   </span>
                 </div>
 
@@ -1930,7 +2112,11 @@ export default function CreateExamPage() {
                       <div className="flex flex-wrap gap-1.5 pt-0.5 max-h-32 overflow-y-auto">
                         {matrixProgress.slots.map((slot) => {
                           const state = matrixProgress.slotStates?.[slot.id];
-                          const isActive = matrixProgress.currentCode === slot.code && !state;
+                          const isActive =
+                            !state &&
+                            (matrixProgress.activeCodes && matrixProgress.activeCodes.length > 0
+                              ? matrixProgress.activeCodes.includes(slot.code)
+                              : matrixProgress.currentCode === slot.code);
                           const chipStyle =
                             state === 'verified'
                               ? 'bg-emerald-100 border-emerald-300 text-emerald-800 hover:bg-emerald-200 cursor-pointer'
@@ -1980,7 +2166,7 @@ export default function CreateExamPage() {
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                     <span>
-                      Đã hoàn tất quy trình <strong>Tạo từng câu → Giải chi tiết → Kiểm chứng độc lập</strong> (
+                      Đã hoàn tất quy trình <strong>Tạo theo cụm 4–5 câu → Giải chi tiết → Kiểm chứng độc lập</strong> (
                       <code className="font-mono font-semibold">{generatedModelInfo}</code>). Bạn có thể sửa tay trực tiếp, bấm <strong>Tạo lại câu</strong> hoặc xuất Word (.docx) bên dưới.
                     </span>
                   </div>
@@ -2003,8 +2189,12 @@ export default function CreateExamPage() {
                         Đã dừng theo yêu cầu (Hoàn thành {countParsedExamQuestions(matrixCheckpoint.accumulatedExam)}/{matrixCheckpoint.totalCount} câu)
                       </h3>
                       <p className="text-xs text-indigo-900 leading-relaxed">
-                        Các câu đã tạo đều đã được giải chi tiết và kiểm duyệt ở bên dưới. Bạn có thể sửa tay, bấm <strong>Tạo lại câu</strong> hoặc tiếp tục từ câu{' '}
-                        <strong>{matrixCheckpoint.jobs[matrixCheckpoint.nextJobIndex]?.code || matrixCheckpoint.nextJobIndex + 1}</strong>.
+                        Các câu đã tạo đều đã được giải chi tiết và kiểm duyệt ở bên dưới. Bạn có thể sửa tay, bấm <strong>Tạo lại câu</strong> hoặc tiếp tục ngay từ{' '}
+                        <strong>
+                          {matrixCheckpoint.batches?.[matrixCheckpoint.nextBatchIndex ?? 0]?.rangeLabel ||
+                            matrixCheckpoint.jobs[matrixCheckpoint.nextJobIndex]?.code ||
+                            `Câu ${matrixCheckpoint.nextJobIndex + 1}`}
+                        </strong>.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -2015,7 +2205,11 @@ export default function CreateExamPage() {
                       >
                         <Play className="h-3.5 w-3.5" />
                         <span>
-                          Tiếp tục từ câu {matrixCheckpoint.jobs[matrixCheckpoint.nextJobIndex]?.code || matrixCheckpoint.nextJobIndex + 1}
+                          Tiếp tục ngay (
+                          {matrixCheckpoint.batches?.[matrixCheckpoint.nextBatchIndex ?? 0]?.rangeLabel ||
+                            matrixCheckpoint.jobs[matrixCheckpoint.nextJobIndex]?.code ||
+                            `Câu ${matrixCheckpoint.nextJobIndex + 1}`}
+                          )
                         </span>
                       </button>
                       <button
