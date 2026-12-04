@@ -4,10 +4,20 @@ import {
   ROOT_TEACHER_ID,
   getAdminSessionFromToken,
 } from '@/lib/adminAuth';
-import { normalizeLessonPlan5512, type LessonPlan5512Document } from '@/lib/lessonPlan5512';
+import {
+  normalizeLessonPlan5512,
+  normalizeTutoringCollection,
+  type EducationLevel,
+  type LessonPlan5512Document,
+  type TutoringCollectionDocument,
+} from '@/lib/lessonPlan5512';
 import {
   buildSafeLessonPlanDocxFilename,
+  buildSafePpctDocxFilename,
+  buildSafeTutoringDocxFilename,
   generateLessonPlan5512DocxBuffer,
+  generatePpctCollectionDocxBuffer,
+  generateTutoringCollectionDocxBuffer,
 } from '@/lib/lessonPlanDocxExporter';
 import { isNeonConfigured } from '@/lib/neon';
 import { getLessonPlanByIdNeon, getTeacherByIdNeon } from '@/lib/neonDb';
@@ -37,7 +47,70 @@ export async function POST(request: NextRequest) {
     const body = (await request.json().catch(() => ({}))) as {
       lessonPlan?: Partial<LessonPlan5512Document>;
       lessonPlanId?: string;
+      ppctCollection?: {
+        title?: string;
+        subject?: string;
+        grade?: number;
+        educationLevel?: EducationLevel;
+        schoolName?: string;
+        departmentName?: string;
+        teacherName?: string;
+        bookSeries?: string;
+        lessons?: Array<Partial<LessonPlan5512Document>>;
+      };
+      tutoringCollection?: Partial<TutoringCollectionDocument>;
+      sessionNumber?: number;
     };
+
+    if (body.ppctCollection && Array.isArray(body.ppctCollection.lessons) && body.ppctCollection.lessons.length > 0) {
+      const normalizedLessons = body.ppctCollection.lessons.map((l) => normalizeLessonPlan5512(l));
+      const subject = body.ppctCollection.subject || normalizedLessons[0].subject;
+      const grade = body.ppctCollection.grade || normalizedLessons[0].grade;
+      const educationLevel = body.ppctCollection.educationLevel || normalizedLessons[0].educationLevel;
+      const title = body.ppctCollection.title || `Bộ giáo án theo PPCT ${subject} Lớp ${grade}`;
+      const docxBuffer = await generatePpctCollectionDocxBuffer({
+        title,
+        subject,
+        grade,
+        educationLevel,
+        schoolName: body.ppctCollection.schoolName,
+        departmentName: body.ppctCollection.departmentName,
+        teacherName: body.ppctCollection.teacherName,
+        bookSeries: body.ppctCollection.bookSeries,
+        lessons: normalizedLessons,
+      });
+      const filename = buildSafePpctDocxFilename(title, subject, grade);
+      const encodedFilename = encodeURIComponent(filename);
+      return new NextResponse(new Uint8Array(docxBuffer), {
+        status: 200,
+        headers: {
+          'Content-Type':
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodedFilename}`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    if (body.tutoringCollection) {
+      const normalizedCollection = normalizeTutoringCollection(body.tutoringCollection);
+      const sessionNum =
+        typeof body.sessionNumber === 'number' && body.sessionNumber >= 1
+          ? Math.round(body.sessionNumber)
+          : undefined;
+      const docxBuffer = await generateTutoringCollectionDocxBuffer(normalizedCollection, sessionNum);
+      const filename = buildSafeTutoringDocxFilename(normalizedCollection, sessionNum);
+      const encodedFilename = encodeURIComponent(filename);
+      return new NextResponse(new Uint8Array(docxBuffer), {
+        status: 200,
+        headers: {
+          'Content-Type':
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          'Content-Disposition': `attachment; filename="${filename}"; filename*=UTF-8''${encodedFilename}`,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
 
     let planDoc: LessonPlan5512Document | null = body.lessonPlan
       ? normalizeLessonPlan5512(body.lessonPlan)

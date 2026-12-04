@@ -17,10 +17,15 @@ import {
 } from 'docx';
 import { convertLatexToWordMathComponent } from './latexToOmml';
 import {
+  DEFAULT_BOOK_SERIES_KNTT,
   normalizeLessonPlan5512,
+  normalizeTutoringCollection,
+  type EducationLevel,
   type LessonActivity5512,
   type LessonPlan5512Document,
   type LessonWorksheetAppendix,
+  type TutoringCollectionDocument,
+  type TutoringSessionDocument,
 } from './lessonPlan5512';
 import { normalizeQuestionContent, tokenizeMathText } from './questionContent';
 
@@ -673,8 +678,8 @@ function buildAppendixTable(appendix: LessonWorksheetAppendix): Table | null {
   });
 }
 
-export function buildSafeLessonPlanDocxFilename(doc: LessonPlan5512Document): string {
-  const normalized = (doc.title || `giao-an-5512-${doc.subject}-${doc.grade}`)
+function toSafeSlug(raw: string, fallback = 'ke-hoach-day-hoc'): string {
+  const normalized = (raw || fallback)
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/đ/g, 'd')
@@ -683,7 +688,23 @@ export function buildSafeLessonPlanDocxFilename(doc: LessonPlan5512Document): st
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 70);
-  return `giao-an-${normalized || 'cv5512-nang-luc-so'}.docx`;
+  return normalized || fallback;
+}
+
+export function buildSafeLessonPlanDocxFilename(doc: LessonPlan5512Document): string {
+  return `giao-an-${toSafeSlug(doc.title || `giao-an-5512-${doc.subject}-${doc.grade}`, 'cv5512-nang-luc-so')}.docx`;
+}
+
+export function buildSafePpctDocxFilename(title: string, subject: string, grade: number): string {
+  return `bo-giao-an-ppct-${toSafeSlug(title || `${subject}-lop-${grade}`, 'ppct-5512')}.docx`;
+}
+
+export function buildSafeTutoringDocxFilename(
+  doc: TutoringCollectionDocument,
+  sessionNumber?: number
+): string {
+  const suffix = sessionNumber ? `-buoi-${sessionNumber}` : '';
+  return `day-them-${toSafeSlug(doc.title || `${doc.subject}-lop-${doc.grade}`, 'ke-hoach-day-them')}${suffix}.docx`;
 }
 
 function appendActivityBlocksToDocx(
@@ -752,21 +773,37 @@ function appendActivityBlocksToDocx(
   );
 }
 
-export async function generateLessonPlan5512DocxBuffer(
-  rawDoc: LessonPlan5512Document
-): Promise<Buffer> {
-  const docModel = normalizeLessonPlan5512(rawDoc);
-  const children: Array<Paragraph | Table> = [];
-
+function appendSingleLessonPlanBody(
+  children: Array<Paragraph | Table>,
+  docModel: LessonPlan5512Document,
+  options?: { skipAdminHeader?: boolean; pageBreakBefore?: boolean }
+): void {
   const planHeading =
     docModel.lessonPlanType === 'specialized_topic'
       ? 'KẾ HOẠCH BÀI DẠY CHUYÊN ĐỀ HỌC TẬP'
+      : docModel.lessonPlanType === 'local_education'
+      ? 'KẾ HOẠCH BÀI DẠY GIÁO DỤC ĐỊA PHƯƠNG'
       : docModel.lessonPlanType === 'inclusive_education'
       ? 'KẾ HOẠCH BÀI DẠY (GIÁO DỤC HÒA NHẬP)'
       : 'KẾ HOẠCH BÀI DẠY';
 
-  // 1. Tiêu ngữ & Thông tin hành chính
-  children.push(buildAdminHeaderTable(docModel));
+  if (options?.pageBreakBefore) {
+    children.push(
+      new Paragraph({
+        pageBreakBefore: true,
+        spacing: { before: 0, after: 0 },
+        children: [],
+      })
+    );
+  }
+
+  if (!options?.skipAdminHeader) {
+    children.push(buildAdminHeaderTable(docModel));
+  }
+
+  const displayTitle = docModel.ppctLessonLabel
+    ? `${docModel.ppctLessonLabel.toUpperCase()}: ${docModel.title.toUpperCase()}`
+    : `TÊN BÀI DẠY: ${docModel.title.toUpperCase()}`;
 
   children.push(
     new Paragraph({
@@ -777,7 +814,7 @@ export async function generateLessonPlan5512DocxBuffer(
     new Paragraph({
       alignment: AlignmentType.CENTER,
       spacing: { before: 20, after: 40 },
-      children: [textRun(`TÊN BÀI DẠY: ${docModel.title.toUpperCase()}`, { bold: true, size: 26 })],
+      children: [textRun(displayTitle, { bold: true, size: 26 })],
     }),
     new Paragraph({
       alignment: AlignmentType.CENTER,
@@ -791,7 +828,10 @@ export async function generateLessonPlan5512DocxBuffer(
     }),
     new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: { before: 10, after: docModel.knttAlignmentNote ? 20 : 100 },
+      spacing: {
+        before: 10,
+        after: docModel.knttAlignmentNote || docModel.localRegionNote ? 20 : 100,
+      },
       children: [
         textRun(
           docModel.objectives.digitalCompetencies.length > 0
@@ -804,6 +844,22 @@ export async function generateLessonPlan5512DocxBuffer(
       ],
     })
   );
+
+  if (docModel.localRegionNote) {
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 10, after: docModel.knttAlignmentNote ? 20 : 80 },
+        children: [
+          textRun(`Ngữ liệu / Trọng tâm địa phương: ${docModel.localRegionNote}`, {
+            italics: true,
+            size: 22,
+            color: '047857',
+          }),
+        ],
+      })
+    );
+  }
 
   if (docModel.knttAlignmentNote) {
     children.push(
@@ -1041,10 +1097,12 @@ export async function generateLessonPlan5512DocxBuffer(
       ...buildRichMathParagraphs(docModel.homework, { indentLeftTwips: 160 })
     );
   }
+}
 
+function packChildrenToA4Docx(title: string, children: Array<Paragraph | Table>): Promise<Buffer> {
   const docxDoc = new Document({
     creator: 'Hệ thống Quản lý Thi Trực Tuyến - CV 5512 & TT 02/2025/TT-BGDĐT',
-    title: docModel.title,
+    title,
     styles: {
       default: {
         document: {
@@ -1077,6 +1135,547 @@ export async function generateLessonPlan5512DocxBuffer(
     ],
   });
 
-  const arrayBuffer = await Packer.toBuffer(docxDoc);
-  return Buffer.from(arrayBuffer);
+  return Packer.toBuffer(docxDoc).then((ab) => Buffer.from(ab));
+}
+
+export async function generateLessonPlan5512DocxBuffer(
+  rawDoc: LessonPlan5512Document
+): Promise<Buffer> {
+  const docModel = normalizeLessonPlan5512(rawDoc);
+  const children: Array<Paragraph | Table> = [];
+  appendSingleLessonPlanBody(children, docModel);
+  return packChildrenToA4Docx(docModel.title, children);
+}
+
+export async function generatePpctCollectionDocxBuffer(params: {
+  title?: string;
+  subject: string;
+  grade: number;
+  educationLevel: EducationLevel;
+  schoolName?: string;
+  departmentName?: string;
+  teacherName?: string;
+  bookSeries?: string;
+  lessons: LessonPlan5512Document[];
+}): Promise<Buffer> {
+  const lessons = (params.lessons || []).map((l) => normalizeLessonPlan5512(l));
+  const schoolName = params.schoolName || lessons[0]?.schoolName || 'TRƯỜNG THCS/THPT ..............................';
+  const departmentName =
+    params.departmentName || lessons[0]?.departmentName || `TỔ CHUYÊN MÔN ${params.subject.toUpperCase()}`;
+  const teacherName = params.teacherName || lessons[0]?.teacherName || 'Giáo viên: ..............................';
+  const bookSeries = params.bookSeries || lessons[0]?.bookSeries || DEFAULT_BOOK_SERIES_KNTT;
+  const headerStub = normalizeLessonPlan5512({
+    schoolName,
+    departmentName,
+    teacherName,
+    subject: params.subject,
+    grade: params.grade,
+    educationLevel: params.educationLevel,
+    title: params.title || `Bộ giáo án theo PPCT ${params.subject} ${params.grade}`,
+  });
+
+  const children: Array<Paragraph | Table> = [
+    buildAdminHeaderTable(headerStub),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 160, after: 40 },
+      children: [
+        textRun(`BỘ KẾ HOẠCH BÀI DẠY THEO PHÂN PHỐI CHƯƠNG TRÌNH (${lessons.length} BÀI)`, {
+          bold: true,
+          size: 28,
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 20, after: 20 },
+      children: [
+        textRun(`Môn: ${params.subject} · Lớp: ${params.grade} (${params.educationLevel}) · Bộ sách: ${bookSeries}`, {
+          italics: true,
+          size: BODY_FONT_SIZE,
+        }),
+      ],
+    }),
+    new Paragraph({
+      spacing: { before: 120, after: 50 },
+      children: [textRun('BẢNG TỔNG HỢP PHÂN PHỐI CHƯƠNG TRÌNH ĐÃ SOẠN', { bold: true, size: BODY_FONT_SIZE })],
+    }),
+  ];
+
+  const overviewWidths = reconcileExactWidths([800, 3854, 1700, 3000], LESSON_PLAN_USABLE_WIDTH_TWIPS, 1);
+  const overviewHeader = 'E2E8F0';
+  const overviewTable = new Table({
+    width: { size: LESSON_PLAN_USABLE_WIDTH_TWIPS, type: WidthType.DXA },
+    columnWidths: overviewWidths,
+    layout: TableLayoutType.FIXED,
+    borders: CELL_BORDERS,
+    rows: [
+      new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: [
+          makeTableCell({
+            widthTwips: overviewWidths[0],
+            fill: overviewHeader,
+            verticalAlign: 'center',
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 25, after: 25 },
+                children: [textRun('STT', { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+              }),
+            ],
+          }),
+          makeTableCell({
+            widthTwips: overviewWidths[1],
+            fill: overviewHeader,
+            verticalAlign: 'center',
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 25, after: 25 },
+                children: [textRun('Tên bài học / Chủ đề', { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+              }),
+            ],
+          }),
+          makeTableCell({
+            widthTwips: overviewWidths[2],
+            fill: overviewHeader,
+            verticalAlign: 'center',
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 25, after: 25 },
+                children: [textRun('Thời lượng', { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+              }),
+            ],
+          }),
+          makeTableCell({
+            widthTwips: overviewWidths[3],
+            fill: overviewHeader,
+            verticalAlign: 'center',
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 25, after: 25 },
+                children: [textRun('Loại hình / Tích hợp NLS', { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+              }),
+            ],
+          }),
+        ],
+      }),
+      ...lessons.map((lesson, idx) => {
+        const label = lesson.ppctLessonLabel ? `${lesson.ppctLessonLabel}: ${lesson.title}` : lesson.title;
+        const typeText =
+          lesson.lessonPlanType === 'specialized_topic'
+            ? 'Chuyên đề học tập'
+            : lesson.lessonPlanType === 'local_education'
+            ? 'Giáo dục địa phương'
+            : lesson.lessonPlanType === 'inclusive_education'
+            ? 'Giáo dục hòa nhập'
+            : 'Bài học chuẩn';
+        const nlsCount = lesson.objectives.digitalCompetencies.length;
+        return new TableRow({
+          cantSplit: true,
+          children: [
+            makeTableCell({
+              widthTwips: overviewWidths[0],
+              children: [
+                new Paragraph({
+                  alignment: AlignmentType.CENTER,
+                  spacing: { before: 20, after: 20 },
+                  children: [textRun(String(idx + 1), { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+                }),
+              ],
+            }),
+            makeTableCell({
+              widthTwips: overviewWidths[1],
+              children: buildRichMathParagraphs(label, {
+                size: SMALL_TABLE_FONT_SIZE,
+                before: 20,
+                after: 20,
+              }),
+            }),
+            makeTableCell({
+              widthTwips: overviewWidths[2],
+              children: [
+                new Paragraph({
+                  alignment: AlignmentType.CENTER,
+                  spacing: { before: 20, after: 20 },
+                  children: [textRun(lesson.durationText, { size: SMALL_TABLE_FONT_SIZE })],
+                }),
+              ],
+            }),
+            makeTableCell({
+              widthTwips: overviewWidths[3],
+              children: buildRichMathParagraphs(
+                `${typeText}${nlsCount > 0 ? ` · ${nlsCount} chỉ báo NLS` : ' · Dạy trực tiếp'}`,
+                { size: SMALL_TABLE_FONT_SIZE, before: 20, after: 20 }
+              ),
+            }),
+          ],
+        });
+      }),
+    ],
+  });
+  children.push(overviewTable);
+
+  lessons.forEach((lesson) => {
+    appendSingleLessonPlanBody(children, lesson, {
+      skipAdminHeader: true,
+      pageBreakBefore: true,
+    });
+  });
+
+  return packChildrenToA4Docx(headerStub.title, children);
+}
+
+function appendTutoringSessionToDocx(
+  children: Array<Paragraph | Table>,
+  session: TutoringSessionDocument,
+  options?: { pageBreakBefore?: boolean }
+): void {
+  const nlsTag =
+    session.hasDigitalIntegration && session.digitalCompetencyTag
+      ? ` [Tích hợp NLS: ${session.digitalCompetencyTag}]`
+      : session.hasDigitalIntegration
+      ? ' [Có tích hợp NLS]'
+      : ' [Dạy thêm trực tiếp]';
+
+  children.push(
+    new Paragraph({
+      ...(options?.pageBreakBefore ? { pageBreakBefore: true } : {}),
+      spacing: { before: 140, after: 40 },
+      children: [
+        textRun(`BUỔI ${session.sessionNumber}: ${session.sessionTitle.toUpperCase()} (${session.durationMinutes} PHÚT)`, {
+          bold: true,
+          size: 26,
+          color: '065F46',
+        }),
+        textRun(nlsTag, {
+          italics: true,
+          size: 22,
+          color: session.hasDigitalIntegration ? '1D4ED8' : '475569',
+        }),
+      ],
+    })
+  );
+
+  if (session.targetAudience) {
+    children.push(
+      ...buildRichMathParagraphs(session.targetAudience, {
+        prefixRuns: [textRun('Đối tượng / Định hướng lớp học: ', { bold: true, italics: true, size: BODY_FONT_SIZE })],
+        indentLeftTwips: 140,
+      })
+    );
+  }
+  if (session.localContextNote) {
+    children.push(
+      ...buildRichMathParagraphs(session.localContextNote, {
+        prefixRuns: [textRun('Gắn thực tiễn địa phương: ', { bold: true, italics: true, size: BODY_FONT_SIZE, color: '047857' })],
+        indentLeftTwips: 140,
+      })
+    );
+  }
+  if (session.inclusiveSupport) {
+    children.push(
+      ...buildRichMathParagraphs(session.inclusiveSupport, {
+        prefixRuns: [textRun('Điều chỉnh hỗ trợ HS hòa nhập: ', { bold: true, italics: true, size: BODY_FONT_SIZE, color: '0F766E' })],
+        indentLeftTwips: 140,
+      })
+    );
+  }
+
+  // I. Mục tiêu
+  children.push(
+    new Paragraph({
+      spacing: { before: 100, after: 40 },
+      children: [textRun('I. MỤC TIÊU BUỔI HỌC', { bold: true, size: BODY_FONT_SIZE })],
+    })
+  );
+  session.objectives.forEach((obj) => {
+    children.push(...buildRichMathParagraphs(`- ${obj}`, { indentLeftTwips: 200 }));
+  });
+
+  // II. Tóm tắt kiến thức trọng tâm
+  children.push(
+    new Paragraph({
+      spacing: { before: 100, after: 40 },
+      children: [textRun('II. TÓM TẮT KIẾN THỨC & CÔNG THỨC TRỌNG TÂM', { bold: true, size: BODY_FONT_SIZE })],
+    })
+  );
+  session.coreKnowledgeSummary.forEach((item) => {
+    children.push(...buildRichMathParagraphs(`- ${item}`, { indentLeftTwips: 200 }));
+  });
+
+  // III. Hệ thống dạng bài & lời giải chi tiết
+  children.push(
+    new Paragraph({
+      spacing: { before: 110, after: 40 },
+      children: [textRun('III. HỆ THỐNG DẠNG BÀI TẬP & LỜI GIẢI CHI TIẾT', { bold: true, size: BODY_FONT_SIZE })],
+    })
+  );
+
+  session.problemTypes.forEach((pt) => {
+    children.push(
+      new Paragraph({
+        spacing: { before: 80, after: 30 },
+        children: [textRun(`Dạng ${pt.typeNumber}: ${pt.typeName}`, { bold: true, size: BODY_FONT_SIZE, color: '1E3A8A' })],
+      }),
+      ...buildRichMathParagraphs(pt.method, {
+        prefixRuns: [textRun('Phương pháp giải: ', { bold: true, italics: true, size: BODY_FONT_SIZE })],
+        indentLeftTwips: 160,
+      })
+    );
+
+    if (pt.examples.length > 0) {
+      children.push(
+        new Paragraph({
+          indent: { left: 160 },
+          spacing: { before: 40, after: 20 },
+          children: [textRun('1. Ví dụ minh họa mẫu:', { bold: true, size: BODY_FONT_SIZE })],
+        })
+      );
+      pt.examples.forEach((ex) => {
+        children.push(
+          ...buildRichMathParagraphs(ex.prompt, {
+            prefixRuns: [textRun(`Ví dụ ${ex.orderNumber} (${ex.level}): `, { bold: true, size: BODY_FONT_SIZE })],
+            indentLeftTwips: 220,
+          }),
+          ...buildRichMathParagraphs(ex.detailedSolution, {
+            prefixRuns: [textRun('Lời giải chi tiết: ', { bold: true, italics: true, size: BODY_FONT_SIZE, color: '065F46' })],
+            indentLeftTwips: 260,
+          })
+        );
+      });
+    }
+
+    if (pt.practiceExercises.length > 0) {
+      children.push(
+        new Paragraph({
+          indent: { left: 160 },
+          spacing: { before: 50, after: 20 },
+          children: [textRun('2. Bài tập rèn luyện & hướng dẫn giải cho giáo viên:', { bold: true, size: BODY_FONT_SIZE })],
+        })
+      );
+      pt.practiceExercises.forEach((ex) => {
+        children.push(
+          ...buildRichMathParagraphs(ex.prompt, {
+            prefixRuns: [textRun(`Bài ${ex.orderNumber} [${ex.level}]: `, { bold: true, size: BODY_FONT_SIZE })],
+            indentLeftTwips: 220,
+          }),
+          ...buildRichMathParagraphs(ex.detailedSolution, {
+            prefixRuns: [textRun('Hướng dẫn giải / Đáp số: ', { bold: true, italics: true, size: BODY_FONT_SIZE, color: '0F766E' })],
+            indentLeftTwips: 260,
+          })
+        );
+      });
+    }
+  });
+
+  // Phiếu bài tập tự luyện riêng biệt in phát cho HS (không chứa đáp án)
+  children.push(
+    new Paragraph({
+      pageBreakBefore: true,
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 60, after: 30 },
+      children: [textRun(session.worksheet.title.toUpperCase(), { bold: true, size: 28 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 10, after: 40 },
+      children: [
+        textRun(`Buổi ${session.sessionNumber} · Thời gian làm bài tại lớp / tự luyện: ${session.durationMinutes} phút`, {
+          italics: true,
+          size: 24,
+        }),
+      ],
+    })
+  );
+  if (session.worksheet.instructions) {
+    children.push(
+      ...buildRichMathParagraphs(session.worksheet.instructions, {
+        italics: true,
+        before: 10,
+        after: 50,
+      })
+    );
+  }
+  session.worksheet.questions.forEach((q) => {
+    children.push(
+      ...buildRichMathParagraphs(q.prompt, {
+        prefixRuns: [textRun(`Câu ${q.orderNumber} [${q.levelTag}]: `, { bold: true, size: BODY_FONT_SIZE })],
+        before: 30,
+        after: 40,
+      })
+    );
+  });
+}
+
+export async function generateTutoringCollectionDocxBuffer(
+  rawCollection: TutoringCollectionDocument,
+  targetSessionNumber?: number
+): Promise<Buffer> {
+  const collection = normalizeTutoringCollection(rawCollection);
+  const selectedSessions =
+    typeof targetSessionNumber === 'number' && targetSessionNumber >= 1
+      ? collection.sessions.filter((s) => s.sessionNumber === targetSessionNumber)
+      : collection.sessions;
+  const sessionsToRender = selectedSessions.length > 0 ? selectedSessions : collection.sessions;
+
+  const headerStub = normalizeLessonPlan5512({
+    schoolName: collection.schoolName,
+    departmentName: collection.departmentName,
+    teacherName: collection.teacherName,
+    subject: collection.subject,
+    grade: collection.grade,
+    educationLevel: collection.educationLevel,
+    title: collection.title,
+  });
+
+  const children: Array<Paragraph | Table> = [
+    buildAdminHeaderTable(headerStub),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 150, after: 30 },
+      children: [
+        textRun(
+          targetSessionNumber
+            ? `GIÁO ÁN DẠY THÊM / BỒI DƯỠNG – BUỔI ${targetSessionNumber}`
+            : `KẾ HOẠCH DẠY THÊM / ÔN TẬP THEO BUỔI (${sessionsToRender.length} BUỔI)`,
+          { bold: true, size: 28 }
+        ),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 10, after: 20 },
+      children: [textRun(collection.title.toUpperCase(), { bold: true, size: 26 })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 10, after: 80 },
+      children: [
+        textRun(
+          `Môn ${collection.subject} – Lớp ${collection.grade} (${collection.educationLevel}) · Thời lượng: ${collection.minutesPerSession} phút/buổi · Bộ sách: ${collection.bookSeries}`,
+          { italics: true, size: BODY_FONT_SIZE }
+        ),
+      ],
+    }),
+  ];
+
+  if (!targetSessionNumber && sessionsToRender.length > 1) {
+    const widths = reconcileExactWidths([900, 4454, 1500, 2500], LESSON_PLAN_USABLE_WIDTH_TWIPS, 1);
+    const fillHead = 'E2E8F0';
+    children.push(
+      new Table({
+        width: { size: LESSON_PLAN_USABLE_WIDTH_TWIPS, type: WidthType.DXA },
+        columnWidths: widths,
+        layout: TableLayoutType.FIXED,
+        borders: CELL_BORDERS,
+        rows: [
+          new TableRow({
+            tableHeader: true,
+            cantSplit: true,
+            children: [
+              makeTableCell({
+                widthTwips: widths[0],
+                fill: fillHead,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    children: [textRun('Buổi', { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+                  }),
+                ],
+              }),
+              makeTableCell({
+                widthTwips: widths[1],
+                fill: fillHead,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    children: [textRun('Chủ đề / Nội dung trọng tâm', { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+                  }),
+                ],
+              }),
+              makeTableCell({
+                widthTwips: widths[2],
+                fill: fillHead,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    children: [textRun('Thời lượng', { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+                  }),
+                ],
+              }),
+              makeTableCell({
+                widthTwips: widths[3],
+                fill: fillHead,
+                children: [
+                  new Paragraph({
+                    alignment: AlignmentType.CENTER,
+                    children: [textRun('Số dạng bài & Phiếu BT', { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+                  }),
+                ],
+              }),
+            ],
+          }),
+          ...sessionsToRender.map(
+            (s) =>
+              new TableRow({
+                cantSplit: true,
+                children: [
+                  makeTableCell({
+                    widthTwips: widths[0],
+                    children: [
+                      new Paragraph({
+                        alignment: AlignmentType.CENTER,
+                        children: [textRun(`Buổi ${s.sessionNumber}`, { bold: true, size: SMALL_TABLE_FONT_SIZE })],
+                      }),
+                    ],
+                  }),
+                  makeTableCell({
+                    widthTwips: widths[1],
+                    children: buildRichMathParagraphs(s.sessionTitle, {
+                      size: SMALL_TABLE_FONT_SIZE,
+                      before: 20,
+                      after: 20,
+                    }),
+                  }),
+                  makeTableCell({
+                    widthTwips: widths[2],
+                    children: [
+                      new Paragraph({
+                        alignment: AlignmentType.CENTER,
+                        children: [textRun(`${s.durationMinutes} phút`, { size: SMALL_TABLE_FONT_SIZE })],
+                      }),
+                    ],
+                  }),
+                  makeTableCell({
+                    widthTwips: widths[3],
+                    children: [
+                      new Paragraph({
+                        children: [
+                          textRun(`${s.problemTypes.length} dạng · ${s.worksheet.questions.length} câu phiếu`, {
+                            size: SMALL_TABLE_FONT_SIZE,
+                          }),
+                        ],
+                      }),
+                    ],
+                  }),
+                ],
+              })
+          ),
+        ],
+      })
+    );
+  }
+
+  sessionsToRender.forEach((session, idx) => {
+    appendTutoringSessionToDocx(children, session, {
+      pageBreakBefore: idx > 0 || (!targetSessionNumber && sessionsToRender.length > 1),
+    });
+  });
+
+  return packChildrenToA4Docx(collection.title, children);
 }

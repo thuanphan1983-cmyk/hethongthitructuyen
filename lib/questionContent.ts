@@ -26,14 +26,32 @@ export type ContentBlock =
 const MATH_SEGMENT_RE =
   /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<!\\)\$(?!\$)(?:\\.|[^$\\])+\$)/g;
 
+export function restoreLatexControlCharsInText(text: string): string {
+  if (!text || typeof text !== 'string') return '';
+  if (/^\s*<svg[\s>]/i.test(text)) return text;
+  return text
+    .replace(/\x0c/g, '\\f')
+    .replace(/\x08/g, '\\b')
+    .replace(/\x0b/g, '\\v')
+    .replace(
+      /\t(?=(?:ext|imes|an|anh|heta|o|riangle|riangledown|riangleq|au|op|ilde)(?![a-z]))/g,
+      '\\t'
+    )
+    .replace(
+      /\r(?=(?:ightarrow|ightleftharpoons|ightleftarrows|ight|ho|angle|ceil|floor|m)(?![a-z]))/g,
+      '\\r'
+    );
+}
+
 /**
- * Chuẩn hóa biểu thức LaTeX đơn lẻ (không chứa cặp $...$) theo chuẩn SGK Toán Việt Nam:
- * - `\lim_{...}` (hoặc `\lim\nolimits_{...}`) -> `\lim\limits_{...}` để biến tiến tới nằm chính giữa ngay dưới chữ lim.
- * - `\sum_{...}` / `\sum^{...}_{...}` -> `\sum\limits...` để cận nằm chuẩn trên/dưới dấu tổng.
+ * Chuẩn hóa biểu thức LaTeX đơn lẻ (không chứa cặp $...$) theo chuẩn SGK Việt Nam (Toán - Lý - Hóa - Sinh):
+ * - `\lim_{...}` -> `\lim\limits_{...}`
+ * - `\sum_{...}` -> `\sum\limits_{...}`
+ * - `\dx`, `\dy`, `\dt`, `\du`, `\degree`, `°C`, `°K`
  */
 export function formatLatexExpressionForVN(expr: string): string {
   if (!expr || typeof expr !== 'string') return '';
-  return expr
+  return restoreLatexControlCharsInText(expr)
     .replace(
       /\\(lim(?:sup|inf)?)(?![a-zA-Z])(?:\s*\\(?:no)?limits)*\s*_/g,
       '\\$1\\limits_'
@@ -41,7 +59,15 @@ export function formatLatexExpressionForVN(expr: string): string {
     .replace(
       /\\sum(?![a-zA-Z])(?:\s*\\(?:no)?limits)*\s*(?=[_^])/g,
       '\\sum\\limits'
-    );
+    )
+    .replace(/\\degree\b/g, '^\\circ')
+    .replace(/°C\b/g, '^\\circ\\text{C}')
+    .replace(/°K\b/g, '^\\circ\\text{K}')
+    .replace(/°/g, '^\\circ')
+    .replace(/\\dx(?![a-zA-Z])/g, '\\,dx')
+    .replace(/\\dy(?![a-zA-Z])/g, '\\,dy')
+    .replace(/\\dt(?![a-zA-Z])/g, '\\,dt')
+    .replace(/\\du(?![a-zA-Z])/g, '\\,du');
 }
 
 /**
@@ -70,35 +96,43 @@ function extractBalancedBracedSpan(
   return -1;
 }
 
+const BARE_BRACED_MACROS = ['\\ce{', '\\pu{', '\\overrightarrow{', '\\vec{'] as const;
+
 /**
- * Bọc các lệnh Hóa học `\ce{...}` / `\pu{...}` bị rơi ra ngoài cặp `$...$`
- * vào trong `$...$` để cả KaTeX trên Web và Word OMML đều hiển thị chuẩn.
+ * Bọc các lệnh Hóa học `\ce{...}` / `\pu{...}` hoặc vectơ `\vec{...}` / `\overrightarrow{...}`
+ * bị rơi ra ngoài cặp `$...$` vào trong `$...$` để cả KaTeX trên Web và Word OMML đều hiển thị chuẩn.
  */
 export function wrapBareChemMacrosInText(text: string): string {
-  if (!text || (!text.includes('\\ce{') && !text.includes('\\pu{'))) {
+  if (
+    !text ||
+    (!text.includes('\\ce{') &&
+      !text.includes('\\pu{') &&
+      !text.includes('\\overrightarrow{') &&
+      !text.includes('\\vec{'))
+  ) {
     return text;
   }
   let out = '';
   let idx = 0;
   while (idx < text.length) {
     const slice = text.slice(idx);
-    const ceIdx = slice.indexOf('\\ce{');
-    const puIdx = slice.indexOf('\\pu{');
     let nextRel = -1;
-    let macroLen = 3;
-    if (ceIdx >= 0 && (puIdx < 0 || ceIdx <= puIdx)) {
-      nextRel = ceIdx;
-      macroLen = 3;
-    } else if (puIdx >= 0) {
-      nextRel = puIdx;
-      macroLen = 3;
+    let matchedMacro = '';
+
+    for (const macro of BARE_BRACED_MACROS) {
+      const pos = slice.indexOf(macro);
+      if (pos >= 0 && (nextRel < 0 || pos < nextRel)) {
+        nextRel = pos;
+        matchedMacro = macro;
+      }
     }
+
     if (nextRel < 0) {
       out += slice;
       break;
     }
     out += slice.slice(0, nextRel);
-    const braceStart = idx + nextRel + macroLen;
+    const braceStart = idx + nextRel + matchedMacro.length - 1;
     const endIdx = extractBalancedBracedSpan(text, braceStart);
     if (endIdx < 0) {
       out += text.slice(idx + nextRel);
@@ -316,7 +350,8 @@ export function normalizeQuestionContent(
   options?: NormalizeQuestionOptions
 ): string {
   if (!raw || typeof raw !== 'string') return '';
-  const withoutImages = sanitizeImageTags(raw, options);
+  const healedControls = restoreLatexControlCharsInText(raw);
+  const withoutImages = sanitizeImageTags(healedControls, options);
   const unifiedNewlines = withoutImages.replace(/\r\n?/g, '\n');
   const unescaped = unescapeProseNewlines(unifiedNewlines);
   const withRealBreaks = convertHtmlBreaksToNewlines(unescaped)

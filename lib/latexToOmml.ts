@@ -141,6 +141,20 @@ function convertChemSpeciesToLatex(species: string): string {
       }
     }
 
+    // Ion hóa học viết gọn không có dấu ^ ở cuối cụm (VD: NH4+, OH-, Cl-, Na+)
+    if ((ch === '+' || ch === '-') && i === s.length - 1 && out.length > 0 && !out.endsWith('{')) {
+      out += `^{${ch}}`;
+      i += 1;
+      continue;
+    }
+
+    // Tinh thể ngậm nước (VD: CuSO4.5H2O)
+    if (ch === '.' && i > 0 && i + 1 < s.length && /[A-Za-z0-9)]/.test(s[i - 1]) && /\d|[A-Z]/.test(s[i + 1])) {
+      out += '\\cdot ';
+      i += 1;
+      continue;
+    }
+
     // Nhóm nguyên tố chữ cái (Fe, Cl, H, O...) + chỉ số tự động ngay sau (2, 3, x, n)
     if (/[A-Za-z]/.test(ch)) {
       const elemMatch = s.slice(i).match(/^([A-Z][a-z]*|[a-z]+)(\d*)/);
@@ -175,7 +189,9 @@ function convertChemSpeciesToLatex(species: string): string {
     i += 1;
   }
 
-  return `${prefix}${out}`;
+  // Bảo vệ đồng vị/số khối ở đầu (VD: ^{238}_{92}U -> {}^{238}_{92}\mathrm{U}) khỏi rỗng base OMML
+  const safeOut = /^[_\^]/.test(out) ? `{}${out}` : out;
+  return `${prefix}${safeOut}`;
 }
 
 function formatArrowConditionForWord(cond: string): string {
@@ -219,10 +235,15 @@ function convertSingleCeBodyToStandardLatex(rawBody: string): string {
     }
 
     const rest = rawBody.slice(i);
-    if (rest.startsWith('<=>') || rest.startsWith('<->')) {
+    if (
+      rest.startsWith('<=>') ||
+      rest.startsWith('<->') ||
+      rest.startsWith('⇌') ||
+      rest.startsWith('⇄')
+    ) {
       flushSegment(i);
       out += ' ';
-      i += 3;
+      i += rest.startsWith('⇌') || rest.startsWith('⇄') ? 1 : 3;
       const top = consumeBracketArg();
       const bot = consumeBracketArg();
       if (top && bot) {
@@ -237,10 +258,10 @@ function convertSingleCeBodyToStandardLatex(rawBody: string): string {
       continue;
     }
 
-    if (rest.startsWith('->')) {
+    if (rest.startsWith('->') || rest.startsWith('→') || rest.startsWith('⟶')) {
       flushSegment(i);
       out += ' ';
-      i += 2;
+      i += rest.startsWith('->') ? 2 : 1;
       const top = consumeBracketArg();
       const bot = consumeBracketArg();
       if (top && bot) {
@@ -255,10 +276,10 @@ function convertSingleCeBodyToStandardLatex(rawBody: string): string {
       continue;
     }
 
-    if (rest.startsWith('<-')) {
+    if (rest.startsWith('<-') || rest.startsWith('←')) {
       flushSegment(i);
       out += ' \\leftarrow ';
-      i += 2;
+      i += rest.startsWith('<-') ? 2 : 1;
       tokenStart = i;
       continue;
     }
@@ -298,6 +319,9 @@ function normalizeLatexForWord(rawLatex: string): string {
     expandChemMacrosForWord(rawLatex)
       .trim()
       .replace(/\\degree\b/g, '^\\circ')
+      .replace(/°C\b/g, '^\\circ\\text{C}')
+      .replace(/°K\b/g, '^\\circ\\text{K}')
+      .replace(/°/g, '^\\circ')
       .replace(/\\dx\b/g, '\\,dx')
       .replace(/\\dy\b/g, '\\,dy')
       .replace(/\\dt\b/g, '\\,dt')

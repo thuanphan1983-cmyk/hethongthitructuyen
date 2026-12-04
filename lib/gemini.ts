@@ -48,6 +48,7 @@ import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
   normalizeQuestionContent,
+  restoreLatexControlCharsInText,
   stripVariationMarkdownTablesFromText,
   transposeVerticalStatsMarkdownInText,
 } from './questionContent';
@@ -2132,14 +2133,29 @@ export function repairJsonBackslashes(raw: string): string {
       continue;
     }
 
-    // Các escape dễ bị trùng với lệnh LaTeX: \f (frac, forall), \t (text, times, tan, theta, to),
-    // \b (beta, begin, binom, bar), \r (right, rho, rangle), \n (neq, nabla, not)
+    // Các escape dễ bị trùng với lệnh LaTeX: \f (frac, forall), \t (text, times, tan, theta, to, tau),
+    // \b (beta, begin, binom, bar), \r (rightarrow, rightleftharpoons, rho, rangle), \n (neq, nabla, not, nu)
     const rest = raw.slice(i + 1);
-    const isLatexFormFeed = next === 'f' && /^f(rac|orall|loor)\b/i.test(rest);
-    const isLatexTab = next === 't' && /^t(ext|imes|an|heta|o|riangle|au|op)\b/.test(rest);
-    const isLatexBackspace = next === 'b' && /^b(eta|egin|inom|ar|ig|mod|ullet)\b/.test(rest);
-    const isLatexCarriage = next === 'r' && /^r(ight|ho|angle|ceil|floor|m)\b/.test(rest);
-    const isLatexNewline = next === 'n' && /^n(eq|abla|ot|exists|in|parallel|u)\b/.test(rest);
+    const isLatexFormFeed =
+      next === 'f' && /^(?:frac|forall|floor|fbox|flat|frown)(?![a-z])/i.test(rest);
+    const isLatexTab =
+      next === 't' &&
+      /^(?:text|times|tan|tanh|theta|vartheta|to|triangle|triangledown|triangleq|tau|top|tilde)(?![a-z])/.test(
+        rest
+      );
+    const isLatexBackspace =
+      next === 'b' &&
+      /^(?:beta|begin|binom|bar|big|bmod|bullet|bot|bowtie|bmatrix)(?![a-z])/.test(rest);
+    const isLatexCarriage =
+      next === 'r' &&
+      /^(?:rightarrow|rightleftharpoons|rightleftarrows|Rightarrow|right|rho|rangle|rceil|rfloor|rm)(?![a-z])/.test(
+        rest
+      );
+    const isLatexNewline =
+      next === 'n' &&
+      /^(?:neq|ne|nabla|not|notin|nexists|nu|natural|ni|nparallel|newline|normalsize)(?![a-z])/.test(
+        rest
+      );
 
     if (
       isLatexFormFeed ||
@@ -2169,17 +2185,10 @@ export function repairJsonBackslashes(raw: string): string {
 }
 
 /**
- * Khôi phục nếu JSON.parse đã lỡ chuyển \frac -> \x0crac, \text -> \x09ext, \beta -> \x08eta...
+ * Khôi phục nếu JSON.parse đã lỡ chuyển \frac -> \x0crac, \text -> \x09ext, \beta -> \x08eta, \rightarrow -> \r + ightarrow...
  */
 function restoreAccidentalControlChars(text: string): string {
-  if (/^\s*<svg[\s>]/i.test(text)) {
-    return text;
-  }
-  return text
-    .replace(/\x0c/g, '\\f')
-    .replace(/\x08/g, '\\b')
-    .replace(/\t(?=(ext|imes|an|heta|o|riangle|au|op)\b)/g, '\\t')
-    .replace(/\r(?=(ight|ho|angle|ceil|floor|m)\b)/g, '\\r');
+  return restoreLatexControlCharsInText(text);
 }
 
 function sanitizeDeepStrings<T>(input: T): T {

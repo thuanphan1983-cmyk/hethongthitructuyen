@@ -1,3 +1,4 @@
+import mammoth from 'mammoth';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   ADMIN_COOKIE_NAME,
@@ -7,10 +8,14 @@ import {
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
 import { buildGeminiErrorPayload } from '@/lib/geminiError';
 import {
+  extractPpctSyllabusWithGemini,
   generateLessonPlan5512WithGemini,
   generateLessonPlanOutlineWithGemini,
   generateLessonPlanPeriodBatchWithGemini,
+  generateTutoringOutlineWithGemini,
+  generateTutoringSessionsBatchWithGemini,
   type LessonPeriodOutlineItem,
+  type TutoringSessionOutlineItem,
 } from '@/lib/geminiLessonPlan5512';
 import {
   normalizeLessonPlan5512,
@@ -21,6 +26,7 @@ import {
   type LessonActivityType,
   type LessonPlan5512Document,
   type LessonPlanType,
+  type TutoringCollectionDocument,
 } from '@/lib/lessonPlan5512';
 import { isNeonConfigured } from '@/lib/neon';
 import {
@@ -93,34 +99,107 @@ export async function GET(request: NextRequest) {
   }
 }
 
+interface LessonPlanApiBody {
+  action?:
+    | 'generate'
+    | 'generate_outline'
+    | 'generate_period_batch'
+    | 'extract_ppct'
+    | 'generate_tutoring_outline'
+    | 'generate_tutoring_sessions'
+    | 'save';
+  promptText?: string;
+  rawText?: string;
+  fileBase64?: string;
+  fileMimeType?: string;
+  fileName?: string;
+  educationLevel?: EducationLevel;
+  grade?: number;
+  subject?: string;
+  lessonTitle?: string;
+  periods?: number;
+  lessonPlanType?: LessonPlanType;
+  localRegionNote?: string;
+  ppctLessonLabel?: string;
+  inclusiveDisabilities?: InclusiveDisabilityType[];
+  inclusiveNote?: string;
+  digitalLevel?: DigitalIntegrationLevel;
+  digitalScope?: DigitalScopeMode;
+  digitalPeriodNumbers?: number[];
+  digitalPeriodActivities?: Record<number, LessonActivityType[]>;
+  digitalActivities?: LessonActivityType[];
+  schoolName?: string;
+  departmentName?: string;
+  teacherName?: string;
+  geminiApiKey?: string;
+  lessonPlan?: Partial<LessonPlan5512Document>;
+  outlinePlan?: Partial<LessonPlan5512Document>;
+  periodOutlines?: LessonPeriodOutlineItem[];
+  startPeriod?: number;
+  endPeriod?: number;
+  totalSessions?: number;
+  minutesPerSession?: number;
+  tutoringGoal?: string;
+  collectionHeader?: Partial<TutoringCollectionDocument>;
+  sessionOutlines?: TutoringSessionOutlineItem[];
+  startSession?: number;
+  endSession?: number;
+}
+
+async function parseLessonPlanRequestPayload(request: NextRequest): Promise<LessonPlanApiBody> {
+  const contentType = (request.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('multipart/form-data')) {
+    const formData = await request.formData();
+    const getStr = (key: string): string | undefined => {
+      const v = formData.get(key);
+      return typeof v === 'string' ? v : undefined;
+    };
+    const file = formData.get('file');
+    let rawText = getStr('rawText') || getStr('promptText') || '';
+    let fileBase64: string | undefined;
+    let fileMimeType: string | undefined;
+    let fileName: string | undefined;
+
+    if (file instanceof File && file.size > 0) {
+      fileName = file.name;
+      const lowerName = file.name.toLowerCase();
+      const buffer = Buffer.from(await file.arrayBuffer());
+      if (lowerName.endsWith('.docx')) {
+        const extracted = await mammoth.extractRawText({ buffer });
+        rawText = [rawText, extracted.value].filter(Boolean).join('\n').trim();
+      } else if (lowerName.endsWith('.txt') || lowerName.endsWith('.md') || lowerName.endsWith('.csv')) {
+        const txt = buffer.toString('utf8');
+        rawText = [rawText, txt].filter(Boolean).join('\n').trim();
+      } else {
+        fileBase64 = buffer.toString('base64');
+        fileMimeType =
+          file.type || (lowerName.endsWith('.pdf') ? 'application/pdf' : 'image/png');
+      }
+    }
+
+    const rawGrade = getStr('grade');
+    return {
+      action: (getStr('action') as LessonPlanApiBody['action']) || 'extract_ppct',
+      rawText,
+      promptText: rawText,
+      fileBase64,
+      fileMimeType,
+      fileName,
+      educationLevel: getStr('educationLevel') as EducationLevel | undefined,
+      grade: rawGrade ? Number(rawGrade) : undefined,
+      subject: getStr('subject'),
+      lessonPlanType: getStr('lessonPlanType') as LessonPlanType | undefined,
+      localRegionNote: getStr('localRegionNote'),
+      geminiApiKey: getStr('geminiApiKey'),
+    };
+  }
+
+  return (await request.json().catch(() => ({}))) as LessonPlanApiBody;
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const body = (await request.json().catch(() => ({}))) as {
-      action?: 'generate' | 'generate_outline' | 'generate_period_batch' | 'save';
-      promptText?: string;
-      educationLevel?: EducationLevel;
-      grade?: number;
-      subject?: string;
-      lessonTitle?: string;
-      periods?: number;
-      lessonPlanType?: LessonPlanType;
-      inclusiveDisabilities?: InclusiveDisabilityType[];
-      inclusiveNote?: string;
-      digitalLevel?: DigitalIntegrationLevel;
-      digitalScope?: DigitalScopeMode;
-      digitalPeriodNumbers?: number[];
-      digitalPeriodActivities?: Record<number, LessonActivityType[]>;
-      digitalActivities?: LessonActivityType[];
-      schoolName?: string;
-      departmentName?: string;
-      teacherName?: string;
-      geminiApiKey?: string;
-      lessonPlan?: Partial<LessonPlan5512Document>;
-      outlinePlan?: Partial<LessonPlan5512Document>;
-      periodOutlines?: LessonPeriodOutlineItem[];
-      startPeriod?: number;
-      endPeriod?: number;
-    };
+    const body = await parseLessonPlanRequestPayload(request);
 
     const action = body.action || 'generate';
 
@@ -160,6 +239,36 @@ export async function POST(request: NextRequest) {
     const auth = await authenticateTeacherAiRequest(request, body.geminiApiKey);
     if (!auth.ok) return auth.response;
 
+    if (action === 'extract_ppct') {
+      const rawText = (body.rawText || body.promptText || '').trim();
+      if (!rawText && !body.fileBase64) {
+        return NextResponse.json(
+          { error: 'Vui lòng dán nội dung Phân phối chương trình hoặc tải lên tệp .docx/.pdf/.txt/.png.' },
+          { status: 400 }
+        );
+      }
+      const result = await extractPpctSyllabusWithGemini({
+        rawText,
+        fileBase64: body.fileBase64,
+        fileMimeType: body.fileMimeType,
+        fileName: body.fileName,
+        educationLevel: body.educationLevel,
+        grade: body.grade,
+        subject: body.subject,
+        lessonPlanType: body.lessonPlanType,
+        teacherId: auth.session.teacherId,
+        apiKey: auth.clientApiKey,
+        apiKeys: auth.clientApiKeys,
+        allowSystemKeyFallback: auth.session.role === 'super_admin',
+      });
+      return NextResponse.json({
+        success: true,
+        lessons: result.lessons,
+        extractedText: result.rawSummaryText || rawText,
+        modelUsed: result.modelUsed,
+      });
+    }
+
     const promptText = (body.promptText || '').trim();
     if (!promptText && !body.lessonTitle?.trim()) {
       return NextResponse.json(
@@ -176,6 +285,8 @@ export async function POST(request: NextRequest) {
       lessonTitle: body.lessonTitle,
       periods: body.periods,
       lessonPlanType: body.lessonPlanType,
+      localRegionNote: body.localRegionNote,
+      ppctLessonLabel: body.ppctLessonLabel,
       inclusiveDisabilities: Array.isArray(body.inclusiveDisabilities)
         ? body.inclusiveDisabilities
         : undefined,
@@ -198,6 +309,45 @@ export async function POST(request: NextRequest) {
       apiKeys: auth.clientApiKeys,
       allowSystemKeyFallback: auth.session.role === 'super_admin',
     };
+
+    if (action === 'generate_tutoring_outline') {
+      const result = await generateTutoringOutlineWithGemini({
+        ...commonInput,
+        totalSessions: body.totalSessions,
+        minutesPerSession: body.minutesPerSession,
+        tutoringGoal: body.tutoringGoal,
+      });
+      return NextResponse.json({
+        success: true,
+        collectionHeader: result.collectionHeader,
+        sessionOutlines: result.sessionOutlines,
+        modelUsed: result.modelUsed,
+      });
+    }
+
+    if (action === 'generate_tutoring_sessions') {
+      if (!body.collectionHeader || !Array.isArray(body.sessionOutlines)) {
+        return NextResponse.json(
+          { error: 'Thiếu dữ liệu khung buổi dạy thêm (collectionHeader / sessionOutlines).' },
+          { status: 400 }
+        );
+      }
+      const result = await generateTutoringSessionsBatchWithGemini({
+        ...commonInput,
+        totalSessions: body.totalSessions,
+        minutesPerSession: body.minutesPerSession,
+        tutoringGoal: body.tutoringGoal,
+        collectionHeader: body.collectionHeader,
+        sessionOutlines: body.sessionOutlines,
+        startSession: Number(body.startSession) || 1,
+        endSession: Number(body.endSession) || Number(body.startSession) || 1,
+      });
+      return NextResponse.json({
+        success: true,
+        sessions: result.sessions,
+        modelUsed: result.modelUsed,
+      });
+    }
 
     if (action === 'generate_outline') {
       const result = await generateLessonPlanOutlineWithGemini(commonInput);

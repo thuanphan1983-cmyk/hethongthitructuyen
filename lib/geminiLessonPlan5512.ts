@@ -10,13 +10,17 @@ import {
   INCLUSIVE_DISABILITY_META,
   LESSON_ACTIVITY_META,
   MAX_LESSON_PERIODS,
+  MAX_TUTORING_SESSIONS,
   extractLessonPlanHintsFromPrompt,
   getDigitalLevelSuffixForGrade,
   getKnttSubjectCurriculumRules,
   getSubjectDigitalToolProfile,
+  getSubjectNotationRules,
   inferEducationLevelFromGrade,
   normalizeLessonPlan5512,
   normalizeLessonSubjectForLevel,
+  normalizeTutoringCollection,
+  parsePpctItemsFromText,
   type DigitalIntegrationLevel,
   type DigitalScopeMode,
   type EducationLevel,
@@ -25,6 +29,9 @@ import {
   type LessonPeriodSection,
   type LessonPlan5512Document,
   type LessonPlanType,
+  type PpctLessonItem,
+  type TutoringCollectionDocument,
+  type TutoringSessionDocument,
 } from './lessonPlan5512';
 
 const ACTIVITY_SCHEMA: Schema = {
@@ -256,6 +263,8 @@ export interface GenerateLessonPlan5512Input {
   lessonTitle?: string;
   periods?: number;
   lessonPlanType?: LessonPlanType;
+  localRegionNote?: string;
+  ppctLessonLabel?: string;
   inclusiveDisabilities?: InclusiveDisabilityType[];
   inclusiveNote?: string;
   digitalLevel?: DigitalIntegrationLevel;
@@ -278,6 +287,8 @@ interface ResolvedLessonGenerationContext {
   subject: string;
   periods: number;
   lessonPlanType: LessonPlanType;
+  localRegionNote: string;
+  ppctLessonLabel: string;
   inclusiveDisabilities: InclusiveDisabilityType[];
   inclusiveNote: string;
   digitalLevel: DigitalIntegrationLevel;
@@ -289,6 +300,7 @@ interface ResolvedLessonGenerationContext {
   lvlCode: string;
   toolProfile: ReturnType<typeof getSubjectDigitalToolProfile>;
   knttRules: string;
+  subjectNotationRules: string;
   inclusiveRules: string;
   interdisciplinaryNote: string;
   ttDomainsText: string;
@@ -387,9 +399,18 @@ function resolveLessonGenerationContext(
     hints.lessonTitle ||
     `Bài dạy môn ${subject} lớp ${grade}`;
 
+  const localRegionNote =
+    lessonPlanType === 'local_education' ? (params.localRegionNote || '').trim() : '';
+  const ppctLessonLabel = (params.ppctLessonLabel || '').trim();
   const lvlCode = getDigitalLevelSuffixForGrade(grade);
   const toolProfile = getSubjectDigitalToolProfile(subject, grade);
-  const knttRules = getKnttSubjectCurriculumRules(subject, grade, lessonPlanType);
+  const knttRules = getKnttSubjectCurriculumRules(
+    subject,
+    grade,
+    lessonPlanType,
+    localRegionNote
+  );
+  const subjectNotationRules = getSubjectNotationRules(subject);
 
   const inclusiveRules =
     lessonPlanType === 'inclusive_education'
@@ -415,6 +436,8 @@ ${INCLUSIVE_DISABILITY_META.filter((m) => rawDisabilities.includes(m.type))
       ? `ĐẶC THÙ MÔN KHTN CẤP THCS: Ghi rõ mạch kiến thức/phân môn trong trường "curriculumBranch" (Chất và sự biến đổi [Hóa học], Năng lượng và sự biến đổi [Vật lí], Vật sống [Sinh học], Trái Đất và bầu trời).`
       : subject === 'Lịch sử và Địa lí'
       ? `ĐẶC THÙ MÔN LỊCH SỬ VÀ ĐỊA LÍ CẤP THCS: Ghi rõ phân môn trong "curriculumBranch" (Phân môn Lịch sử hoặc Phân môn Địa lí hoặc Tích hợp liên môn).`
+      : lessonPlanType === 'local_education'
+      ? `ĐẶC THÙ GIÁO DỤC ĐỊA PHƯƠNG: Lồng ghép thiết thực ngữ liệu, số liệu thực tế địa phương (${localRegionNote || 'Tỉnh/Thành phố'}), di tích văn hóa – lịch sử, làng nghề hoặc vấn đề môi trường/kinh tế – xã hội địa phương.`
       : lessonPlanType === 'specialized_topic'
       ? `ĐẶC THÙ CHUYÊN ĐỀ HỌC TẬP: Nhấn mạnh tính khám phá, thực hành, mô hình hóa, báo cáo dự án/bài toán chuyên đề trong "curriculumBranch" và từng hoạt động.`
       : '';
@@ -432,6 +455,8 @@ ${INCLUSIVE_DISABILITY_META.filter((m) => rawDisabilities.includes(m.type))
     subject,
     periods,
     lessonPlanType,
+    localRegionNote,
+    ppctLessonLabel,
     inclusiveDisabilities: rawDisabilities,
     inclusiveNote,
     digitalLevel,
@@ -443,6 +468,7 @@ ${INCLUSIVE_DISABILITY_META.filter((m) => rawDisabilities.includes(m.type))
     lvlCode,
     toolProfile,
     knttRules,
+    subjectNotationRules,
     inclusiveRules,
     interdisciplinaryNote,
     ttDomainsText,
@@ -520,7 +546,8 @@ ${ctx.ttDomainsText}
 GỢI Ý CÔNG CỤ SỐ ĐẶC THÙ MÔN ${ctx.subject.toUpperCase()}:
 - ${ctx.toolProfile.digitalTools.join('; ')}.
 
-QUY CHUẨN CÔNG THỨC TOÁN/LÝ/HÓA/KHTN: Viết bằng LaTeX \`$...$\` hoặc \`$$...$$\` (Hóa học/KHTN dùng \`$\\ce{...}$\`; escape \`\\\\\` hợp lệ trong JSON). Không bọc markdown.`;
+${ctx.subjectNotationRules}
+QUY TẮC JSON CHO CÔNG THỨC: Trong chuỗi JSON, BẮT BUỘC escape mọi dấu gạch chéo ngược thành hai dấu \`\\\\\` (VD \`$\\\\frac{1}{2}$\`, \`$\\\\ce{2H2 + O2 -> 2H2O}$\`, \`$\\\\vec{F}$\`, \`$\\\\tau_1$\`, \`$\\\\rho_0$\`, \`$\\\\rightarrow$\`, \`$\\\\rightleftharpoons$\`) để tuyệt đối không làm gãy JSON hoặc mất kí tự lệnh LaTeX. Không bọc markdown quanh JSON.`;
 }
 
 function buildUserContextHeader(
@@ -531,16 +558,21 @@ function buildUserContextHeader(
     `- Mô tả / Yêu cầu của giáo viên: ${params.promptText.trim() || `Soạn kế hoạch bài dạy môn ${ctx.subject} lớp ${ctx.grade}, bài "${ctx.lessonTitle}", thời lượng ${ctx.periods} tiết (${ctx.periods * 45} phút).`}`,
     `- Bộ SGK chuẩn: ${DEFAULT_BOOK_SERIES_KNTT}`,
     `- Loại kế hoạch bài dạy: ${
-      ctx.lessonPlanType === 'specialized_topic'
+      ctx.lessonPlanType === 'local_education'
+        ? `Giáo dục địa phương${ctx.localRegionNote ? ` (${ctx.localRegionNote})` : ''}`
+        : ctx.lessonPlanType === 'specialized_topic'
         ? 'Chuyên đề học tập'
         : ctx.lessonPlanType === 'inclusive_education'
         ? 'Giáo dục hòa nhập (có HS khuyết tật)'
         : 'Bài học chuẩn'
     }`,
+    ctx.ppctLessonLabel ? `- Vị trí bài trong PPCT: ${ctx.ppctLessonLabel}` : '',
     `- Cấp học: ${ctx.educationLevel} · Khối lớp: ${ctx.grade} · Môn: ${ctx.subject}`,
     `- Tên bài dạy / Chủ đề: ${ctx.lessonTitle}`,
     `- Tổng thời lượng: ${ctx.periods} tiết (${ctx.periods * 45} phút)`,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 }
 
 export async function generateLessonPlanOutlineWithGemini(
@@ -605,6 +637,8 @@ ${buildDigitalInstructionBlock(ctx, allPeriodNums)}`;
       grade: ctx.grade,
       periods: ctx.periods,
       lessonPlanType: ctx.lessonPlanType,
+      ...(ctx.localRegionNote ? { localRegionNote: ctx.localRegionNote } : {}),
+      ...(ctx.ppctLessonLabel ? { ppctLessonLabel: ctx.ppctLessonLabel } : {}),
       inclusiveDisabilities: ctx.inclusiveDisabilities,
       inclusiveNote: ctx.inclusiveNote,
       digitalLevel: ctx.digitalLevel,
@@ -688,6 +722,8 @@ ${buildDigitalInstructionBlock(ctx, targetPeriods)}`;
     ...params.outlinePlan,
     periods: ctx.periods,
     lessonPlanType: ctx.lessonPlanType,
+    ...(ctx.localRegionNote ? { localRegionNote: ctx.localRegionNote } : {}),
+    ...(ctx.ppctLessonLabel ? { ppctLessonLabel: ctx.ppctLessonLabel } : {}),
     inclusiveDisabilities: ctx.inclusiveDisabilities,
     inclusiveNote: ctx.inclusiveNote,
     digitalLevel: ctx.digitalLevel,
@@ -825,6 +861,8 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     grade: ctx.grade,
     periods: ctx.periods,
     lessonPlanType: ctx.lessonPlanType,
+    ...(ctx.localRegionNote ? { localRegionNote: ctx.localRegionNote } : {}),
+    ...(ctx.ppctLessonLabel ? { ppctLessonLabel: ctx.ppctLessonLabel } : {}),
     inclusiveDisabilities: ctx.inclusiveDisabilities,
     inclusiveNote: ctx.inclusiveNote,
     digitalLevel: ctx.digitalLevel,
@@ -839,6 +877,478 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
 
   return {
     lessonPlan: normalized,
+    modelUsed,
+  };
+}
+
+const PPCT_EXTRACT_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['lessons'],
+  properties: {
+    lessons: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        required: ['orderNumber', 'lessonLabel', 'title', 'periods'],
+        properties: {
+          orderNumber: { type: Type.INTEGER },
+          lessonLabel: { type: Type.STRING },
+          title: { type: Type.STRING },
+          periods: { type: Type.INTEGER },
+          weekRange: { type: Type.STRING },
+          lessonPlanType: { type: Type.STRING },
+        },
+      },
+    },
+  },
+};
+
+export async function extractPpctSyllabusWithGemini(params: {
+  rawText?: string;
+  fileBase64?: string;
+  fileMimeType?: string;
+  fileName?: string;
+  educationLevel?: EducationLevel;
+  grade?: number;
+  subject?: string;
+  lessonPlanType?: LessonPlanType;
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+}): Promise<{ lessons: PpctLessonItem[]; rawSummaryText?: string; modelUsed: string }> {
+  const defaultType: LessonPlanType = params.lessonPlanType || 'standard';
+  const rawText = (params.rawText || '').trim();
+  const hasFileData = Boolean(params.fileBase64 && params.fileMimeType);
+  const heuristicLessons = rawText ? parsePpctItemsFromText(rawText, defaultType) : [];
+
+  try {
+    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+    if (hasFileData && params.fileBase64 && params.fileMimeType) {
+      parts.push({
+        inlineData: {
+          mimeType: params.fileMimeType,
+          data: params.fileBase64,
+        },
+      });
+    }
+    const promptLines = [
+      `PHÂN TÍCH PHÂN PHỐI CHƯƠNG TRÌNH (PPCT) / KẾ HOẠCH DẠY HỌC:`,
+      `- Môn: ${params.subject || 'Chưa rõ'} · Lớp: ${params.grade || 12} (${params.educationLevel || 'THPT'})`,
+      `- Loại mặc định: ${defaultType}`,
+      params.fileName ? `- Tên tệp đính kèm: ${params.fileName}` : '',
+      rawText ? `- NỘI DUNG VĂN BẢN PPCT:\n${rawText.slice(0, 24000)}` : '',
+      `YÊU CẦU: Trích xuất ĐẦY ĐỦ, ĐÚNG THỨ TỰ danh sách từng bài học / chuyên đề / chủ đề có phân bổ số tiết cụ thể.`,
+      `- "lessonLabel": VD "Bài 1", "Bài 2", "Chủ đề 3", "Chuyên đề 1"...`,
+      `- "title": Tên bài học chuẩn xác, không lặp lại từ "Bài X:" hay số tiết ở cuối.`,
+      `- "periods": Số nguyên từ 1 đến ${MAX_LESSON_PERIODS} (nếu bài dài 6-8 tiết giữ nguyên đúng số tiết).`,
+      `- "weekRange": Ghi ngắn tuần thực hiện nếu có trong bảng (VD "Tuần 1-2").`,
+      `- "lessonPlanType": "standard", "specialized_topic" (nếu là chuyên đề), hoặc "local_education" (nếu là nội dung GDĐP).`,
+      `- Bỏ qua dòng tiêu đề cột bảng, tên chương đơn thuần không có tiết, hoặc dòng kiểm tra định kì nếu không phải bài dạy (trừ khi ghi rõ Tiết ôn tập).`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    parts.push({ text: promptLines });
+
+    const { data, modelUsed } = await generateStructuredJsonWithFallback<{
+      lessons?: Array<Partial<PpctLessonItem>>;
+    }>({
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+      parts,
+      systemInstruction:
+        'Bạn là Chuyên gia Chương trình GDPT 2018. Hãy trích xuất chuẩn xác danh sách bài học từ bảng Phân phối chương trình (PPCT) sang JSON hợp lệ theo schema.',
+      responseSchema: PPCT_EXTRACT_SCHEMA,
+      modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+      temperature: 0.1,
+      maxOutputTokens: 8192,
+      firstChunkTimeoutMs: 22_000,
+      totalBudgetMs: 45_000,
+    });
+
+    const rawList = Array.isArray(data.lessons) ? data.lessons : [];
+    const normalized: PpctLessonItem[] = rawList
+      .filter((item) => item && (item.title || item.lessonLabel))
+      .map((item, idx) => {
+        const typeStr = String(item.lessonPlanType || defaultType);
+        const itemType: LessonPlanType =
+          typeStr === 'specialized_topic' || typeStr === 'local_education' || typeStr === 'inclusive_education'
+            ? typeStr
+            : defaultType;
+        const p = Math.min(MAX_LESSON_PERIODS, Math.max(1, Math.round(Number(item.periods) || 2)));
+        return {
+          id: `ppct-${idx + 1}`,
+          orderNumber: idx + 1,
+          lessonLabel: String(item.lessonLabel || `Bài ${idx + 1}`).trim(),
+          title: String(item.title || item.lessonLabel || `Bài ${idx + 1}`).trim(),
+          periods: p,
+          ...(item.weekRange ? { weekRange: String(item.weekRange).trim() } : {}),
+          lessonPlanType: itemType,
+          selected: true,
+        };
+      });
+
+    if (normalized.length > 0) {
+      return {
+        lessons: normalized,
+        rawSummaryText: rawText || normalized.map((l) => `${l.lessonLabel}: ${l.title} (${l.periods} tiết)`).join('\n'),
+        modelUsed,
+      };
+    }
+    if (heuristicLessons.length > 0) {
+      return { lessons: heuristicLessons, rawSummaryText: rawText, modelUsed: 'parser-heuristic' };
+    }
+    return { lessons: [], rawSummaryText: rawText, modelUsed };
+  } catch (err) {
+    if (heuristicLessons.length > 0) {
+      return { lessons: heuristicLessons, rawSummaryText: rawText, modelUsed: 'parser-heuristic' };
+    }
+    throw err;
+  }
+}
+
+export interface TutoringSessionOutlineItem {
+  sessionNumber: number;
+  sessionTitle: string;
+  durationMinutes: number;
+  targetAudience: string;
+  keyTopics: string;
+}
+
+const TUTORING_OUTLINE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['title', 'knttAlignmentNote', 'tutoringGoal', 'sessionOutlines'],
+  properties: {
+    title: { type: Type.STRING },
+    knttAlignmentNote: { type: Type.STRING },
+    tutoringGoal: { type: Type.STRING },
+    sessionOutlines: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        required: ['sessionNumber', 'sessionTitle', 'durationMinutes', 'targetAudience', 'keyTopics'],
+        properties: {
+          sessionNumber: { type: Type.INTEGER },
+          sessionTitle: { type: Type.STRING },
+          durationMinutes: { type: Type.INTEGER },
+          targetAudience: { type: Type.STRING },
+          keyTopics: { type: Type.STRING },
+        },
+      },
+    },
+  },
+};
+
+const TUTORING_EXERCISE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['orderNumber', 'level', 'prompt', 'detailedSolution'],
+  properties: {
+    orderNumber: { type: Type.INTEGER },
+    level: { type: Type.STRING },
+    prompt: { type: Type.STRING },
+    detailedSolution: { type: Type.STRING },
+  },
+};
+
+const TUTORING_SESSIONS_BATCH_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['sessions'],
+  properties: {
+    sessions: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        required: [
+          'sessionNumber',
+          'sessionTitle',
+          'durationMinutes',
+          'targetAudience',
+          'hasDigitalIntegration',
+          'digitalCompetencyTag',
+          'objectives',
+          'coreKnowledgeSummary',
+          'problemTypes',
+          'worksheet',
+        ],
+        properties: {
+          sessionNumber: { type: Type.INTEGER },
+          sessionTitle: { type: Type.STRING },
+          durationMinutes: { type: Type.INTEGER },
+          targetAudience: { type: Type.STRING },
+          hasDigitalIntegration: { type: Type.BOOLEAN },
+          digitalCompetencyTag: { type: Type.STRING },
+          objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+          coreKnowledgeSummary: { type: Type.ARRAY, items: { type: Type.STRING } },
+          inclusiveSupport: { type: Type.STRING },
+          localContextNote: { type: Type.STRING },
+          problemTypes: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['typeNumber', 'typeName', 'method', 'examples', 'practiceExercises'],
+              properties: {
+                typeNumber: { type: Type.INTEGER },
+                typeName: { type: Type.STRING },
+                method: { type: Type.STRING },
+                examples: { type: Type.ARRAY, items: TUTORING_EXERCISE_SCHEMA },
+                practiceExercises: { type: Type.ARRAY, items: TUTORING_EXERCISE_SCHEMA },
+              },
+            },
+          },
+          worksheet: {
+            type: Type.OBJECT,
+            required: ['title', 'instructions', 'questions'],
+            properties: {
+              title: { type: Type.STRING },
+              instructions: { type: Type.STRING },
+              questions: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['orderNumber', 'levelTag', 'prompt'],
+                  properties: {
+                    orderNumber: { type: Type.INTEGER },
+                    levelTag: { type: Type.STRING },
+                    prompt: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+export interface GenerateTutoringInput extends GenerateLessonPlan5512Input {
+  totalSessions?: number;
+  minutesPerSession?: number;
+  tutoringGoal?: string;
+}
+
+export async function generateTutoringOutlineWithGemini(
+  params: GenerateTutoringInput
+): Promise<{
+  collectionHeader: Partial<TutoringCollectionDocument>;
+  sessionOutlines: TutoringSessionOutlineItem[];
+  modelUsed: string;
+}> {
+  const totalSessions = Math.min(MAX_TUTORING_SESSIONS, Math.max(1, Math.round(Number(params.totalSessions) || 2)));
+  const minutesPerSession = [45, 60, 90, 120].includes(Number(params.minutesPerSession))
+    ? Number(params.minutesPerSession)
+    : 90;
+  const ctx = resolveLessonGenerationContext({
+    ...params,
+    periods: totalSessions,
+  });
+
+  const systemInstruction = `${buildCoreSystemPreamble(ctx)}
+
+NHIỆM VỤ LẦN NÀY (GIAI ĐOẠN 1/2 — LẬP KHUNG KẾ HOẠCH DẠY THÊM / BỒI DƯỠNG THEO TỪNG BUỔI):
+- Phân chia chủ đề ôn tập thành ĐÚNG ${totalSessions} buổi học độc lập (${minutesPerSession} phút/buổi), logic từ nền tảng -> củng cố -> vận dụng/ôn thi, bám sát 100% SGK ${DEFAULT_BOOK_SERIES_KNTT}.
+- Mục tiêu dạy thêm: ${params.tutoringGoal || 'Củng cố kiến thức chuẩn SGK Kết nối tri thức, phân dạng bài tập rõ ràng và luyện đề thành thạo.'}`;
+
+  const userPrompt = [
+    `LẬP KHUNG KẾ HOẠCH DẠY THÊM / ÔN TẬP (${totalSessions} BUỔI · ${minutesPerSession} PHÚT/BUỔI):`,
+    buildUserContextHeader(ctx, params),
+    `- Tổng số buổi: ${totalSessions} buổi · Thời lượng mỗi buổi: ${minutesPerSession} phút`,
+    `- Trọng tâm / Mục tiêu dạy thêm: ${params.tutoringGoal || 'Hệ thống hóa kiến thức, phân dạng bài tập Cơ bản -> Củng cố -> Vận dụng / Ôn thi'}`,
+  ].join('\n');
+
+  const { data, modelUsed } = await generateStructuredJsonWithFallback<{
+    title?: string;
+    knttAlignmentNote?: string;
+    tutoringGoal?: string;
+    sessionOutlines?: TutoringSessionOutlineItem[];
+  }>({
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+    parts: [{ text: userPrompt }],
+    systemInstruction,
+    responseSchema: TUTORING_OUTLINE_SCHEMA,
+    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    temperature: 0.25,
+    maxOutputTokens: 6144,
+    firstChunkTimeoutMs: 20_000,
+    totalBudgetMs: 45_000,
+  });
+
+  const rawOutlines = Array.isArray(data.sessionOutlines) ? data.sessionOutlines : [];
+  const sessionOutlines: TutoringSessionOutlineItem[] = Array.from({ length: totalSessions }, (_, idx) => {
+    const sNum = idx + 1;
+    const found = rawOutlines.find((o) => Number(o?.sessionNumber) === sNum) || rawOutlines[idx];
+    return {
+      sessionNumber: sNum,
+      sessionTitle: (found?.sessionTitle || `Buổi ${sNum}: ${ctx.lessonTitle} (Phần ${sNum}/${totalSessions})`).trim(),
+      durationMinutes: Number(found?.durationMinutes) > 0 ? Math.round(Number(found!.durationMinutes)) : minutesPerSession,
+      targetAudience: (found?.targetAudience || 'Học sinh học thêm ôn tập & nâng cao theo lớp/nhóm.').trim(),
+      keyTopics: (found?.keyTopics || `Hệ thống kiến thức và dạng bài trọng tâm Buổi ${sNum}.`).trim(),
+    };
+  });
+
+  return {
+    collectionHeader: {
+      title: data.title?.trim() || `Kế hoạch Dạy thêm ${ctx.subject} Lớp ${ctx.grade} (${totalSessions} buổi)`,
+      subject: ctx.subject,
+      grade: ctx.grade,
+      educationLevel: ctx.educationLevel,
+      bookSeries: DEFAULT_BOOK_SERIES_KNTT,
+      lessonPlanType: ctx.lessonPlanType,
+      ...(ctx.localRegionNote ? { localRegionNote: ctx.localRegionNote } : {}),
+      inclusiveDisabilities: ctx.inclusiveDisabilities,
+      inclusiveNote: ctx.inclusiveNote,
+      totalSessions,
+      minutesPerSession,
+      tutoringGoal: data.tutoringGoal?.trim() || params.tutoringGoal || 'Củng cố kiến thức và rèn kĩ năng giải bài tập.',
+      schoolName: params.schoolName?.trim(),
+      departmentName: params.departmentName?.trim(),
+      teacherName: params.teacherName?.trim(),
+      knttAlignmentNote: data.knttAlignmentNote?.trim(),
+      digitalLevel: ctx.digitalLevel,
+      digitalScope: ctx.digitalScope,
+      digitalPeriodNumbers: ctx.digitalPeriodNumbers,
+      digitalActivities: ctx.selectedDigitalActivities,
+      modelUsed,
+    },
+    sessionOutlines,
+    modelUsed,
+  };
+}
+
+export async function generateTutoringSessionsBatchWithGemini(
+  params: GenerateTutoringInput & {
+    collectionHeader: Partial<TutoringCollectionDocument>;
+    sessionOutlines: TutoringSessionOutlineItem[];
+    startSession: number;
+    endSession: number;
+  }
+): Promise<{ sessions: TutoringSessionDocument[]; modelUsed: string }> {
+  const totalSessions = Math.min(
+    MAX_TUTORING_SESSIONS,
+    Math.max(1, Math.round(Number(params.totalSessions) || params.sessionOutlines.length || 1))
+  );
+  const minutesPerSession = params.minutesPerSession || params.collectionHeader.minutesPerSession || 90;
+  const start = Math.max(1, Math.min(totalSessions, Math.round(params.startSession)));
+  const end = Math.max(start, Math.min(totalSessions, Math.round(params.endSession)));
+  const targetNums = Array.from({ length: end - start + 1 }, (_, idx) => start + idx);
+
+  const ctx = resolveLessonGenerationContext({
+    ...params,
+    periods: totalSessions,
+  });
+
+  const outlineList = params.sessionOutlines
+    .map((o) => `- Buổi ${o.sessionNumber}: ${o.sessionTitle} (${o.keyTopics})`)
+    .join('\n');
+  const targetOutlines = params.sessionOutlines
+    .filter((o) => o.sessionNumber >= start && o.sessionNumber <= end)
+    .map((o) => `* Buổi ${o.sessionNumber} (${o.durationMinutes} phút): "${o.sessionTitle}" -> Nội dung cốt lõi: ${o.keyTopics}`)
+    .join('\n');
+
+  const nlsPerSessionRules = targetNums
+    .map((sNum) => {
+      const enabled =
+        ctx.digitalScope !== 'none' &&
+        (ctx.digitalPeriodNumbers.length === 0 || ctx.digitalPeriodNumbers.includes(sNum)) &&
+        ctx.selectedDigitalActivities.length > 0;
+      return enabled
+        ? `- Buổi ${sNum}: Tích hợp nhẹ 1 điểm chạm công cụ số ("hasDigitalIntegration": true, gắn mã TT 02/2025 ví dụ "5.2.${ctx.lvlCode}a").`
+        : `- Buổi ${sNum}: Dạy thêm trực tiếp 100% ("hasDigitalIntegration": false, "digitalCompetencyTag": "").`;
+    })
+    .join('\n');
+
+  const systemInstruction = `${buildCoreSystemPreamble(ctx)}
+
+NHIỆM VỤ LẦN NÀY (SOẠN CHI TIẾT GIÁO ÁN DẠY THÊM — ĐỢT BUỔI ${start}–${end}/${totalSessions}):
+Mỗi buổi dạy thêm PHẢI có cấu trúc sư phạm sắc nét, thực chiến trên lớp gồm ĐỦ 5 PHẦN:
+1. "objectives": 2–3 mục tiêu kiến thức và kĩ năng giải bài tập cụ thể của buổi.
+2. "coreKnowledgeSummary": Tóm tắt cô đọng định nghĩa, định lí, công thức trọng tâm cần nhớ (viết chuẩn LaTeX/Hóa học).
+3. "problemTypes": Chia thành 2 dạng bài tập trọng tâm trở lên; mỗi dạng có:
+   - "method": Phương pháp giải nhanh & lưu ý bẫy sai thường gặp.
+   - "examples": 1–2 Ví dụ minh họa mẫu CÓ BÀI TOÁN VÀ LỜI GIẢI CHI TIẾT TỪNG BƯỚC ("detailedSolution").
+   - "practiceExercises": Hệ thống 3–4 bài tập tự luyện phân hóa 3 mức "level" chính xác là "Cơ bản", "Củng cố", "Vận dụng / Ôn thi", MỖI BÀI BẮT BUỘC có lời giải/đáp số chi tiết ở trường "detailedSolution".
+4. "worksheet": **PHIẾU BÀI TẬP TỰ LUYỆN IN PHÁT CHO HỌC SINH** ("title", "instructions", "questions[]"): tổng hợp các đề bài bài tập trong buổi (3–5 câu đánh số "orderNumber", ghi rõ "levelTag" và "prompt" đầy đủ công thức, TUYỆT ĐỐI KHÔNG CHÈN ĐÁP ÁN HAY LỜI GIẢI VÀO ĐÂY để giáo viên in phát ngay cho HS).
+5. Điều chỉnh đặc thù nếu có: ${
+    ctx.lessonPlanType === 'inclusive_education'
+      ? 'Bắt buộc ghi rõ "inclusiveSupport" hỗ trợ HS hòa nhập.'
+      : ctx.lessonPlanType === 'local_education'
+      ? 'Ghi "localContextNote" gắn thực tiễn địa phương nếu phù hợp.'
+      : 'Giữ trọng tâm kiến thức KNTT 2018.'
+  }
+
+TÍCH HỢP NĂNG LỰC SỐ CHO BUỔI HỌC:
+${nlsPerSessionRules}`;
+
+  const userPrompt = [
+    `SOẠN CHI TIẾT GIÁO ÁN DẠY THÊM BUỔI ${start}–${end}/${totalSessions} (${minutesPerSession} PHÚT/BUỔI):`,
+    buildUserContextHeader(ctx, params),
+    `TOÀN BỘ KHUNG ${totalSessions} BUỔI:\n${outlineList}`,
+    `CHI TIẾT CẦN SOẠN ĐỢT NÀY:\n${targetOutlines}`,
+  ].join('\n\n');
+
+  const { data, modelUsed } = await generateStructuredJsonWithFallback<{
+    sessions?: Partial<TutoringSessionDocument>[];
+  }>({
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+    parts: [{ text: userPrompt }],
+    systemInstruction,
+    responseSchema: TUTORING_SESSIONS_BATCH_SCHEMA,
+    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    temperature: 0.25,
+    maxOutputTokens: 16384,
+    firstChunkTimeoutMs: 24_000,
+    totalBudgetMs: 52_000,
+  });
+
+  const normalized = normalizeTutoringCollection({
+    ...params.collectionHeader,
+    totalSessions,
+    minutesPerSession,
+    sessions: Array.isArray(data.sessions) ? (data.sessions as TutoringSessionDocument[]) : [],
+    modelUsed,
+  });
+
+  const resultSessions = targetNums.map((sNum, idx) => {
+    const found =
+      normalized.sessions.find((s) => s.sessionNumber === sNum) ||
+      normalized.sessions[idx];
+    const outline = params.sessionOutlines.find((o) => o.sessionNumber === sNum);
+    if (found) {
+      return {
+        ...found,
+        sessionNumber: sNum,
+        sessionTitle: found.sessionTitle || outline?.sessionTitle || `Buổi ${sNum}`,
+      };
+    }
+    return {
+      id: `tutoring-session-${sNum}`,
+      sessionNumber: sNum,
+      sessionTitle: outline?.sessionTitle || `Buổi ${sNum}`,
+      durationMinutes: minutesPerSession,
+      targetAudience: outline?.targetAudience || 'Học sinh học thêm theo lớp.',
+      hasDigitalIntegration: false,
+      digitalCompetencyTag: '',
+      objectives: [`Củng cố kiến thức và rèn kĩ năng giải toán Buổi ${sNum}.`],
+      coreKnowledgeSummary: [`Kiến thức trọng tâm: ${outline?.keyTopics || ctx.lessonTitle}.`],
+      problemTypes: [],
+      worksheet: {
+        title: `PHIẾU BÀI TẬP TỰ LUYỆN – BUỔI ${sNum}`,
+        instructions: 'Học sinh tự trình bày lời giải chi tiết vào vở.',
+        questions: [],
+      },
+    };
+  });
+
+  return {
+    sessions: resultSessions,
     modelUsed,
   };
 }
