@@ -586,6 +586,8 @@ export interface TutoringExerciseItem {
   id: string;
   orderNumber: number;
   level: 'Cơ bản' | 'Củng cố' | 'Vận dụng / Ôn thi';
+  topicGroup?: string;
+  topicMethod?: string;
   prompt: string;
   detailedSolution: string;
 }
@@ -2151,13 +2153,97 @@ function normalizeTutoringExerciseList(list: unknown, prefix: string): TutoringE
   if (!Array.isArray(list)) return [];
   return list
     .filter((item) => item && (item.prompt || item.detailedSolution))
-    .map((item, idx) => ({
-      id: item.id || `${prefix}-${idx + 1}`,
-      orderNumber: Number(item.orderNumber) > 0 ? Math.round(Number(item.orderNumber)) : idx + 1,
-      level: normalizeTutoringLevel(item.level),
-      prompt: sanitizeScienceFormulaText(item.prompt || ''),
-      detailedSolution: sanitizeScienceFormulaText(item.detailedSolution || ''),
-    }));
+    .map((item, idx) => {
+      const topicGroup = sanitizeScienceFormulaText(item.topicGroup || '');
+      const topicMethod = sanitizeScienceFormulaText(item.topicMethod || '');
+      return {
+        id: item.id || `${prefix}-${idx + 1}`,
+        orderNumber: Number(item.orderNumber) > 0 ? Math.round(Number(item.orderNumber)) : idx + 1,
+        level: normalizeTutoringLevel(item.level),
+        ...(topicGroup ? { topicGroup } : {}),
+        ...(topicMethod ? { topicMethod } : {}),
+        prompt: sanitizeScienceFormulaText(item.prompt || ''),
+        detailedSolution: sanitizeScienceFormulaText(item.detailedSolution || ''),
+      };
+    });
+}
+
+function deriveProblemTypesFromPeriodItems(
+  sessionNumber: number,
+  periodNumber: number,
+  examples: TutoringExerciseItem[],
+  exercises: TutoringExerciseItem[]
+): TutoringProblemTypeGroup[] {
+  const groups = new Map<
+    string,
+    { method: string; examples: TutoringExerciseItem[]; practiceExercises: TutoringExerciseItem[] }
+  >();
+
+  const getOrCreate = (rawTitle: string, rawMethod?: string) => {
+    const title = (rawTitle || '').trim() || `Dạng bài luyện tập chuyên sâu (Tiết ${periodNumber})`;
+    let entry = groups.get(title);
+    if (!entry) {
+      entry = {
+        method:
+          (rawMethod || '').trim() ||
+          'Xác định đúng giả thiết, điều kiện áp dụng công thức chuẩn SGK Kết nối tri thức và trình bày chi tiết từng bước.',
+        examples: [],
+        practiceExercises: [],
+      };
+      groups.set(title, entry);
+    } else if (rawMethod && rawMethod.trim() && entry.method.startsWith('Xác định đúng giả thiết')) {
+      entry.method = rawMethod.trim();
+    }
+    return entry;
+  };
+
+  examples.forEach((ex) => {
+    const grp = getOrCreate(ex.topicGroup || '', ex.topicMethod);
+    grp.examples.push(ex);
+  });
+  exercises.forEach((ex) => {
+    const grp = getOrCreate(ex.topicGroup || '', ex.topicMethod);
+    grp.practiceExercises.push(ex);
+  });
+
+  if (groups.size === 0) return [];
+  return Array.from(groups.entries()).map(([typeName, val], idx) => ({
+    id: `s${sessionNumber}-p${periodNumber}-derived-type-${idx + 1}`,
+    typeNumber: idx + 1,
+    typeName: typeName.replace(/^dạng\s*\d+\s*[:.-]\s*/i, '') || typeName,
+    method: val.method,
+    examples: val.examples,
+    practiceExercises: val.practiceExercises,
+  }));
+}
+
+function resolveTutoringPeriodItems(
+  sessionNumber: number,
+  periodNumber: number,
+  role: TutoringPeriodRole,
+  rawExamples: unknown,
+  rawExercises: unknown,
+  explicitTypes: TutoringProblemTypeGroup[]
+): {
+  examples: TutoringExerciseItem[];
+  problemTypes?: TutoringProblemTypeGroup[];
+  exercises: TutoringExerciseItem[];
+} {
+  const examples = normalizeTutoringExerciseList(rawExamples, `s${sessionNumber}-p${periodNumber}-ex`);
+  const exercises = normalizeTutoringExerciseList(rawExercises, `s${sessionNumber}-p${periodNumber}-exer`);
+  const hasTopicTag = [...examples, ...exercises].some((x) => Boolean(x.topicGroup));
+  const derivedTypes =
+    explicitTypes.length > 0
+      ? explicitTypes
+      : role === 'problem_types_practice' || hasTopicTag
+      ? deriveProblemTypesFromPeriodItems(sessionNumber, periodNumber, examples, exercises)
+      : [];
+  const suppressDuplicates = explicitTypes.length === 0 && derivedTypes.length > 0;
+  return {
+    examples: suppressDuplicates ? [] : examples,
+    ...(derivedTypes.length > 0 ? { problemTypes: derivedTypes } : {}),
+    exercises: suppressDuplicates ? [] : exercises,
+  };
 }
 
 function normalizeTutoringProblemTypes(rawList: unknown, prefix: string): TutoringProblemTypeGroup[] {
@@ -2363,9 +2449,14 @@ export function normalizeTutoringCollection(
                     ? 'Thực hành giải bài tập theo từng dạng trực tiếp trên lớp và đối chiếu đáp án.'
                     : 'Tự giải bài tập nâng cao/tổng hợp và hoàn thành đánh giá cuối buổi.')
               ),
-              examples: normalizeTutoringExerciseList(rp?.examples, `s${sessionNumber}-p${pNum}-ex`),
-              ...(pTypes.length > 0 ? { problemTypes: pTypes } : {}),
-              exercises: normalizeTutoringExerciseList(rp?.exercises, `s${sessionNumber}-p${pNum}-exer`),
+              ...resolveTutoringPeriodItems(
+                sessionNumber,
+                pNum,
+                role,
+                rp?.examples,
+                rp?.exercises,
+                pTypes
+              ),
               ...(rp?.assessmentAndHomework
                 ? { assessmentAndHomework: sanitizeScienceFormulaText(rp.assessmentAndHomework) }
                 : {}),

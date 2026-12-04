@@ -916,8 +916,9 @@ export async function generateStructuredJsonWithFallback<T>(params: {
                 }
               }
 
-              if (!recovered && partialStreamText.trim().length > 40) {
-                rawText = partialStreamText;
+              const trimmedPartial = partialStreamText.trim();
+              if (!recovered && trimmedPartial.length > 350 && /\}\s*$/.test(trimmedPartial)) {
+                rawText = trimmedPartial;
                 recovered = true;
               }
 
