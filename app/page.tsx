@@ -21,6 +21,7 @@ import {
   Loader2,
   Wand2,
   KeyRound,
+  TableProperties,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 import { Navbar } from '@/components/Navbar';
@@ -579,7 +580,7 @@ export default function HomePage() {
         {/* Teacher Workflow Modules */}
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-slate-900">Chức năng dành cho Giáo viên</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
             <Link
               href="/admin/classes"
               className="group rounded-xl border border-slate-200 bg-white p-5 shadow-sm hover:border-blue-300 hover:shadow-md transition-all"
@@ -596,6 +597,21 @@ export default function HomePage() {
             </Link>
 
             <Link
+              href="/admin/matrix"
+              className="group rounded-xl border border-indigo-200 bg-white p-5 shadow-sm hover:border-indigo-400 hover:shadow-md transition-all"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-purple-50 text-purple-600 mb-3">
+                <TableProperties className="h-5 w-5" />
+              </div>
+              <h3 className="font-semibold text-slate-900 group-hover:text-purple-700">
+                2. Ma trận &amp; Đặc tả 7991
+              </h3>
+              <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                Tạo khung ma trận &amp; bản đặc tả chuẩn CV 7991/BGDĐT, xuất Word ngang &amp; sinh đề 1 chạm.
+              </p>
+            </Link>
+
+            <Link
               href="/admin/exams/create"
               className="group rounded-xl border border-slate-200 bg-white p-5 shadow-sm hover:border-blue-300 hover:shadow-md transition-all"
             >
@@ -603,7 +619,7 @@ export default function HomePage() {
                 <FilePlus2 className="h-5 w-5" />
               </div>
               <h3 className="font-semibold text-slate-900 group-hover:text-indigo-700">
-                2. Tạo đề thi AI
+                3. Tạo đề thi AI
               </h3>
               <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
                 Tải PDF, Ảnh hoặc Word (.docx). AI tự bóc tách 4 phần, giải đáp án &amp; tạo Rubric tự luận.
@@ -618,7 +634,7 @@ export default function HomePage() {
                 <Send className="h-5 w-5" />
               </div>
               <h3 className="font-semibold text-slate-900 group-hover:text-emerald-700">
-                3. Giao đề &amp; Phòng thi
+                4. Giao đề &amp; Phòng thi
               </h3>
               <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
                 Giao cho nhiều lớp, cài thời lượng thi, khung giờ mở/đóng đề, đảo câu và đảo đáp án.
@@ -633,7 +649,7 @@ export default function HomePage() {
                 <BarChart3 className="h-5 w-5" />
               </div>
               <h3 className="font-semibold text-slate-900 group-hover:text-amber-700">
-                4. Bảng điểm &amp; Chấm AI
+                5. Bảng điểm &amp; Chấm AI
               </h3>
               <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
                 Xem đối chiếu ảnh viết tay với nhận xét AI, sửa điểm tay và xuất file Excel (.xlsx).

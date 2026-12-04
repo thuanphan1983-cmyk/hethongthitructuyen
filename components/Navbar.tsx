@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   Calculator,
   Users,
+  TableProperties,
   FilePlus2,
   FolderKanban,
   Send,
@@ -20,6 +21,7 @@ import { useSupabase } from './SupabaseProvider';
 const BASE_NAV_ITEMS = [
   { href: '/', label: 'Trang chủ', icon: Home, exact: true },
   { href: '/admin/classes', label: 'Lớp & Học sinh', icon: Users, exact: false },
+  { href: '/admin/matrix', label: 'Tạo Ma trận & Đặc tả', icon: TableProperties, exact: false },
   { href: '/admin/exams/create', label: 'Tạo đề AI', icon: FilePlus2, exact: false },
   { href: '/admin/exams', label: 'Kho đề thi', icon: FolderKanban, exact: true },
   { href: '/admin/exams/assign', label: 'Giao đề & Phòng thi', icon: Send, exact: false },

@@ -16,6 +16,10 @@ import {
 import { hashTeacherPassword } from './passwordHash';
 import { normalizeExamSubject } from './subjects';
 import {
+  normalizeMatrix7991Document,
+  type Matrix7991Document,
+} from './matrix7991';
+import {
   MAX_TEACHER_GEMINI_KEYS,
   maskGeminiApiKey,
   normalizeGeminiApiKeysList,
@@ -364,6 +368,23 @@ export async function ensureTeacherIsolationSchemaNeon(
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_classes_teacher ON classes(teacher_id)`);
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_students_teacher ON students(teacher_id)`);
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_exams_teacher ON exams(teacher_id, created_at DESC)`);
+      await sql.query(`
+        CREATE TABLE IF NOT EXISTS exam_matrices (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}',
+          title text NOT NULL,
+          subject text NOT NULL,
+          grade integer NOT NULL DEFAULT 12,
+          exam_type text NOT NULL DEFAULT 'Cuối HK1',
+          duration_minutes integer NOT NULL DEFAULT 90,
+          matrix_data jsonb NOT NULL,
+          created_at timestamp with time zone DEFAULT now(),
+          updated_at timestamp with time zone DEFAULT now()
+        )
+      `);
+      await sql.query(
+        `CREATE INDEX IF NOT EXISTS idx_exam_matrices_teacher ON exam_matrices(teacher_id, updated_at DESC)`
+      );
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_exam_assignments_teacher ON exam_assignments(teacher_id)`);
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_submissions_teacher ON submissions(teacher_id)`);
 
@@ -3081,4 +3102,139 @@ export async function getClassCenterDataNeon(
     assignments,
     submissions,
   };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function mapMatrixRow(row: Record<string, unknown>): Matrix7991Document {
+  const payload =
+    row.matrix_data && typeof row.matrix_data === 'object'
+      ? (row.matrix_data as Partial<Matrix7991Document>)
+      : {};
+  return normalizeMatrix7991Document({
+    ...payload,
+    id: String(row.id),
+    title: typeof row.title === 'string' && row.title.trim() ? row.title : payload.title,
+    subject: typeof row.subject === 'string' && row.subject.trim() ? (row.subject as Matrix7991Document['subject']) : payload.subject,
+    grade: Number(row.grade) || payload.grade || 12,
+    examType: (typeof row.exam_type === 'string' && row.exam_type.trim() ? row.exam_type : payload.examType) as Matrix7991Document['examType'],
+    durationMinutes: Number(row.duration_minutes) || payload.durationMinutes || 90,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  });
+}
+
+export async function listExamMatricesNeon(
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<Matrix7991Document[]> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `
+    SELECT id, teacher_id, title, subject, grade, exam_type, duration_minutes, matrix_data, created_at, updated_at
+    FROM exam_matrices
+    WHERE teacher_id = $1
+    ORDER BY updated_at DESC
+    LIMIT 60
+    `,
+    [teacherId]
+  );
+  return (rows as Record<string, unknown>[]).map(mapMatrixRow);
+}
+
+export async function getExamMatrixByIdNeon(
+  matrixId: string,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<Matrix7991Document | null> {
+  if (!UUID_RE.test(matrixId)) return null;
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `
+    SELECT id, teacher_id, title, subject, grade, exam_type, duration_minutes, matrix_data, created_at, updated_at
+    FROM exam_matrices
+    WHERE id = $1::uuid AND teacher_id = $2
+    LIMIT 1
+    `,
+    [matrixId, teacherId]
+  );
+  if (rows.length === 0) return null;
+  return mapMatrixRow(rows[0] as Record<string, unknown>);
+}
+
+export async function saveExamMatrixNeon(
+  doc: Matrix7991Document,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<Matrix7991Document> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const normalized = normalizeMatrix7991Document(doc);
+  const matrixJson = JSON.stringify(normalized);
+
+  if (normalized.id && UUID_RE.test(normalized.id)) {
+    const updated = await sql.query(
+      `
+      UPDATE exam_matrices
+      SET
+        title = $1,
+        subject = $2,
+        grade = $3,
+        exam_type = $4,
+        duration_minutes = $5,
+        matrix_data = $6::jsonb,
+        updated_at = NOW()
+      WHERE id = $7::uuid AND teacher_id = $8
+      RETURNING id, teacher_id, title, subject, grade, exam_type, duration_minutes, matrix_data, created_at, updated_at
+      `,
+      [
+        normalized.title,
+        normalized.subject,
+        normalized.grade,
+        normalized.examType,
+        normalized.durationMinutes,
+        matrixJson,
+        normalized.id,
+        teacherId,
+      ]
+    );
+    if (updated.length > 0) {
+      return mapMatrixRow(updated[0] as Record<string, unknown>);
+    }
+  }
+
+  const inserted = await sql.query(
+    `
+    INSERT INTO exam_matrices (
+      teacher_id, title, subject, grade, exam_type, duration_minutes, matrix_data, created_at, updated_at
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW(), NOW())
+    RETURNING id, teacher_id, title, subject, grade, exam_type, duration_minutes, matrix_data, created_at, updated_at
+    `,
+    [
+      teacherId,
+      normalized.title,
+      normalized.subject,
+      normalized.grade,
+      normalized.examType,
+      normalized.durationMinutes,
+      matrixJson,
+    ]
+  );
+  if (!inserted[0]) {
+    throw new Error('Không thể lưu khung ma trận vào Neon Postgres.');
+  }
+  return mapMatrixRow(inserted[0] as Record<string, unknown>);
+}
+
+export async function deleteExamMatrixNeon(
+  matrixId: string,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<void> {
+  if (!UUID_RE.test(matrixId)) return;
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(
+    `DELETE FROM exam_matrices WHERE id = $1::uuid AND teacher_id = $2`,
+    [matrixId, teacherId]
+  );
 }

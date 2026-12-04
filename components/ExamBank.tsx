@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  TableProperties,
   Trash2,
   Wand2,
   AlertCircle,
@@ -330,6 +331,13 @@ export function ExamBank() {
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
           </button>
+          <Link
+            href="/admin/matrix"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 shadow-sm hover:bg-indigo-100"
+          >
+            <TableProperties className="h-4 w-4" />
+            <span>Tạo Ma trận &amp; Đặc tả</span>
+          </Link>
           <Link
             href="/admin/exams/create"
             className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700"

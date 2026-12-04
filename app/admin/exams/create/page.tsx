@@ -18,6 +18,7 @@ import {
   FolderKanban,
   Wand2,
   FileSpreadsheet,
+  TableProperties,
   X,
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
@@ -61,6 +62,12 @@ import {
   normalizeExamSubject,
   type ExamSubject,
 } from '@/lib/subjects';
+import {
+  PREFILLED_MATRIX_7991_STORAGE_KEY,
+  serializeMatrix7991ForExamCreation,
+  type Matrix7991Document,
+  type SerializedMatrix7991BridgePayload,
+} from '@/lib/matrix7991';
 import type { CognitiveLevel, ExamParseMode, ExamRecord, ParsedExamData, QuestionPart } from '@/lib/types';
 
 type MatrixChunkItemSpec = {
@@ -149,6 +156,8 @@ export default function CreateExamPage() {
   const [matrixTitle, setMatrixTitle] = useState('');
   const [matrixPrompt, setMatrixPrompt] = useState('');
   const [matrixFile, setMatrixFile] = useState<File | null>(null);
+  const [prefilled7991Bridge, setPrefilled7991Bridge] =
+    useState<SerializedMatrix7991BridgePayload | null>(null);
   const [generatingMatrix, setGeneratingMatrix] = useState(false);
   const [matrixStatus, setMatrixStatus] = useState('');
   const [matrixProgress, setMatrixProgress] = useState<{
@@ -200,6 +209,60 @@ export default function CreateExamPage() {
   }, [teacherSession?.teacherId]);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const modeParam = params.get('mode');
+      const from7991 = params.get('fromMatrix7991') === '1';
+      const matrixIdParam = params.get('matrixId');
+
+      if (modeParam === 'matrix' || from7991 || matrixIdParam) {
+        setCreateMode('matrix');
+      }
+
+      const applyBridgePayload = (bridge: SerializedMatrix7991BridgePayload) => {
+        setPrefilled7991Bridge(bridge);
+        setSelectedSubject(normalizeExamSubject(bridge.subject));
+        setMatrixTitle(bridge.examTitle || '');
+        setMatrixPrompt(bridge.promptText || '');
+        setMatrixFile(null);
+        setMatrixError(null);
+        setCreateMode('matrix');
+      };
+
+      if (from7991 || matrixIdParam) {
+        let hydrated = false;
+        try {
+          const raw = window.sessionStorage.getItem(PREFILLED_MATRIX_7991_STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw) as SerializedMatrix7991BridgePayload;
+            if (
+              parsed &&
+              parsed.exactPlan &&
+              Array.isArray(parsed.exactPlan.sections) &&
+              (!matrixIdParam || !parsed.matrixId || parsed.matrixId === matrixIdParam)
+            ) {
+              applyBridgePayload(parsed);
+              hydrated = true;
+            }
+          }
+        } catch {
+          // ignore malformed session payload
+        }
+
+        if (!hydrated && matrixIdParam) {
+          fetch(`/api/matrix-7991?id=${encodeURIComponent(matrixIdParam)}`)
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data: { matrix?: Matrix7991Document } | null) => {
+              if (data?.matrix) {
+                applyBridgePayload(serializeMatrix7991ForExamCreation(data.matrix));
+              }
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+    }
+
     const saved = loadSessionCheckpoint<MatrixCheckpointState>(MATRIX_CHECKPOINT_STORAGE_KEY);
     if (
       saved &&
@@ -221,6 +284,9 @@ export default function CreateExamPage() {
     const prevMeta = getSubjectMetadata(selectedSubject);
     const nextMeta = getSubjectMetadata(nextSubject);
     setSelectedSubject(nextSubject);
+    if (prefilled7991Bridge && nextSubject !== prefilled7991Bridge.subject) {
+      setPrefilled7991Bridge(null);
+    }
 
     const prevPresetPrompts = new Set(prevMeta.matrixPresets.map((p) => p.prompt));
     if (!matrixPrompt.trim() || prevPresetPrompts.has(matrixPrompt)) {
@@ -708,38 +774,57 @@ export default function CreateExamPage() {
         }
       }
 
-      // Lượt 0: Lập kế hoạch nhanh các phần có trong cấu trúc đề (~1-2 giây)
-      const planPayload = await callMatrixWithOverloadRetry<{
-        plan?: MatrixPlan;
-        extractedMatrixText?: string;
-        modelUsed?: string;
-        error?: string;
-      }>(() => {
-        const formData = new FormData();
-        formData.append('mode', 'plan');
-        formData.append('subject', selectedSubject);
-        if (trimmedPrompt) formData.append('promptText', trimmedPrompt);
-        if (matrixTitle.trim()) formData.append('title', matrixTitle.trim());
-        if (matrixPages.length > 0) {
-          matrixPages.forEach((p) => formData.append('matrixPages', p.uploadFile));
-        } else if (matrixFile) {
-          formData.append('matrixFile', matrixFile);
+      let plan: MatrixPlan;
+      let extractedMatrixText = '';
+      let planModelUsed = 'CV-7991-Matrix';
+
+      const usingBridge7991 = Boolean(
+        prefilled7991Bridge &&
+          !matrixFile &&
+          prefilled7991Bridge.subject === selectedSubject &&
+          prefilled7991Bridge.exactPlan &&
+          Array.isArray(prefilled7991Bridge.exactPlan.sections) &&
+          prefilled7991Bridge.exactPlan.sections.length > 0
+      );
+
+      if (usingBridge7991 && prefilled7991Bridge) {
+        plan = prefilled7991Bridge.exactPlan;
+        extractedMatrixText = prefilled7991Bridge.extractedMatrixText || '';
+      } else {
+        // Lượt 0: Lập kế hoạch nhanh các phần có trong cấu trúc đề (~1-2 giây)
+        const planPayload = await callMatrixWithOverloadRetry<{
+          plan?: MatrixPlan;
+          extractedMatrixText?: string;
+          modelUsed?: string;
+          error?: string;
+        }>(() => {
+          const formData = new FormData();
+          formData.append('mode', 'plan');
+          formData.append('subject', selectedSubject);
+          if (trimmedPrompt) formData.append('promptText', trimmedPrompt);
+          if (matrixTitle.trim()) formData.append('title', matrixTitle.trim());
+          if (matrixPages.length > 0) {
+            matrixPages.forEach((p) => formData.append('matrixPages', p.uploadFile));
+          } else if (matrixFile) {
+            formData.append('matrixFile', matrixFile);
+          }
+          if (savedKey) formData.append('geminiApiKey', savedKey);
+
+          return fetch('/api/exams/generate-from-matrix', {
+            method: 'POST',
+            headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
+            body: formData,
+          });
+        }, 'Model chính đang bận, tự động chuyển sang model dự phòng để đọc ma trận...');
+
+        if (!planPayload.plan || !Array.isArray(planPayload.plan.sections)) {
+          throw new Error('Không phân tích được cấu trúc các phần từ yêu cầu/ma trận.');
         }
-        if (savedKey) formData.append('geminiApiKey', savedKey);
 
-        return fetch('/api/exams/generate-from-matrix', {
-          method: 'POST',
-          headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
-          body: formData,
-        });
-      }, 'Model chính đang bận, tự động chuyển sang model dự phòng để đọc ma trận...');
-
-      if (!planPayload.plan || !Array.isArray(planPayload.plan.sections)) {
-        throw new Error('Không phân tích được cấu trúc các phần từ yêu cầu/ma trận.');
+        plan = planPayload.plan;
+        extractedMatrixText = planPayload.extractedMatrixText || '';
+        planModelUsed = planPayload.modelUsed || 'gemini-2.5-flash-lite';
       }
-
-      const plan = planPayload.plan;
-      const extractedMatrixText = planPayload.extractedMatrixText || '';
       const waves: MatrixChunkWave[] = [];
       const secByPart = new Map<QuestionPart, SectionPlan>();
       plan.sections.forEach((sec) => {
@@ -855,7 +940,7 @@ export default function CreateExamPage() {
           completedLabels: [],
           generatedTopics: [],
           totalCount: Math.max(1, totalCount),
-          lastModelUsed: planPayload.modelUsed || 'gemini-2.5-flash-lite',
+          lastModelUsed: planModelUsed,
         },
         savedKey
       );
@@ -1377,6 +1462,50 @@ export default function CreateExamPage() {
               </div>
             </div>
 
+            {prefilled7991Bridge && (
+              <div className="rounded-xl border border-emerald-300 bg-emerald-50/90 p-3.5 flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 text-xs text-emerald-950">
+                  <div className="flex flex-wrap items-center gap-2 font-bold text-emerald-900">
+                    <TableProperties className="h-4 w-4 text-emerald-700 shrink-0" />
+                    <span>
+                      Đã nạp Khung Ma trận &amp; Bản đặc tả CV 7991 ({prefilled7991Bridge.subject} – Lớp{' '}
+                      {prefilled7991Bridge.grade})
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-emerald-800 leading-relaxed">
+                    {prefilled7991Bridge.matrixSummary}. Khi bấm{' '}
+                    <strong>Sinh đề thi bằng Gemini AI</strong>, hệ thống sẽ bám sát 100% số câu,
+                    điểm số từng phần, mức độ Biết/Hiểu/Vận dụng và Yêu cầu cần đạt từ bảng đặc tả này.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Link
+                    href="/admin/matrix"
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                  >
+                    <span>Quay lại sửa Ma trận</span>
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={generatingMatrix}
+                    onClick={() => {
+                      setPrefilled7991Bridge(null);
+                      try {
+                        window.sessionStorage.removeItem(PREFILLED_MATRIX_7991_STORAGE_KEY);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-60"
+                    title="Gỡ liên kết Ma trận CV 7991"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Gỡ liên kết</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Preset Prompts theo Môn học */}
             <div className="space-y-2">
               <p className="text-xs font-semibold text-slate-700">
@@ -1393,6 +1522,7 @@ export default function CreateExamPage() {
                       if (!matrixTitle.trim()) {
                         setMatrixTitle(preset.titleSuggestion);
                       }
+                      setPrefilled7991Bridge(null);
                       setMatrixError(null);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-left text-xs font-medium text-indigo-900 hover:bg-indigo-100 transition-colors disabled:opacity-60"
@@ -1448,6 +1578,7 @@ export default function CreateExamPage() {
                       const f = e.target.files?.[0];
                       if (f) {
                         setMatrixFile(f);
+                        setPrefilled7991Bridge(null);
                         setMatrixError(null);
                       }
                       e.target.value = '';
