@@ -60,6 +60,7 @@ export async function POST(request: NextRequest) {
       };
       tutoringCollection?: Partial<TutoringCollectionDocument>;
       sessionNumber?: number;
+      worksheetOnly?: boolean;
     };
 
     if (body.ppctCollection && Array.isArray(body.ppctCollection.lessons) && body.ppctCollection.lessons.length > 0) {
@@ -98,8 +99,13 @@ export async function POST(request: NextRequest) {
         typeof body.sessionNumber === 'number' && body.sessionNumber >= 1
           ? Math.round(body.sessionNumber)
           : undefined;
-      const docxBuffer = await generateTutoringCollectionDocxBuffer(normalizedCollection, sessionNum);
-      const filename = buildSafeTutoringDocxFilename(normalizedCollection, sessionNum);
+      const worksheetOnly = Boolean(body.worksheetOnly);
+      const docxBuffer = await generateTutoringCollectionDocxBuffer(
+        normalizedCollection,
+        sessionNum,
+        worksheetOnly
+      );
+      const filename = buildSafeTutoringDocxFilename(normalizedCollection, sessionNum, worksheetOnly);
       const encodedFilename = encodeURIComponent(filename);
       return new NextResponse(new Uint8Array(docxBuffer), {
         status: 200,

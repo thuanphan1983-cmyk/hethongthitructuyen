@@ -6,11 +6,13 @@ import {
 import {
   DEFAULT_BOOK_SERIES_KNTT,
   DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES,
+  DEFAULT_TUTORING_PERIODS_PER_SESSION,
   DIGITAL_COMPETENCY_DOMAINS_TT02_2025,
   INCLUSIVE_DISABILITY_META,
   LESSON_ACTIVITY_META,
   MAX_LESSON_PERIODS,
   MAX_TUTORING_SESSIONS,
+  createStarterTutoringCollection,
   extractLessonPlanHintsFromPrompt,
   getDigitalLevelSuffixForGrade,
   getKnttSubjectCurriculumRules,
@@ -1012,9 +1014,14 @@ export async function extractPpctSyllabusWithGemini(params: {
 export interface TutoringSessionOutlineItem {
   sessionNumber: number;
   sessionTitle: string;
+  curriculumStrand?: string;
+  periodsPerSession?: number;
   durationMinutes: number;
   targetAudience: string;
   keyTopics: string;
+  period1Focus?: string;
+  period2Focus?: string;
+  period3Focus?: string;
 }
 
 const TUTORING_OUTLINE_SCHEMA: Schema = {
@@ -1028,13 +1035,28 @@ const TUTORING_OUTLINE_SCHEMA: Schema = {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
-        required: ['sessionNumber', 'sessionTitle', 'durationMinutes', 'targetAudience', 'keyTopics'],
+        required: [
+          'sessionNumber',
+          'sessionTitle',
+          'curriculumStrand',
+          'durationMinutes',
+          'targetAudience',
+          'keyTopics',
+          'period1Focus',
+          'period2Focus',
+          'period3Focus',
+        ],
         properties: {
           sessionNumber: { type: Type.INTEGER },
           sessionTitle: { type: Type.STRING },
+          curriculumStrand: { type: Type.STRING },
+          periodsPerSession: { type: Type.INTEGER },
           durationMinutes: { type: Type.INTEGER },
           targetAudience: { type: Type.STRING },
           keyTopics: { type: Type.STRING },
+          period1Focus: { type: Type.STRING },
+          period2Focus: { type: Type.STRING },
+          period3Focus: { type: Type.STRING },
         },
       },
     },
@@ -1052,6 +1074,53 @@ const TUTORING_EXERCISE_SCHEMA: Schema = {
   },
 };
 
+const TUTORING_PROBLEM_TYPE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['typeNumber', 'typeName', 'method', 'examples', 'practiceExercises'],
+  properties: {
+    typeNumber: { type: Type.INTEGER },
+    typeName: { type: Type.STRING },
+    method: { type: Type.STRING },
+    examples: { type: Type.ARRAY, items: TUTORING_EXERCISE_SCHEMA },
+    practiceExercises: { type: Type.ARRAY, items: TUTORING_EXERCISE_SCHEMA },
+  },
+};
+
+const TUTORING_PERIOD_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: [
+    'periodNumber',
+    'periodTitle',
+    'periodRole',
+    'focusSummary',
+    'durationMinutes',
+    'teacherActivity',
+    'studentActivity',
+    'examples',
+    'exercises',
+    'hasDigitalIntegration',
+    'digitalCompetencyTag',
+  ],
+  properties: {
+    periodNumber: { type: Type.INTEGER },
+    periodTitle: { type: Type.STRING },
+    periodRole: { type: Type.STRING },
+    focusSummary: { type: Type.STRING },
+    durationMinutes: { type: Type.INTEGER },
+    coreKnowledge: { type: Type.ARRAY, items: { type: Type.STRING } },
+    commonMistakes: { type: Type.ARRAY, items: { type: Type.STRING } },
+    teacherActivity: { type: Type.STRING },
+    studentActivity: { type: Type.STRING },
+    examples: { type: Type.ARRAY, items: TUTORING_EXERCISE_SCHEMA },
+    problemTypes: { type: Type.ARRAY, items: TUTORING_PROBLEM_TYPE_SCHEMA },
+    exercises: { type: Type.ARRAY, items: TUTORING_EXERCISE_SCHEMA },
+    assessmentAndHomework: { type: Type.STRING },
+    hasDigitalIntegration: { type: Type.BOOLEAN },
+    digitalCompetencyTag: { type: Type.STRING },
+    inclusiveSupport: { type: Type.STRING },
+  },
+};
+
 const TUTORING_SESSIONS_BATCH_SCHEMA: Schema = {
   type: Type.OBJECT,
   required: ['sessions'],
@@ -1063,40 +1132,42 @@ const TUTORING_SESSIONS_BATCH_SCHEMA: Schema = {
         required: [
           'sessionNumber',
           'sessionTitle',
+          'curriculumStrand',
+          'periodsPerSession',
           'durationMinutes',
           'targetAudience',
           'hasDigitalIntegration',
           'digitalCompetencyTag',
+          'knowledgeObjectives',
+          'competencyObjectives',
+          'qualityObjectives',
           'objectives',
           'coreKnowledgeSummary',
-          'problemTypes',
+          'commonMistakes',
+          'periods',
+          'sessionAssessmentAndHomework',
           'worksheet',
         ],
         properties: {
           sessionNumber: { type: Type.INTEGER },
           sessionTitle: { type: Type.STRING },
+          curriculumStrand: { type: Type.STRING },
+          periodsPerSession: { type: Type.INTEGER },
           durationMinutes: { type: Type.INTEGER },
           targetAudience: { type: Type.STRING },
           hasDigitalIntegration: { type: Type.BOOLEAN },
           digitalCompetencyTag: { type: Type.STRING },
+          knowledgeObjectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+          competencyObjectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+          qualityObjectives: { type: Type.ARRAY, items: { type: Type.STRING } },
           objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
           coreKnowledgeSummary: { type: Type.ARRAY, items: { type: Type.STRING } },
+          commonMistakes: { type: Type.ARRAY, items: { type: Type.STRING } },
           inclusiveSupport: { type: Type.STRING },
           localContextNote: { type: Type.STRING },
-          problemTypes: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              required: ['typeNumber', 'typeName', 'method', 'examples', 'practiceExercises'],
-              properties: {
-                typeNumber: { type: Type.INTEGER },
-                typeName: { type: Type.STRING },
-                method: { type: Type.STRING },
-                examples: { type: Type.ARRAY, items: TUTORING_EXERCISE_SCHEMA },
-                practiceExercises: { type: Type.ARRAY, items: TUTORING_EXERCISE_SCHEMA },
-              },
-            },
-          },
+          problemTypes: { type: Type.ARRAY, items: TUTORING_PROBLEM_TYPE_SCHEMA },
+          periods: { type: Type.ARRAY, items: TUTORING_PERIOD_SCHEMA },
+          sessionAssessmentAndHomework: { type: Type.STRING },
           worksheet: {
             type: Type.OBJECT,
             required: ['title', 'instructions', 'questions'],
@@ -1107,10 +1178,11 @@ const TUTORING_SESSIONS_BATCH_SCHEMA: Schema = {
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
-                  required: ['orderNumber', 'levelTag', 'prompt'],
+                  required: ['orderNumber', 'levelTag', 'sectionTag', 'prompt'],
                   properties: {
                     orderNumber: { type: Type.INTEGER },
                     levelTag: { type: Type.STRING },
+                    sectionTag: { type: Type.STRING },
                     prompt: { type: Type.STRING },
                   },
                 },
@@ -1125,8 +1197,28 @@ const TUTORING_SESSIONS_BATCH_SCHEMA: Schema = {
 
 export interface GenerateTutoringInput extends GenerateLessonPlan5512Input {
   totalSessions?: number;
+  periodsPerSession?: number;
   minutesPerSession?: number;
   tutoringGoal?: string;
+}
+
+function resolveTutoringScale(params: {
+  periodsPerSession?: unknown;
+  minutesPerSession?: unknown;
+}): { periodsPerSession: number; minutesPerSession: number } {
+  const rawPps = Number(params.periodsPerSession);
+  const rawMins = Number(params.minutesPerSession);
+  const periodsPerSession =
+    Number.isFinite(rawPps) && rawPps >= 1 && rawPps <= 4
+      ? Math.round(rawPps)
+      : [45, 90, 135, 180].includes(rawMins)
+      ? Math.max(1, Math.min(4, Math.round(rawMins / 45)))
+      : DEFAULT_TUTORING_PERIODS_PER_SESSION;
+  const minutesPerSession =
+    [45, 60, 90, 120, 135, 180].includes(rawMins) && (!Number.isFinite(rawPps) || rawPps * 45 === rawMins)
+      ? rawMins
+      : periodsPerSession * 45;
+  return { periodsPerSession, minutesPerSession };
 }
 
 export async function generateTutoringOutlineWithGemini(
@@ -1136,26 +1228,34 @@ export async function generateTutoringOutlineWithGemini(
   sessionOutlines: TutoringSessionOutlineItem[];
   modelUsed: string;
 }> {
-  const totalSessions = Math.min(MAX_TUTORING_SESSIONS, Math.max(1, Math.round(Number(params.totalSessions) || 2)));
-  const minutesPerSession = [45, 60, 90, 120].includes(Number(params.minutesPerSession))
-    ? Number(params.minutesPerSession)
-    : 90;
+  const totalSessions = Math.min(MAX_TUTORING_SESSIONS, Math.max(1, Math.round(Number(params.totalSessions) || 3)));
+  const { periodsPerSession, minutesPerSession } = resolveTutoringScale(params);
   const ctx = resolveLessonGenerationContext({
     ...params,
     periods: totalSessions,
   });
 
+  const periodLayoutRule =
+    periodsPerSession >= 3
+      ? `Mỗi buổi dạy thêm gồm ĐÚNG ${periodsPerSession} tiết (${minutesPerSession} phút), lập rõ nội dung cụ thể cho cả 3 tiết:
+   + "period1Focus" (Tiết 1): Hệ thống hóa lý thuyết trọng tâm, lỗi sai cần tránh, ví dụ mẫu & bài tập cơ bản (Nhận biết – Thông hiểu).
+   + "period2Focus" (Tiết 2): Phân dạng bài tập trọng tâm (tên từng dạng cụ thể), phương pháp giải & luyện tập chuyên sâu từ cơ bản đến vận dụng.
+   + "period3Focus" (Tiết 3): Bài tập Vận dụng – Nâng cao / Ôn thi bám sát cấu trúc GDPT 2018, kiểm tra đánh giá cuối buổi & tự luyện.`
+      : `Mỗi buổi dạy thêm gồm ${periodsPerSession} tiết (${minutesPerSession} phút): phân bổ rõ nội dung lí thuyết + phân dạng + luyện tập theo đúng từng tiết.`;
+
   const systemInstruction = `${buildCoreSystemPreamble(ctx)}
 
-NHIỆM VỤ LẦN NÀY (GIAI ĐOẠN 1/2 — LẬP KHUNG KẾ HOẠCH DẠY THÊM / BỒI DƯỠNG THEO TỪNG BUỔI):
-- Phân chia chủ đề ôn tập thành ĐÚNG ${totalSessions} buổi học độc lập (${minutesPerSession} phút/buổi), logic từ nền tảng -> củng cố -> vận dụng/ôn thi, bám sát 100% SGK ${DEFAULT_BOOK_SERIES_KNTT}.
-- Mục tiêu dạy thêm: ${params.tutoringGoal || 'Củng cố kiến thức chuẩn SGK Kết nối tri thức, phân dạng bài tập rõ ràng và luyện đề thành thạo.'}`;
+NHIỆM VỤ LẦN NÀY (GIAI ĐOẠN 1/2 — LẬP KHUNG KẾ HOẠCH DẠY THÊM / BỒI DƯỠNG THEO TỪNG BUỔI ${periodsPerSession} TIẾT):
+- Nếu giáo viên có danh sách bài/chuyên đề/kế hoạch riêng trong mô tả, BẮT BUỘC chia tuần tự thành ĐÚNG ${totalSessions} buổi độc lập (${periodsPerSession} tiết/buổi = ${minutesPerSession} phút/buổi), không gộp sơ sài hay bỏ sót chuyên đề.
+- Bám sát 100% mạch kiến thức SGK ${DEFAULT_BOOK_SERIES_KNTT}.
+- ${periodLayoutRule}
+- Mục tiêu dạy thêm: ${params.tutoringGoal || 'Củng cố chắc kiến thức chuẩn SGK Kết nối tri thức, phân dạng bài tập rõ ràng và rèn kĩ năng giải đề chuyên sâu.'}`;
 
   const userPrompt = [
-    `LẬP KHUNG KẾ HOẠCH DẠY THÊM / ÔN TẬP (${totalSessions} BUỔI · ${minutesPerSession} PHÚT/BUỔI):`,
+    `LẬP KHUNG KẾ HOẠCH DẠY THÊM / ÔN TẬP (${totalSessions} BUỔI × ${periodsPerSession} TIẾT/BUỔI = ${minutesPerSession} PHÚT/BUỔI):`,
     buildUserContextHeader(ctx, params),
-    `- Tổng số buổi: ${totalSessions} buổi · Thời lượng mỗi buổi: ${minutesPerSession} phút`,
-    `- Trọng tâm / Mục tiêu dạy thêm: ${params.tutoringGoal || 'Hệ thống hóa kiến thức, phân dạng bài tập Cơ bản -> Củng cố -> Vận dụng / Ôn thi'}`,
+    `- Quy mô: ${totalSessions} buổi · Mỗi buổi ${periodsPerSession} tiết (${minutesPerSession} phút)`,
+    `- Trọng tâm / Mục tiêu dạy thêm: ${params.tutoringGoal || 'Hệ thống hóa lí thuyết, phân dạng bài tập Cơ bản -> Thông hiểu -> Vận dụng / Ôn thi và kiểm tra cuối buổi.'}`,
   ].join('\n');
 
   const { data, modelUsed } = await generateStructuredJsonWithFallback<{
@@ -1173,7 +1273,7 @@ NHIỆM VỤ LẦN NÀY (GIAI ĐOẠN 1/2 — LẬP KHUNG KẾ HOẠCH DẠY TH�
     responseSchema: TUTORING_OUTLINE_SCHEMA,
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.25,
-    maxOutputTokens: 6144,
+    maxOutputTokens: 8192,
     firstChunkTimeoutMs: 20_000,
     totalBudgetMs: 45_000,
   });
@@ -1185,15 +1285,22 @@ NHIỆM VỤ LẦN NÀY (GIAI ĐOẠN 1/2 — LẬP KHUNG KẾ HOẠCH DẠY TH�
     return {
       sessionNumber: sNum,
       sessionTitle: (found?.sessionTitle || `Buổi ${sNum}: ${ctx.lessonTitle} (Phần ${sNum}/${totalSessions})`).trim(),
+      curriculumStrand: (
+        found?.curriculumStrand || `Mạch kiến thức trọng tâm SGK ${ctx.subject} Lớp ${ctx.grade} – Kết nối tri thức`
+      ).trim(),
+      periodsPerSession,
       durationMinutes: Number(found?.durationMinutes) > 0 ? Math.round(Number(found!.durationMinutes)) : minutesPerSession,
-      targetAudience: (found?.targetAudience || 'Học sinh học thêm ôn tập & nâng cao theo lớp/nhóm.').trim(),
+      targetAudience: (found?.targetAudience || `Học sinh lớp ${ctx.grade} học thêm củng cố và nâng cao (${periodsPerSession} tiết/buổi).`).trim(),
       keyTopics: (found?.keyTopics || `Hệ thống kiến thức và dạng bài trọng tâm Buổi ${sNum}.`).trim(),
+      period1Focus: (found?.period1Focus || `Tiết 1: Hệ thống hóa lí thuyết cốt lõi, lỗi sai hay gặp và bài tập Nhận biết – Thông hiểu.`).trim(),
+      period2Focus: (found?.period2Focus || `Tiết 2: Phân dạng bài tập chi tiết, phương pháp giải và luyện tập chữa bài tại lớp.`).trim(),
+      period3Focus: (found?.period3Focus || `Tiết 3: Bài tập Vận dụng – Vận dụng cao / Ôn thi, kiểm tra đánh giá cuối buổi & giao nhiệm vụ.`).trim(),
     };
   });
 
   return {
     collectionHeader: {
-      title: data.title?.trim() || `Kế hoạch Dạy thêm ${ctx.subject} Lớp ${ctx.grade} (${totalSessions} buổi)`,
+      title: data.title?.trim() || `Kế hoạch Dạy thêm ${ctx.subject} Lớp ${ctx.grade} (${totalSessions} buổi × ${periodsPerSession} tiết)`,
       subject: ctx.subject,
       grade: ctx.grade,
       educationLevel: ctx.educationLevel,
@@ -1203,6 +1310,7 @@ NHIỆM VỤ LẦN NÀY (GIAI ĐOẠN 1/2 — LẬP KHUNG KẾ HOẠCH DẠY TH�
       inclusiveDisabilities: ctx.inclusiveDisabilities,
       inclusiveNote: ctx.inclusiveNote,
       totalSessions,
+      periodsPerSession,
       minutesPerSession,
       tutoringGoal: data.tutoringGoal?.trim() || params.tutoringGoal || 'Củng cố kiến thức và rèn kĩ năng giải bài tập.',
       schoolName: params.schoolName?.trim(),
@@ -1232,7 +1340,10 @@ export async function generateTutoringSessionsBatchWithGemini(
     MAX_TUTORING_SESSIONS,
     Math.max(1, Math.round(Number(params.totalSessions) || params.sessionOutlines.length || 1))
   );
-  const minutesPerSession = params.minutesPerSession || params.collectionHeader.minutesPerSession || 90;
+  const { periodsPerSession, minutesPerSession } = resolveTutoringScale({
+    periodsPerSession: params.periodsPerSession ?? params.collectionHeader.periodsPerSession,
+    minutesPerSession: params.minutesPerSession ?? params.collectionHeader.minutesPerSession,
+  });
   const start = Math.max(1, Math.min(totalSessions, Math.round(params.startSession)));
   const end = Math.max(start, Math.min(totalSessions, Math.round(params.endSession)));
   const targetNums = Array.from({ length: end - start + 1 }, (_, idx) => start + idx);
@@ -1247,7 +1358,12 @@ export async function generateTutoringSessionsBatchWithGemini(
     .join('\n');
   const targetOutlines = params.sessionOutlines
     .filter((o) => o.sessionNumber >= start && o.sessionNumber <= end)
-    .map((o) => `* Buổi ${o.sessionNumber} (${o.durationMinutes} phút): "${o.sessionTitle}" -> Nội dung cốt lõi: ${o.keyTopics}`)
+    .map(
+      (o) =>
+        `* Buổi ${o.sessionNumber} (${periodsPerSession} tiết = ${o.durationMinutes} phút): "${o.sessionTitle}"
+  - Mạch kiến thức KNTT: ${o.curriculumStrand || o.keyTopics}
+  - Phân bổ chuẩn: Tiết 1: ${o.period1Focus || 'Lý thuyết & Cơ bản'} | Tiết 2: ${o.period2Focus || 'Phân dạng & Luyện tập'} | Tiết 3: ${o.period3Focus || 'Vận dụng – Ôn thi & Đánh giá'}`
+    )
     .join('\n');
 
   const nlsPerSessionRules = targetNums
@@ -1257,38 +1373,53 @@ export async function generateTutoringSessionsBatchWithGemini(
         (ctx.digitalPeriodNumbers.length === 0 || ctx.digitalPeriodNumbers.includes(sNum)) &&
         ctx.selectedDigitalActivities.length > 0;
       return enabled
-        ? `- Buổi ${sNum}: Tích hợp nhẹ 1 điểm chạm công cụ số ("hasDigitalIntegration": true, gắn mã TT 02/2025 ví dụ "5.2.${ctx.lvlCode}a").`
+        ? `- Buổi ${sNum}: Tích hợp nhẹ 1 điểm chạm công cụ số ("hasDigitalIntegration": true, gắn mã TT 02/2025 ví dụ "5.2.${ctx.lvlCode}a" tại tiết thực hành phù hợp, không biến buổi học thành tiết tin học).`
         : `- Buổi ${sNum}: Dạy thêm trực tiếp 100% ("hasDigitalIntegration": false, "digitalCompetencyTag": "").`;
     })
     .join('\n');
 
   const systemInstruction = `${buildCoreSystemPreamble(ctx)}
 
-NHIỆM VỤ LẦN NÀY (SOẠN CHI TIẾT GIÁO ÁN DẠY THÊM — ĐỢT BUỔI ${start}–${end}/${totalSessions}):
-Mỗi buổi dạy thêm PHẢI có cấu trúc sư phạm sắc nét, thực chiến trên lớp gồm ĐỦ 5 PHẦN:
-1. "objectives": 2–3 mục tiêu kiến thức và kĩ năng giải bài tập cụ thể của buổi.
-2. "coreKnowledgeSummary": Tóm tắt cô đọng định nghĩa, định lí, công thức trọng tâm cần nhớ (viết chuẩn LaTeX/Hóa học).
-3. "problemTypes": Chia thành 2 dạng bài tập trọng tâm trở lên; mỗi dạng có:
-   - "method": Phương pháp giải nhanh & lưu ý bẫy sai thường gặp.
-   - "examples": 1–2 Ví dụ minh họa mẫu CÓ BÀI TOÁN VÀ LỜI GIẢI CHI TIẾT TỪNG BƯỚC ("detailedSolution").
-   - "practiceExercises": Hệ thống 3–4 bài tập tự luyện phân hóa 3 mức "level" chính xác là "Cơ bản", "Củng cố", "Vận dụng / Ôn thi", MỖI BÀI BẮT BUỘC có lời giải/đáp số chi tiết ở trường "detailedSolution".
-4. "worksheet": **PHIẾU BÀI TẬP TỰ LUYỆN IN PHÁT CHO HỌC SINH** ("title", "instructions", "questions[]"): tổng hợp các đề bài bài tập trong buổi (3–5 câu đánh số "orderNumber", ghi rõ "levelTag" và "prompt" đầy đủ công thức, TUYỆT ĐỐI KHÔNG CHÈN ĐÁP ÁN HAY LỜI GIẢI VÀO ĐÂY để giáo viên in phát ngay cho HS).
-5. Điều chỉnh đặc thù nếu có: ${
-    ctx.lessonPlanType === 'inclusive_education'
-      ? 'Bắt buộc ghi rõ "inclusiveSupport" hỗ trợ HS hòa nhập.'
-      : ctx.lessonPlanType === 'local_education'
-      ? 'Ghi "localContextNote" gắn thực tiễn địa phương nếu phù hợp.'
-      : 'Giữ trọng tâm kiến thức KNTT 2018.'
-  }
+NHIỆM VỤ LẦN NÀY (SOẠN GIÁO ÁN DẠY THÊM CHI TIẾT — QUY MÔ ${periodsPerSession} TIẾT/BUỔI · BUỔI ${start}–${end}/${totalSessions}):
+NGHIÊM CẤM VIẾT CHUNG CHUNG, SƠ SÀI HAY VIẾT GỘP! Tuyệt đối KHÔNG viết các câu như "Học sinh làm một số bài tập trong sách giáo khoa", "Giáo viên tự chọn ví dụ", "Tự tóm tắt kiến thức". Mọi lí thuyết, ví dụ và bài tập PHẢI ĐƯỢC VIẾT NGUYÊN VĂN ĐẦY ĐỦ SỐ LIỆU, CÔNG THỨC VÀ LỜI GIẢI CHI TIẾT.
+
+Mỗi buổi dạy thêm PHẢI hoàn chỉnh theo đúng cấu trúc ${periodsPerSession} tiết (${minutesPerSession} phút):
+1. THÔNG TIN & MỤC TIÊU BUỔI HỌC:
+   - "curriculumStrand": Tên chủ đề / chương / mạch kiến thức khớp SGK ${ctx.subject} Lớp ${ctx.grade} (Kết nối tri thức với cuộc sống).
+   - Tách rõ "knowledgeObjectives" (kiến thức), "competencyObjectives" (kĩ năng/năng lực), "qualityObjectives" (phẩm chất) và gộp đủ vào "objectives".
+   - "coreKnowledgeSummary" & "commonMistakes": Công thức/định lí trọng tâm + tối thiểu 2–3 sai lầm học sinh hay mắc phải.
+2. CHI TIẾT TỪNG TIẾT TRONG BUỔI ("periods" có ĐÚNG ${periodsPerSession} phần tử ứng với Tiết 1..Tiết ${periodsPerSession}):
+   - **Tiết 1 (periodNumber: 1, periodRole: "theory_basic", 45 phút) — Hệ thống hóa lý thuyết trọng tâm & Dạng bài cơ bản:**
+     + Tóm tắt kiến thức cốt lõi ("coreKnowledge"), chỉ rõ sai lầm hay gặp ("commonMistakes").
+     + Soạn rõ hoạt động giáo viên ("teacherActivity") và học sinh ("studentActivity").
+     + BẮT BUỘC có **tối thiểu 2 Ví dụ mẫu minh họa từng bước** ("examples", mỗi ví dụ có đề bài đầy đủ + "detailedSolution" từng bước) và **3 bài tập khởi động/củng cố** mức "Cơ bản" hoặc "Củng cố" ("exercises", kèm "detailedSolution" đầy đủ).
+   - **Tiết 2 (periodNumber: 2, periodRole: "problem_types_practice", 45 phút) — Phân dạng bài tập & Luyện tập chuyên sâu:**
+     + Chia thành **2–3 Dạng bài tập cụ thể** trong "problemTypes[]" (gồm "typeNumber", "typeName", "method" hướng dẫn nhận diện & các bước giải chi tiết).
+     + Mỗi Dạng có **ít nhất 1 Ví dụ minh họa** ("examples") + **2–3 Bài tập luyện tập trên lớp** ("practiceExercises" trải đều "Cơ bản" & "Củng cố", tổng cộng >= 4 bài/Tiết 2, mỗi bài ĐỀU CÓ đáp án và "detailedSolution" chi tiết). Cũng liệt kê tổng hợp hoặc phản ánh trong "exercises" của Tiết 2, kèm "teacherActivity" (cách giao việc, chữa bài, chốt bẫy sai) & "studentActivity".
+   - **Tiết 3 (periodNumber: 3, periodRole: "advanced_assessment", 45 phút) — Bài tập vận dụng – nâng cao / ôn thi & Kiểm tra đánh giá cuối buổi:**
+     + Gồm **3–4 bài tập mức "Vận dụng / Ôn thi"** ("exercises" gắn bài toán thực tế/tham số/tổng hợp chuẩn cấu trúc đề GDPT 2018, mỗi bài ĐỀU CÓ đáp án và "detailedSolution" đầy đủ từng bước).
+     + "assessmentAndHomework": Nội dung kiểm tra đánh giá nhanh cuối buổi (hình thức, tiêu chí đạt) + dặn dò tự luyện về nhà.
+   (Nếu periodsPerSession < 3 hoặc = 4 thì phân bổ tương ứng nhưng vẫn đầy đủ lí thuyết, phân dạng bài tập giải chi tiết và đánh giá).
+3. PHIẾU BÀI TẬP TỰ LUYỆN CỦA BUỔI ("worksheet"):
+   - "questions[]" PHẢI chứa **8–12 câu/bài tập cụ thể đầy đủ số liệu & công thức** (trải đều Phần A · Cơ bản Tiết 1 -> Phần B · Luyện tập theo dạng Tiết 2 -> Phần C · Vận dụng / Ôn thi Tiết 3), điền đúng "orderNumber", "levelTag", "sectionTag" và "prompt".
+   - TUYỆT ĐỐI KHÔNG đưa đáp án hoặc lời giải vào "worksheet.questions[]" để giáo viên in phát ngay cho HS!
+4. ĐẶC THÙ BỔ SUNG:
+   ${
+     ctx.lessonPlanType === 'inclusive_education'
+       ? `- BẮT BUỘC ghi rõ "inclusiveSupport" trong buổi và trong các tiết (${ctx.inclusiveRules}).`
+       : ctx.lessonPlanType === 'local_education'
+       ? '- Ghi rõ "localContextNote" gắn thực tiễn địa phương vào bài tập/ví dụ nếu phù hợp.'
+       : '- Bám sát đúng định hướng SGK Kết nối tri thức với cuộc sống (CT GDPT 2018).'
+   }
 
 TÍCH HỢP NĂNG LỰC SỐ CHO BUỔI HỌC:
 ${nlsPerSessionRules}`;
 
   const userPrompt = [
-    `SOẠN CHI TIẾT GIÁO ÁN DẠY THÊM BUỔI ${start}–${end}/${totalSessions} (${minutesPerSession} PHÚT/BUỔI):`,
+    `SOẠN CHI TIẾT GIÁO ÁN DẠY THÊM BUỔI ${start}–${end}/${totalSessions} (${periodsPerSession} TIẾT/BUỔI = ${minutesPerSession} PHÚT):`,
     buildUserContextHeader(ctx, params),
     `TOÀN BỘ KHUNG ${totalSessions} BUỔI:\n${outlineList}`,
-    `CHI TIẾT CẦN SOẠN ĐỢT NÀY:\n${targetOutlines}`,
+    `CHI TIẾT CẦN SOẠN TRỌN VẸN ĐỢT NÀY (ĐỦ ${periodsPerSession} TIẾT/BUỔI + ĐÁP ÁN CHI TIẾT + PHIẾU BÀI TẬP 8–12 CÂU):\n${targetOutlines}`,
   ].join('\n\n');
 
   const { data, modelUsed } = await generateStructuredJsonWithFallback<{
@@ -1305,12 +1436,13 @@ ${nlsPerSessionRules}`;
     temperature: 0.25,
     maxOutputTokens: 16384,
     firstChunkTimeoutMs: 24_000,
-    totalBudgetMs: 52_000,
+    totalBudgetMs: 54_000,
   });
 
   const normalized = normalizeTutoringCollection({
     ...params.collectionHeader,
     totalSessions,
+    periodsPerSession,
     minutesPerSession,
     sessions: Array.isArray(data.sessions) ? (data.sessions as TutoringSessionDocument[]) : [],
     modelUsed,
@@ -1325,25 +1457,26 @@ ${nlsPerSessionRules}`;
       return {
         ...found,
         sessionNumber: sNum,
+        periodsPerSession,
         sessionTitle: found.sessionTitle || outline?.sessionTitle || `Buổi ${sNum}`,
       };
     }
+    const fallbackStarter = createStarterTutoringCollection({
+      educationLevel: ctx.educationLevel,
+      grade: ctx.grade,
+      subject: ctx.subject,
+      title: outline?.sessionTitle || ctx.lessonTitle,
+      totalSessions: 1,
+      periodsPerSession,
+      minutesPerSession,
+    }).sessions[0];
     return {
+      ...fallbackStarter,
       id: `tutoring-session-${sNum}`,
       sessionNumber: sNum,
       sessionTitle: outline?.sessionTitle || `Buổi ${sNum}`,
-      durationMinutes: minutesPerSession,
-      targetAudience: outline?.targetAudience || 'Học sinh học thêm theo lớp.',
-      hasDigitalIntegration: false,
-      digitalCompetencyTag: '',
-      objectives: [`Củng cố kiến thức và rèn kĩ năng giải toán Buổi ${sNum}.`],
-      coreKnowledgeSummary: [`Kiến thức trọng tâm: ${outline?.keyTopics || ctx.lessonTitle}.`],
-      problemTypes: [],
-      worksheet: {
-        title: `PHIẾU BÀI TẬP TỰ LUYỆN – BUỔI ${sNum}`,
-        instructions: 'Học sinh tự trình bày lời giải chi tiết vào vở.',
-        questions: [],
-      },
+      curriculumStrand: outline?.curriculumStrand || fallbackStarter.curriculumStrand,
+      targetAudience: outline?.targetAudience || fallbackStarter.targetAudience,
     };
   });
 

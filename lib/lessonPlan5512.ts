@@ -24,6 +24,8 @@ export type LessonActivityType =
 
 export const MAX_LESSON_PERIODS = 10;
 export const MAX_TUTORING_SESSIONS = 12;
+export const DEFAULT_TUTORING_PERIODS_PER_SESSION = 3;
+export const DEFAULT_TUTORING_MINUTES_PER_SESSION = 135;
 export const DEFAULT_BOOK_SERIES_KNTT = 'Kết nối tri thức với cuộc sống (CT GDPT 2018)';
 
 export function sanitizeScienceFormulaText(raw: unknown): string {
@@ -597,9 +599,35 @@ export interface TutoringProblemTypeGroup {
   practiceExercises: TutoringExerciseItem[];
 }
 
+export type TutoringPeriodRole =
+  | 'theory_basic'
+  | 'problem_types_practice'
+  | 'advanced_assessment';
+
+export interface TutoringPeriodPlan {
+  id: string;
+  periodNumber: number;
+  periodTitle: string;
+  periodRole: TutoringPeriodRole;
+  focusSummary: string;
+  durationMinutes: number;
+  coreKnowledge?: string[];
+  commonMistakes?: string[];
+  teacherActivity: string;
+  studentActivity: string;
+  examples: TutoringExerciseItem[];
+  problemTypes?: TutoringProblemTypeGroup[];
+  exercises: TutoringExerciseItem[];
+  assessmentAndHomework?: string;
+  hasDigitalIntegration: boolean;
+  digitalCompetencyTag: string;
+  inclusiveSupport?: string;
+}
+
 export interface TutoringWorksheetQuestion {
   orderNumber: number;
   levelTag: string;
+  sectionTag?: string;
   prompt: string;
 }
 
@@ -613,15 +641,23 @@ export interface TutoringSessionDocument {
   id: string;
   sessionNumber: number;
   sessionTitle: string;
+  curriculumStrand?: string;
+  periodsPerSession: number;
   durationMinutes: number;
   targetAudience: string;
   hasDigitalIntegration: boolean;
   digitalCompetencyTag: string;
   objectives: string[];
+  knowledgeObjectives?: string[];
+  competencyObjectives?: string[];
+  qualityObjectives?: string[];
   coreKnowledgeSummary: string[];
+  commonMistakes?: string[];
   inclusiveSupport?: string;
   localContextNote?: string;
   problemTypes: TutoringProblemTypeGroup[];
+  periods: TutoringPeriodPlan[];
+  sessionAssessmentAndHomework?: string;
   worksheet: TutoringWorksheetSection;
 }
 
@@ -637,6 +673,7 @@ export interface TutoringCollectionDocument {
   inclusiveDisabilities?: InclusiveDisabilityType[];
   inclusiveNote?: string;
   totalSessions: number;
+  periodsPerSession: number;
   minutesPerSession: number;
   tutoringGoal: string;
   schoolName: string;
@@ -661,6 +698,8 @@ export interface ExtractedLessonPlanPromptHints {
   inclusiveDisabilities: InclusiveDisabilityType[];
   digitalLevel: DigitalIntegrationLevel;
   digitalActivities?: LessonActivityType[];
+  tutoringSessions?: number;
+  tutoringPeriodsPerSession?: number;
 }
 
 export function getSubjectNotationRules(subject: string): string {
@@ -777,7 +816,7 @@ export function extractLessonPlanHintsFromPrompt(
   if (gradeExplicit) {
     grade = Number(gradeExplicit[1]);
   } else {
-    const cleanedNoPeriods = raw.replace(/\b\d{1,2}\s*(?:ti[ếe]t|ph[úu]t)\b/gi, ' ');
+    const cleanedNoPeriods = raw.replace(/\b\d{1,2}\s*(?:ti[ếe]t|ph[úu]t|bu[ổo]i)\b/gi, ' ');
     const numMatch = cleanedNoPeriods.match(/\b(6|7|8|9|10|11|12)\b/);
     if (numMatch) {
       grade = Number(numMatch[1]);
@@ -847,6 +886,25 @@ export function extractLessonPlanHintsFromPrompt(
     lessonTitle = titleMatch[1].trim();
   }
 
+  let tutoringSessions: number | undefined;
+  const tutSessionMatch = raw.match(/\b(\d{1,2})\s*bu[ổo]i\b/i);
+  if (tutSessionMatch) {
+    const sCount = Number(tutSessionMatch[1]);
+    if (sCount >= 1 && sCount <= MAX_TUTORING_SESSIONS) tutoringSessions = sCount;
+  } else {
+    const lineSessions = raw.match(/(?:^|\n)\s*bu[ổo]i\s*\d+\s*[:.-]/gi);
+    if (lineSessions && lineSessions.length >= 2) {
+      tutoringSessions = Math.min(MAX_TUTORING_SESSIONS, lineSessions.length);
+    }
+  }
+
+  let tutoringPeriodsPerSession: number | undefined;
+  const tutPeriodMatch = raw.match(/(?:(\d)\s*ti[ếe]t\s*\/\s*bu[ổo]i|m[ỗo]i\s*bu[ổo]i\s*(\d)\s*ti[ếe]t)/i);
+  if (tutPeriodMatch) {
+    const pPer = Number(tutPeriodMatch[1] || tutPeriodMatch[2]);
+    if (pPer >= 1 && pPer <= 4) tutoringPeriodsPerSession = pPer;
+  }
+
   return {
     grade,
     educationLevel,
@@ -857,6 +915,8 @@ export function extractLessonPlanHintsFromPrompt(
     inclusiveDisabilities,
     digitalLevel,
     ...(detectedActs.length > 0 ? { digitalActivities: detectedActs } : {}),
+    ...(tutoringSessions ? { tutoringSessions } : {}),
+    ...(tutoringPeriodsPerSession ? { tutoringPeriodsPerSession } : {}),
   };
 }
 
@@ -2052,6 +2112,129 @@ function normalizeTutoringLevel(raw: unknown): 'Cơ bản' | 'Củng cố' | 'V�
   return 'Cơ bản';
 }
 
+function normalizeTutoringPeriodRole(rawRole: unknown, periodNumber: number): TutoringPeriodRole {
+  const r = String(rawRole || '').toLowerCase();
+  if (r === 'theory_basic' || /l[ýy]\s*thuy[ếe]t|c[ơo]\s*b[ảa]n|n[ềe]n\s*t[ảa]ng/.test(r)) {
+    return 'theory_basic';
+  }
+  if (r === 'advanced_assessment' || /v[ậa]n\s*d[ụu]ng|n[âa]ng\s*cao|[ôo]n\s*thi|ki[ểe]m\s*tra|đ[áa]nh\s*gi[áa]/.test(r)) {
+    return 'advanced_assessment';
+  }
+  if (r === 'problem_types_practice' || /ph[âa]n\s*d[ạa]ng|luy[ệe]n\s*t[ậa]p|chuy[êe]n\s*s[âa]u/.test(r)) {
+    return 'problem_types_practice';
+  }
+  if (periodNumber <= 1) return 'theory_basic';
+  if (periodNumber === 2) return 'problem_types_practice';
+  return 'advanced_assessment';
+}
+
+function defaultTutoringPeriodTitle(periodNumber: number, role: TutoringPeriodRole): string {
+  if (role === 'theory_basic') {
+    return `Tiết ${periodNumber}: Hệ thống hóa lý thuyết trọng tâm & Dạng bài cơ bản`;
+  }
+  if (role === 'problem_types_practice') {
+    return `Tiết ${periodNumber}: Phân dạng bài tập & Luyện tập chuyên sâu`;
+  }
+  return `Tiết ${periodNumber}: Bài tập vận dụng – nâng cao / Ôn thi & Đánh giá cuối buổi`;
+}
+
+function sectionTagForPeriodOrLevel(periodNum: number | undefined, levelTag: string): string {
+  if (periodNum === 1) return 'Phần A · Củng cố lý thuyết & Cơ bản (Tiết 1)';
+  if (periodNum === 2) return 'Phần B · Luyện tập theo dạng bài (Tiết 2)';
+  if (periodNum && periodNum >= 3) return 'Phần C · Vận dụng – Nâng cao / Ôn thi (Tiết 3)';
+  if (/vận\s*dụng|ôn\s*thi|nâng\s*cao/i.test(levelTag)) return 'Phần C · Vận dụng – Nâng cao / Ôn thi';
+  if (/củng\s*cố|thông\s*hiểu/i.test(levelTag)) return 'Phần B · Luyện tập theo dạng bài';
+  return 'Phần A · Cơ bản & Nhận biết';
+}
+
+function normalizeTutoringExerciseList(list: unknown, prefix: string): TutoringExerciseItem[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((item) => item && (item.prompt || item.detailedSolution))
+    .map((item, idx) => ({
+      id: item.id || `${prefix}-${idx + 1}`,
+      orderNumber: Number(item.orderNumber) > 0 ? Math.round(Number(item.orderNumber)) : idx + 1,
+      level: normalizeTutoringLevel(item.level),
+      prompt: sanitizeScienceFormulaText(item.prompt || ''),
+      detailedSolution: sanitizeScienceFormulaText(item.detailedSolution || ''),
+    }));
+}
+
+function normalizeTutoringProblemTypes(rawList: unknown, prefix: string): TutoringProblemTypeGroup[] {
+  if (!Array.isArray(rawList)) return [];
+  return rawList.map((pt, ptIdx) => ({
+    id: pt?.id || `${prefix}-type-${ptIdx + 1}`,
+    typeNumber: Number(pt?.typeNumber) > 0 ? Math.round(Number(pt!.typeNumber)) : ptIdx + 1,
+    typeName: sanitizeScienceFormulaText(pt?.typeName || `Dạng ${ptIdx + 1}: Bài tập trọng tâm`),
+    method: sanitizeScienceFormulaText(
+      pt?.method || 'Áp dụng định nghĩa, công thức chuẩn SGK Kết nối tri thức và kiểm tra điều kiện xác định.'
+    ),
+    examples: normalizeTutoringExerciseList(pt?.examples, `${prefix}-pt${ptIdx + 1}-ex`),
+    practiceExercises: normalizeTutoringExerciseList(pt?.practiceExercises, `${prefix}-pt${ptIdx + 1}-pr`),
+  }));
+}
+
+function buildSynthesizedTutoringPeriods(params: {
+  sessionNumber: number;
+  periodsCount: number;
+  coreKnowledgeSummary: string[];
+  commonMistakes: string[];
+  topProblemTypes: TutoringProblemTypeGroup[];
+  hasDigitalSec: boolean;
+  digitalCompetencyTag: string;
+  sessionAssessment?: string;
+}): TutoringPeriodPlan[] {
+  const { sessionNumber, periodsCount, coreKnowledgeSummary, commonMistakes, topProblemTypes } = params;
+  const allExamples = topProblemTypes.flatMap((pt) => pt.examples);
+  const allPractice = topProblemTypes.flatMap((pt) => pt.practiceExercises);
+  const exP1 = allPractice.filter((ex) => ex.level === 'Cơ bản');
+  const exP2 = allPractice.filter((ex) => ex.level === 'Củng cố');
+  const exP3 = allPractice.filter((ex) => ex.level === 'Vận dụng / Ôn thi');
+
+  return Array.from({ length: periodsCount }, (_, pIdx) => {
+    const pNum = pIdx + 1;
+    const role = normalizeTutoringPeriodRole(undefined, pNum);
+    const useNls = params.hasDigitalSec && (role === 'problem_types_practice' || pNum === 1);
+    return {
+      id: `s${sessionNumber}-period-${pNum}`,
+      periodNumber: pNum,
+      periodTitle: defaultTutoringPeriodTitle(pNum, role),
+      periodRole: role,
+      focusSummary:
+        role === 'theory_basic'
+          ? 'Hệ thống hóa lí thuyết trọng tâm SGK KNTT, chỉ ra sai lầm hay gặp và giải ví dụ – bài tập nền tảng.'
+          : role === 'problem_types_practice'
+          ? 'Phân dạng bài tập cụ thể, chốt phương pháp và luyện tập – chữa bài trực tiếp.'
+          : 'Bài tập Vận dụng – Vận dụng cao / Ôn thi, kiểm tra đánh giá cuối buổi và giao nhiệm vụ tự luyện.',
+      durationMinutes: 45,
+      ...(role === 'theory_basic' ? { coreKnowledge: coreKnowledgeSummary } : {}),
+      ...(role === 'theory_basic' && commonMistakes.length > 0 ? { commonMistakes } : {}),
+      teacherActivity:
+        role === 'theory_basic'
+          ? 'Hệ thống hóa kiến thức cốt lõi SGK KNTT, nhấn mạnh lỗi sai hay gặp và giảng giải ví dụ mẫu.'
+          : role === 'problem_types_practice'
+          ? 'Hướng dẫn nhận diện và giải từng dạng bài; tổ chức HS làm bài và chữa chi tiết.'
+          : 'Tổ chức giải bài vận dụng nâng cao/ôn thi, kiểm tra đánh giá cuối buổi và giao bài về nhà.',
+      studentActivity:
+        role === 'theory_basic'
+          ? 'Ghi nhớ kiến thức trọng tâm, phân tích ví dụ mẫu và hoàn thành bài tập mức Cơ bản.'
+          : role === 'problem_types_practice'
+          ? 'Thực hành giải bài tập theo dạng vào vở/bảng nhóm và tự đối chiếu lời giải.'
+          : 'Giải bài tập Vận dụng/Ôn thi, hoàn thành đánh giá nhanh cuối buổi.',
+      examples: role === 'theory_basic' ? allExamples : [],
+      ...(role === 'problem_types_practice' && topProblemTypes.length > 0
+        ? { problemTypes: topProblemTypes }
+        : {}),
+      exercises: role === 'theory_basic' ? exP1 : role === 'problem_types_practice' ? exP2 : exP3,
+      ...(role === 'advanced_assessment' && params.sessionAssessment
+        ? { assessmentAndHomework: params.sessionAssessment }
+        : {}),
+      hasDigitalIntegration: useNls,
+      digitalCompetencyTag: useNls ? params.digitalCompetencyTag : '',
+    };
+  });
+}
+
 export function normalizeTutoringCollection(
   raw: Partial<TutoringCollectionDocument>
 ): TutoringCollectionDocument {
@@ -2066,9 +2249,19 @@ export function normalizeTutoringCollection(
     MAX_TUTORING_SESSIONS,
     Math.max(1, Math.round(Number(raw.totalSessions) || (Array.isArray(raw.sessions) ? raw.sessions.length : 2)))
   );
-  const minutesPerSession = [45, 60, 90, 120].includes(Number(raw.minutesPerSession))
-    ? Number(raw.minutesPerSession)
-    : 90;
+  const rawPps = Number(raw.periodsPerSession);
+  const rawMins = Number(raw.minutesPerSession);
+  const periodsPerSession =
+    Number.isFinite(rawPps) && rawPps >= 1 && rawPps <= 4
+      ? Math.round(rawPps)
+      : [45, 90, 135, 180].includes(rawMins)
+      ? Math.max(1, Math.min(4, Math.round(rawMins / 45)))
+      : DEFAULT_TUTORING_PERIODS_PER_SESSION;
+  const minutesPerSession =
+    [45, 60, 90, 120, 135, 180].includes(rawMins) && (!Number.isFinite(rawPps) || rawPps * 45 === rawMins)
+      ? rawMins
+      : periodsPerSession * 45;
+
   const lessonPlanType: LessonPlanType =
     raw.lessonPlanType === 'specialized_topic' ||
     raw.lessonPlanType === 'local_education' ||
@@ -2098,39 +2291,132 @@ export function normalizeTutoringCollection(
       Number(sec?.sessionNumber) >= 1 && Number(sec?.sessionNumber) <= MAX_TUTORING_SESSIONS
         ? Math.round(Number(sec!.sessionNumber))
         : sIdx + 1;
-    const rawTypes = Array.isArray(sec?.problemTypes) ? sec.problemTypes : [];
-    const problemTypes: TutoringProblemTypeGroup[] = rawTypes.map((pt, ptIdx) => {
-      const normalizeExList = (list: unknown, prefix: string): TutoringExerciseItem[] =>
-        Array.isArray(list)
-          ? list
-              .filter((item) => item && (item.prompt || item.detailedSolution))
-              .map((item, idx) => ({
-                id: item.id || `${prefix}-${idx + 1}`,
-                orderNumber: Number(item.orderNumber) > 0 ? Math.round(Number(item.orderNumber)) : idx + 1,
-                level: normalizeTutoringLevel(item.level),
-                prompt: sanitizeScienceFormulaText(item.prompt || ''),
-                detailedSolution: sanitizeScienceFormulaText(item.detailedSolution || ''),
-              }))
-          : [];
-      return {
-        id: pt?.id || `s${sessionNumber}-type-${ptIdx + 1}`,
-        typeNumber: Number(pt?.typeNumber) > 0 ? Math.round(Number(pt!.typeNumber)) : ptIdx + 1,
-        typeName: sanitizeScienceFormulaText(pt?.typeName || `Dạng ${ptIdx + 1}: Bài tập trọng tâm`),
-        method: sanitizeScienceFormulaText(pt?.method || 'Áp dụng định nghĩa, công thức chuẩn SGK Kết nối tri thức và kiểm tra điều kiện xác định.'),
-        examples: normalizeExList(pt?.examples, `s${sessionNumber}-pt${ptIdx + 1}-ex`),
-        practiceExercises: normalizeExList(pt?.practiceExercises, `s${sessionNumber}-pt${ptIdx + 1}-pr`),
-      };
-    });
+    const sessionPps =
+      Number(sec?.periodsPerSession) >= 1 && Number(sec?.periodsPerSession) <= 4
+        ? Math.round(Number(sec!.periodsPerSession))
+        : periodsPerSession;
+    const hasDigitalSec =
+      digitalScope !== 'none' &&
+      (digitalPeriodNumbers.length === 0 || digitalPeriodNumbers.includes(sessionNumber)) &&
+      Boolean(sec?.hasDigitalIntegration);
+    const topProblemTypes = normalizeTutoringProblemTypes(sec?.problemTypes, `s${sessionNumber}`);
+    const coreKnowledgeSummary = cleanStrList(sec?.coreKnowledgeSummary, [
+      `Tóm tắt khái niệm, định lí, công thức chuẩn SGK ${subject} Lớp ${grade} – Kết nối tri thức với cuộc sống.`,
+    ]);
+    const commonMistakes = cleanStrList(sec?.commonMistakes, []);
+    const knowledgeObjectives = cleanStrList(sec?.knowledgeObjectives, []);
+    const competencyObjectives = cleanStrList(sec?.competencyObjectives, []);
+    const qualityObjectives = cleanStrList(sec?.qualityObjectives, []);
+    const combinedObj = cleanStrList(
+      sec?.objectives,
+      [...knowledgeObjectives, ...competencyObjectives, ...qualityObjectives].length > 0
+        ? [...knowledgeObjectives, ...competencyObjectives, ...qualityObjectives]
+        : [`Hệ thống hóa kiến thức trọng tâm và giải thành thạo các dạng bài tập Buổi ${sessionNumber} (${sessionPps} tiết).`]
+    );
+
+    const rawPeriods = Array.isArray(sec?.periods) ? sec.periods : [];
+    const normalizedPeriods: TutoringPeriodPlan[] =
+      rawPeriods.length > 0
+        ? Array.from({ length: Math.max(sessionPps, rawPeriods.length) }, (_, pIdx) => {
+            const pNum = pIdx + 1;
+            const rp = rawPeriods.find((p) => Number(p?.periodNumber) === pNum) || rawPeriods[pIdx];
+            const role = normalizeTutoringPeriodRole(rp?.periodRole, pNum);
+            const pTypes = normalizeTutoringProblemTypes(rp?.problemTypes, `s${sessionNumber}-p${pNum}`);
+            const pDigital = hasDigitalSec && Boolean(rp?.hasDigitalIntegration);
+            return {
+              id: rp?.id || `s${sessionNumber}-period-${pNum}`,
+              periodNumber: pNum,
+              periodTitle: sanitizeScienceFormulaText(rp?.periodTitle || defaultTutoringPeriodTitle(pNum, role)),
+              periodRole: role,
+              focusSummary: sanitizeScienceFormulaText(
+                rp?.focusSummary ||
+                  (role === 'theory_basic'
+                    ? 'Hệ thống hóa lí thuyết trọng tâm, sai lầm hay gặp và bài tập khởi động – củng cố.'
+                    : role === 'problem_types_practice'
+                    ? 'Phân dạng bài tập cụ thể, nêu phương pháp và luyện tập – chữa bài tại lớp.'
+                    : 'Bài tập Vận dụng – Nâng cao / Ôn thi, kiểm tra cuối buổi và hướng dẫn tự học.')
+              ),
+              durationMinutes: Number(rp?.durationMinutes) > 0 ? Math.round(Number(rp!.durationMinutes)) : 45,
+              ...(rp?.coreKnowledge?.length
+                ? { coreKnowledge: cleanStrList(rp.coreKnowledge) }
+                : role === 'theory_basic'
+                ? { coreKnowledge: coreKnowledgeSummary }
+                : {}),
+              ...(rp?.commonMistakes?.length
+                ? { commonMistakes: cleanStrList(rp.commonMistakes) }
+                : role === 'theory_basic' && commonMistakes.length > 0
+                ? { commonMistakes }
+                : {}),
+              teacherActivity: sanitizeScienceFormulaText(
+                rp?.teacherActivity ||
+                  (role === 'theory_basic'
+                    ? 'Nhắc lại kiến thức cốt lõi, lưu ý bẫy sai và hướng dẫn ví dụ mẫu từng bước.'
+                    : role === 'problem_types_practice'
+                    ? 'Hướng dẫn nhận diện từng dạng bài, theo dõi HS thực hành và chốt phương pháp.'
+                    : 'Hướng dẫn bài tập Vận dụng/Ôn thi, tổ chức kiểm tra cuối buổi và chốt dặn dò.')
+              ),
+              studentActivity: sanitizeScienceFormulaText(
+                rp?.studentActivity ||
+                  (role === 'theory_basic'
+                    ? 'Ghi nhớ công thức cốt lõi, theo dõi ví dụ mẫu và giải bài tập nền tảng.'
+                    : role === 'problem_types_practice'
+                    ? 'Thực hành giải bài tập theo từng dạng trực tiếp trên lớp và đối chiếu đáp án.'
+                    : 'Tự giải bài tập nâng cao/tổng hợp và hoàn thành đánh giá cuối buổi.')
+              ),
+              examples: normalizeTutoringExerciseList(rp?.examples, `s${sessionNumber}-p${pNum}-ex`),
+              ...(pTypes.length > 0 ? { problemTypes: pTypes } : {}),
+              exercises: normalizeTutoringExerciseList(rp?.exercises, `s${sessionNumber}-p${pNum}-exer`),
+              ...(rp?.assessmentAndHomework
+                ? { assessmentAndHomework: sanitizeScienceFormulaText(rp.assessmentAndHomework) }
+                : {}),
+              hasDigitalIntegration: pDigital,
+              digitalCompetencyTag: pDigital
+                ? String(rp?.digitalCompetencyTag || sec?.digitalCompetencyTag || '').trim()
+                : '',
+              ...(rp?.inclusiveSupport ? { inclusiveSupport: sanitizeScienceFormulaText(rp.inclusiveSupport) } : {}),
+            };
+          }).slice(0, 4)
+        : buildSynthesizedTutoringPeriods({
+            sessionNumber,
+            periodsCount: sessionPps,
+            coreKnowledgeSummary,
+            commonMistakes,
+            topProblemTypes,
+            hasDigitalSec,
+            digitalCompetencyTag: String(sec?.digitalCompetencyTag || '').trim(),
+            sessionAssessment: sec?.sessionAssessmentAndHomework,
+          });
+
+    const periodDerivedTypes = normalizedPeriods.flatMap((p) => p.problemTypes || []);
+    const mergedProblemTypes: TutoringProblemTypeGroup[] =
+      topProblemTypes.length > 0
+        ? topProblemTypes
+        : periodDerivedTypes.map((pt, idx) => ({ ...pt, typeNumber: idx + 1 }));
 
     const autoWorksheetQuestions: TutoringWorksheetQuestion[] = [];
-    problemTypes.forEach((pt) => {
-      pt.practiceExercises.forEach((ex) => {
-        autoWorksheetQuestions.push({
-          orderNumber: autoWorksheetQuestions.length + 1,
-          levelTag: ex.level,
-          prompt: ex.prompt,
-        });
+    const seenPrompts = new Set<string>();
+    const pushWsQuestion = (prompt: string, levelTag: string, periodNum?: number) => {
+      const cleanPrompt = sanitizeScienceFormulaText(prompt);
+      if (!cleanPrompt) return;
+      const dedupKey = cleanPrompt.toLowerCase().replace(/\s+/g, ' ');
+      if (seenPrompts.has(dedupKey)) return;
+      seenPrompts.add(dedupKey);
+      autoWorksheetQuestions.push({
+        orderNumber: autoWorksheetQuestions.length + 1,
+        levelTag,
+        sectionTag: sectionTagForPeriodOrLevel(periodNum, levelTag),
+        prompt: cleanPrompt,
       });
+    };
+
+    normalizedPeriods.forEach((p) => {
+      p.exercises.forEach((ex) => pushWsQuestion(ex.prompt, ex.level, p.periodNumber));
+      (p.problemTypes || []).forEach((pt) => {
+        pt.practiceExercises.forEach((ex) => pushWsQuestion(ex.prompt, ex.level, p.periodNumber));
+      });
+    });
+    mergedProblemTypes.forEach((pt) => {
+      pt.practiceExercises.forEach((ex) => pushWsQuestion(ex.prompt, ex.level, undefined));
     });
 
     const rawWorksheetQs = Array.isArray(sec?.worksheet?.questions) ? sec.worksheet.questions : [];
@@ -2138,17 +2424,23 @@ export function normalizeTutoringCollection(
       rawWorksheetQs.length > 0
         ? rawWorksheetQs
             .filter((q) => q && q.prompt)
-            .map((q, qIdx) => ({
-              orderNumber: Number(q.orderNumber) > 0 ? Math.round(Number(q.orderNumber)) : qIdx + 1,
-              levelTag: normalizeTutoringLevel(q.levelTag),
-              prompt: sanitizeScienceFormulaText(q.prompt),
-            }))
+            .map((q, qIdx) => {
+              const lvlTag = normalizeTutoringLevel(q.levelTag);
+              return {
+                orderNumber: Number(q.orderNumber) > 0 ? Math.round(Number(q.orderNumber)) : qIdx + 1,
+                levelTag: lvlTag,
+                sectionTag:
+                  sanitizeScienceFormulaText(q.sectionTag) || sectionTagForPeriodOrLevel(undefined, lvlTag),
+                prompt: sanitizeScienceFormulaText(q.prompt),
+              };
+            })
         : autoWorksheetQuestions;
 
-    const hasDigitalSec =
-      digitalScope !== 'none' &&
-      (digitalPeriodNumbers.length === 0 || digitalPeriodNumbers.includes(sessionNumber)) &&
-      Boolean(sec?.hasDigitalIntegration);
+    const sessionAssessment =
+      sanitizeScienceFormulaText(sec?.sessionAssessmentAndHomework) ||
+      normalizedPeriods.find((p) => p.periodRole === 'advanced_assessment' && p.assessmentAndHomework)
+        ?.assessmentAndHomework ||
+      '';
 
     return {
       id: sec?.id || `tutoring-session-${sessionNumber}`,
@@ -2156,22 +2448,29 @@ export function normalizeTutoringCollection(
       sessionTitle: sanitizeScienceFormulaText(
         sec?.sessionTitle || `Buổi ${sessionNumber}: Ôn tập và rèn kĩ năng ${subject}`
       ),
-      durationMinutes: Number(sec?.durationMinutes) > 0 ? Math.round(Number(sec!.durationMinutes)) : minutesPerSession,
-      targetAudience: sanitizeScienceFormulaText(sec?.targetAudience || 'Học sinh cần củng cố kiến thức nền tảng và nâng cao kĩ năng giải bài tập.'),
+      ...(sec?.curriculumStrand ? { curriculumStrand: sanitizeScienceFormulaText(sec.curriculumStrand) } : {}),
+      periodsPerSession: sessionPps,
+      durationMinutes:
+        Number(sec?.durationMinutes) > 0 ? Math.round(Number(sec!.durationMinutes)) : minutesPerSession,
+      targetAudience: sanitizeScienceFormulaText(
+        sec?.targetAudience || 'Học sinh cần củng cố kiến thức nền tảng và nâng cao kĩ năng giải bài tập.'
+      ),
       hasDigitalIntegration: hasDigitalSec,
       digitalCompetencyTag: hasDigitalSec ? String(sec?.digitalCompetencyTag || '').trim() : '',
-      objectives: cleanStrList(sec?.objectives, [
-        `Hệ thống hóa kiến thức trọng tâm và giải thành thạo các dạng bài tập của Buổi ${sessionNumber}.`,
-      ]),
-      coreKnowledgeSummary: cleanStrList(sec?.coreKnowledgeSummary, [
-        'Tóm tắt khái niệm, định lí, công thức chuẩn SGK Kết nối tri thức với cuộc sống.',
-      ]),
+      objectives: combinedObj,
+      ...(knowledgeObjectives.length > 0 ? { knowledgeObjectives } : {}),
+      ...(competencyObjectives.length > 0 ? { competencyObjectives } : {}),
+      ...(qualityObjectives.length > 0 ? { qualityObjectives } : {}),
+      coreKnowledgeSummary,
+      ...(commonMistakes.length > 0 ? { commonMistakes } : {}),
       ...(sec?.inclusiveSupport ? { inclusiveSupport: sanitizeScienceFormulaText(sec.inclusiveSupport) } : {}),
       ...(sec?.localContextNote ? { localContextNote: sanitizeScienceFormulaText(sec.localContextNote) } : {}),
-      problemTypes,
+      problemTypes: mergedProblemTypes,
+      periods: normalizedPeriods,
+      ...(sessionAssessment ? { sessionAssessmentAndHomework: sessionAssessment } : {}),
       worksheet: {
         title: sanitizeScienceFormulaText(
-          sec?.worksheet?.title || `PHIẾU BÀI TẬP TỰ LUYỆN – BUỔI ${sessionNumber}`
+          sec?.worksheet?.title || `PHIẾU BÀI TẬP TỰ LUYỆN – BUỔI ${sessionNumber} (${sessionPps} TIẾT)`
         ),
         instructions: sanitizeScienceFormulaText(
           sec?.worksheet?.instructions ||
@@ -2194,6 +2493,7 @@ export function normalizeTutoringCollection(
     ...(inclusiveDisabilities.length > 0 ? { inclusiveDisabilities } : {}),
     ...(inclusiveNote ? { inclusiveNote } : {}),
     totalSessions,
+    periodsPerSession,
     minutesPerSession,
     tutoringGoal: sanitizeScienceFormulaText(
       raw.tutoringGoal || 'Củng cố kiến thức chuẩn SGK Kết nối tri thức, phân dạng bài tập rõ ràng và rèn kĩ năng giải đề.'
@@ -2219,6 +2519,7 @@ export function createStarterTutoringCollection(params: {
   subject?: string;
   title?: string;
   totalSessions?: number;
+  periodsPerSession?: number;
   minutesPerSession?: number;
   tutoringGoal?: string;
   lessonPlanType?: LessonPlanType;
@@ -2234,7 +2535,13 @@ export function createStarterTutoringCollection(params: {
   const level = params.educationLevel || inferEducationLevelFromGrade(grade);
   const subject = normalizeLessonSubjectForLevel(params.subject, level, params.title || '');
   const totalSessions = Math.min(MAX_TUTORING_SESSIONS, Math.max(1, Math.round(params.totalSessions || 2)));
-  const minutesPerSession = params.minutesPerSession || 90;
+  const periodsPerSession =
+    params.periodsPerSession && params.periodsPerSession >= 1 && params.periodsPerSession <= 4
+      ? Math.round(params.periodsPerSession)
+      : params.minutesPerSession && [45, 90, 135, 180].includes(params.minutesPerSession)
+      ? Math.round(params.minutesPerSession / 45)
+      : DEFAULT_TUTORING_PERIODS_PER_SESSION;
+  const minutesPerSession = params.minutesPerSession || periodsPerSession * 45;
   const isMath12 = subject === 'Toán học' && grade === 12;
   const lvl = getDigitalLevelSuffixForGrade(grade);
 
@@ -2244,12 +2551,232 @@ export function createStarterTutoringCollection(params: {
       params.digitalScope !== 'none' &&
       (!params.digitalPeriodNumbers?.length || params.digitalPeriodNumbers.includes(sNum)) &&
       (params.digitalActivities?.length ?? 0) > 0;
-    const samplePrompt1 = isMath12
-      ? 'Tìm các khoảng đồng biến, nghịch biến và điểm cực trị của hàm số $y = x^3 - 3x^2 + 2$.'
-      : `Trình bày và giải bài tập cơ bản trọng tâm Buổi ${sNum} môn ${subject} Lớp ${grade} theo SGK Kết nối tri thức.`;
-    const sampleSol1 = isMath12
-      ? 'Tập xác định $D = \\mathbb{R}$. Ta có $y\' = 3x^2 - 6x = 0 \\Leftrightarrow x = 0$ hoặc $x = 2$. Lập bảng xét dấu $y\'$: hàm số đồng biến trên $(-\\infty; 0)$ và $(2; +\\infty)$, nghịch biến trên $(0; 2)$; đạt cực đại tại $x=0$ ($y_{CĐ}=2$) và cực tiểu tại $x=2$ ($y_{CT}=-2$).'
-      : 'Áp dụng trực tiếp công thức/định nghĩa chuẩn SGK Kết nối tri thức để tính toán theo từng bước rõ ràng.';
+
+    const p1Examples: TutoringExerciseItem[] = isMath12
+      ? [
+          {
+            id: `s${sNum}-p1-ex-1`,
+            orderNumber: 1,
+            level: 'Cơ bản',
+            prompt: 'Tìm các khoảng đơn điệu và cực trị của hàm số $y = x^3 - 3x^2 + 2$.',
+            detailedSolution:
+              'Tập xác định $D = \\mathbb{R}$. Có $y\' = 3x^2 - 6x = 0 \\Leftrightarrow x = 0$ hoặc $x = 2$. Lập bảng xét dấu $y\'$: hàm số đồng biến trên $(-\\infty; 0)$ và $(2; +\\infty)$, nghịch biến trên $(0; 2)$; đạt cực đại tại $x=0$ ($y_{CĐ}=2$), cực tiểu tại $x=2$ ($y_{CT}=-2$).',
+          },
+        ]
+      : [
+          {
+            id: `s${sNum}-p1-ex-1`,
+            orderNumber: 1,
+            level: 'Cơ bản',
+            prompt: `Ví dụ mẫu: Vận dụng trực tiếp khái niệm và công thức trọng tâm Buổi ${sNum} (${subject} ${grade} KNTT) để giải quyết tình huống cơ bản.`,
+            detailedSolution: 'Bước 1: Xác định dữ kiện và điều kiện. Bước 2: Áp dụng công thức chuẩn SGK KNTT và đối chiếu kết quả.',
+          },
+        ];
+
+    const p1Exercises: TutoringExerciseItem[] = isMath12
+      ? [
+          {
+            id: `s${sNum}-p1-b-1`,
+            orderNumber: 1,
+            level: 'Cơ bản',
+            prompt: `Xét chiều biến thiên của hàm số $y = \\frac{2x + ${sNum}}{x - 1}$.`,
+            detailedSolution: `Tập xác định $D = \\mathbb{R} \\setminus \\{1\\}$. Tính $y' = \\frac{-2 - ${sNum}}{(x-1)^2} < 0, \\forall x \\neq 1$. Hàm số nghịch biến trên từng khoảng $(-\\infty; 1)$ và $(1; +\\infty)$.`,
+          },
+          {
+            id: `s${sNum}-p1-b-2`,
+            orderNumber: 2,
+            level: 'Củng cố',
+            prompt: 'Tìm các đường tiệm cận đứng và tiệm cận ngang của đồ thị hàm số $y = \\frac{3x - 2}{x + 2}$.',
+            detailedSolution: 'Có $\\lim\\limits_{x \\to -2^+} y = -\\infty$, $\\lim\\limits_{x \\to \\pm\\infty} y = 3$ nên đồ thị có TCĐ $x = -2$ và TCN $y = 3$.',
+          },
+        ]
+      : [
+          {
+            id: `s${sNum}-p1-b-1`,
+            orderNumber: 1,
+            level: 'Cơ bản',
+            prompt: `Bài 1 (Nhận biết): Nêu điều kiện áp dụng và tính giá trị đặc trưng cơ bản của chủ đề Buổi ${sNum}.`,
+            detailedSolution: 'Áp dụng trực tiếp công thức chuẩn SGK KNTT; chú ý đơn vị và điều kiện xác định.',
+          },
+          {
+            id: `s${sNum}-p1-b-2`,
+            orderNumber: 2,
+            level: 'Củng cố',
+            prompt: `Bài 2 (Thông hiểu): Giải thích mối liên hệ giữa hai đại lượng trọng tâm trong Buổi ${sNum}.`,
+            detailedSolution: 'Biến đổi tương đương theo định lí trong SGK KNTT và rút ra kết luận chính xác.',
+          },
+        ];
+
+    const p2Types: TutoringProblemTypeGroup[] = [
+      {
+        id: `s${sNum}-type-1`,
+        typeNumber: 1,
+        typeName: isMath12
+          ? 'Dạng 1: Khảo sát đơn điệu, cực trị & đường tiệm cận của đồ thị'
+          : `Dạng 1: Vận dụng công thức cốt lõi giải bài toán chuẩn SGK (Buổi ${sNum})`,
+        method: isMath12
+          ? 'Tìm tập xác định -> Tính $y\'$ hoặc giới hạn tại vô cực và điểm không xác định -> Kết luận khoảng đơn điệu, cực trị, tiệm cận.'
+          : 'Phân tích giả thiết -> Chọn đúng công thức SGK KNTT -> Kiểm tra điều kiện và tính kết quả.',
+        examples: [
+          {
+            id: `s${sNum}-t1-ex-1`,
+            orderNumber: 1,
+            level: 'Củng cố',
+            prompt: isMath12
+              ? 'Xác định đường tiệm cận xiên của đồ thị hàm số $y = \\frac{x^2 + 2x + 3}{x + 1}$.'
+              : `Ví dụ phân dạng 1 (Buổi ${sNum}): Giải chi tiết bài toán kết hợp 2 bước suy luận.`,
+            detailedSolution: isMath12
+              ? 'Chia đa thức: $y = x + 1 + \\frac{2}{x+1}$. Vì $\\lim\\limits_{x \\to \\pm\\infty} \\frac{2}{x+1} = 0$ nên đường tiệm cận xiên là $y = x + 1$.'
+              : 'Thiết lập biểu thức liên hệ và giải từng bước rõ ràng.',
+          },
+        ],
+        practiceExercises: [
+          {
+            id: `s${sNum}-t1-pr-1`,
+            orderNumber: 3,
+            level: 'Cơ bản',
+            prompt: isMath12
+              ? `Tìm giá trị cực đại của hàm số $y = -x^3 + 3x + ${sNum}$.`
+              : `Bài 3 (Cơ bản): Vận dụng dạng 1 Buổi ${sNum} với dữ kiện trực tiếp.`,
+            detailedSolution: isMath12
+              ? `$y' = -3x^2 + 3 = 0 \\Leftrightarrow x = \\pm 1$. Qua $x = 1$, $y'$ đổi dấu từ dương sang âm nên $y_{CĐ} = y(1) = ${2 + sNum}$.`
+              : 'Tính trực tiếp theo các bước phương pháp dạng 1.',
+          },
+          {
+            id: `s${sNum}-t1-pr-2`,
+            orderNumber: 4,
+            level: 'Củng cố',
+            prompt: isMath12
+              ? 'Tìm GTLN và GTNN của hàm số $y = x^3 - 3x + 5$ trên đoạn $[0; 2]$.'
+              : `Bài 4 (Thông hiểu): Xử lí bài toán biến đổi trung gian thuộc Dạng 1 (Buổi ${sNum}).`,
+            detailedSolution: isMath12
+              ? '$y\' = 3x^2 - 3 = 0 \\Rightarrow x = 1 \\in [0;2]$. Ta có $y(0)=5, y(1)=3, y(2)=7 \\Rightarrow \\max_{[0;2]} y = 7, \\min_{[0;2]} y = 3$.'
+              : 'Thực hiện đầy đủ 3 bước kiểm tra điều kiện và tính kết quả.',
+          },
+        ],
+      },
+      {
+        id: `s${sNum}-type-2`,
+        typeNumber: 2,
+        typeName: isMath12
+          ? 'Dạng 2: Đọc bảng biến thiên, đồ thị và bài toán chứa tham số / thực tế'
+          : `Dạng 2: Bài toán phân tích tổng hợp và liên hệ thực tiễn (Buổi ${sNum})`,
+        method: isMath12
+          ? 'Đọc chính xác nghiệm $y\'=0$, giới hạn tiệm cận trên đồ thị hoặc lập hàm mục tiêu theo biến thực tế trên đoạn $[a;b]$.'
+          : 'Tóm tắt dữ kiện thực tiễn -> Chuyển về mô hình toán/khoa học -> Giải và đối chiếu điều kiện.',
+        examples: [],
+        practiceExercises: [
+          {
+            id: `s${sNum}-t2-pr-1`,
+            orderNumber: 5,
+            level: 'Củng cố',
+            prompt: isMath12
+              ? 'Tìm điều kiện của tham số $m$ để hàm số $y = x^3 - 3mx^2 + 3x + 1$ đồng biến trên $\\mathbb{R}$.'
+              : `Bài 5 (Củng cố): Bài toán tìm điều kiện / tham số gắn với chủ đề Buổi ${sNum}.`,
+            detailedSolution: isMath12
+              ? 'Ta có $y\' = 3x^2 - 6mx + 3 \\ge 0, \\forall x \\in \\mathbb{R} \\Leftrightarrow \\Delta\' = 9m^2 - 9 \\le 0 \\Leftrightarrow -1 \\le m \\le 1$.'
+              : 'Lập điều kiện tương đương và kết luận miền giá trị hợp lệ.',
+          },
+        ],
+      },
+    ];
+
+    const p3Exercises: TutoringExerciseItem[] = isMath12
+      ? [
+          {
+            id: `s${sNum}-p3-1`,
+            orderNumber: 6,
+            level: 'Vận dụng / Ôn thi',
+            prompt:
+              'Một hộp không nắp được làm từ mảnh bìa hình vuông cạnh $12\\text{ cm}$ bằng cách cắt bốn góc bốn hình vuông bằng nhau cạnh $x$ rồi gấp lên. Tìm $x$ để thể tích hộp lớn nhất.',
+            detailedSolution:
+              'Điều kiện $0 < x < 6$. Thể tích $V(x) = x(12 - 2x)^2 = 4x(x - 6)^2$. Ta có $V\'(x) = 12(x - 2)(x - 6) = 0 \\Rightarrow x = 2 \\in (0; 6)$. Tại $x = 2\\text{ cm}$, thể tích đạt cực đại $V_{\\max} = 128\\text{ cm}^3$.',
+          },
+          {
+            id: `s${sNum}-p3-2`,
+            orderNumber: 7,
+            level: 'Vận dụng / Ôn thi',
+            prompt:
+              'Cho hàm số $y = \\frac{x^2 + 2x + 5}{x + 1}$. Tính tổng giá trị cực đại và giá trị cực tiểu của hàm số đã cho.',
+            detailedSolution:
+              '$y\' = \\frac{x^2 + 2x - 3}{(x+1)^2} = 0 \\Leftrightarrow x = 1$ hoặc $x = -3$. Ta có $y_{CĐ} = y(-3) = -4$, $y_{CT} = y(1) = 4$. Vậy $y_{CĐ} + y_{CT} = 0$.',
+          },
+        ]
+      : [
+          {
+            id: `s${sNum}-p3-1`,
+            orderNumber: 6,
+            level: 'Vận dụng / Ôn thi',
+            prompt: `Bài 6 (Vận dụng): Mô hình hóa và tối ưu một bài toán thực tiễn gắn với chủ đề Buổi ${sNum}.`,
+            detailedSolution: 'Thiết lập hàm/phương trình mô tả hiện tượng, tìm giá trị tối ưu và kiểm tra tính hợp lí thực tiễn.',
+          },
+        ];
+
+    const builtPeriods: TutoringPeriodPlan[] = Array.from({ length: periodsPerSession }, (_, pIdx) => {
+      const pNum = pIdx + 1;
+      if (pNum === 1) {
+        return {
+          id: `s${sNum}-period-1`,
+          periodNumber: 1,
+          periodTitle: 'Tiết 1: Hệ thống hóa lý thuyết trọng tâm & Dạng bài cơ bản',
+          periodRole: 'theory_basic',
+          focusSummary: 'Tóm tắt công thức cốt lõi KNTT, lưu ý sai lầm thường gặp, phân tích ví dụ mẫu và bài tập mức Nhận biết – Thông hiểu.',
+          durationMinutes: 45,
+          coreKnowledge: isMath12
+            ? [
+                'Điều kiện cần và đủ về dấu của $y\'$ để hàm số đồng biến/nghịch biến trên khoảng $K$.',
+                'Tiệm cận đứng $x=x_0$, tiệm cận ngang $y=y_0$, tiệm cận xiên $y=ax+b$ ($a \\neq 0$).',
+              ]
+            : [`Hệ thống khái niệm, định lí và công thức cốt lõi của Buổi ${sNum} (${subject} ${grade} KNTT).`],
+          commonMistakes: isMath12
+            ? [
+                'Kết luận hàm phân thức $y = \\frac{ax+b}{cx+d}$ đơn điệu trên $\\mathbb{R} \\setminus \\{-\\frac{d}{c}\\}$ hoặc hợp các khoảng (sai kí hiệu $\\cup$).',
+                'Quên kiểm tra điều kiện dấu "=" chỉ xảy ra tại hữu hạn điểm khi giải bài toán tham số hàm bậc ba.',
+              ]
+            : ['Nhầm lẫn điều kiện áp dụng công thức hoặc sai đơn vị đo / quy tắc làm tròn.'],
+          teacherActivity: 'Nhắc lại khung kiến thức cốt lõi (12p), nhấn mạnh 2 lỗi sai hay gặp, chữa mẫu Ví dụ 1 và hướng dẫn HS làm Bài 1–2.',
+          studentActivity: 'Hoàn thành sơ đồ công thức vào vở, phân tích ví dụ mẫu và tự giải 2 bài khởi động mức Cơ bản – Thông hiểu.',
+          examples: p1Examples,
+          exercises: p1Exercises,
+          hasDigitalIntegration: hasNls && periodsPerSession === 1,
+          digitalCompetencyTag: hasNls && periodsPerSession === 1 ? `5.2.${lvl}a` : '',
+        };
+      }
+      if (pNum === 2) {
+        return {
+          id: `s${sNum}-period-2`,
+          periodNumber: 2,
+          periodTitle: 'Tiết 2: Phân dạng bài tập & Luyện tập chuyên sâu',
+          periodRole: 'problem_types_practice',
+          focusSummary: 'Phân dạng bài tập cụ thể từ Cơ bản đến Vận dụng, hướng dẫn phương pháp nhận diện và chữa bài trực tiếp tại lớp.',
+          durationMinutes: 45,
+          teacherActivity: 'Chốt phương pháp nhận diện từng Dạng bài (10p); cho HS luyện tập cá nhân/nhóm các Bài 3–5 và chữa chi tiết trên bảng.',
+          studentActivity: 'Xác định dạng toán, trình bày lời giải chi tiết từng bước và đối chiếu lỗi sai cùng giáo viên.',
+          examples: p2Types[0].examples,
+          problemTypes: p2Types,
+          exercises: p2Types.flatMap((t) => t.practiceExercises),
+          hasDigitalIntegration: hasNls,
+          digitalCompetencyTag: hasNls ? `5.2.${lvl}a` : '',
+        };
+      }
+      return {
+        id: `s${sNum}-period-${pNum}`,
+        periodNumber: pNum,
+        periodTitle: `Tiết ${pNum}: Bài tập vận dụng – nâng cao / Ôn thi & Đánh giá cuối buổi`,
+        periodRole: 'advanced_assessment',
+        focusSummary: 'Giải bài tập Vận dụng – Vận dụng cao gắn bối cảnh thực tế/ôn thi, kiểm tra nhanh 15 phút cuối buổi và dặn dò về nhà.',
+        durationMinutes: 45,
+        teacherActivity: 'Gợi mở mô hình hóa bài toán thực tế/Vận dụng cao (25p); tổ chức kiểm tra nhanh đánh giá mức độ đạt chuẩn và chốt bài về nhà.',
+        studentActivity: 'Tự lực phân tích, giải các bài Vận dụng – Nâng cao và hoàn thành bài đánh giá nhanh cuối buổi.',
+        examples: [],
+        exercises: p3Exercises,
+        assessmentAndHomework:
+          'Đánh giá cuối buổi (10–15 phút): Kiểm tra khả năng tự giải bài tập nhận diện dạng & 1 câu vận dụng thực tế. Về nhà: Hoàn thiện toàn bộ Phiếu bài tập Buổi ' +
+          `${sNum} và đọc trước nội dung Buổi kế tiếp.`,
+        hasDigitalIntegration: false,
+        digitalCompetencyTag: '',
+      };
+    });
 
     return {
       id: `tutoring-session-${sNum}`,
@@ -2259,88 +2786,41 @@ export function createStarterTutoringCollection(params: {
           ? 'Buổi 1: Tính đơn điệu, cực trị và đường tiệm cận của đồ thị hàm số'
           : `Buổi ${sNum}: Khảo sát, vẽ đồ thị và bài toán ứng dụng thực tiễn (Phần ${sNum})`
         : `Buổi ${sNum}: ${params.title || `Chuyên đề ôn tập ${subject} Lớp ${grade}`} (Phần ${sNum})`,
+      curriculumStrand: isMath12
+        ? 'Chương I – Ứng dụng đạo hàm để khảo sát và vẽ đồ thị hàm số (Toán 12 KNTT)'
+        : `Mạch kiến thức trọng tâm ${subject} Lớp ${grade} (SGK KNTT 2018)`,
+      periodsPerSession,
       durationMinutes: minutesPerSession,
-      targetAudience: 'Học sinh học thêm theo lớp / nhóm củng cố và nâng cao.',
+      targetAudience: `Học sinh lớp ${grade} học thêm củng cố nền tảng và nâng cao kĩ năng giải đề (${periodsPerSession} tiết/buổi).`,
       hasDigitalIntegration: hasNls,
       digitalCompetencyTag: hasNls ? `5.2.${lvl}a` : '',
       objectives: [
-        `Nắm vững hệ thống kiến thức nền tảng và công thức trọng tâm của Buổi ${sNum} chuẩn SGK Kết nối tri thức.`,
-        'Thành thạo phương pháp nhận dạng bài tập theo từng dạng và tự giải được Phiếu bài tập cuối buổi.',
+        `Về kiến thức: Nắm chắc khái niệm, định lí, công thức trọng tâm Buổi ${sNum} theo chuẩn SGK ${subject} ${grade} (KNTT).`,
+        'Về kĩ năng/năng lực: Nhận diện nhanh từng dạng bài tập, giải thành thạo từ mức Nhận biết – Thông hiểu đến Vận dụng thực tế.',
+        'Về phẩm chất: Rèn tính cẩn thận khi đặt điều kiện xác định, trung thực và chủ động tự học qua Phiếu bài tập cuối buổi.',
       ],
-      coreKnowledgeSummary: isMath12
-        ? [
-            'Điều kiện cần và đủ về dấu của $y\'$ để hàm số đồng biến, nghịch biến trên khoảng $K$.',
-            'Tiệm cận đứng $x = x_0$, tiệm cận ngang $y = y_0$ và tiệm cận xiên $y = ax + b$ ($a \\neq 0$) của đồ thị hàm phân thức.',
-          ]
-        : [
-            `Hệ thống khái niệm, công thức cốt lõi và lưu ý điều kiện áp dụng trong ${subject} Lớp ${grade} (SGK KNTT).`,
-          ],
-      problemTypes: [
-        {
-          id: `s${sNum}-type-1`,
-          typeNumber: 1,
-          typeName: isMath12
-            ? 'Dạng 1: Xét tính đơn điệu, cực trị và nhận dạng đồ thị'
-            : `Dạng 1: Câu hỏi, bài tập nhận biết – củng cố nền tảng (Buổi ${sNum})`,
-          method: isMath12
-            ? 'Bước 1: Tìm tập xác định $D$. Bước 2: Tính $y\'$, giải $y\'=0$. Bước 3: Lập bảng biến thiên và kết luận.'
-            : 'Bước 1: Xác định đúng dữ kiện bài toán và điều kiện kèm theo. Bước 2: Áp dụng công thức chuẩn và kết luận.',
-          examples: [
-            {
-              id: `s${sNum}-ex-1`,
-              orderNumber: 1,
-              level: 'Cơ bản',
-              prompt: samplePrompt1,
-              detailedSolution: sampleSol1,
-            },
-          ],
-          practiceExercises: [
-            {
-              id: `s${sNum}-pr-1`,
-              orderNumber: 1,
-              level: 'Cơ bản',
-              prompt: isMath12
-                ? `Tìm đường tiệm cận đứng và tiệm cận ngang của đồ thị hàm số $y = \\frac{2x + 1}{x - ${sNum}}$.`
-                : `Bài 1 (Cơ bản): Vận dụng công thức trọng tâm Buổi ${sNum} để giải bài tập mẫu số ${sNum}.`,
-              detailedSolution: isMath12
-                ? `Tập xác định $D = \\mathbb{R} \\setminus \\{${sNum}\\}$. Ta có $\\lim\\limits_{x \\to ${sNum}^+} y = +\\infty$ nên tiệm cận đứng $x = ${sNum}$; $\\lim\\limits_{x \\to \\pm\\infty} y = 2$ nên tiệm cận ngang $y = 2$.`
-                : 'Thay số liệu đúng đơn vị chuẩn và kiểm tra kết quả sau mỗi bước tính.',
-            },
-            {
-              id: `s${sNum}-pr-2`,
-              orderNumber: 2,
-              level: 'Củng cố',
-              prompt: isMath12
-                ? 'Xác định đường tiệm cận xiên của đồ thị hàm số $y = \\frac{x^2 + 2x + 3}{x + 1}$.'
-                : `Bài 2 (Củng cố): Phân tích tình huống kết hợp 2 bước suy luận trong phạm vi Buổi ${sNum}.`,
-              detailedSolution: isMath12
-                ? 'Chia đa thức: $y = x + 1 + \\frac{2}{x+1}$. Vì $\\lim\\limits_{x \\to \\pm\\infty} \\frac{2}{x+1} = 0$ nên đường tiệm cận xiên là $y = x + 1$.'
-                : 'Thiết lập mối liên hệ giữa các đại lượng theo đúng định luật/định lí trong SGK Kết nối tri thức.',
-            },
-            {
-              id: `s${sNum}-pr-3`,
-              orderNumber: 3,
-              level: 'Vận dụng / Ôn thi',
-              prompt: isMath12
-                ? 'Tìm giá trị lớn nhất và giá trị nhỏ nhất của hàm số $y = x^3 - 3x + 5$ trên đoạn $[0; 2]$.'
-                : `Bài 3 (Vận dụng / Ôn thi): Giải quyết bài toán thực tiễn gắn với chủ đề Buổi ${sNum}.`,
-              detailedSolution: isMath12
-                ? 'Tính $y\' = 3x^2 - 3 = 0 \\Rightarrow x = 1 \\in [0; 2]$. Ta có $y(0) = 5$, $y(1) = 3$, $y(2) = 7$. Vậy $\\max_{[0;2]} y = 7$ và $\\min_{[0;2]} y = 3$.'
-                : 'Mô hình hóa bài toán thực tiễn, giải phương trình/hệ biểu thức và đối chiếu điều kiện thực tế.',
-            },
-          ],
-        },
+      knowledgeObjectives: [
+        `Hệ thống hóa đầy đủ kiến thức cốt lõi của Buổi ${sNum} bám sát SGK ${subject} Lớp ${grade} Kết nối tri thức.`,
       ],
+      competencyObjectives: [
+        'Thành thạo phương pháp nhận diện dạng bài, trình bày lời giải mạch lạc và xử lí câu hỏi Vận dụng – Ôn thi.',
+      ],
+      qualityObjectives: ['Cẩn thận trong biến đổi công thức, tích cực tham gia thảo luận và tự giác hoàn thành phiếu bài tập.'],
+      coreKnowledgeSummary: builtPeriods[0]?.coreKnowledge || [],
+      commonMistakes: builtPeriods[0]?.commonMistakes || [],
+      problemTypes: p2Types,
+      periods: builtPeriods,
+      sessionAssessmentAndHomework: builtPeriods[builtPeriods.length - 1]?.assessmentAndHomework,
       worksheet: {
-        title: `PHIẾU BÀI TẬP TỰ LUYỆN – BUỔI ${sNum}`,
-        instructions: 'Học sinh trình bày lời giải chi tiết vào vở (không xem trước phần hướng dẫn của giáo viên).',
+        title: `PHIẾU BÀI TẬP TỰ LUYỆN – BUỔI ${sNum} (${periodsPerSession} TIẾT)`,
+        instructions: 'Học sinh trình bày lời giải chi tiết vào vở theo 3 phần tương ứng với 3 tiết học (không xem trước đáp án).',
         questions: [],
       },
     };
   });
 
   return normalizeTutoringCollection({
-    title: params.title?.trim() || `Kế hoạch Dạy thêm ${subject} Lớp ${grade} (${totalSessions} buổi)`,
+    title: params.title?.trim() || `Kế hoạch Dạy thêm ${subject} Lớp ${grade} (${totalSessions} buổi × ${periodsPerSession} tiết)`,
     subject,
     grade,
     educationLevel: level,
@@ -2349,6 +2829,7 @@ export function createStarterTutoringCollection(params: {
     inclusiveDisabilities: params.inclusiveDisabilities,
     inclusiveNote: params.inclusiveNote,
     totalSessions,
+    periodsPerSession,
     minutesPerSession,
     tutoringGoal: params.tutoringGoal,
     digitalLevel: params.digitalLevel,

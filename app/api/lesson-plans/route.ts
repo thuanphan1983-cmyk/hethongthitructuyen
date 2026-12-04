@@ -138,6 +138,7 @@ interface LessonPlanApiBody {
   startPeriod?: number;
   endPeriod?: number;
   totalSessions?: number;
+  periodsPerSession?: number;
   minutesPerSession?: number;
   tutoringGoal?: string;
   collectionHeader?: Partial<TutoringCollectionDocument>;
@@ -314,6 +315,7 @@ export async function POST(request: NextRequest) {
       const result = await generateTutoringOutlineWithGemini({
         ...commonInput,
         totalSessions: body.totalSessions,
+        periodsPerSession: body.periodsPerSession,
         minutesPerSession: body.minutesPerSession,
         tutoringGoal: body.tutoringGoal,
       });
@@ -335,6 +337,7 @@ export async function POST(request: NextRequest) {
       const result = await generateTutoringSessionsBatchWithGemini({
         ...commonInput,
         totalSessions: body.totalSessions,
+        periodsPerSession: body.periodsPerSession,
         minutesPerSession: body.minutesPerSession,
         tutoringGoal: body.tutoringGoal,
         collectionHeader: body.collectionHeader,

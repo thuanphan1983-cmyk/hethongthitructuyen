@@ -36,7 +36,10 @@ import {
   sanitizeFriendlyErrorMessage,
 } from '@/lib/geminiError';
 import {
+  DEFAULT_BOOK_SERIES_KNTT,
   DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES,
+  DEFAULT_TUTORING_MINUTES_PER_SESSION,
+  DEFAULT_TUTORING_PERIODS_PER_SESSION,
   DIGITAL_COMPETENCY_DOMAINS_TT02_2025,
   INCLUSIVE_DISABILITY_META,
   LESSON_ACTIVITY_META,
@@ -181,11 +184,16 @@ export function LessonPlanWorkspace() {
   const [ppctGeneratedLessons, setPpctGeneratedLessons] = useState<LessonPlan5512Document[]>([]);
   const [activePpctLessonIdx, setActivePpctLessonIdx] = useState<number>(0);
 
-  // State cho Dạy thêm theo từng buổi
+  // State cho Dạy thêm theo từng buổi (chuẩn 3 tiết = 135 phút/buổi)
   const [tutoringTotalSessions, setTutoringTotalSessions] = useState<number>(3);
-  const [tutoringMinutesPerSession, setTutoringMinutesPerSession] = useState<number>(90);
+  const [tutoringPeriodsPerSession, setTutoringPeriodsPerSession] = useState<number>(
+    DEFAULT_TUTORING_PERIODS_PER_SESSION
+  );
+  const [tutoringMinutesPerSession, setTutoringMinutesPerSession] = useState<number>(
+    DEFAULT_TUTORING_MINUTES_PER_SESSION
+  );
   const [tutoringGoal, setTutoringGoal] = useState<string>(
-    'Củng cố chắc kiến thức trọng tâm SGK Kết nối tri thức, phân dạng bài tập Cơ bản -> Củng cố -> Vận dụng / Ôn thi kèm Phiếu bài tập.'
+    'Củng cố chắc lí thuyết trọng tâm SGK Kết nối tri thức, phân dạng bài tập Cơ bản -> Thông hiểu -> Vận dụng / Ôn thi và đánh giá cuối buổi (3 tiết/buổi).'
   );
   const [tutoringCollection, setTutoringCollection] = useState<TutoringCollectionDocument>(() =>
     createStarterTutoringCollection({
@@ -194,7 +202,8 @@ export function LessonPlanWorkspace() {
       subject: 'Toán học',
       title: 'Kế hoạch Dạy thêm Toán 12 – Ứng dụng đạo hàm (KNTT)',
       totalSessions: 2,
-      minutesPerSession: 90,
+      periodsPerSession: DEFAULT_TUTORING_PERIODS_PER_SESSION,
+      minutesPerSession: DEFAULT_TUTORING_MINUTES_PER_SESSION,
       digitalScope: 'none',
     })
   );
@@ -451,6 +460,15 @@ export function LessonPlanWorkspace() {
       if (hints.lessonTitle) {
         setLessonTitle(hints.lessonTitle);
       }
+      if (planningMode === 'tutoring_sessions') {
+        if (hints.tutoringSessions) {
+          handleTutoringSessionsChange(hints.tutoringSessions);
+        }
+        if (hints.tutoringPeriodsPerSession) {
+          setTutoringPeriodsPerSession(hints.tutoringPeriodsPerSession);
+          setTutoringMinutesPerSession(hints.tutoringPeriodsPerSession * 45);
+        }
+      }
     }
   };
 
@@ -462,6 +480,7 @@ export function LessonPlanWorkspace() {
         subject,
         title: lessonTitle || `Kế hoạch Dạy thêm ${subject} Lớp ${grade}`,
         totalSessions: tutoringTotalSessions,
+        periodsPerSession: tutoringPeriodsPerSession,
         minutesPerSession: tutoringMinutesPerSession,
         tutoringGoal,
         lessonPlanType,
@@ -480,7 +499,7 @@ export function LessonPlanWorkspace() {
       setActiveTutoringTab(0);
       setNotice({
         type: 'success',
-        text: `Đã nạp khung Dạy thêm mẫu (${starterTut.totalSessions} buổi · ${starterTut.minutesPerSession} phút/buổi) bám sát SGK Kết nối tri thức.`,
+        text: `Đã nạp khung Dạy thêm mẫu (${starterTut.totalSessions} buổi · ${starterTut.periodsPerSession} tiết = ${starterTut.minutesPerSession} phút/buổi) bám sát SGK Kết nối tri thức.`,
       });
       return;
     }
@@ -661,7 +680,7 @@ export function LessonPlanWorkspace() {
           setPromptText((prev) =>
             prev.trim()
               ? `${prev.trim()}\n\nTài liệu đề cương đính kèm (${file.name}):\n${summaryText.slice(0, 6000)}`
-              : `Dựa trên tài liệu "${file.name}" (${subject} ${grade}), soạn kế hoạch dạy thêm ${tutoringTotalSessions} buổi:\n${summaryText.slice(0, 6000)}`
+              : `Dựa trên tài liệu "${file.name}" (${subject} ${grade}), soạn kế hoạch dạy thêm ${tutoringTotalSessions} buổi (${tutoringPeriodsPerSession} tiết/buổi):\n${summaryText.slice(0, 6000)}`
           );
           setNotice({
             type: 'success',
@@ -920,6 +939,7 @@ export function LessonPlanWorkspace() {
         subject,
         lessonTitle,
         totalSessions: tutoringTotalSessions,
+        periodsPerSession: tutoringPeriodsPerSession,
         minutesPerSession: tutoringMinutesPerSession,
         tutoringGoal,
         lessonPlanType,
@@ -942,7 +962,7 @@ export function LessonPlanWorkspace() {
 
       try {
         setGeneratingStatus(
-          `Bước 1: Đang lập khung kế hoạch dạy thêm ${tutoringTotalSessions} buổi (${tutoringMinutesPerSession} phút/buổi)...`
+          `Bước 1: Đang lập khung kế hoạch dạy thêm ${tutoringTotalSessions} buổi × ${tutoringPeriodsPerSession} tiết/buổi (${tutoringMinutesPerSession} phút/buổi)...`
         );
         const outlineRes = await fetch('/api/lesson-plans', {
           method: 'POST',
@@ -954,9 +974,14 @@ export function LessonPlanWorkspace() {
           sessionOutlines?: Array<{
             sessionNumber: number;
             sessionTitle: string;
+            curriculumStrand?: string;
+            periodsPerSession?: number;
             durationMinutes: number;
             targetAudience: string;
             keyTopics: string;
+            period1Focus?: string;
+            period2Focus?: string;
+            period3Focus?: string;
           }>;
           modelUsed?: string;
           code?: string;
@@ -974,10 +999,11 @@ export function LessonPlanWorkspace() {
           outlinePayload.modelUsed ? [outlinePayload.modelUsed] : []
         );
 
-        for (let sStart = 1; sStart <= tutoringTotalSessions; sStart += 2) {
-          const sEnd = Math.min(tutoringTotalSessions, sStart + 1);
+        const sessionBatchSize = tutoringPeriodsPerSession >= 3 ? 1 : 2;
+        for (let sStart = 1; sStart <= tutoringTotalSessions; sStart += sessionBatchSize) {
+          const sEnd = Math.min(tutoringTotalSessions, sStart + sessionBatchSize - 1);
           setGeneratingStatus(
-            `Đang soạn chi tiết & Phiếu bài tập cho Buổi ${sStart}${sEnd > sStart ? `–${sEnd}` : ''}/${tutoringTotalSessions}...`
+            `Bước 2: Đang soạn chi tiết ${tutoringPeriodsPerSession} tiết (Lí thuyết · Phân dạng · Vận dụng) & Phiếu BT cho Buổi ${sStart}${sEnd > sStart ? `–${sEnd}` : ''}/${tutoringTotalSessions}...`
           );
           const batchRes = await fetch('/api/lesson-plans', {
             method: 'POST',
@@ -1002,7 +1028,7 @@ export function LessonPlanWorkspace() {
               openGeminiKeyModal(batchPayload.error);
             }
             throw new Error(
-              batchPayload.error || `Không thể soạn chi tiết Buổi ${sStart}–${sEnd}.`
+              batchPayload.error || `Không thể soạn chi tiết Buổi ${sStart}${sEnd > sStart ? `–${sEnd}` : ''}.`
             );
           }
           collectedSessions.push(...batchPayload.sessions);
@@ -1028,7 +1054,7 @@ export function LessonPlanWorkspace() {
         setActiveTutoringTab(0);
         setNotice({
           type: 'success',
-          text: `Đã soạn xong Bộ Giáo án Dạy thêm ${collectedSessions.length} buổi (${subject} · Lớp ${grade}, model ${modelSummary}) kèm lời giải chi tiết và Phiếu bài tập in phát HS cho từng buổi.`,
+          text: `Đã soạn trọn vẹn Bộ Giáo án Dạy thêm ${collectedSessions.length} buổi (${tutoringPeriodsPerSession} tiết/buổi · ${subject} Lớp ${grade}, model ${modelSummary}) đủ Tiết 1–2–3, lời giải chi tiết & Phiếu bài tập riêng.`,
         });
       } catch (err) {
         const friendly = sanitizeFriendlyErrorMessage(
@@ -1219,14 +1245,15 @@ export function LessonPlanWorkspace() {
     );
   };
 
-  const handleExportTutoringDocx = async (sessionNumber?: number) => {
+  const handleExportTutoringDocx = async (sessionNumber?: number, worksheetOnly = false) => {
     const normalized = normalizeTutoringCollection(tutoringCollection);
     await downloadDocxPayload(
       {
         tutoringCollection: normalized,
         ...(typeof sessionNumber === 'number' ? { sessionNumber } : {}),
+        ...(worksheetOnly ? { worksheetOnly: true } : {}),
       },
-      `day-them-${grade}${sessionNumber ? `-buoi-${sessionNumber}` : ''}.docx`
+      `day-them-${grade}${sessionNumber ? `-buoi-${sessionNumber}` : ''}${worksheetOnly ? '-phieu-bai-tap' : ''}.docx`
     );
   };
 
@@ -1754,6 +1781,15 @@ export function LessonPlanWorkspace() {
                 className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-amber-500 focus:outline-none"
               />
             </div>
+
+            {tutoringPeriodsPerSession >= 3 && (
+              <div className="rounded-lg border border-amber-200/80 bg-white/80 px-3 py-2 text-[11px] text-amber-950 flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="font-bold">Cấu trúc chuẩn 3 tiết/buổi ({tutoringMinutesPerSession} phút):</span>
+                <span>• <strong>Tiết 1:</strong> Hệ thống lí thuyết + sai lầm hay gặp + Bài cơ bản</span>
+                <span>• <strong>Tiết 2:</strong> Phân dạng bài tập + Chữa chi tiết</span>
+                <span>• <strong>Tiết 3:</strong> Vận dụng / Ôn thi + Đánh giá cuối buổi</span>
+              </div>
+            )}
           </div>
         ) : (
           <>
@@ -1858,18 +1894,21 @@ export function LessonPlanWorkspace() {
               </div>
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Phút/buổi
+                  Quy mô mỗi buổi
                 </label>
                 <select
-                  value={tutoringMinutesPerSession}
-                  onChange={(e) => setTutoringMinutesPerSession(Number(e.target.value))}
+                  value={tutoringPeriodsPerSession}
+                  onChange={(e) => {
+                    const pPer = Number(e.target.value);
+                    setTutoringPeriodsPerSession(pPer);
+                    setTutoringMinutesPerSession(pPer * 45);
+                  }}
                   className="w-full rounded-xl border border-slate-300 bg-white px-2 py-2 text-xs font-semibold text-slate-900"
                 >
-                  {[45, 60, 90, 120].map((m) => (
-                    <option key={m} value={m}>
-                      {m} phút
-                    </option>
-                  ))}
+                  <option value={3}>3 tiết (135p · Chuẩn)</option>
+                  <option value={2}>2 tiết (90p)</option>
+                  <option value={4}>4 tiết (180p)</option>
+                  <option value={1}>1 tiết (45p)</option>
                 </select>
               </div>
             </div>
@@ -2338,17 +2377,30 @@ export function LessonPlanWorkspace() {
             <>
               <button
                 type="button"
-                onClick={() => handleExportTutoringDocx(undefined)}
+                onClick={() => handleExportTutoringDocx(undefined, false)}
                 disabled={exportingDocx}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60"
               >
                 {exportingDocx ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
                 <span>📥 Tải Cả bộ Dạy thêm (.docx)</span>
               </button>
+              <button
+                type="button"
+                onClick={() => handleExportTutoringDocx(activeTutoringTab > 0 ? activeTutoringTab : undefined, true)}
+                disabled={exportingDocx}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>
+                  {activeTutoringTab > 0
+                    ? `Tải Phiếu BT Buổi ${activeTutoringTab} (.docx)`
+                    : 'Tải riêng Phiếu Bài Tập (.docx)'}
+                </span>
+              </button>
               {activeTutoringTab > 0 && (
                 <button
                   type="button"
-                  onClick={() => handleExportTutoringDocx(activeTutoringTab)}
+                  onClick={() => handleExportTutoringDocx(activeTutoringTab, false)}
                   disabled={exportingDocx}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-60"
                 >
@@ -2463,7 +2515,7 @@ export function LessonPlanWorkspace() {
                     : 'border-amber-200 bg-white text-amber-900 hover:bg-amber-100'
                 }`}
               >
-                Buổi {s.sessionNumber} ({s.durationMinutes}p)
+                Buổi {s.sessionNumber} ({s.periodsPerSession}t · {s.durationMinutes}p)
               </button>
             ))}
           </div>
@@ -2486,13 +2538,16 @@ export function LessonPlanWorkspace() {
                 <h2 className="text-lg sm:text-xl font-extrabold uppercase">
                   {tutoringViewMode === 'worksheet'
                     ? 'PHIẾU BÀI TẬP TỰ LUYỆN DẠY THÊM (IN PHÁT HỌC SINH)'
-                    : 'KẾ HOẠCH DẠY THÊM / BỒI DƯỠNG THEO TỪNG BUỔI'}
+                    : `KẾ HOẠCH DẠY THÊM / BỒI DƯỠNG THEO TỪNG BUỔI (${tutoringCollection.periodsPerSession} TIẾT/BUỔI)`}
                 </h2>
                 <p className="text-base font-bold text-amber-900">{tutoringCollection.title.toUpperCase()}</p>
                 <p className="text-xs sm:text-sm text-slate-600 italic">
                   Môn <strong>{tutoringCollection.subject}</strong> · Lớp <strong>{tutoringCollection.grade}</strong> ({tutoringCollection.educationLevel}) ·{' '}
-                  <strong>{tutoringCollection.totalSessions} buổi</strong> · {tutoringCollection.minutesPerSession} phút/buổi · Bộ sách {tutoringCollection.bookSeries}
+                  <strong>{tutoringCollection.totalSessions} buổi</strong> · {tutoringCollection.periodsPerSession} tiết ({tutoringCollection.minutesPerSession} phút/buổi) · Bộ sách {tutoringCollection.bookSeries}
                 </p>
+                {tutoringCollection.knttAlignmentNote && (
+                  <p className="text-[11px] text-emerald-800 font-medium">{tutoringCollection.knttAlignmentNote}</p>
+                )}
               </div>
 
               {(activeTutoringTab === 0
@@ -2501,58 +2556,177 @@ export function LessonPlanWorkspace() {
               ).map((sec) => (
                 <div key={sec.id} className="rounded-2xl border border-slate-200 p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
-                    <h3 className="text-base font-extrabold text-amber-950">
-                      BUỔI {sec.sessionNumber}: {sec.sessionTitle} ({sec.durationMinutes} phút)
-                    </h3>
-                    {sec.hasDigitalIntegration && sec.digitalCompetencyTag ? (
-                      <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">
-                        NLS: {sec.digitalCompetencyTag}
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
-                        Dạy trực tiếp
-                      </span>
-                    )}
+                    <div>
+                      <h3 className="text-base font-extrabold text-amber-950">
+                        BUỔI {sec.sessionNumber}: {sec.sessionTitle} ({sec.periodsPerSession} tiết · {sec.durationMinutes} phút)
+                      </h3>
+                      {sec.curriculumStrand && (
+                        <p className="text-xs text-slate-600 mt-0.5">
+                          <strong>Mạch kiến thức KNTT:</strong> <MathRenderer content={sec.curriculumStrand} />
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {sec.inclusiveSupport && (
+                        <span className="rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-bold text-teal-800">
+                          Hòa nhập
+                        </span>
+                      )}
+                      {sec.hasDigitalIntegration && sec.digitalCompetencyTag ? (
+                        <span className="rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">
+                          NLS: {sec.digitalCompetencyTag}
+                        </span>
+                      ) : (
+                        <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                          Dạy trực tiếp
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   {tutoringViewMode === 'full' ? (
                     <div className="space-y-4 text-sm">
-                      <div>
-                        <p className="font-bold text-slate-900 mb-1">I. Mục tiêu buổi học:</p>
-                        <ul className="list-disc pl-6 space-y-1">
-                          {sec.objectives.map((obj, idx) => (
-                            <li key={idx}>
-                              <MathRenderer content={obj} />
-                            </li>
-                          ))}
-                        </ul>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-slate-50 rounded-xl p-3 border border-slate-200">
+                        <div>
+                          <span className="font-bold text-slate-700">Đối tượng &amp; Thời lượng: </span>
+                          <span>
+                            {sec.targetAudience} ({sec.periodsPerSession} tiết = {sec.durationMinutes} phút)
+                          </span>
+                        </div>
+                        {sec.inclusiveSupport && (
+                          <div className="text-teal-900">
+                            <span className="font-bold">Hỗ trợ HS hòa nhập: </span>
+                            <MathRenderer content={sec.inclusiveSupport} />
+                          </div>
+                        )}
+                        {sec.localContextNote && (
+                          <div className="text-emerald-900">
+                            <span className="font-bold">Thực tiễn địa phương: </span>
+                            <MathRenderer content={sec.localContextNote} />
+                          </div>
+                        )}
                       </div>
 
                       <div>
-                        <p className="font-bold text-slate-900 mb-1">II. Tóm tắt kiến thức &amp; công thức trọng tâm:</p>
-                        <ul className="list-disc pl-6 space-y-1 bg-slate-50 rounded-xl p-3 border border-slate-200">
-                          {sec.coreKnowledgeSummary.map((item, idx) => (
-                            <li key={idx}>
-                              <MathRenderer content={item} />
-                            </li>
-                          ))}
-                        </ul>
+                        <p className="font-bold text-slate-900 mb-1">I. Mục tiêu buổi học:</p>
+                        {(sec.knowledgeObjectives?.length || sec.competencyObjectives?.length || sec.qualityObjectives?.length) ? (
+                          <div className="space-y-1.5 pl-2">
+                            {sec.knowledgeObjectives && sec.knowledgeObjectives.length > 0 && (
+                              <div>
+                                <span className="font-semibold text-slate-800">1. Kiến thức:</span>
+                                <ul className="list-disc pl-6 space-y-0.5">
+                                  {sec.knowledgeObjectives.map((obj, idx) => (
+                                    <li key={idx}><MathRenderer content={obj} /></li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            {sec.competencyObjectives && sec.competencyObjectives.length > 0 && (
+                              <div>
+                                <span className="font-semibold text-slate-800">2. Kĩ năng / Năng lực:</span>
+                                <ul className="list-disc pl-6 space-y-0.5">
+                                  {sec.competencyObjectives.map((obj, idx) => (
+                                    <li key={idx}><MathRenderer content={obj} /></li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            {sec.qualityObjectives && sec.qualityObjectives.length > 0 && (
+                              <div>
+                                <span className="font-semibold text-slate-800">3. Phẩm chất:</span>
+                                <ul className="list-disc pl-6 space-y-0.5">
+                                  {sec.qualityObjectives.map((obj, idx) => (
+                                    <li key={idx}><MathRenderer content={obj} /></li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <ul className="list-disc pl-6 space-y-1">
+                            {sec.objectives.map((obj, idx) => (
+                              <li key={idx}><MathRenderer content={obj} /></li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      <div>
+                        <p className="font-bold text-slate-900 mb-1">II. Kiến thức trọng tâm &amp; Sai lầm cần tránh:</p>
+                        <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 space-y-2">
+                          <ul className="list-disc pl-6 space-y-1">
+                            {sec.coreKnowledgeSummary.map((item, idx) => (
+                              <li key={idx}><MathRenderer content={item} /></li>
+                            ))}
+                          </ul>
+                          {sec.commonMistakes && sec.commonMistakes.length > 0 && (
+                            <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5 text-xs">
+                              <p className="font-bold text-rose-900 mb-1">Lưu ý sai lầm thường gặp:</p>
+                              <ul className="list-disc pl-5 space-y-0.5 text-rose-950">
+                                {sec.commonMistakes.map((m, mIdx) => (
+                                  <li key={mIdx}><MathRenderer content={m} /></li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
                       </div>
 
                       <div className="space-y-3">
-                        <p className="font-bold text-slate-900">III. Phân dạng bài tập, ví dụ &amp; lời giải chi tiết:</p>
-                        {sec.problemTypes.map((pt) => (
-                          <div key={pt.id} className="rounded-xl border border-indigo-200 bg-indigo-50/30 p-3.5 space-y-2.5">
-                            <p className="font-bold text-indigo-950">
-                              Dạng {pt.typeNumber}: <MathRenderer content={pt.typeName} />
+                        <p className="font-bold text-slate-900">
+                          III. Tiến trình dạy thêm chi tiết theo {sec.periods.length} tiết ({sec.durationMinutes} phút):
+                        </p>
+                        {sec.periods.map((period) => (
+                          <div
+                            key={period.id}
+                            className="rounded-xl border border-indigo-200 bg-indigo-50/20 p-4 space-y-3"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200/80 pb-2">
+                              <p className="font-extrabold text-indigo-950">
+                                <MathRenderer content={period.periodTitle} /> ({period.durationMinutes} phút)
+                              </p>
+                              <div className="flex items-center gap-1.5">
+                                <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-800">
+                                  {period.periodRole === 'theory_basic'
+                                    ? 'Lý thuyết & Cơ bản'
+                                    : period.periodRole === 'problem_types_practice'
+                                    ? 'Phân dạng & Luyện tập'
+                                    : 'Vận dụng – Ôn thi & Đánh giá'}
+                                </span>
+                                {period.hasDigitalIntegration && period.digitalCompetencyTag && (
+                                  <span className="rounded-full bg-blue-100 px-2 py-0.5 text-[11px] font-bold text-blue-800">
+                                    NLS: {period.digitalCompetencyTag}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <p className="text-xs sm:text-sm text-slate-700">
+                              <strong>Trọng tâm tiết {period.periodNumber}:</strong> <MathRenderer content={period.focusSummary} />
                             </p>
-                            <p className="text-xs sm:text-sm text-slate-700 italic">
-                              <strong>Phương pháp giải:</strong> <MathRenderer content={pt.method} />
-                            </p>
-                            {pt.examples.length > 0 && (
-                              <div className="space-y-2 pt-1">
-                                <p className="text-xs font-bold uppercase text-slate-700">1. Ví dụ minh họa:</p>
-                                {pt.examples.map((ex) => (
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                              <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                                <p className="font-bold text-slate-800 mb-1">Hoạt động của Giáo viên:</p>
+                                <MathRenderer content={period.teacherActivity} />
+                              </div>
+                              <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                                <p className="font-bold text-slate-800 mb-1">Hoạt động của Học sinh:</p>
+                                <MathRenderer content={period.studentActivity} />
+                              </div>
+                            </div>
+
+                            {period.inclusiveSupport && (
+                              <div className="rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-1.5 text-xs text-teal-950">
+                                <strong>Điều chỉnh HS hòa nhập (Tiết {period.periodNumber}):</strong>{' '}
+                                <MathRenderer content={period.inclusiveSupport} />
+                              </div>
+                            )}
+
+                            {period.examples.length > 0 && (
+                              <div className="space-y-2">
+                                <p className="text-xs font-bold uppercase text-slate-700">Ví dụ minh họa mẫu:</p>
+                                {period.examples.map((ex) => (
                                   <div key={ex.id} className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1 text-xs sm:text-sm">
                                     <p>
                                       <strong>Ví dụ {ex.orderNumber} ({ex.level}):</strong>{' '}
@@ -2568,10 +2742,56 @@ export function LessonPlanWorkspace() {
                                 ))}
                               </div>
                             )}
-                            {pt.practiceExercises.length > 0 && (
-                              <div className="space-y-2 pt-1">
-                                <p className="text-xs font-bold uppercase text-slate-700">2. Hệ thống bài tập phân hóa:</p>
-                                {pt.practiceExercises.map((ex) => (
+
+                            {period.problemTypes && period.problemTypes.length > 0 && (
+                              <div className="space-y-2.5">
+                                <p className="text-xs font-bold uppercase text-indigo-900">Phân dạng bài tập &amp; Luyện tập theo dạng:</p>
+                                {period.problemTypes.map((pt) => (
+                                  <div key={pt.id} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                                    <p className="font-bold text-indigo-950">
+                                      Dạng {pt.typeNumber}: <MathRenderer content={pt.typeName} />
+                                    </p>
+                                    <p className="text-xs sm:text-sm text-slate-700 italic">
+                                      <strong>Phương pháp giải:</strong> <MathRenderer content={pt.method} />
+                                    </p>
+                                    {pt.examples.map((ex) => (
+                                      <div key={ex.id} className="rounded border border-slate-100 bg-slate-50/70 p-2 text-xs sm:text-sm space-y-1">
+                                        <p>
+                                          <strong>Ví dụ {ex.orderNumber} ({ex.level}):</strong> <MathRenderer content={ex.prompt} />
+                                        </p>
+                                        {showTutoringSolutions && (
+                                          <div className="rounded bg-emerald-50/80 px-2 py-1 text-emerald-950">
+                                            <strong>Lời giải chi tiết:</strong> <MathRenderer content={ex.detailedSolution} />
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                    {pt.practiceExercises.map((ex) => (
+                                      <div key={ex.id} className="rounded border border-slate-200 bg-white p-2 text-xs sm:text-sm space-y-1">
+                                        <p>
+                                          <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900 mr-1.5">
+                                            {ex.level}
+                                          </span>
+                                          <strong>Bài {ex.orderNumber}:</strong> <MathRenderer content={ex.prompt} />
+                                        </p>
+                                        {showTutoringSolutions && (
+                                          <div className="rounded bg-teal-50/70 px-2 py-1 text-teal-950">
+                                            <strong>Hướng dẫn giải / Đáp số:</strong> <MathRenderer content={ex.detailedSolution} />
+                                          </div>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {period.exercises.length > 0 && (
+                              <div className="space-y-2">
+                                <p className="text-xs font-bold uppercase text-slate-700">
+                                  Bài tập rèn luyện Tiết {period.periodNumber}:
+                                </p>
+                                {period.exercises.map((ex) => (
                                   <div key={ex.id} className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-1 text-xs sm:text-sm">
                                     <p>
                                       <span className="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-900 mr-1.5">
@@ -2581,12 +2801,19 @@ export function LessonPlanWorkspace() {
                                     </p>
                                     {showTutoringSolutions && (
                                       <div className="rounded bg-teal-50/70 px-2.5 py-1.5 text-teal-950">
-                                        <strong>Hướng dẫn giải / Đáp số:</strong>{' '}
+                                        <strong>Đáp án &amp; Lời giải chi tiết:</strong>{' '}
                                         <MathRenderer content={ex.detailedSolution} />
                                       </div>
                                     )}
                                   </div>
                                 ))}
+                              </div>
+                            )}
+
+                            {period.assessmentAndHomework && (
+                              <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-xs sm:text-sm text-amber-950">
+                                <strong>Kiểm tra đánh giá cuối buổi &amp; Nhiệm vụ về nhà:</strong>{' '}
+                                <MathRenderer content={period.assessmentAndHomework} />
                               </div>
                             )}
                           </div>
@@ -2595,12 +2822,15 @@ export function LessonPlanWorkspace() {
 
                       <div className="rounded-xl border border-amber-300 bg-amber-50/50 p-4 space-y-2">
                         <p className="text-xs font-extrabold uppercase text-amber-950">
-                          IV. {sec.worksheet.title} (Phiếu không kèm đáp án để in phát cho HS)
+                          IV. {sec.worksheet.title} ({sec.worksheet.questions.length} câu — không kèm đáp án để in phát cho HS)
                         </p>
                         <p className="text-xs italic text-slate-700">{sec.worksheet.instructions}</p>
                         <ol className="space-y-1.5 pl-4 text-xs sm:text-sm">
                           {sec.worksheet.questions.map((q) => (
                             <li key={q.orderNumber}>
+                              <span className="inline-block rounded bg-white border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 mr-1.5">
+                                {q.sectionTag || q.levelTag}
+                              </span>
                               <strong>
                                 Câu {q.orderNumber} [{q.levelTag}]:
                               </strong>{' '}
@@ -2619,6 +2849,9 @@ export function LessonPlanWorkspace() {
                       <ol className="space-y-2.5">
                         {sec.worksheet.questions.map((q) => (
                           <li key={q.orderNumber} className="leading-relaxed">
+                            <span className="inline-block rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 mr-1.5">
+                              {q.sectionTag || q.levelTag}
+                            </span>
                             <span className="font-bold mr-1">
                               Câu {q.orderNumber} [{q.levelTag}]:
                             </span>
@@ -2737,6 +2970,91 @@ export function LessonPlanWorkspace() {
                       className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-xs"
                     />
                   </div>
+
+                  {sec.periods.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <p className="text-[11px] font-bold text-indigo-900">
+                        Chỉnh sửa nội dung {sec.periods.length} tiết trong Buổi {sec.sessionNumber}:
+                      </p>
+                      {sec.periods.map((period) => (
+                        <div key={period.id} className="rounded-lg border border-indigo-200 bg-white p-2.5 space-y-2 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-indigo-800 whitespace-nowrap">Tiết {period.periodNumber}:</span>
+                            <input
+                              type="text"
+                              value={period.periodTitle}
+                              onChange={(e) =>
+                                setTutoringCollection((prev) => ({
+                                  ...prev,
+                                  sessions: prev.sessions.map((s) =>
+                                    s.sessionNumber === sec.sessionNumber
+                                      ? {
+                                          ...s,
+                                          periods: s.periods.map((p) =>
+                                            p.periodNumber === period.periodNumber
+                                              ? { ...p, periodTitle: e.target.value }
+                                              : p
+                                          ),
+                                        }
+                                      : s
+                                  ),
+                                }))
+                              }
+                              className="flex-1 rounded border border-slate-300 px-2 py-1 font-semibold"
+                            />
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            <textarea
+                              rows={2}
+                              value={period.teacherActivity}
+                              onChange={(e) =>
+                                setTutoringCollection((prev) => ({
+                                  ...prev,
+                                  sessions: prev.sessions.map((s) =>
+                                    s.sessionNumber === sec.sessionNumber
+                                      ? {
+                                          ...s,
+                                          periods: s.periods.map((p) =>
+                                            p.periodNumber === period.periodNumber
+                                              ? { ...p, teacherActivity: e.target.value }
+                                              : p
+                                          ),
+                                        }
+                                      : s
+                                  ),
+                                }))
+                              }
+                              placeholder="Hoạt động GV..."
+                              className="w-full rounded border border-slate-200 p-1.5 text-[11px]"
+                            />
+                            <textarea
+                              rows={2}
+                              value={period.studentActivity}
+                              onChange={(e) =>
+                                setTutoringCollection((prev) => ({
+                                  ...prev,
+                                  sessions: prev.sessions.map((s) =>
+                                    s.sessionNumber === sec.sessionNumber
+                                      ? {
+                                          ...s,
+                                          periods: s.periods.map((p) =>
+                                            p.periodNumber === period.periodNumber
+                                              ? { ...p, studentActivity: e.target.value }
+                                              : p
+                                          ),
+                                        }
+                                      : s
+                                  ),
+                                }))
+                              }
+                              placeholder="Hoạt động HS..."
+                              className="w-full rounded border border-slate-200 p-1.5 text-[11px]"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ))}
             </section>
