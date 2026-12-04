@@ -20,6 +20,10 @@ import {
   type Matrix7991Document,
 } from './matrix7991';
 import {
+  normalizeLessonPlan5512,
+  type LessonPlan5512Document,
+} from './lessonPlan5512';
+import {
   MAX_TEACHER_GEMINI_KEYS,
   maskGeminiApiKey,
   normalizeGeminiApiKeysList,
@@ -384,6 +388,24 @@ export async function ensureTeacherIsolationSchemaNeon(
       `);
       await sql.query(
         `CREATE INDEX IF NOT EXISTS idx_exam_matrices_teacher ON exam_matrices(teacher_id, updated_at DESC)`
+      );
+      await sql.query(`
+        CREATE TABLE IF NOT EXISTS lesson_plans (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}',
+          title text NOT NULL,
+          education_level text NOT NULL DEFAULT 'THPT',
+          subject text NOT NULL,
+          grade integer NOT NULL DEFAULT 12,
+          periods integer NOT NULL DEFAULT 2,
+          digital_level text NOT NULL DEFAULT 'co_ban',
+          plan_data jsonb NOT NULL,
+          created_at timestamp with time zone DEFAULT now(),
+          updated_at timestamp with time zone DEFAULT now()
+        )
+      `);
+      await sql.query(
+        `CREATE INDEX IF NOT EXISTS idx_lesson_plans_teacher ON lesson_plans(teacher_id, updated_at DESC)`
       );
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_exam_assignments_teacher ON exam_assignments(teacher_id)`);
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_submissions_teacher ON submissions(teacher_id)`);
@@ -3236,5 +3258,155 @@ export async function deleteExamMatrixNeon(
   await sql.query(
     `DELETE FROM exam_matrices WHERE id = $1::uuid AND teacher_id = $2`,
     [matrixId, teacherId]
+  );
+}
+
+function mapLessonPlanRow(row: Record<string, unknown>): LessonPlan5512Document {
+  let payload: Partial<LessonPlan5512Document> = {};
+  if (row.plan_data && typeof row.plan_data === 'object') {
+    payload = row.plan_data as Partial<LessonPlan5512Document>;
+  } else if (typeof row.plan_data === 'string') {
+    try {
+      payload = JSON.parse(row.plan_data) as Partial<LessonPlan5512Document>;
+    } catch {
+      payload = {};
+    }
+  }
+  return normalizeLessonPlan5512({
+    ...payload,
+    id: String(row.id),
+    teacherId: String(row.teacher_id || ROOT_TEACHER_ID),
+    title: (typeof row.title === 'string' && row.title.trim() ? row.title : payload.title) || 'Kế hoạch bài dạy CV 5512',
+    educationLevel:
+      row.education_level === 'THCS' || row.education_level === 'THPT'
+        ? row.education_level
+        : payload.educationLevel,
+    subject: typeof row.subject === 'string' && row.subject.trim() ? row.subject : payload.subject,
+    grade: Number(row.grade) || payload.grade || 12,
+    periods: Number(row.periods) || payload.periods || 2,
+    digitalLevel:
+      row.digital_level === 'chuyen_sau' || row.digital_level === 'co_ban'
+        ? row.digital_level
+        : payload.digitalLevel,
+    createdAt: toIso(row.created_at),
+    updatedAt: toIso(row.updated_at),
+  });
+}
+
+export async function listLessonPlansNeon(
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<LessonPlan5512Document[]> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `
+    SELECT id, teacher_id, title, education_level, subject, grade, periods, digital_level, plan_data, created_at, updated_at
+    FROM lesson_plans
+    WHERE teacher_id = $1
+    ORDER BY updated_at DESC
+    LIMIT 60
+    `,
+    [teacherId]
+  );
+  return (rows as Record<string, unknown>[]).map(mapLessonPlanRow);
+}
+
+export async function getLessonPlanByIdNeon(
+  planId: string,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<LessonPlan5512Document | null> {
+  if (!UUID_RE.test(planId)) return null;
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `
+    SELECT id, teacher_id, title, education_level, subject, grade, periods, digital_level, plan_data, created_at, updated_at
+    FROM lesson_plans
+    WHERE id = $1::uuid AND teacher_id = $2
+    LIMIT 1
+    `,
+    [planId, teacherId]
+  );
+  if (rows.length === 0) return null;
+  return mapLessonPlanRow(rows[0] as Record<string, unknown>);
+}
+
+export async function saveLessonPlanNeon(
+  doc: LessonPlan5512Document,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<LessonPlan5512Document> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const normalized = normalizeLessonPlan5512(doc);
+  const planJson = JSON.stringify(normalized);
+
+  if (normalized.id && UUID_RE.test(normalized.id)) {
+    const updated = await sql.query(
+      `
+      UPDATE lesson_plans
+      SET
+        title = $1,
+        education_level = $2,
+        subject = $3,
+        grade = $4,
+        periods = $5,
+        digital_level = $6,
+        plan_data = $7::jsonb,
+        updated_at = NOW()
+      WHERE id = $8::uuid AND teacher_id = $9
+      RETURNING id, teacher_id, title, education_level, subject, grade, periods, digital_level, plan_data, created_at, updated_at
+      `,
+      [
+        normalized.title,
+        normalized.educationLevel,
+        normalized.subject,
+        normalized.grade,
+        normalized.periods,
+        normalized.digitalLevel,
+        planJson,
+        normalized.id,
+        teacherId,
+      ]
+    );
+    if (updated.length > 0) {
+      return mapLessonPlanRow(updated[0] as Record<string, unknown>);
+    }
+  }
+
+  const inserted = await sql.query(
+    `
+    INSERT INTO lesson_plans (
+      teacher_id, title, education_level, subject, grade, periods, digital_level, plan_data, created_at, updated_at
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NOW(), NOW())
+    RETURNING id, teacher_id, title, education_level, subject, grade, periods, digital_level, plan_data, created_at, updated_at
+    `,
+    [
+      teacherId,
+      normalized.title,
+      normalized.educationLevel,
+      normalized.subject,
+      normalized.grade,
+      normalized.periods,
+      normalized.digitalLevel,
+      planJson,
+    ]
+  );
+  if (!inserted[0]) {
+    throw new Error('Không thể lưu giáo án vào Neon Postgres.');
+  }
+  return mapLessonPlanRow(inserted[0] as Record<string, unknown>);
+}
+
+export async function deleteLessonPlanNeon(
+  planId: string,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<void> {
+  if (!UUID_RE.test(planId)) return;
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(
+    `DELETE FROM lesson_plans WHERE id = $1::uuid AND teacher_id = $2`,
+    [planId, teacherId]
   );
 }

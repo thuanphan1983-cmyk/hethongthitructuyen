@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  BookOpenCheck,
   Calculator,
   Users,
   TableProperties,
@@ -21,6 +22,7 @@ import { useSupabase } from './SupabaseProvider';
 const BASE_NAV_ITEMS = [
   { href: '/', label: 'Trang chủ', icon: Home, exact: true },
   { href: '/admin/classes', label: 'Lớp & Học sinh', icon: Users, exact: false },
+  { href: '/admin/lesson-plans', label: 'Soạn Giáo án & Năng lực số', icon: BookOpenCheck, exact: false },
   { href: '/admin/matrix', label: 'Tạo Ma trận & Đặc tả', icon: TableProperties, exact: false },
   { href: '/admin/exams/create', label: 'Tạo đề AI', icon: FilePlus2, exact: false },
   { href: '/admin/exams', label: 'Kho đề thi', icon: FolderKanban, exact: true },

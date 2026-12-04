@@ -68,6 +68,12 @@ import {
   type Matrix7991Document,
   type SerializedMatrix7991BridgePayload,
 } from '@/lib/matrix7991';
+import {
+  PREFILLED_LESSON_PLAN_STORAGE_KEY,
+  serializeLessonPlanForExamCreation,
+  type LessonPlan5512Document,
+  type SerializedLessonPlanExamBridgePayload,
+} from '@/lib/lessonPlan5512';
 import type { CognitiveLevel, ExamParseMode, ExamRecord, ParsedExamData, QuestionPart } from '@/lib/types';
 
 type MatrixChunkItemSpec = {
@@ -158,6 +164,8 @@ export default function CreateExamPage() {
   const [matrixFile, setMatrixFile] = useState<File | null>(null);
   const [prefilled7991Bridge, setPrefilled7991Bridge] =
     useState<SerializedMatrix7991BridgePayload | null>(null);
+  const [lessonPlanBridge, setLessonPlanBridge] =
+    useState<SerializedLessonPlanExamBridgePayload | null>(null);
   const [generatingMatrix, setGeneratingMatrix] = useState(false);
   const [matrixStatus, setMatrixStatus] = useState('');
   const [matrixProgress, setMatrixProgress] = useState<{
@@ -214,9 +222,54 @@ export default function CreateExamPage() {
       const modeParam = params.get('mode');
       const from7991 = params.get('fromMatrix7991') === '1';
       const matrixIdParam = params.get('matrixId');
+      const fromLesson = params.get('fromLessonPlan') === '1';
+      const lessonIdParam = params.get('lessonPlanId');
 
-      if (modeParam === 'matrix' || from7991 || matrixIdParam) {
+      if (modeParam === 'matrix' || from7991 || matrixIdParam || fromLesson || lessonIdParam) {
         setCreateMode('matrix');
+      }
+
+      const applyLessonBridge = (bridge: SerializedLessonPlanExamBridgePayload) => {
+        setLessonPlanBridge(bridge);
+        setPrefilled7991Bridge(null);
+        setSelectedSubject(normalizeExamSubject(bridge.mappedExamSubject));
+        setMatrixTitle(bridge.examTitle || '');
+        setMatrixPrompt(bridge.promptText || '');
+        setMatrixFile(null);
+        setMatrixError(null);
+        setCreateMode('matrix');
+      };
+
+      if (fromLesson || lessonIdParam) {
+        let hydrated = false;
+        try {
+          const raw = window.sessionStorage.getItem(PREFILLED_LESSON_PLAN_STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw) as SerializedLessonPlanExamBridgePayload;
+            if (
+              parsed &&
+              parsed.promptText &&
+              (!lessonIdParam || !parsed.lessonPlanId || parsed.lessonPlanId === lessonIdParam)
+            ) {
+              applyLessonBridge(parsed);
+              hydrated = true;
+            }
+          }
+        } catch {
+          // ignore
+        }
+
+        if (!hydrated && lessonIdParam) {
+          fetch(`/api/lesson-plans?id=${encodeURIComponent(lessonIdParam)}`)
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data: { lessonPlan?: LessonPlan5512Document } | null) => {
+              if (data?.lessonPlan) {
+                applyLessonBridge(serializeLessonPlanForExamCreation(data.lessonPlan));
+              }
+            })
+            .catch(() => {});
+        }
+        return;
       }
 
       const applyBridgePayload = (bridge: SerializedMatrix7991BridgePayload) => {
@@ -1461,6 +1514,48 @@ export default function CreateExamPage() {
                 </p>
               </div>
             </div>
+
+            {lessonPlanBridge && (
+              <div className="rounded-xl border border-teal-300 bg-teal-50/90 p-3.5 flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 text-xs text-teal-950">
+                  <div className="flex flex-wrap items-center gap-2 font-bold text-teal-900">
+                    <Sparkles className="h-4 w-4 text-teal-700 shrink-0" />
+                    <span>
+                      Đã nạp nội dung bài dạy từ Giáo án CV 5512 ({lessonPlanBridge.lessonSummary})
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-teal-800 leading-relaxed">
+                    Hệ thống đã tóm tắt Yêu cầu cần đạt &amp; Năng lực số vào khung mô tả bên dưới.
+                    Bạn có thể bấm <strong>Sinh đề thi bằng Gemini AI</strong> ngay để tạo phiếu bài
+                    tập / kiểm tra 15 phút củng cố cuối bài.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Link
+                    href="/admin/lesson-plans"
+                    className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-teal-800 hover:bg-teal-100"
+                  >
+                    <span>Quay lại Giáo án</span>
+                  </Link>
+                  <button
+                    type="button"
+                    disabled={generatingMatrix}
+                    onClick={() => {
+                      setLessonPlanBridge(null);
+                      try {
+                        window.sessionStorage.removeItem(PREFILLED_LESSON_PLAN_STORAGE_KEY);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-white px-2 py-1.5 text-[11px] font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-60"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Gỡ liên kết</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {prefilled7991Bridge && (
               <div className="rounded-xl border border-emerald-300 bg-emerald-50/90 p-3.5 flex flex-wrap items-start justify-between gap-3">

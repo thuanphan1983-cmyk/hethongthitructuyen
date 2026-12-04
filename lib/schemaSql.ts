@@ -76,6 +76,20 @@ CREATE TABLE IF NOT EXISTS exam_matrices (
     updated_at timestamp with time zone DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS lesson_plans (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    teacher_id text NOT NULL DEFAULT 'admin_thuan',
+    title text NOT NULL,
+    education_level text NOT NULL DEFAULT 'THPT',
+    subject text NOT NULL,
+    grade integer NOT NULL DEFAULT 12,
+    periods integer NOT NULL DEFAULT 2,
+    digital_level text NOT NULL DEFAULT 'co_ban',
+    plan_data jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now(),
+    updated_at timestamp with time zone DEFAULT now()
+);
+
 CREATE TABLE IF NOT EXISTS exam_questions (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     exam_id uuid NOT NULL REFERENCES exams(id) ON DELETE CASCADE,
