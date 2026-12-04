@@ -1419,6 +1419,7 @@ ${nlsPerSessionRules}`;
 
   let bestNormalized: TutoringCollectionDocument | null = null;
   let finalModelUsed = 'gemini-2.5-flash';
+  let lastAttemptErr: unknown = null;
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const attemptPrompt =
@@ -1426,50 +1427,68 @@ ${nlsPerSessionRules}`;
         ? userPrompt
         : `${userPrompt}\n\n[LƯU Ý BẮT BUỘC]: Ở lần sinh trước dữ liệu bị thiếu bài tập hoặc bị cắt ngang. Hãy viết đầy đủ TẤT CẢ các trường trong "periods" (Tiết 1, Tiết 2, Tiết 3) kèm tối thiểu 8 ví dụ & bài tập có "prompt" và "detailedSolution" hoàn chỉnh, ngắn gọn súc tích nhưng trọn vẹn JSON.`;
 
-    const { data, modelUsed } = await generateStructuredJsonWithFallback<{
-      sessions?: Partial<TutoringSessionDocument>[];
-    }>({
-      teacherId: params.teacherId,
-      apiKey: params.apiKey,
-      apiKeys: params.apiKeys,
-      allowSystemKeyFallback: params.allowSystemKeyFallback,
-      parts: [{ text: attemptPrompt }],
-      systemInstruction,
-      responseSchema: TUTORING_SESSIONS_BATCH_SCHEMA,
-      modelChain: GEMINI_MATRIX_MODEL_CHAIN,
-      temperature: attempt === 1 ? 0.25 : 0.2,
-      maxOutputTokens: 16384,
-      firstChunkTimeoutMs: 22_000,
-      totalBudgetMs: attempt === 1 ? 36_000 : 28_000,
-    });
+    try {
+      const { data, modelUsed } = await generateStructuredJsonWithFallback<{
+        sessions?: Partial<TutoringSessionDocument>[];
+      }>({
+        teacherId: params.teacherId,
+        apiKey: params.apiKey,
+        apiKeys: params.apiKeys,
+        allowSystemKeyFallback: params.allowSystemKeyFallback,
+        bypassRateLimitCooldown: attempt > 1,
+        parts: [{ text: attemptPrompt }],
+        systemInstruction,
+        responseSchema: TUTORING_SESSIONS_BATCH_SCHEMA,
+        modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+        temperature: attempt === 1 ? 0.25 : 0.2,
+        maxOutputTokens: 16384,
+        firstChunkTimeoutMs: 22_000,
+        totalBudgetMs: attempt === 1 ? 30_000 : 25_000,
+        overloadRetryDelayMs: 2_000,
+      });
 
-    finalModelUsed = modelUsed;
-    const candidate = normalizeTutoringCollection({
-      ...params.collectionHeader,
-      totalSessions,
-      periodsPerSession,
-      minutesPerSession,
-      sessions: Array.isArray(data.sessions) ? (data.sessions as TutoringSessionDocument[]) : [],
-      modelUsed,
-    });
+      finalModelUsed = modelUsed;
+      const candidate = normalizeTutoringCollection({
+        ...params.collectionHeader,
+        totalSessions,
+        periodsPerSession,
+        minutesPerSession,
+        sessions: Array.isArray(data.sessions) ? (data.sessions as TutoringSessionDocument[]) : [],
+        modelUsed,
+      });
 
-    const isCompleteEnough =
-      targetNums.every((sNum, idx) => {
+      const isCompleteEnough = targetNums.every((sNum, idx) => {
         const found = candidate.sessions.find((s) => s.sessionNumber === sNum) || candidate.sessions[idx];
         return found && countSessionContent(found) >= 3 && (found.targetAudience || '').length >= 4;
       });
 
-    if (
-      !bestNormalized ||
-      candidate.sessions.reduce((sum, s) => sum + countSessionContent(s), 0) >
-        bestNormalized.sessions.reduce((sum, s) => sum + countSessionContent(s), 0)
-    ) {
-      bestNormalized = candidate;
-    }
+      if (
+        !bestNormalized ||
+        candidate.sessions.reduce((sum, s) => sum + countSessionContent(s), 0) >
+          bestNormalized.sessions.reduce((sum, s) => sum + countSessionContent(s), 0)
+      ) {
+        bestNormalized = candidate;
+      }
 
-    if (isCompleteEnough) {
-      break;
+      if (isCompleteEnough) {
+        break;
+      }
+    } catch (attemptErr) {
+      lastAttemptErr = attemptErr;
+      const errMsg = attemptErr instanceof Error ? attemptErr.message : String(attemptErr || '');
+      const isNonRetryable = /MISSING_TEACHER_GEMINI_KEY|GEMINI_AUTH_ERROR|401|403/.test(errMsg);
+      if (attempt === 2 || isNonRetryable) {
+        if (!bestNormalized) {
+          throw attemptErr;
+        }
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 1500));
     }
+  }
+
+  if (!bestNormalized && lastAttemptErr) {
+    throw lastAttemptErr;
   }
 
   const normalized =

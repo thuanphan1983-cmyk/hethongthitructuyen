@@ -338,7 +338,10 @@ export function formatUserFriendlyGeminiError(
     };
   }
 
-  if (isZeroLimitQuotaErrorMessage(raw)) {
+  if (
+    isZeroLimitQuotaErrorMessage(raw) &&
+    !/high demand|temporarily unavailable/i.test(detail.rawMessage)
+  ) {
     return {
       status: Number.isFinite(effectiveStatus) ? effectiveStatus : 429,
       code: 'GEMINI_MODEL_QUOTA_ZERO',
@@ -371,6 +374,16 @@ export function formatUserFriendlyGeminiError(
     };
   }
 
+  if (effectiveStatus === 503 || /\bunavailable\b|overloaded|high demand/i.test(detail.rawMessage || raw)) {
+    return {
+      status: Number.isFinite(effectiveStatus) ? effectiveStatus : 503,
+      code: 'GEMINI_OVERLOADED',
+      message: appendGoogleOrigin(
+        'Máy chủ Google Gemini đang tạm quá tải trong giây lát. Hệ thống sẽ tự động thử lại hoặc bạn thử lại sau ít giây.'
+      ),
+    };
+  }
+
   if (
     effectiveStatus === 429 ||
     isPerMinuteQuotaErrorMessage(raw) ||
@@ -381,16 +394,6 @@ export function formatUserFriendlyGeminiError(
       code: 'GEMINI_RATE_LIMIT',
       message: appendGoogleOrigin(
         'Google Gemini API báo lỗi giới hạn lượt gọi / quota (HTTP 429).'
-      ),
-    };
-  }
-
-  if (effectiveStatus === 503 || /503|unavailable|overloaded|high demand/i.test(raw)) {
-    return {
-      status: 503,
-      code: 'GEMINI_OVERLOADED',
-      message: appendGoogleOrigin(
-        'Máy chủ Google Gemini đang tạm quá tải hoặc bảo trì (HTTP 503).'
       ),
     };
   }

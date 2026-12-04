@@ -1005,24 +1005,36 @@ export function LessonPlanWorkspace() {
           setGeneratingStatus(
             `Bước 2: Đang soạn chi tiết ${tutoringPeriodsPerSession} tiết (Lí thuyết · Phân dạng · Vận dụng) & Phiếu BT cho Buổi ${sStart}${sEnd > sStart ? `–${sEnd}` : ''}/${tutoringTotalSessions}...`
           );
-          const batchRes = await fetch('/api/lesson-plans', {
-            method: 'POST',
-            headers: reqHeaders,
-            body: JSON.stringify({
-              action: 'generate_tutoring_sessions',
-              ...baseBody,
-              collectionHeader: outlinePayload.collectionHeader,
-              sessionOutlines: outlinePayload.sessionOutlines,
-              startSession: sStart,
-              endSession: sEnd,
-            }),
-          });
-          const batchPayload = (await batchRes.json().catch(() => ({}))) as {
-            sessions?: TutoringCollectionDocument['sessions'];
-            modelUsed?: string;
-            code?: string;
-            error?: string;
+          const sendSessionReq = async () => {
+            const res = await fetch('/api/lesson-plans', {
+              method: 'POST',
+              headers: reqHeaders,
+              body: JSON.stringify({
+                action: 'generate_tutoring_sessions',
+                ...baseBody,
+                collectionHeader: outlinePayload.collectionHeader,
+                sessionOutlines: outlinePayload.sessionOutlines,
+                startSession: sStart,
+                endSession: sEnd,
+              }),
+            });
+            const payload = (await res.json().catch(() => ({}))) as {
+              sessions?: TutoringCollectionDocument['sessions'];
+              modelUsed?: string;
+              code?: string;
+              error?: string;
+            };
+            return { res, payload };
           };
+
+          let { res: batchRes, payload: batchPayload } = await sendSessionReq();
+          if (!batchRes.ok && [429, 503, 504].includes(batchRes.status)) {
+            setGeneratingStatus(
+              `Google AI đang bận, tự động thử lại Buổi ${sStart}/${tutoringTotalSessions}...`
+            );
+            await new Promise((r) => setTimeout(r, 1800));
+            ({ res: batchRes, payload: batchPayload } = await sendSessionReq());
+          }
           if (!batchRes.ok || !Array.isArray(batchPayload.sessions)) {
             if (batchPayload.code === 'MISSING_TEACHER_GEMINI_KEY') {
               openGeminiKeyModal(batchPayload.error);
