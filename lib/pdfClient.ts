@@ -9,6 +9,9 @@ export interface RenderedExamPage {
   pageNumber: number; // 1-indexed
   hiResCanvas: HTMLCanvasElement;
   uploadFile: File;
+  extractedText?: string;
+  hasTextLayer?: boolean;
+  sourceName?: string;
 }
 
 /**
@@ -110,9 +113,84 @@ async function encodeCanvasForUpload(
   return new File([blob], filename, { type: 'image/jpeg' });
 }
 
+async function extractOrderedPdfPageText(page: {
+  getTextContent: () => Promise<{ items: unknown[] }>;
+}): Promise<string> {
+  try {
+    const tc = await page.getTextContent();
+    const lines: string[] = [];
+    let currentLine: string[] = [];
+    let lastY: number | null = null;
+
+    for (const rawItem of tc.items || []) {
+      const item = rawItem as {
+        str?: string;
+        transform?: number[];
+        hasEOL?: boolean;
+      };
+      if (typeof item?.str !== 'string') continue;
+      const y =
+        Array.isArray(item.transform) && item.transform.length >= 6
+          ? Number(item.transform[5])
+          : null;
+
+      if (
+        lastY !== null &&
+        y !== null &&
+        Math.abs(y - lastY) > 4 &&
+        currentLine.length > 0
+      ) {
+        lines.push(currentLine.join(' ').replace(/\s{2,}/g, ' ').trim());
+        currentLine = [];
+      }
+
+      if (item.str.trim()) {
+        currentLine.push(item.str.trim());
+      }
+      if (item.hasEOL && currentLine.length > 0) {
+        lines.push(currentLine.join(' ').replace(/\s{2,}/g, ' ').trim());
+        currentLine = [];
+      }
+      if (y !== null) {
+        lastY = y;
+      }
+    }
+
+    if (currentLine.length > 0) {
+      lines.push(currentLine.join(' ').replace(/\s{2,}/g, ' ').trim());
+    }
+
+    return lines.filter(Boolean).join('\n').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function extractTrailingAnswerKeyHint(pages: RenderedExamPage[]): string {
+  const texts = pages
+    .map((p) => (p.extractedText ? `[Trang ${p.pageNumber}]\n${p.extractedText}` : ''))
+    .filter(Boolean);
+  if (texts.length === 0) return '';
+
+  const combined = texts.join('\n\n');
+  const keyMatch = combined.match(
+    /(?:BẢNG\s*ĐÁP\s*ÁN|ĐÁP\s*ÁN\s*(?:VÀ|&)?\s*HƯỚNG\s*DẪN|HƯỚNG\s*DẪN\s*CHẤM)[\s\S]*/i
+  );
+  if (keyMatch && keyMatch[0].trim().length >= 20) {
+    return keyMatch[0].trim().slice(0, 3200);
+  }
+
+  // Fallback nhẹ: trích đoạn cuối cùng nếu trang cuối có nhiều chữ
+  const lastText = pages[pages.length - 1]?.extractedText?.trim() || '';
+  if (lastText && /(?:\b[1-9]\d?\s*[.:-]?\s*[A-D]\b|đúng|sai|đáp\s*số)/i.test(lastText)) {
+    return lastText.slice(-2200);
+  }
+  return '';
+}
+
 /**
- * Render toàn bộ các trang PDF sang HTML5 Canvas độ phân giải cao (scale >= 2.0)
- * và tạo các ảnh nén gọn gửi lên API phân tích tọa độ.
+ * Đọc lớp văn bản PDF (nếu có) và render các trang PDF sang Canvas độ phân giải cao
+ * (giữ hiResCanvas cục bộ để cắt hình, đóng gói ảnh cỡ vừa gọn nhẹ gửi API tránh timeout).
  */
 export async function renderPdfToPages(
   pdfFile: File,
@@ -126,16 +204,19 @@ export async function renderPdfToPages(
   const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
   const pdf = await loadingTask.promise;
 
-  const pageCount = Math.min(pdf.numPages, 12);
+  const pageCount = Math.min(pdf.numPages, 16);
   const pages: RenderedExamPage[] = [];
 
   for (let i = 1; i <= pageCount; i += 1) {
     const globalPageNumber = startPageNumber + i - 1;
-    onProgress?.(`Đang render trang PDF ${i}/${pageCount} (${pdfFile.name}) ở độ phân giải cao...`);
+    onProgress?.(`Đang đọc & xử lý trang PDF ${i}/${pageCount} (${pdfFile.name})...`);
     const page = await pdf.getPage(i);
+    const extractedText = await extractOrderedPdfPageText(page);
+    const hasTextLayer = extractedText.replace(/\s+/g, '').length >= 40;
+
     const baseViewport = page.getViewport({ scale: 1.0 });
-    // Đảm bảo tối thiểu scale >= 2.0 để giữ sắc nét chữ và nét vẽ mảnh của bảng biến thiên / đồ thị
-    const hiResScale = Math.max(2.0, Math.min(2.6, 2200 / Math.max(1, baseViewport.width)));
+    // Giữ Canvas gốc độ phân giải cao (scale 2.0) để cắt hình minh họa sắc nét nếu có
+    const hiResScale = Math.max(1.9, Math.min(2.4, 2000 / Math.max(1, baseViewport.width)));
     const hiResViewport = page.getViewport({ scale: hiResScale });
 
     const hiResCanvas = document.createElement('canvas');
@@ -151,16 +232,24 @@ export async function renderPdfToPages(
 
     await page.render({ canvasContext: ctx, viewport: hiResViewport }).promise;
 
+    // Đóng gói ảnh cỡ vừa gọn nhẹ (1180px, JPEG 0.76 -> ~140-240 KB/trang) tránh nghẽn GEMINI_TIMEOUT
     const uploadFile = await encodeCanvasForUpload(
       hiResCanvas,
       `page-${globalPageNumber}.jpg`,
-      1500,
-      0.86
+      1180,
+      0.76
     );
-    pages.push({ pageNumber: globalPageNumber, hiResCanvas, uploadFile });
+    pages.push({
+      pageNumber: globalPageNumber,
+      hiResCanvas,
+      uploadFile,
+      extractedText,
+      hasTextLayer,
+      sourceName: pdfFile.name,
+    });
   }
 
-  return fitRenderedPagesIntoBudget(pages, 3.8 * 1024 * 1024);
+  return pages;
 }
 
 /**
@@ -233,11 +322,11 @@ export async function renderImageFileToPage(
     ctx.drawImage(img, 0, 0, w, h);
 
     const uploadFile =
-      imageFile.size <= 1.8 * 1024 * 1024
+      imageFile.size <= 750 * 1024 && w <= 1350
         ? new File([imageFile], `page-${pageNumber}.jpg`, { type: imageFile.type || 'image/jpeg' })
-        : await encodeCanvasForUpload(hiResCanvas, `page-${pageNumber}.jpg`, 1600, 0.84);
+        : await encodeCanvasForUpload(hiResCanvas, `page-${pageNumber}.jpg`, 1350, 0.8);
 
-    return [{ pageNumber, hiResCanvas, uploadFile }];
+    return [{ pageNumber, hiResCanvas, uploadFile, sourceName: imageFile.name }];
   } finally {
     URL.revokeObjectURL(objectUrl);
   }

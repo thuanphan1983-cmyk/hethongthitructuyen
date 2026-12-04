@@ -18,7 +18,6 @@ export { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat };
 const DEFAULT_VERIFY_KEY_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
   'gemini-2.0-flash',
@@ -196,7 +195,6 @@ export async function probeGeminiKeyHealth(apiKey: string): Promise<GeminiKeyPro
         ? ['gemini-2.5-flash-lite']
         : []),
       ...(suggestedModel && suggestedModel !== 'gemini-2.5-flash' ? [suggestedModel] : []),
-      'gemini-3.5-flash-lite',
       'gemini-flash-lite-latest',
       'gemini-flash-latest',
       ...discoveredFast.filter((m) => m !== 'gemini-2.5-flash'),

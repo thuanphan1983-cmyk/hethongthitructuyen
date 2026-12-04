@@ -52,6 +52,7 @@ import {
 } from '@/lib/generationCheckpoint';
 import {
   attachCroppedFiguresFromPages,
+  extractTrailingAnswerKeyHint,
   fitRenderedPagesIntoBudget,
   renderImageFileToPage,
   renderPdfToPages,
@@ -701,6 +702,145 @@ export default function CreateExamPage() {
     setParseSummary(null);
   };
 
+  type ChunkQuestionBase = {
+    question_number: number;
+    answer_source?: string;
+    prompt: string;
+    figure_page?: number;
+    figure_bbox?: number[];
+  };
+
+  function buildRelativeSliceManifest(
+    slice: RenderedExamPage[],
+    fallbackName: string
+  ): Array<{
+    order: number;
+    name: string;
+    kind: 'image' | 'pdf' | 'docx';
+    pageStart: number;
+    pageEnd: number;
+  }> {
+    const out: Array<{
+      order: number;
+      name: string;
+      kind: 'image' | 'pdf' | 'docx';
+      pageStart: number;
+      pageEnd: number;
+    }> = [];
+    for (let idx = 0; idx < slice.length; idx += 1) {
+      const name = slice[idx].sourceName || fallbackName;
+      const isPdf = /\.pdf$/i.test(name);
+      const localPage = idx + 1;
+      const prev = out[out.length - 1];
+      if (prev && prev.name === name && prev.pageEnd === localPage - 1) {
+        prev.pageEnd = localPage;
+      } else {
+        out.push({
+          order: out.length + 1,
+          name,
+          kind: isPdf ? 'pdf' : 'image',
+          pageStart: localPage,
+          pageEnd: localPage,
+        });
+      }
+    }
+    return out;
+  }
+
+  function shiftSliceFigures(
+    exam: ParsedExamData,
+    offsetZeroBased: number,
+    sliceLen: number
+  ): ParsedExamData {
+    const shiftItem = <T extends { figure_page?: number; figure_bbox?: number[] }>(q: T): T => {
+      if (!Array.isArray(q.figure_bbox) || q.figure_bbox.length !== 4) return q;
+      const rawPage = Number(q.figure_page) || 0;
+      const localPage =
+        rawPage >= 1 && rawPage <= sliceLen ? rawPage : sliceLen === 1 ? 1 : 0;
+      return localPage > 0 ? { ...q, figure_page: offsetZeroBased + localPage } : q;
+    };
+    return {
+      ...exam,
+      multiple_choice: exam.multiple_choice.map(shiftItem),
+      true_false: exam.true_false.map(shiftItem),
+      short_answer: exam.short_answer.map(shiftItem),
+      essay: exam.essay.map(shiftItem),
+    };
+  }
+
+  function mergeExamPartItems<T extends ChunkQuestionBase>(
+    lists: T[][],
+    allowSameNumberDedup: boolean
+  ): T[] {
+    const byNum = new Map<number, T>();
+    const ordered: T[] = [];
+    const normHead = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 36).toLowerCase();
+
+    for (const list of lists) {
+      for (const item of list) {
+        const qNum = Number(item.question_number);
+        const existing = Number.isFinite(qNum) && qNum > 0 ? byNum.get(qNum) : undefined;
+        const canDedup =
+          Boolean(existing) &&
+          (allowSameNumberDedup || normHead(existing!.prompt) === normHead(item.prompt));
+        if (!canDedup || !existing) {
+          if (Number.isFinite(qNum) && qNum > 0 && !existing) {
+            byNum.set(qNum, item);
+          }
+          ordered.push(item);
+        } else {
+          const shouldReplace =
+            (existing.answer_source !== 'file' && item.answer_source === 'file') ||
+            (item.answer_source === existing.answer_source &&
+              item.prompt.trim().length > existing.prompt.trim().length);
+          if (shouldReplace) {
+            byNum.set(qNum, item);
+            const idx = ordered.indexOf(existing);
+            if (idx >= 0) ordered[idx] = item;
+          }
+        }
+      }
+    }
+
+    return allowSameNumberDedup
+      ? [...ordered].sort((a, b) => (a.question_number || 0) - (b.question_number || 0))
+      : ordered.map((item, idx) => ({ ...item, question_number: idx + 1 }));
+  }
+
+  function mergeParsedExamChunks(
+    chunks: ParsedExamData[],
+    fallbackSubject: string,
+    allowSameNumberDedup: boolean
+  ): ParsedExamData {
+    const first = chunks[0];
+    return {
+      title: first.title || 'Đề thi',
+      description: first.description || '',
+      subject: first.subject || fallbackSubject,
+      parse_mode: first.parse_mode,
+      model_used:
+        Array.from(new Set(chunks.map((c) => c.model_used).filter(Boolean))).join(' / ') ||
+        'gemini-2.5-flash',
+      skipped_deep_solve: chunks.every((c) => c.skipped_deep_solve !== false),
+      multiple_choice: mergeExamPartItems(
+        chunks.map((c) => c.multiple_choice || []),
+        allowSameNumberDedup
+      ),
+      true_false: mergeExamPartItems(
+        chunks.map((c) => c.true_false || []),
+        allowSameNumberDedup
+      ),
+      short_answer: mergeExamPartItems(
+        chunks.map((c) => c.short_answer || []),
+        allowSameNumberDedup
+      ),
+      essay: mergeExamPartItems(
+        chunks.map((c) => c.essay || []),
+        allowSameNumberDedup
+      ),
+    };
+  }
+
   const handleParseQueuedFiles = async () => {
     if (queuedFiles.length === 0) {
       setParseError('Vui lòng chọn hoặc kéo thả ít nhất 1 file/ảnh đề thi.');
@@ -837,86 +977,171 @@ export default function CreateExamPage() {
               .map((m) => m.name)
               .join(', ')}${manifest.length > 2 ? ', ...' : ''})`;
 
-      setParsingStatus(
-        parseMode === 'extract_with_answers'
-          ? `Gemini AI đang đọc ${manifest.length} tệp (${allRenderedPages.length} trang ảnh · ${docxFiles.length} file Word) & khớp đáp án sẵn có...`
-          : `Gemini AI đang đọc ${manifest.length} tệp (${allRenderedPages.length} trang ảnh · ${docxFiles.length} file Word) & tự giải toàn bộ...`
-      );
+      const trailingAnswerKeyHint =
+        allRenderedPages.length > 0 ? extractTrailingAnswerKeyHint(allRenderedPages) : '';
 
-      const sendParseRequest = async () => {
-        const formData = new FormData();
-        formData.append('fileName', summaryTitleName);
-        formData.append('parseMode', parseMode);
-        formData.append('subject', selectedSubject);
-        formData.append('manifest', JSON.stringify(manifest));
+      type ParseApiPayload = {
+        exam?: ParsedExamData;
+        error?: string;
+        modelUsed?: string;
+        skippedDeepSolve?: boolean;
+        processedFiles?: string[];
+        warnings?: string[];
+      };
 
-        allRenderedPages.forEach((p) => {
-          formData.append('pages', p.uploadFile);
-        });
-        docxFiles.forEach((docxFile) => {
-          formData.append('docxFiles', docxFile);
-        });
+      const sendSliceParseRequest = async (opts: {
+        slicePages: RenderedExamPage[];
+        sliceManifest: typeof manifest;
+        sliceDocxFiles: File[];
+        chunkLabel?: string;
+      }) => {
+        const execFetch = async () => {
+          const formData = new FormData();
+          formData.append('fileName', summaryTitleName);
+          formData.append('parseMode', parseMode);
+          formData.append('subject', selectedSubject);
+          formData.append('manifest', JSON.stringify(opts.sliceManifest));
+          if (opts.chunkLabel) {
+            formData.append('chunkLabel', opts.chunkLabel);
+          }
+          if (trailingAnswerKeyHint && parseMode === 'extract_with_answers') {
+            formData.append('trailingAnswerKeyText', trailingAnswerKeyHint);
+          }
 
-        const savedKey =
-          getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
-        if (savedKey) {
-          formData.append('geminiApiKey', savedKey);
+          opts.slicePages.forEach((p) => {
+            formData.append('pages', p.uploadFile);
+            formData.append('pageTexts', p.extractedText || '');
+          });
+          opts.sliceDocxFiles.forEach((docxFile) => {
+            formData.append('docxFiles', docxFile);
+          });
+
+          const savedKey =
+            getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
+          if (savedKey) {
+            formData.append('geminiApiKey', savedKey);
+          }
+
+          const response = await fetch('/api/parse-exam', {
+            method: 'POST',
+            headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
+            body: formData,
+          });
+
+          const rawResponseText = await response.text();
+          let payload: ParseApiPayload = {};
+          try {
+            payload = rawResponseText
+              ? (JSON.parse(rawResponseText) as ParseApiPayload)
+              : {};
+          } catch {
+            throw new Error(
+              response.status === 504 || /timeout|an error occurred/i.test(rawResponseText)
+                ? 'Máy chủ xử lý đề thi quá thời gian cho phép (timeout). Vui lòng thử lại hoặc tách nhỏ số tệp/trang mỗi lượt.'
+                : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng thử lại.`
+            );
+          }
+
+          return { response, payload };
+        };
+
+        let { response, payload } = await execFetch();
+        if ((response.status === 503 || response.status === 429) && !payload.exam) {
+          setParsingStatus('Hệ thống AI đang xoay Key / chuyển sang model dự phòng...');
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+          ({ response, payload } = await execFetch());
         }
 
-        const response = await fetch('/api/parse-exam', {
-          method: 'POST',
-          headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
-          body: formData,
-        });
-
-        const rawResponseText = await response.text();
-        let payload: {
-          exam?: ParsedExamData;
-          error?: string;
-          modelUsed?: string;
-          skippedDeepSolve?: boolean;
-          processedFiles?: string[];
-          warnings?: string[];
-        } = {};
-        try {
-          payload = rawResponseText
-            ? (JSON.parse(rawResponseText) as typeof payload)
-            : {};
-        } catch {
+        if (!response.ok || !payload.exam) {
+          if (
+            response.status === 400 &&
+            ((payload as { code?: string }).code === 'MISSING_TEACHER_GEMINI_KEY' ||
+              /gemini api key/i.test(payload.error || ''))
+          ) {
+            openGeminiKeyModal(payload.error);
+          }
           throw new Error(
-            response.status === 504 || /timeout|an error occurred/i.test(rawResponseText)
-              ? 'Máy chủ xử lý đề thi quá thời gian cho phép (timeout). Vui lòng thử lại hoặc tách nhỏ số tệp/trang mỗi lượt.'
-              : `Máy chủ trả về phản hồi không hợp lệ (HTTP ${response.status}). Vui lòng thử lại.`
+            payload.error || `Không thể phân tích đề thi (HTTP ${response.status}).`
           );
         }
 
-        return { response, payload };
+        return payload;
       };
 
-      let { response, payload } = await sendParseRequest();
-      if ((response.status === 503 || response.status === 429) && !payload.exam) {
-        setParsingStatus('Hệ thống AI đang chuyển sang model dự phòng...');
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        ({ response, payload } = await sendParseRequest());
-      }
+      const chunkPayloads: Array<{ payload: ParseApiPayload; exam: ParsedExamData }> = [];
+      const canChunkPages = docxFiles.length === 0 && allRenderedPages.length >= 2;
 
-      if (!response.ok || !payload.exam) {
-        if (
-          response.status === 400 &&
-          ((payload as { code?: string }).code === 'MISSING_TEACHER_GEMINI_KEY' ||
-            /gemini api key/i.test(payload.error || ''))
-        ) {
-          openGeminiKeyModal(payload.error);
+      if (canChunkPages) {
+        const hasHeavyPage = allRenderedPages.some((p) => p.uploadFile.size > 650 * 1024);
+        const chunkSize = hasHeavyPage ? 1 : 2;
+        const modeDesc =
+          parseMode === 'extract_with_answers'
+            ? 'khớp đáp án sẵn'
+            : 'tự giải chi tiết';
+
+        const parsePageRange = async (startIdx: number, endExclusive: number) => {
+          const slice = allRenderedPages.slice(startIdx, endExclusive);
+          const rangeLabel =
+            slice.length > 1
+              ? `Trang ${startIdx + 1}–${endExclusive}/${allRenderedPages.length}`
+              : `Trang ${startIdx + 1}/${allRenderedPages.length}`;
+          setParsingStatus(
+            `Đang xử lý ${rangeLabel} (${modeDesc} · ưu tiên gemini-2.5-flash)...`
+          );
+
+          try {
+            const payload = await sendSliceParseRequest({
+              slicePages: slice,
+              sliceManifest: buildRelativeSliceManifest(slice, summaryTitleName),
+              sliceDocxFiles: [],
+              chunkLabel: rangeLabel,
+            });
+            const shiftedExam = shiftSliceFigures(payload.exam!, startIdx, slice.length);
+            chunkPayloads.push({ payload, exam: shiftedExam });
+          } catch (sliceErr) {
+            const errMsg = sliceErr instanceof Error ? sliceErr.message : '';
+            if (
+              slice.length > 1 &&
+              /timeout|GEMINI_TIMEOUT|quá thời gian|504/i.test(errMsg)
+            ) {
+              for (let singleIdx = startIdx; singleIdx < endExclusive; singleIdx += 1) {
+                await parsePageRange(singleIdx, singleIdx + 1);
+              }
+              return;
+            }
+            throw sliceErr;
+          }
+        };
+
+        for (let i = 0; i < allRenderedPages.length; i += chunkSize) {
+          await parsePageRange(i, Math.min(allRenderedPages.length, i + chunkSize));
         }
-        throw new Error(
-          payload.error || `Không thể phân tích đề thi (HTTP ${response.status}).`
+      } else {
+        setParsingStatus(
+          parseMode === 'extract_with_answers'
+            ? `Gemini AI đang đọc ${manifest.length} tệp (${allRenderedPages.length} trang · ${docxFiles.length} file Word) & khớp đáp án sẵn có...`
+            : `Gemini AI đang đọc ${manifest.length} tệp (${allRenderedPages.length} trang · ${docxFiles.length} file Word) & tự giải toàn bộ...`
         );
+        const singlePayload = await sendSliceParseRequest({
+          slicePages: allRenderedPages,
+          sliceManifest: manifest,
+          sliceDocxFiles: docxFiles,
+        });
+        chunkPayloads.push({ payload: singlePayload, exam: singlePayload.exam! });
       }
 
-      let finalExam: ParsedExamData = {
-        ...payload.exam,
-        subject: payload.exam.subject || selectedSubject,
-      };
+      let finalExam: ParsedExamData =
+        chunkPayloads.length === 1
+          ? {
+              ...chunkPayloads[0].exam,
+              subject: chunkPayloads[0].exam.subject || selectedSubject,
+            }
+          : mergeParsedExamChunks(
+              chunkPayloads.map((c) => c.exam),
+              selectedSubject,
+              manifest.length === 1
+            );
+
       setSourcePages(allRenderedPages);
       if (allRenderedPages.length > 0) {
         finalExam = await attachCroppedFiguresFromPages(
@@ -933,17 +1158,34 @@ export default function CreateExamPage() {
         ...finalExam.essay,
       ];
       const fileCount = allQs.filter((q) => q.answer_source === 'file').length;
-      const mergedWarnings = [...warnings, ...(payload.warnings || [])];
+      const mergedWarnings = Array.from(
+        new Set([
+          ...warnings,
+          ...chunkPayloads.flatMap((c) => c.payload.warnings || []),
+        ])
+      );
+      const chunkProcessedNames = Array.from(
+        new Set(chunkPayloads.flatMap((c) => c.payload.processedFiles || []))
+      );
       const processedNames =
-        payload.processedFiles && payload.processedFiles.length > 0
-          ? payload.processedFiles
+        chunkProcessedNames.length > 0
+          ? chunkProcessedNames
           : manifest.map((m) => m.name);
+      const usedModels = Array.from(
+        new Set(
+          chunkPayloads
+            .map((c) => c.payload.modelUsed || c.exam.model_used)
+            .filter((v): v is string => Boolean(v))
+        )
+      );
 
       setParseSummary({
         fileCount,
         totalCount: allQs.length,
-        skippedDeepSolve: Boolean(payload.skippedDeepSolve ?? finalExam.skipped_deep_solve),
-        modelUsed: payload.modelUsed || finalExam.model_used || 'gemini-2.5-flash-lite',
+        skippedDeepSolve: chunkPayloads.every((c) =>
+          Boolean(c.payload.skippedDeepSolve ?? c.exam.skipped_deep_solve)
+        ),
+        modelUsed: usedModels.join(' / ') || 'gemini-2.5-flash',
         mode: parseMode,
         processedFiles: processedNames,
         warnings: mergedWarnings,
@@ -2256,12 +2498,29 @@ export default function CreateExamPage() {
             )}
 
             {parseError && (
-              <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-                <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold">Không thể phân tích file đề thi</p>
-                  <p className="text-xs mt-0.5">{parseError}</p>
+              <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">Không thể phân tích file đề thi</p>
+                    <p className="text-xs mt-0.5 break-words">{parseError}</p>
+                    {queuedFiles.length > 0 && (
+                      <p className="text-[11px] text-red-700/90 mt-1">
+                        Danh sách {queuedFiles.filter((f) => !f.error).length} tệp/ảnh vẫn được giữ nguyên để bạn thử lại ngay không cần tải lại từ đầu.
+                      </p>
+                    )}
+                  </div>
                 </div>
+                {queuedFiles.some((f) => !f.error) && !parsing && (
+                  <button
+                    type="button"
+                    onClick={handleParseQueuedFiles}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-bold text-red-700 shadow-sm hover:bg-red-100 transition-colors"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    <span>Thử lại ngay</span>
+                  </button>
+                )}
               </div>
             )}
           </div>

@@ -88,11 +88,10 @@ export interface GeminiModelAttempt {
 
 export type GeminiModelCandidate = string | GeminiModelAttempt;
 
-// Chuỗi Model ổn định mặc định: ưu tiên gemini-2.5-flash, dự phòng gemini-2.5-flash-lite và model mới tương thích key mới
+// Chuỗi Model ổn định mặc định: ưu tiên tuyệt đối gemini-2.5-flash, dự phòng gemini-2.5-flash-lite (bỏ 3.5)
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
 ] as const;
@@ -100,7 +99,6 @@ export const GEMINI_FREE_MODEL_CHAIN = [
 export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
 ] as const;
@@ -108,7 +106,6 @@ export const GEMINI_MATRIX_MODEL_CHAIN = [
 export const GEMINI_STANDARD_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
   { model: 'gemini-2.5-flash-lite' },
-  { model: 'gemini-3.5-flash-lite' },
   { model: 'gemini-flash-lite-latest' },
   { model: 'gemini-flash-latest' },
 ] as const;
@@ -117,14 +114,12 @@ export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-pro', thinkingBudget: 8192 },
   { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
   { model: 'gemini-2.5-flash-lite' },
-  { model: 'gemini-3.5-flash-lite' },
   { model: 'gemini-flash-lite-latest' },
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
 ] as const;
@@ -795,6 +790,8 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     if (candidateKeys.length === 0) continue;
 
     let nonFallbackableCount = 0;
+    let consecutiveTimeoutsOnModel = 0;
+    const hasInlineMedia = cleanParts.some((p) => 'inlineData' in p);
 
     for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
       const currentKey = candidateKeys[kIdx];
@@ -823,9 +820,10 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
         overallMs
       );
+      const maxFirstChunkCap = hasInlineMedia ? 15_000 : 12_000;
       const effectiveFirstChunkLimit =
         candidateKeys.length > 1 || !isLastModel
-          ? Math.min(firstChunkLimit, 9_500)
+          ? Math.min(firstChunkLimit, maxFirstChunkCap)
           : firstChunkLimit;
       let firstChunkTimer: ReturnType<typeof setTimeout> | null =
         !isLastModel || !isLastKey
@@ -969,6 +967,16 @@ export async function generateStructuredJsonWithFallback<T>(params: {
 
         if (!shouldFallbackModel(error) && kind !== 'auth') {
           nonFallbackableCount += 1;
+        }
+
+        if (kind === 'timeout') {
+          consecutiveTimeoutsOnModel += 1;
+          // Sau 2 lượt key liên tiếp bị timeout trên cùng 1 model, chuyển ngay sang model nhanh hơn (gemini-2.5-flash-lite) thay vì đốt hết tổng thời gian
+          if (consecutiveTimeoutsOnModel >= 2 && !isLastModel) {
+            break;
+          }
+        } else {
+          consecutiveTimeoutsOnModel = 0;
         }
 
         // Luôn xoay vòng sang key kế tiếp nếu còn key chưa thử trên model hiện tại
@@ -3033,7 +3041,7 @@ export async function parseExamWithGemini(params: {
         reasons: [] as string[],
         modelChain: GEMINI_FREE_MODEL_CHAIN,
         firstChunkTimeoutMs: 18_000,
-        totalBudgetMs: 42_000,
+        totalBudgetMs: 50_000,
       }
     : detectSmartDifficultyRouting({
         subject: resolvedSubject,
@@ -5680,7 +5688,6 @@ function getAuditModelChain(
     return [
       { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
       'gemini-2.5-flash-lite',
-      'gemini-3.5-flash-lite',
       'gemini-flash-lite-latest',
       'gemini-flash-latest',
     ];
@@ -5689,7 +5696,6 @@ function getAuditModelChain(
     return [
       { model: 'gemini-2.5-flash', thinkingBudget: 2048 },
       'gemini-2.5-flash-lite',
-      'gemini-3.5-flash-lite',
       'gemini-flash-lite-latest',
       'gemini-flash-latest',
     ];
@@ -5697,7 +5703,6 @@ function getAuditModelChain(
   return [
     'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
-    'gemini-3.5-flash-lite',
     'gemini-flash-lite-latest',
     'gemini-flash-latest',
   ];
@@ -7947,11 +7952,6 @@ const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
     label: 'gemini-2.5-flash-lite',
   },
   {
-    model: 'gemini-3.5-flash-lite',
-    useCodeExecution: false,
-    label: 'gemini-3.5-flash-lite',
-  },
-  {
     model: 'gemini-flash-lite-latest',
     useCodeExecution: false,
     label: 'gemini-flash-lite-latest',
@@ -7966,7 +7966,6 @@ const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
 const GEMINI_NON_STEM_ESSAY_GRADING_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-3.5-flash-lite',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
 ] as const;
