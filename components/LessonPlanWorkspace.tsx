@@ -27,7 +27,9 @@ import {
   sanitizeFriendlyErrorMessage,
 } from '@/lib/geminiError';
 import {
+  DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES,
   DIGITAL_COMPETENCY_DOMAINS_TT02_2025,
+  LESSON_ACTIVITY_META,
   PREFILLED_LESSON_PLAN_STORAGE_KEY,
   THCS_GRADES,
   THPT_GRADES,
@@ -42,6 +44,7 @@ import {
   serializeLessonPlanForExamCreation,
   type DigitalIntegrationLevel,
   type EducationLevel,
+  type LessonActivityType,
   type LessonPlan5512Document,
 } from '@/lib/lessonPlan5512';
 
@@ -49,29 +52,29 @@ const LOCAL_LESSON_PLANS_KEY = 'exam_system_saved_lesson_plans_5512_v1';
 
 const LESSON_SAMPLE_CHIPS = [
   {
-    label: 'Toán 12 · GeoGebra',
+    label: 'Toán 12 · 1 tiết (Luyện tập GeoGebra)',
     prompt:
-      'Soạn giáo án Toán 12 bài Khảo sát sự biến thiên và vẽ đồ thị hàm số, 2 tiết, tích hợp GeoGebra mức chuyên sâu.',
+      'Soạn giáo án Toán 12 bài Khảo sát sự biến thiên và vẽ đồ thị hàm số, 1 tiết, lồng ghép nhẹ nhàng GeoGebra ở hoạt động Luyện tập.',
   },
   {
-    label: 'KHTN 8 · Phản ứng hóa học',
+    label: 'KHTN 8 · 1 tiết (Phản ứng hóa học)',
     prompt:
-      'Giáo án KHTN 8 bài Phản ứng hóa học và năng lượng của phản ứng, 2 tiết, tích hợp mô phỏng thí nghiệm ảo PhET.',
+      'Giáo án KHTN 8 bài Phản ứng hóa học và năng lượng của phản ứng, 1 tiết, tích hợp nhẹ nhàng mô phỏng PhET ở Hình thành kiến thức.',
   },
   {
-    label: 'Sử & Địa 9 · Bản đồ số',
+    label: 'Sử & Địa 9 · 1 tiết (Vận dụng bản đồ số)',
     prompt:
-      'Kế hoạch bài dạy Lịch sử và Địa lí 9 bài Vùng kinh tế trọng điểm và khai thác bản đồ số Google Earth, 2 tiết.',
+      'Kế hoạch bài dạy Lịch sử và Địa lí 9 bài Vùng kinh tế trọng điểm, 1 tiết, lồng ghép bản đồ số Google Earth ở hoạt động Vận dụng.',
   },
   {
-    label: 'Ngữ văn 11 · Padlet & Canva',
+    label: 'Ngữ văn 11 · 1 tiết (Nghị luận XH)',
     prompt:
-      'Soạn kế hoạch bài dạy Ngữ văn 11 đọc hiểu văn bản nghị luận xã hội, 2 tiết, tích hợp Padlet và Canva mức cơ bản.',
+      'Soạn kế hoạch bài dạy Ngữ văn 11 bài Đọc hiểu văn bản nghị luận xã hội, 1 tiết, lồng ghép nhẹ nhàng công cụ số ở hoạt động Khởi động.',
   },
   {
-    label: 'Tiếng Anh 10 · Tương tác số',
+    label: 'Tiếng Anh 10 · 1 tiết (Đọc & Nói)',
     prompt:
-      'Soạn giáo án Tiếng Anh 10 Unit Family Life (Reading & Speaking), 2 tiết, tích hợp Quizizz và công cụ phát âm tương tác.',
+      'Soạn giáo án Tiếng Anh 10 Unit Family Life (Reading & Speaking), 1 tiết, tích hợp nhẹ nhàng Quizizz ở hoạt động Luyện tập.',
   },
 ];
 
@@ -88,7 +91,7 @@ export function LessonPlanWorkspace() {
 
   // Trạng thái bộ lọc & Prompt
   const [promptText, setPromptText] = useState(
-    'Soạn giáo án Toán 12 bài Khảo sát sự biến thiên và vẽ đồ thị hàm số, 2 tiết, tích hợp GeoGebra.'
+    'Soạn giáo án Toán 12 bài Khảo sát sự biến thiên và vẽ đồ thị hàm số, 1 tiết, lồng ghép nhẹ nhàng GeoGebra ở hoạt động Luyện tập.'
   );
   const [autoDetectPrompt, setAutoDetectPrompt] = useState(true);
   const [educationLevel, setEducationLevel] = useState<EducationLevel>('THPT');
@@ -97,8 +100,11 @@ export function LessonPlanWorkspace() {
   const [lessonTitle, setLessonTitle] = useState<string>(
     'Khảo sát sự biến thiên và vẽ đồ thị hàm số'
   );
-  const [periods, setPeriods] = useState<number>(2);
-  const [digitalLevel, setDigitalLevel] = useState<DigitalIntegrationLevel>('chuyen_sau');
+  const [periods, setPeriods] = useState<number>(1);
+  const [digitalLevel, setDigitalLevel] = useState<DigitalIntegrationLevel>('co_ban');
+  const [digitalActivities, setDigitalActivities] = useState<LessonActivityType[]>([
+    ...DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES,
+  ]);
 
   const [schoolName, setSchoolName] = useState('TRƯỜNG THPT ..............................');
   const [departmentName, setDepartmentName] = useState('TỔ CHUYÊN MÔN TOÁN – TIN');
@@ -110,8 +116,9 @@ export function LessonPlanWorkspace() {
       grade: 12,
       subject: 'Toán học',
       title: 'Khảo sát sự biến thiên và vẽ đồ thị hàm số',
-      periods: 2,
-      digitalLevel: 'chuyen_sau',
+      periods: 1,
+      digitalLevel: 'co_ban',
+      digitalActivities: DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES,
     })
   );
 
@@ -205,6 +212,12 @@ export function LessonPlanWorkspace() {
     );
   };
 
+  const handleToggleDigitalActivity = (actType: LessonActivityType) => {
+    setDigitalActivities((prev) =>
+      prev.includes(actType) ? prev.filter((a) => a !== actType) : [...prev, actType]
+    );
+  };
+
   const handlePromptChange = (val: string) => {
     setPromptText(val);
     if (autoDetectPrompt && val.trim().length > 6) {
@@ -212,6 +225,7 @@ export function LessonPlanWorkspace() {
         educationLevel,
         grade,
         subject,
+        periods,
         digitalLevel,
       });
       setEducationLevel(hints.educationLevel);
@@ -219,6 +233,9 @@ export function LessonPlanWorkspace() {
       setSubject(hints.subject);
       setPeriods(hints.periods);
       setDigitalLevel(hints.digitalLevel);
+      if (hints.digitalActivities && hints.digitalActivities.length > 0) {
+        setDigitalActivities(hints.digitalActivities);
+      }
       if (hints.lessonTitle) {
         setLessonTitle(hints.lessonTitle);
       }
@@ -233,6 +250,7 @@ export function LessonPlanWorkspace() {
       title: lessonTitle,
       periods,
       digitalLevel,
+      digitalActivities,
       promptText,
     });
     starter.schoolName = schoolName;
@@ -241,7 +259,11 @@ export function LessonPlanWorkspace() {
     setLessonPlan(starter);
     setNotice({
       type: 'success',
-      text: `Đã nạp khung giáo án mẫu CV 5512 cho ${subject} lớp ${grade} (${periods} tiết).`,
+      text: `Đã nạp khung giáo án mẫu CV 5512 cho ${subject} lớp ${grade} (${periods} tiết · ${
+        digitalActivities.length > 0
+          ? `lồng ghép NLS tại ${digitalActivities.length} hoạt động`
+          : 'thuần dạy học trực tiếp'
+      }).`,
     });
   };
 
@@ -280,6 +302,7 @@ export function LessonPlanWorkspace() {
           lessonTitle,
           periods,
           digitalLevel,
+          digitalActivities,
           schoolName,
           departmentName,
           teacherName,
@@ -510,15 +533,17 @@ export function LessonPlanWorkspace() {
                     <button
                       type="button"
                       onClick={() => {
-                        setLessonPlan(normalizeLessonPlan5512(item));
-                        setEducationLevel(item.educationLevel);
-                        setGrade(item.grade);
-                        setSubject(item.subject);
-                        setLessonTitle(item.title);
-                        setPeriods(item.periods);
-                        setDigitalLevel(item.digitalLevel);
+                        const opened = normalizeLessonPlan5512(item);
+                        setLessonPlan(opened);
+                        setEducationLevel(opened.educationLevel);
+                        setGrade(opened.grade);
+                        setSubject(opened.subject);
+                        setLessonTitle(opened.title);
+                        setPeriods(opened.periods);
+                        setDigitalLevel(opened.digitalLevel);
+                        setDigitalActivities(opened.digitalActivities || []);
                         setShowSavedDrawer(false);
-                        setNotice({ type: 'success', text: `Đã nạp giáo án "${item.title}".` });
+                        setNotice({ type: 'success', text: `Đã nạp giáo án "${opened.title}".` });
                       }}
                       className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
                     >
@@ -656,17 +681,84 @@ export function LessonPlanWorkspace() {
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              Mức tích hợp Năng lực số
+              Mức độ Năng lực số
             </label>
             <select
               value={digitalLevel}
               onChange={(e) => setDigitalLevel(e.target.value as DigitalIntegrationLevel)}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
             >
-              <option value="co_ban">Cơ bản (1–2 hoạt động)</option>
-              <option value="chuyen_sau">Chuyên sâu (+ Rubric sản phẩm số)</option>
+              <option value="co_ban">Nhẹ nhàng (1–2 điểm chạm thiết thực)</option>
+              <option value="chuyen_sau">Rõ nét (+ Rubric sản phẩm số)</option>
             </select>
           </div>
+        </div>
+
+        {/* Tùy chọn hoạt động lồng ghép Năng lực số linh hoạt */}
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
+              <Cpu className="h-4 w-4 text-indigo-600 shrink-0" />
+              <span>Chọn hoạt động lồng ghép Năng lực số (để trống những hoạt động dạy trực tiếp bình thường):</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { label: 'Chỉ Khởi động', acts: ['khoi_dong'] as LessonActivityType[] },
+                { label: 'Chỉ Luyện tập', acts: ['luyen_tap'] as LessonActivityType[] },
+                { label: 'Chỉ Vận dụng', acts: ['van_dung'] as LessonActivityType[] },
+                {
+                  label: 'Hình thành KT + Vận dụng',
+                  acts: ['hinh_thanh_kien_thuc', 'van_dung'] as LessonActivityType[],
+                },
+                { label: 'Thuần trực tiếp (0 NLS)', acts: [] as LessonActivityType[] },
+              ].map((preset) => {
+                const isSelectedPreset =
+                  preset.acts.length === digitalActivities.length &&
+                  preset.acts.every((a) => digitalActivities.includes(a));
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setDigitalActivities([...preset.acts])}
+                    className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      isSelectedPreset
+                        ? 'border-indigo-400 bg-indigo-600 text-white'
+                        : 'border-indigo-200 bg-white text-indigo-800 hover:bg-indigo-100'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {LESSON_ACTIVITY_META.map((meta) => {
+              const checked = digitalActivities.includes(meta.type);
+              return (
+                <label
+                  key={meta.type}
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold cursor-pointer transition-colors ${
+                    checked
+                      ? 'border-indigo-400 bg-white text-indigo-900 shadow-2xs ring-1 ring-indigo-300'
+                      : 'border-slate-200 bg-white/70 text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => handleToggleDigitalActivity(meta.type)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>{meta.shortLabel}</span>
+                </label>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-slate-600">
+            Tiết học vẫn đầy đủ cả 4 hoạt động chuẩn CV 5512 với kiến thức môn học là trung tâm. Chỉ các hoạt động được tick chọn mới lồng ghép công cụ số &amp; mã chỉ báo Thông tư 02/2025; các hoạt động còn lại tổ chức dạy học trực tiếp tự nhiên.
+          </p>
         </div>
 
         {/* Tên bài dạy + Thông tin hành chính */}
@@ -865,11 +957,20 @@ export function LessonPlanWorkspace() {
             <p className="text-xs sm:text-sm text-slate-600 italic">
               Môn học/Hoạt động giáo dục: <strong>{lessonPlan.subject}</strong> · Lớp{' '}
               <strong>{lessonPlan.grade}</strong> ({lessonPlan.educationLevel}) · Thời lượng:{' '}
-              <strong>{lessonPlan.durationText}</strong> · Năng lực số:{' '}
-              <strong>
-                {lessonPlan.digitalLevel === 'chuyen_sau' ? 'Chuyên sâu' : 'Cơ bản'}
-              </strong>{' '}
-              (Thông tư 02/2025/TT-BGDĐT)
+              <strong>{lessonPlan.durationText}</strong> ·{' '}
+              {lessonPlan.objectives.digitalCompetencies.length > 0 ? (
+                <>
+                  Năng lực số chọn lọc:{' '}
+                  <strong>
+                    {lessonPlan.digitalLevel === 'chuyen_sau'
+                      ? 'Chuyên sâu'
+                      : 'Nhẹ nhàng, tự nhiên'}
+                  </strong>{' '}
+                  (Thông tư 02/2025/TT-BGDĐT)
+                </>
+              ) : (
+                <strong>Giáo án dạy học trực tiếp chuẩn Công văn 5512</strong>
+              )}
             </p>
           </div>
 
@@ -922,46 +1023,52 @@ export function LessonPlanWorkspace() {
                 </div>
                 <div>
                   <p className="font-semibold text-blue-900 mb-2">
-                    c) Năng lực số (Thông tư 02/2025/TT-BGDĐT – Mã cấp độ {levelSuffix}):
+                    c) Năng lực số{lessonPlan.objectives.digitalCompetencies.length > 0 ? ` chọn lọc (Thông tư 02/2025/TT-BGDĐT – Mã cấp độ ${levelSuffix})` : ''}:
                   </p>
-                  <div className="overflow-x-auto rounded-xl border border-slate-300">
-                    <table className="w-full border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-slate-100 text-slate-900 font-bold">
-                          <th className="border border-slate-300 px-3 py-2 text-center w-28">
-                            Mã chỉ báo
-                          </th>
-                          <th className="border border-slate-300 px-3 py-2 text-left w-48">
-                            Miền năng lực số
-                          </th>
-                          <th className="border border-slate-300 px-3 py-2 text-left">
-                            Biểu hiện cụ thể của học sinh trong bài
-                          </th>
-                          <th className="border border-slate-300 px-3 py-2 text-center w-28">
-                            Hoạt động
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {lessonPlan.objectives.digitalCompetencies.map((ind, idx) => (
-                          <tr key={idx} className="hover:bg-slate-50">
-                            <td className="border border-slate-300 px-3 py-2 text-center font-bold text-blue-700">
-                              {ind.code}
-                            </td>
-                            <td className="border border-slate-300 px-3 py-2 font-semibold">
-                              {ind.domainName}
-                            </td>
-                            <td className="border border-slate-300 px-3 py-2">
-                              <MathRenderer content={ind.manifestation} />
-                            </td>
-                            <td className="border border-slate-300 px-3 py-2 text-center text-slate-700">
-                              {ind.activityRef}
-                            </td>
+                  {lessonPlan.objectives.digitalCompetencies.length > 0 ? (
+                    <div className="overflow-x-auto rounded-xl border border-slate-300">
+                      <table className="w-full border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-100 text-slate-900 font-bold">
+                            <th className="border border-slate-300 px-3 py-2 text-center w-28">
+                              Mã chỉ báo
+                            </th>
+                            <th className="border border-slate-300 px-3 py-2 text-left w-48">
+                              Miền năng lực số
+                            </th>
+                            <th className="border border-slate-300 px-3 py-2 text-left">
+                              Biểu hiện cụ thể của học sinh trong bài
+                            </th>
+                            <th className="border border-slate-300 px-3 py-2 text-center w-28">
+                              Hoạt động
+                            </th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {lessonPlan.objectives.digitalCompetencies.map((ind, idx) => (
+                            <tr key={idx} className="hover:bg-slate-50">
+                              <td className="border border-slate-300 px-3 py-2 text-center font-bold text-blue-700">
+                                {ind.code}
+                              </td>
+                              <td className="border border-slate-300 px-3 py-2 font-semibold">
+                                {ind.domainName}
+                              </td>
+                              <td className="border border-slate-300 px-3 py-2">
+                                <MathRenderer content={ind.manifestation} />
+                              </td>
+                              <td className="border border-slate-300 px-3 py-2 text-center text-slate-700">
+                                {ind.activityRef}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="text-xs italic text-slate-600 pl-3">
+                      Tiết dạy thực hiện trực tiếp trên lớp, tập trung vào kiến thức và năng lực đặc thù môn học (không yêu cầu tích hợp chỉ báo số).
+                    </p>
+                  )}
                 </div>
               </div>
             </div>

@@ -721,9 +721,11 @@ export async function generateLessonPlan5512DocxBuffer(
       spacing: { before: 10, after: 100 },
       children: [
         textRun(
-          `Thời gian thực hiện: ${docModel.durationText} · Tích hợp Năng lực số: ${
-            docModel.digitalLevel === 'chuyen_sau' ? 'Chuyên sâu' : 'Cơ bản'
-          } (TT 02/2025/TT-BGDĐT)`,
+          docModel.objectives.digitalCompetencies.length > 0
+            ? `Thời gian thực hiện: ${docModel.durationText} · Năng lực số chọn lọc (${
+                docModel.digitalLevel === 'chuyen_sau' ? 'Chuyên sâu' : 'Nhẹ nhàng, tự nhiên'
+              } · TT 02/2025/TT-BGDĐT)`
+            : `Thời gian thực hiện: ${docModel.durationText} · Giáo án chuẩn Công văn 5512`,
           { italics: true, size: BODY_FONT_SIZE }
         ),
       ],
@@ -780,19 +782,35 @@ export async function generateLessonPlan5512DocxBuffer(
     children.push(...buildRichMathParagraphs(`- ${item}`, { indentLeftTwips: 320 }));
   });
 
-  children.push(
-    new Paragraph({
-      indent: { left: 180 },
-      spacing: { before: 50, after: 40 },
-      children: [
-        textRun(
-          'c) Năng lực số (theo Thông tư số 02/2025/TT-BGDĐT):',
-          { bold: true, size: BODY_FONT_SIZE }
-        ),
-      ],
-    }),
-    buildDigitalCompetencyTable(docModel)
-  );
+  if (docModel.objectives.digitalCompetencies.length > 0) {
+    children.push(
+      new Paragraph({
+        indent: { left: 180 },
+        spacing: { before: 50, after: 40 },
+        children: [
+          textRun(
+            'c) Năng lực số chọn lọc (theo Thông tư số 02/2025/TT-BGDĐT):',
+            { bold: true, size: BODY_FONT_SIZE }
+          ),
+        ],
+      }),
+      buildDigitalCompetencyTable(docModel)
+    );
+  } else {
+    children.push(
+      new Paragraph({
+        indent: { left: 180 },
+        spacing: { before: 50, after: 20 },
+        children: [
+          textRun('c) Năng lực số:', { bold: true, size: BODY_FONT_SIZE }),
+        ],
+      }),
+      ...buildRichMathParagraphs(
+        '- Tiết dạy tổ chức trực tiếp trên lớp, tập trung củng cố kiến thức và năng lực đặc thù môn học (không tích hợp công cụ số bắt buộc).',
+        { indentLeftTwips: 320, italics: true }
+      )
+    );
+  }
 
   children.push(
     new Paragraph({
@@ -872,7 +890,7 @@ export async function generateLessonPlan5512DocxBuffer(
         pageBreakBefore: true,
         spacing: { before: 80, after: 60 },
         children: [
-          textRun('IV. PHỤ LỤC (PHIẾU HỌC TẬP & ĐÁNH GIÁ SẢN PHẨM SỐ)', {
+          textRun('IV. PHỤ LỤC (PHIẾU HỌC TẬP & CÔNG CỤ ĐÁNH GIÁ)', {
             bold: true,
             size: BODY_FONT_SIZE,
           }),

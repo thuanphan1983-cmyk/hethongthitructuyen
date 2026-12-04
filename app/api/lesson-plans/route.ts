@@ -11,6 +11,7 @@ import {
   normalizeLessonPlan5512,
   type DigitalIntegrationLevel,
   type EducationLevel,
+  type LessonActivityType,
   type LessonPlan5512Document,
 } from '@/lib/lessonPlan5512';
 import { isNeonConfigured } from '@/lib/neon';
@@ -95,6 +96,7 @@ export async function POST(request: NextRequest) {
       lessonTitle?: string;
       periods?: number;
       digitalLevel?: DigitalIntegrationLevel;
+      digitalActivities?: LessonActivityType[];
       schoolName?: string;
       departmentName?: string;
       teacherName?: string;
@@ -157,6 +159,7 @@ export async function POST(request: NextRequest) {
       lessonTitle: body.lessonTitle,
       periods: body.periods,
       digitalLevel: body.digitalLevel,
+      digitalActivities: Array.isArray(body.digitalActivities) ? body.digitalActivities : undefined,
       schoolName: body.schoolName,
       departmentName: body.departmentName,
       teacherName: body.teacherName || auth.session.fullName,

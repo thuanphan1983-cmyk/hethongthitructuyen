@@ -8,6 +8,40 @@ export type LessonActivityType =
   | 'luyen_tap'
   | 'van_dung';
 
+export const LESSON_ACTIVITY_META: Array<{
+  type: LessonActivityType;
+  orderNumber: number;
+  shortLabel: string;
+  fullLabel: string;
+}> = [
+  {
+    type: 'khoi_dong',
+    orderNumber: 1,
+    shortLabel: 'HĐ 1: Khởi động',
+    fullLabel: 'Hoạt động 1: Xác định vấn đề / Mở đầu (Khởi động)',
+  },
+  {
+    type: 'hinh_thanh_kien_thuc',
+    orderNumber: 2,
+    shortLabel: 'HĐ 2: Hình thành kiến thức',
+    fullLabel: 'Hoạt động 2: Hình thành kiến thức mới',
+  },
+  {
+    type: 'luyen_tap',
+    orderNumber: 3,
+    shortLabel: 'HĐ 3: Luyện tập',
+    fullLabel: 'Hoạt động 3: Luyện tập',
+  },
+  {
+    type: 'van_dung',
+    orderNumber: 4,
+    shortLabel: 'HĐ 4: Vận dụng',
+    fullLabel: 'Hoạt động 4: Vận dụng',
+  },
+];
+
+export const DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES: LessonActivityType[] = ['luyen_tap'];
+
 export const THCS_GRADES = [6, 7, 8, 9] as const;
 export const THPT_GRADES = [10, 11, 12] as const;
 export const ALL_LESSON_GRADES = [6, 7, 8, 9, 10, 11, 12] as const;
@@ -374,6 +408,7 @@ export interface LessonPlan5512Document {
   periods: number;
   durationText: string;
   digitalLevel: DigitalIntegrationLevel;
+  digitalActivities?: LessonActivityType[];
   bookSeries: string;
   promptText: string;
   curriculumBranch?: string;
@@ -405,6 +440,24 @@ export interface ExtractedLessonPlanPromptHints {
   lessonTitle: string;
   periods: number;
   digitalLevel: DigitalIntegrationLevel;
+  digitalActivities?: LessonActivityType[];
+}
+
+export function inferActivityTypeFromRef(ref: string): LessonActivityType | null {
+  const lower = (ref || '').toLowerCase();
+  if (/ho[ạa]t\s*đ[ộo]ng\s*1|hđ\s*1|kh[ởo]i\s*đ[ộo]ng|m[ởo]\s*đ[ầa]u/i.test(lower)) {
+    return 'khoi_dong';
+  }
+  if (/ho[ạa]t\s*đ[ộo]ng\s*2|hđ\s*2|h[ìi]nh\s*th[àa]nh|ki[ếe]n\s*th[ứu]c\s*m[ớo]i/i.test(lower)) {
+    return 'hinh_thanh_kien_thuc';
+  }
+  if (/ho[ạa]t\s*đ[ộo]ng\s*3|hđ\s*3|luy[ệe]n\s*t[ậa]p/i.test(lower)) {
+    return 'luyen_tap';
+  }
+  if (/ho[ạa]t\s*đ[ộo]ng\s*4|hđ\s*4|v[ậa]n\s*d[ụu]ng/i.test(lower)) {
+    return 'van_dung';
+  }
+  return null;
 }
 
 export function extractLessonPlanHintsFromPrompt(
@@ -413,6 +466,7 @@ export function extractLessonPlanHintsFromPrompt(
     educationLevel?: EducationLevel;
     grade?: number;
     subject?: string;
+    periods?: number;
     digitalLevel?: DigitalIntegrationLevel;
   }
 ): ExtractedLessonPlanPromptHints {
@@ -441,7 +495,7 @@ export function extractLessonPlanHintsFromPrompt(
 
   const subject = normalizeLessonSubjectForLevel(fallback?.subject, educationLevel, raw);
 
-  let periods = 2;
+  let periods = fallback?.periods && fallback.periods >= 1 && fallback.periods <= 6 ? fallback.periods : 1;
   const periodMatch = raw.match(/(\d)\s*ti[ếe]t/i);
   if (periodMatch) {
     const val = Number(periodMatch[1]);
@@ -451,12 +505,18 @@ export function extractLessonPlanHintsFromPrompt(
   let digitalLevel: DigitalIntegrationLevel = fallback?.digitalLevel || 'co_ban';
   if (/chuy[êe]n\s*s[âa]u|to[àa]n\s*di[ệe]n|rubric\s*s[ốo]|d[ựu]\s*[áa]n\s*s[ốo]/i.test(lower)) {
     digitalLevel = 'chuyen_sau';
-  } else if (/c[ơo]\s*b[ảa]n/i.test(lower)) {
+  } else if (/c[ơo]\s*b[ảa]n|nh[ẹe]\s*nh[àa]ng/i.test(lower)) {
     digitalLevel = 'co_ban';
   }
 
+  const detectedActs: LessonActivityType[] = [];
+  if (/kh[ởo]i\s*đ[ộo]ng|m[ởo]\s*đ[ầa]u/i.test(lower)) detectedActs.push('khoi_dong');
+  if (/h[ìi]nh\s*th[àa]nh\s*ki[ếe]n\s*th[ứu]c/i.test(lower)) detectedActs.push('hinh_thanh_kien_thuc');
+  if (/luy[ệe]n\s*t[ậa]p/i.test(lower)) detectedActs.push('luyen_tap');
+  if (/v[ậa]n\s*d[ụu]ng/i.test(lower)) detectedActs.push('van_dung');
+
   let lessonTitle = '';
-  const titleMatch = raw.match(/(?:b[àa]i|ch[ủu]\s*đ[ềe])\s*:?\s*["“]?([^,\.\n”"]+?)["”]?(?=(?:,|\.|;|\s+\d\s*ti[ếe]t|\s+t[íi]ch\s*h[ợo]p|$))/i);
+  const titleMatch = raw.match(/(?:b[àa]i|ch[ủu]\s*đ[ềe])\s*:?\s*["“]?([^,\.\n”"]+?)["”]?(?=(?:,|\.|;|\s+\d\s*ti[ếe]t|\s+t[íi]ch\s*h[ợo]p|\s+l[ồo]ng\s*gh[ée]p|$))/i);
   if (titleMatch && titleMatch[1].trim().length >= 3) {
     lessonTitle = titleMatch[1].trim();
   }
@@ -468,6 +528,7 @@ export function extractLessonPlanHintsFromPrompt(
     lessonTitle,
     periods,
     digitalLevel,
+    ...(detectedActs.length > 0 ? { digitalActivities: detectedActs } : {}),
   };
 }
 
@@ -501,6 +562,50 @@ const ACTIVITY_ORDER_TYPES: LessonActivityType[] = [
   'van_dung',
 ];
 
+const DEFAULT_DURATIONS_BY_TYPE: Record<LessonActivityType, number> = {
+  khoi_dong: 5,
+  hinh_thanh_kien_thuc: 18,
+  luyen_tap: 14,
+  van_dung: 8,
+};
+
+function buildFallbackIndicatorForActivity(
+  type: LessonActivityType,
+  lvl: string,
+  subjectTool: string
+): DigitalCompetencyIndicator {
+  if (type === 'khoi_dong') {
+    return {
+      code: `1.1.${lvl}a`,
+      domainName: 'Khai thác dữ liệu và thông tin',
+      manifestation: 'Quan sát, trả lời nhanh câu hỏi gợi mở qua học liệu trực quan/trắc nghiệm ngắn.',
+      activityRef: 'Hoạt động 1',
+    };
+  }
+  if (type === 'hinh_thanh_kien_thuc') {
+    return {
+      code: `1.1.${lvl}a`,
+      domainName: 'Khai thác dữ liệu và thông tin',
+      manifestation: `Khai thác học liệu trực quan (${subjectTool}) hỗ trợ khám phá kiến thức mới theo hướng dẫn của giáo viên.`,
+      activityRef: 'Hoạt động 2',
+    };
+  }
+  if (type === 'luyen_tap') {
+    return {
+      code: `5.2.${lvl}a`,
+      domainName: 'Giải quyết vấn đề trong môi trường số',
+      manifestation: `Sử dụng công cụ số phù hợp (${subjectTool}) để kiểm chứng kết quả hoặc luyện tập củng cố.`,
+      activityRef: 'Hoạt động 3',
+    };
+  }
+  return {
+    code: `2.2.${lvl}b`,
+    domainName: 'Giao tiếp và hợp tác',
+    manifestation: 'Tìm kiếm thêm tư liệu thực tiễn có chọn lọc hoặc chia sẻ sản phẩm học tập ngắn đúng quy tắc an toàn số.',
+    activityRef: 'Hoạt động 4',
+  };
+}
+
 export function normalizeLessonPlan5512(
   raw: Partial<LessonPlan5512Document>
 ): LessonPlan5512Document {
@@ -512,16 +617,84 @@ export function normalizeLessonPlan5512(
       : inferEducationLevelFromGrade(grade);
   const subject = normalizeLessonSubjectForLevel(raw.subject, educationLevel, raw.promptText || raw.title || '');
   const rawPeriods = Number(raw.periods);
-  const periods = Number.isFinite(rawPeriods) && rawPeriods >= 1 && rawPeriods <= 6 ? Math.round(rawPeriods) : 2;
+  const periods = Number.isFinite(rawPeriods) && rawPeriods >= 1 && rawPeriods <= 6 ? Math.round(rawPeriods) : 1;
   const digitalLevel: DigitalIntegrationLevel =
     raw.digitalLevel === 'chuyen_sau' ? 'chuyen_sau' : 'co_ban';
   const lvl = getDigitalLevelSuffixForGrade(grade);
   const toolProfile = getSubjectDigitalToolProfile(subject, grade);
 
+  const hasExplicitDigitalSelection = Array.isArray(raw.digitalActivities);
+  const explicitSelectedSet = hasExplicitDigitalSelection
+    ? new Set<LessonActivityType>(
+        raw.digitalActivities!.filter((t): t is LessonActivityType =>
+          ACTIVITY_ORDER_TYPES.includes(t as LessonActivityType)
+        )
+      )
+    : null;
+
+  const rawActivities = Array.isArray(raw.activities) ? raw.activities : [];
+  const activities: LessonActivity5512[] = ACTIVITY_ORDER_TYPES.map((type, idx) => {
+    const matched =
+      rawActivities.find((a) => a?.activityType === type) || rawActivities[idx];
+    const hasDigital = explicitSelectedSet
+      ? explicitSelectedSet.has(type)
+      : typeof matched?.hasDigitalIntegration === 'boolean'
+      ? matched.hasDigitalIntegration
+      : type === 'luyen_tap';
+
+    return {
+      id: matched?.id || `act-${idx + 1}`,
+      orderNumber: idx + 1,
+      activityType: type,
+      title: (matched?.title || DEFAULT_ACTIVITY_TITLES[type]).trim(),
+      durationMinutes:
+        Number(matched?.durationMinutes) > 0
+          ? Math.round(Number(matched!.durationMinutes))
+          : DEFAULT_DURATIONS_BY_TYPE[type] * periods,
+      hasDigitalIntegration: hasDigital,
+      digitalCompetencyTag: hasDigital ? (matched?.digitalCompetencyTag || '').trim() : '',
+      objectives: (
+        matched?.objectives ||
+        'Học sinh hoàn thành mục tiêu kiến thức và kĩ năng trọng tâm của hoạt động.'
+      ).trim(),
+      content: (
+        matched?.content ||
+        'Thực hiện nhiệm vụ học tập cá nhân hoặc theo nhóm dưới sự hướng dẫn của giáo viên.'
+      ).trim(),
+      products: (
+        matched?.products ||
+        'Câu trả lời, bài giải trên vở/bảng hoặc phiếu học tập của học sinh.'
+      ).trim(),
+      organization: {
+        transfer: (
+          matched?.organization?.transfer ||
+          'Giáo viên giao nhiệm vụ rõ ràng, nêu yêu cầu sản phẩm và thời gian thực hiện.'
+        ).trim(),
+        execution: (
+          matched?.organization?.execution ||
+          'Học sinh thực hiện nhiệm vụ cá nhân/nhóm; giáo viên quan sát, hỗ trợ kịp thời.'
+        ).trim(),
+        reporting: (
+          matched?.organization?.reporting ||
+          'Đại diện học sinh/nhóm trình bày kết quả; cả lớp nhận xét, bổ sung.'
+        ).trim(),
+        conclusion: (
+          matched?.organization?.conclusion ||
+          'Giáo viên nhận xét, chuẩn hóa kiến thức và chuyển tiếp sang hoạt động tiếp theo.'
+        ).trim(),
+      },
+    };
+  });
+
+  const activeDigitalActivities = activities
+    .filter((a) => a.hasDigitalIntegration)
+    .map((a) => a.activityType);
+  const activeDigitalSet = new Set<LessonActivityType>(activeDigitalActivities);
+
   const rawIndicators = Array.isArray(raw.objectives?.digitalCompetencies)
     ? raw.objectives!.digitalCompetencies
     : [];
-  const digitalCompetencies: DigitalCompetencyIndicator[] = rawIndicators
+  let digitalCompetencies: DigitalCompetencyIndicator[] = rawIndicators
     .filter((d) => d && (d.code || d.manifestation))
     .map((d, idx) => ({
       code: (d.code || `1.1.${lvl}a`).trim(),
@@ -530,50 +703,40 @@ export function normalizeLessonPlan5512(
       activityRef: (d.activityRef || `Hoạt động ${(idx % 4) + 1}`).trim(),
     }));
 
-  if (digitalCompetencies.length === 0) {
-    digitalCompetencies.push(
-      {
-        code: `1.1.${lvl}a`,
-        domainName: 'Khai thác dữ liệu và thông tin',
-        manifestation: `Tìm kiếm, quan sát và khai thác học liệu số (${toolProfile.digitalTools[0]}) phục vụ tìm hiểu nội dung bài học.`,
-        activityRef: 'Hoạt động 2',
-      },
-      {
-        code: `5.2.${lvl}a`,
-        domainName: 'Giải quyết vấn đề trong môi trường số',
-        manifestation: 'Sử dụng công cụ số phù hợp để kiểm chứng, thực hành và hoàn thành nhiệm vụ học tập.',
-        activityRef: 'Hoạt động 3',
+  if (hasExplicitDigitalSelection) {
+    if (activeDigitalSet.size === 0) {
+      digitalCompetencies = [];
+    } else {
+      digitalCompetencies = digitalCompetencies.filter((ind) => {
+        const refType = inferActivityTypeFromRef(ind.activityRef);
+        return refType ? activeDigitalSet.has(refType) : activeDigitalSet.size > 0;
+      });
+      if (digitalCompetencies.length === 0) {
+        digitalCompetencies = activeDigitalActivities
+          .slice(0, 2)
+          .map((t) => buildFallbackIndicatorForActivity(t, lvl, toolProfile.digitalTools[0]));
       }
-    );
+    }
+  } else if (digitalCompetencies.length === 0 && activeDigitalActivities.length > 0) {
+    digitalCompetencies = activeDigitalActivities
+      .slice(0, 2)
+      .map((t) => buildFallbackIndicatorForActivity(t, lvl, toolProfile.digitalTools[0]));
   }
 
-  const rawActivities = Array.isArray(raw.activities) ? raw.activities : [];
-  const perActMin = Math.max(5, Math.round((periods * 45) / 4));
-  const activities: LessonActivity5512[] = ACTIVITY_ORDER_TYPES.map((type, idx) => {
-    const matched =
-      rawActivities.find((a) => a?.activityType === type) || rawActivities[idx];
-    return {
-      id: matched?.id || `act-${idx + 1}`,
-      orderNumber: idx + 1,
-      activityType: type,
-      title: (matched?.title || DEFAULT_ACTIVITY_TITLES[type]).trim(),
-      durationMinutes: Number(matched?.durationMinutes) > 0 ? Math.round(Number(matched!.durationMinutes)) : perActMin,
-      hasDigitalIntegration:
-        typeof matched?.hasDigitalIntegration === 'boolean'
-          ? matched.hasDigitalIntegration
-          : idx === 1 || idx === 3,
-      digitalCompetencyTag: (matched?.digitalCompetencyTag || '').trim(),
-      objectives: (matched?.objectives || 'Học sinh hoàn thành mục tiêu nhiệm vụ học tập trọng tâm của hoạt động.').trim(),
-      content: (matched?.content || 'Thực hiện nhiệm vụ học tập cá nhân hoặc theo nhóm dưới sự hướng dẫn của giáo viên.').trim(),
-      products: (matched?.products || 'Câu trả lời, phiếu học tập hoặc sản phẩm thực hành của học sinh.').trim(),
-      organization: {
-        transfer: (matched?.organization?.transfer || 'Giáo viên giao nhiệm vụ rõ ràng, nêu yêu cầu sản phẩm và thời gian thực hiện.').trim(),
-        execution: (matched?.organization?.execution || 'Học sinh thực hiện nhiệm vụ cá nhân/nhóm; giáo viên theo dõi, hỗ trợ kịp thời.').trim(),
-        reporting: (matched?.organization?.reporting || 'Đại diện nhóm báo cáo sản phẩm; các học sinh khác nhận xét, bổ sung.').trim(),
-        conclusion: (matched?.organization?.conclusion || 'Giáo viên chuẩn hóa kiến thức, nhận xét quá trình làm việc và kết nối sang hoạt động tiếp theo.').trim(),
-      },
-    };
-  });
+  // Đồng bộ digitalCompetencyTag trên hoạt động nếu hoạt động có tích hợp nhưng chưa có tag
+  if (digitalCompetencies.length > 0) {
+    activities.forEach((act) => {
+      if (act.hasDigitalIntegration && !act.digitalCompetencyTag) {
+        const matchedTags = digitalCompetencies
+          .filter((d) => inferActivityTypeFromRef(d.activityRef) === act.activityType)
+          .map((d) => d.code)
+          .filter(Boolean);
+        if (matchedTags.length > 0) {
+          act.digitalCompetencyTag = matchedTags.join(', ');
+        }
+      }
+    });
+  }
 
   const rawAppendices = Array.isArray(raw.appendices) ? raw.appendices : [];
   const appendices: LessonWorksheetAppendix[] = rawAppendices
@@ -612,6 +775,7 @@ export function normalizeLessonPlan5512(
     periods,
     durationText: (raw.durationText || `${periods} tiết (${periods * 45} phút)`).trim(),
     digitalLevel,
+    digitalActivities: activeDigitalActivities,
     bookSeries: (raw.bookSeries || 'GDPT 2018 (SGK thống nhất từ năm 2026)').trim(),
     promptText: (raw.promptText || '').trim(),
     curriculumBranch: raw.curriculumBranch?.trim() || defaultBranch,
@@ -620,36 +784,46 @@ export function normalizeLessonPlan5512(
         `Trình bày và vận dụng được các kiến thức trọng tâm của bài "${raw.title || subject}" theo Chương trình GDPT 2018.`,
       ]),
       generalCompetencies: cleanStrList(raw.objectives?.generalCompetencies, [
-        'Tự chủ và tự học: chủ động tìm đọc tài liệu, hoàn thành nhiệm vụ cá nhân.',
+        'Tự chủ và tự học: chủ động tìm đọc tài liệu SGK, hoàn thành nhiệm vụ cá nhân.',
         'Giao tiếp và hợp tác: tích cực thảo luận nhóm, trình bày rõ ràng kết quả thực hiện.',
         'Giải quyết vấn đề và sáng tạo: phân tích tình huống và đề xuất cách giải phù hợp.',
       ]),
       subjectCompetencies: cleanStrList(raw.objectives?.subjectCompetencies, [
-        `Vận dụng năng lực đặc thù môn ${subject} để giải thích hiện tượng và giải quyết bài tập thực tiễn.`,
+        `Vận dụng năng lực đặc thù môn ${subject} để giải thích hiện tượng và giải quyết bài tập trọng tâm.`,
       ]),
       digitalCompetencies,
       qualities: cleanStrList(raw.objectives?.qualities, [
-        'Chăm chỉ, trung thực trong học tập và thực hành thí nghiệm/số liệu.',
-        'Trách nhiệm khi làm việc nhóm và tuân thủ quy tắc an toàn thông tin trên không gian số.',
+        'Chăm chỉ, trung thực trong học tập và rèn luyện.',
+        activeDigitalActivities.length > 0
+          ? 'Trách nhiệm khi làm việc nhóm và sử dụng học liệu/công cụ số an toàn, đúng mục đích.'
+          : 'Trách nhiệm với nhiệm vụ học tập cá nhân và hợp tác nhóm trên lớp.',
       ]),
     },
     equipmentAndMaterials: {
       teacherTraditional: cleanStrList(raw.equipmentAndMaterials?.teacherTraditional, [
-        'SGK, SGV Chương trình GDPT 2018; máy chiếu/tivi tương tác; bảng phụ, phiếu học tập.',
+        'SGK, SGV Chương trình GDPT 2018; bảng viết, bảng phụ, phiếu học tập in sẵn.',
       ]),
-      teacherDigital: cleanStrList(raw.equipmentAndMaterials?.teacherDigital, toolProfile.digitalTools),
+      teacherDigital:
+        activeDigitalActivities.length > 0
+          ? cleanStrList(raw.equipmentAndMaterials?.teacherDigital, [toolProfile.digitalTools[0]])
+          : cleanStrList(raw.equipmentAndMaterials?.teacherDigital, [
+              'Không bắt buộc (sử dụng máy chiếu/tivi lớp học trình chiếu bài giảng nếu cần).',
+            ]),
       studentTraditional: cleanStrList(raw.equipmentAndMaterials?.studentTraditional, [
-        'SGK, vở ghi, dụng cụ học tập cá nhân theo đặc thù môn học.',
+        'SGK, vở ghi, đồ dùng học tập cá nhân theo đặc thù môn học.',
       ]),
-      studentDigital: cleanStrList(raw.equipmentAndMaterials?.studentDigital, [
-        'Điện thoại thông minh/máy tính bảng hoặc máy tính thực hành theo nhóm để truy cập học liệu số.',
-      ]),
+      studentDigital:
+        activeDigitalActivities.length > 0
+          ? cleanStrList(raw.equipmentAndMaterials?.studentDigital, [
+              'Thiết bị học tập có kết nối (dùng ngắn gọn tại hoạt động đã chọn, có thể dùng chung theo nhóm).',
+            ])
+          : cleanStrList(raw.equipmentAndMaterials?.studentDigital, ['Không yêu cầu thiết bị số.']),
     },
     activities,
     appendices,
     homework: (
       raw.homework ||
-      'Ôn tập nội dung trọng tâm của bài, hoàn thiện bài tập vận dụng và chuẩn bị học liệu cho tiết học tiếp theo.'
+      'Ôn tập nội dung trọng tâm của bài, hoàn thành bài tập trong SGK/SBT và chuẩn bị bài học tiếp theo.'
     ).trim(),
   };
 }
@@ -661,13 +835,19 @@ export function createStarterLessonPlan5512(params: {
   title?: string;
   periods?: number;
   digitalLevel?: DigitalIntegrationLevel;
+  digitalActivities?: LessonActivityType[];
   promptText?: string;
 }): LessonPlan5512Document {
   const grade = params.grade && params.grade >= 6 && params.grade <= 12 ? params.grade : 12;
   const level = params.educationLevel || inferEducationLevelFromGrade(grade);
   const subject = normalizeLessonSubjectForLevel(params.subject, level, params.title || params.promptText || '');
-  const periods = params.periods && params.periods >= 1 ? params.periods : 2;
+  const periods = params.periods && params.periods >= 1 ? params.periods : 1;
   const digitalLevel = params.digitalLevel || 'co_ban';
+  const selectedDigitalActivities = Array.isArray(params.digitalActivities)
+    ? params.digitalActivities.filter((a) => ACTIVITY_ORDER_TYPES.includes(a))
+    : [...DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES];
+  const selectedSet = new Set<LessonActivityType>(selectedDigitalActivities);
+
   const lvl = getDigitalLevelSuffixForGrade(grade);
   const tools = getSubjectDigitalToolProfile(subject, grade);
 
@@ -678,10 +858,15 @@ export function createStarterLessonPlan5512(params: {
       : subject === 'Khoa học tự nhiên (KHTN)'
       ? 'Phản ứng hóa học và năng lượng của phản ứng'
       : subject === 'Lịch sử và Địa lí'
-      ? 'Việt Nam từ năm 1945 đến năm 1954 và Khai thác bản đồ số lãnh thổ'
-      : `Bài học minh họa môn ${subject} (Lớp ${grade})`);
+      ? 'Việt Nam từ năm 1945 đến năm 1954'
+      : `Bài dạy môn ${subject} (Lớp ${grade})`);
 
   const isMath12Sample = subject === 'Toán học' && grade === 12;
+  const digitalIndicators = selectedDigitalActivities.map((actType) =>
+    buildFallbackIndicatorForActivity(actType, lvl, tools.digitalTools[0])
+  );
+
+  const useNls = (t: LessonActivityType) => selectedSet.has(t);
 
   return normalizeLessonPlan5512({
     schoolName: level === 'THCS' ? 'TRƯỜNG THCS ..............................' : 'TRƯỜNG THPT ..............................',
@@ -693,6 +878,7 @@ export function createStarterLessonPlan5512(params: {
     grade,
     periods,
     digitalLevel,
+    digitalActivities: selectedDigitalActivities,
     promptText: params.promptText || '',
     curriculumBranch:
       subject === 'Khoa học tự nhiên (KHTN)'
@@ -708,50 +894,39 @@ export function createStarterLessonPlan5512(params: {
           ]
         : [
             `Hiểu và trình bày được kiến thức trọng tâm bài "${defaultTitle}" theo Yêu cầu cần đạt Chương trình GDPT 2018.`,
-            'Vận dụng được kiến thức để giải quyết các câu hỏi, bài tập gắn với bối cảnh thực tiễn.',
+            'Vận dụng được kiến thức để giải quyết các câu hỏi, bài tập trọng tâm trên lớp.',
           ],
       generalCompetencies: [
-        'Tự chủ và tự học: chủ động nghiên cứu SGK và học liệu số trước khi thảo luận.',
-        'Giao tiếp và hợp tác: phân công nhiệm vụ nhóm hiệu quả, trình bày và phản biện lịch sự.',
-        'Giải quyết vấn đề và sáng tạo: sử dụng linh hoạt công cụ truyền thống và công nghệ số.',
+        'Tự chủ và tự học: chủ động đọc SGK, phân tích ví dụ và hoàn thành nhiệm vụ học tập.',
+        'Giao tiếp và hợp tác: trao đổi cặp đôi/nhóm mạch lạc, biết lắng nghe và phản biện tích cực.',
+        'Giải quyết vấn đề và sáng tạo: phân tích bài toán/tình huống và trình bày cách giải hợp lí.',
       ],
       subjectCompetencies: [
         isMath12Sample
-          ? 'Tư duy và lập luận toán học; Mô hình hóa toán học; Sử dụng công cụ vẽ đồ thị GeoGebra.'
-          : `Phát triển năng lực đặc thù môn ${subject} thông qua phân tích, thực hành và vận dụng.`,
+          ? 'Tư duy và lập luận toán học; Mô hình hóa toán học; Kĩ năng phác thảo và đọc hiểu đồ thị hàm số.'
+          : `Phát triển năng lực đặc thù môn ${subject} thông qua phân tích kiến thức, luyện tập và giải quyết vấn đề thực tiễn.`,
       ],
-      digitalCompetencies: [
-        {
-          code: `1.1.${lvl}a`,
-          domainName: 'Khai thác dữ liệu và thông tin',
-          manifestation: `Tìm kiếm, quan sát và đọc dữ liệu từ học liệu số (${tools.digitalTools[0]}).`,
-          activityRef: 'Hoạt động 2',
-        },
-        {
-          code: `2.2.${lvl}b`,
-          domainName: 'Giao tiếp và hợp tác',
-          manifestation: 'Nộp và chia sẻ sản phẩm thảo luận nhóm qua bảng tương tác Padlet/nền tảng lớp học.',
-          activityRef: 'Hoạt động 3',
-        },
-        {
-          code: `5.2.${lvl}a`,
-          domainName: 'Giải quyết vấn đề',
-          manifestation: isMath12Sample
-            ? 'Sử dụng GeoGebra/Desmos để vẽ, kiểm chứng cực trị, tiệm cận và đồ thị hàm số $y = f(x)$.'
-            : `Sử dụng công cụ số (${tools.digitalTools[0]}) để kiểm chứng, giải quyết nhiệm vụ thực tiễn.`,
-          activityRef: 'Hoạt động 4',
-        },
-      ],
+      digitalCompetencies: digitalIndicators,
       qualities: [
-        'Chăm chỉ, cẩn thận, trung thực trong tính toán và ghi chép kết quả.',
-        'Có ý thức bảo vệ thông tin cá nhân và tuân thủ quy định an toàn khi khai thác tài nguyên số.',
+        'Chăm chỉ, cẩn thận, trung thực trong tính toán, trình bày bài và hợp tác nhóm.',
+        selectedSet.size > 0
+          ? 'Có ý thức tuân thủ quy tắc an toàn và liêm chính học thuật khi khai thác công cụ số.'
+          : 'Tự giác, có trách nhiệm với nhiệm vụ học tập cá nhân và tập thể.',
       ],
     },
     equipmentAndMaterials: {
-      teacherTraditional: ['SGK, SGV GDPT 2018; bảng nhóm, bút lông, phiếu học tập in sẵn.'],
-      teacherDigital: tools.digitalTools,
-      studentTraditional: ['SGK, vở ghi, dụng cụ học tập theo môn học.'],
-      studentDigital: ['Máy tính bảng / điện thoại kết nối Internet theo nhóm (theo hướng dẫn của GV).'],
+      teacherTraditional: [
+        'SGK, SGV GDPT 2018; kế hoạch bài dạy; bảng viết, thước kẻ, bảng phụ và Phiếu học tập in giấy.',
+      ],
+      teacherDigital:
+        selectedSet.size > 0
+          ? [tools.digitalTools[0]]
+          : ['Không bắt buộc (sử dụng máy chiếu trình chiếu slide bài giảng nếu có).'],
+      studentTraditional: ['SGK, vở ghi, vở bài tập và dụng cụ học tập cá nhân theo quy định môn học.'],
+      studentDigital:
+        selectedSet.size > 0
+          ? ['Thiết bị học tập có kết nối (dùng ngắn gọn theo nhóm tại hoạt động được tích hợp).']
+          : ['Không yêu cầu thiết bị số.'],
     },
     activities: [
       {
@@ -760,18 +935,24 @@ export function createStarterLessonPlan5512(params: {
         activityType: 'khoi_dong',
         title: 'Hoạt động 1: Xác định vấn đề / Mở đầu (Khởi động)',
         durationMinutes: Math.round(periods * 5),
-        hasDigitalIntegration: false,
-        digitalCompetencyTag: '',
-        objectives: 'Tạo hứng thú học tập, huy động kiến thức nền và dẫn dắt vào vấn đề trọng tâm của bài dạy.',
-        content: isMath12Sample
-          ? 'Học sinh quan sát mô hình đường cong chuyển động thực tế và trả lời câu hỏi trắc nghiệm nhanh về dấu đạo hàm.'
-          : `Học sinh quan sát tình huống mở đầu liên quan đến chủ đề "${defaultTitle}" và dự đoán câu trả lời.`,
-        products: 'Câu trả lời nhanh của học sinh và định hướng câu hỏi trung tâm của tiết học.',
+        hasDigitalIntegration: useNls('khoi_dong'),
+        digitalCompetencyTag: useNls('khoi_dong') ? `1.1.${lvl}a` : '',
+        objectives: useNls('khoi_dong')
+          ? `Tạo hứng thú, huy động kiến thức nền dẫn vào bài mới; lồng ghép nhẹ Năng lực số (1.1.${lvl}a): quan sát nhanh học liệu/câu hỏi khởi động trực quan.`
+          : 'Tạo hứng thú học tập, ôn lại kiến thức cũ và dẫn dắt tự nhiên vào bài học mới.',
+        content: useNls('khoi_dong')
+          ? `HS quan sát nhanh tình huống gợi mở kết hợp trả lời 2–3 câu hỏi ngắn trên học liệu trực quan/Quiz ngắn liên quan đến "${defaultTitle}".`
+          : isMath12Sample
+          ? 'HS trả lời nhanh câu hỏi gợi nhớ về mối liên hệ giữa dấu đạo hàm $y\'$ và tính đơn điệu, cực trị của hàm số thông qua hình vẽ/ví dụ trên bảng.'
+          : `HS quan sát ví dụ thực tế hoặc trả lời câu hỏi gợi mở của giáo viên về chủ đề "${defaultTitle}".`,
+        products: 'Câu trả lời miệng của học sinh và câu hỏi trọng tâm đặt ra cho tiết học.',
         organization: {
-          transfer: 'GV trình chiếu tình huống mở đầu trên màn hình và nêu câu hỏi gợi mở trong 3 phút.',
-          execution: 'HS suy nghĩ cá nhân, trao đổi nhanh với bạn cùng bàn.',
-          reporting: 'GV gọi 2 HS phát biểu ý kiến; cả lớp lắng nghe.',
-          conclusion: 'GV ghi nhận câu trả lời và dẫn vào bài mới.',
+          transfer: useNls('khoi_dong')
+            ? 'GV nêu tình huống mở đầu ngắn gọn (kết hợp trình chiếu/mã QR câu hỏi nhanh 3 phút).'
+            : 'GV nêu câu hỏi gợi mở trên bảng và yêu cầu HS suy nghĩ trong 2 phút.',
+          execution: 'HS suy nghĩ cá nhân, trao đổi ngắn với bạn cùng bàn.',
+          reporting: 'GV gọi 2 HS trả lời trước lớp; HS khác nhận xét bổ sung.',
+          conclusion: 'GV nhận xét, tổng hợp ý kiến và ghi tên bài học lên bảng.',
         },
       },
       {
@@ -780,18 +961,28 @@ export function createStarterLessonPlan5512(params: {
         activityType: 'hinh_thanh_kien_thuc',
         title: 'Hoạt động 2: Hình thành kiến thức mới',
         durationMinutes: Math.round(periods * 18),
-        hasDigitalIntegration: true,
-        digitalCompetencyTag: `1.1.${lvl}a, 5.2.${lvl}a`,
-        objectives: `Chiếm lĩnh kiến thức cốt lõi của bài; rèn Năng lực số (1.1.${lvl}a): khai thác học liệu số trực quan.`,
-        content: isMath12Sample
-          ? 'Nhóm HS thao tác trên GeoGebra khảo sát hàm số $y = x^3 - 3x + 2$ và đối chiếu các bước lập bảng biến thiên, tìm tiệm cận hàm phân thức $y = \\frac{ax+b}{cx+d}$.'
-          : `Học sinh làm việc nhóm theo Phiếu học tập số 1 kết hợp khai thác học liệu số (${tools.digitalTools[0]}).`,
-        products: 'Nội dung hoàn thành trên Phiếu học tập số 1 và kết luận kiến thức chuẩn trong vở.',
+        hasDigitalIntegration: useNls('hinh_thanh_kien_thuc'),
+        digitalCompetencyTag: useNls('hinh_thanh_kien_thuc') ? `1.1.${lvl}a` : '',
+        objectives: useNls('hinh_thanh_kien_thuc')
+          ? `HS nắm vững kiến thức cốt lõi của bài; rèn Năng lực số (1.1.${lvl}a): khai thác học liệu số (${tools.digitalTools[0]}) hỗ trợ trực quan hóa nội dung trọng tâm.`
+          : 'Học sinh tự lực tìm hiểu SGK, thảo luận để chiếm lĩnh kiến thức cốt lõi và quy trình giải quyết vấn đề trọng tâm.',
+        content: useNls('hinh_thanh_kien_thuc')
+          ? isMath12Sample
+            ? 'HS hoàn thành Phiếu học tập số 1 trên giấy, kết hợp quan sát/kiểm chứng nhanh đồ thị hàm số $y = x^3 - 3x + 2$ trên GeoGebra.'
+            : `HS thực hiện Phiếu học tập số 1 theo nhóm, kết hợp khai thác nhẹ nhàng học liệu số (${tools.digitalTools[0]}) theo hướng dẫn của GV.`
+          : isMath12Sample
+          ? 'HS nghiên cứu SGK theo nhóm, hoàn thành Phiếu học tập số 1 về sơ đồ 4 bước khảo sát hàm số và trực tiếp thực hành xét $y = x^3 - 3x + 2$ trên bảng nhóm.'
+          : `HS đọc SGK kết hợp làm việc nhóm hoàn thành Phiếu học tập số 1 trên giấy để rút ra kiến thức trọng tâm bài "${defaultTitle}".`,
+        products: 'Nội dung hoàn chỉnh trên Phiếu học tập số 1 và phần ghi chép kiến thức trọng tâm trong vở.',
         organization: {
-          transfer: 'GV chia lớp thành 4–6 nhóm, phát Phiếu học tập số 1 và cung cấp mã QR/link mở công cụ số.',
-          execution: 'Các nhóm thao tác mô phỏng/tài liệu số, ghi chép kết quả vào phiếu học tập.',
-          reporting: 'Đại diện 2 nhóm trình bày kết quả; nhóm khác nhận xét, chất vấn.',
-          conclusion: 'GV nhận xét quá trình khai thác dữ liệu số và chốt quy trình kiến thức chuẩn.',
+          transfer: useNls('hinh_thanh_kien_thuc')
+            ? 'GV chia lớp theo nhóm, phát Phiếu học tập số 1 trên giấy và hướng dẫn mở ngắn học liệu số minh họa.'
+            : 'GV chia lớp thành 4–6 nhóm, phát Phiếu học tập số 1 bằng giấy và hướng dẫn HS khai thác SGK.',
+          execution: useNls('hinh_thanh_kien_thuc')
+            ? 'HS thảo luận nhóm hoàn thành phiếu giấy, sử dụng công cụ số đối chiếu điểm nhấn trọng tâm trong 6–8 phút.'
+            : 'Các nhóm đọc SGK, thảo luận sôi nổi và ghi kết quả vào phiếu học tập / bảng phụ.',
+          reporting: 'Đại diện 1–2 nhóm lên bảng trình bày; các nhóm khác nhận xét, đặt câu hỏi phản biện.',
+          conclusion: 'GV nhận xét, sửa sai sót (nếu có) và chốt kiến thức cốt lõi cho cả lớp ghi vở.',
         },
       },
       {
@@ -800,18 +991,26 @@ export function createStarterLessonPlan5512(params: {
         activityType: 'luyen_tap',
         title: 'Hoạt động 3: Luyện tập',
         durationMinutes: Math.round(periods * 14),
-        hasDigitalIntegration: true,
-        digitalCompetencyTag: `2.2.${lvl}b`,
-        objectives: `Củng cố kiến thức vừa học qua hệ thống bài tập phân hóa; rèn Năng lực số (2.2.${lvl}b): chia sẻ kết quả qua nền tảng số.`,
-        content: isMath12Sample
-          ? 'HS thực hành giải bài tập khảo sát hàm số $y = \\frac{2x-1}{x+1}$ và hoàn thành 5 câu Quizizz củng cố.'
-          : 'HS giải các câu hỏi luyện tập theo mức độ Biết – Hiểu – Vận dụng và tải ảnh bài làm/phiếu lên Padlet.',
-        products: 'Lời giải chuẩn xác của học sinh và kết quả chấm tự động trên Quizizz/Padlet.',
+        hasDigitalIntegration: useNls('luyen_tap'),
+        digitalCompetencyTag: useNls('luyen_tap') ? `5.2.${lvl}a` : '',
+        objectives: useNls('luyen_tap')
+          ? `Củng cố kiến thức qua bài tập trọng tâm trên lớp; rèn Năng lực số (5.2.${lvl}a): sử dụng công cụ số kiểm chứng nhanh kết quả hoặc làm bài trắc nghiệm củng cố ngắn.`
+          : 'Củng cố kiến thức và rèn kĩ năng trình bày bài giải chuẩn xác thông qua hệ thống bài tập trên lớp.',
+        content: useNls('luyen_tap')
+          ? isMath12Sample
+            ? 'HS giải tay vào vở bài tập khảo sát hàm số $y = \\frac{2x-1}{x+1}$, sau đó dùng GeoGebra/Desmos đối chiếu nhanh hình dáng đồ thị và kiểm tra kiến thức qua 3–4 câu hỏi nhanh.'
+            : `HS hoàn thành các bài tập củng cố trên vở/phiếu, sau đó kiểm chứng nhanh hoặc phản hồi đáp án ngắn bằng công cụ số (${tools.digitalTools[0]}).`
+          : isMath12Sample
+          ? 'HS thực hành giải trực tiếp các bài tập phân mức Biết – Hiểu (tập xác định, tiệm cận, bảng biến thiên và đồ thị $y = \\frac{2x-1}{x+1}$) vào vở và trình bày trên bảng.'
+          : 'HS giải các bài tập củng cố phân hóa từ cơ bản đến nâng cao trong vở bài tập và chữa bài trực tiếp trên bảng.',
+        products: 'Lời giải chuẩn xác trong vở ghi, bài làm trên bảng của học sinh.',
         organization: {
-          transfer: 'GV giao bộ bài tập luyện tập trên màn hình/phiếu học tập kèm đường dẫn Quizizz hoặc Padlet.',
-          execution: 'HS làm việc cá nhân trước, sau đó kiểm tra chéo theo cặp và phản hồi trên nền tảng.',
-          reporting: 'GV chiếu một số bài làm tiêu biểu trên Padlet để cả lớp nhận xét lỗi sai thường gặp.',
-          conclusion: 'GV tổng kết phương pháp giải nhanh, lưu ý kỹ thuật trình bày.',
+          transfer: 'GV giao hệ thống bài tập trọng tâm và hướng dẫn học sinh làm việc cá nhân / theo cặp.',
+          execution: useNls('luyen_tap')
+            ? 'HS trình bày lời giải ra vở trước, rồi đối chiếu nhanh kết quả bằng công cụ số theo hướng dẫn của GV.'
+            : 'HS làm việc cá nhân vào vở; GV mời 2 HS lên bảng trình bày lời giải chi tiết.',
+          reporting: 'Cả lớp đối chiếu bài giải trên bảng, chỉ ra lỗi sai thường gặp để rút kinh nghiệm.',
+          conclusion: 'GV chấm/nhận xét, tổng kết phương pháp giải chuẩn và lưu ý các lỗi dễ mắc.',
         },
       },
       {
@@ -820,16 +1019,20 @@ export function createStarterLessonPlan5512(params: {
         activityType: 'van_dung',
         title: 'Hoạt động 4: Vận dụng',
         durationMinutes: Math.round(periods * 8),
-        hasDigitalIntegration: true,
-        digitalCompetencyTag: `3.1.${lvl}a, 5.2.${lvl}a`,
-        objectives: `Vận dụng kiến thức giải quyết tình huống thực tế; rèn Năng lực số (3.1.${lvl}a): tạo sản phẩm học tập số.`,
-        content: 'Nhóm học sinh xây dựng sản phẩm số ngắn (infographic Canva hoặc mô hình trình chiếu kết quả thực tế) và đánh giá theo Rubric.',
-        products: 'Sản phẩm số của nhóm nộp trực tuyến kèm phần tự đánh giá theo bảng kiểm.',
+        hasDigitalIntegration: useNls('van_dung'),
+        digitalCompetencyTag: useNls('van_dung') ? `2.2.${lvl}b` : '',
+        objectives: useNls('van_dung')
+          ? `Vận dụng kiến thức giải quyết tình huống thực tế; lồng ghép Năng lực số (2.2.${lvl}b): tra cứu tư liệu thực tiễn có chọn lọc và chia sẻ kết quả ngắn gọn.`
+          : 'Vận dụng kiến thức vừa học để giải quyết tình huống thực tế hoặc bài toán mở rộng liên hệ đời sống.',
+        content: useNls('van_dung')
+          ? `HS phân tích tình huống thực tiễn gắn với bài "${defaultTitle}", có thể tra cứu thêm 1–2 số liệu thực tế xác thực và chia sẻ ngắn gọn sản phẩm/kết luận nhóm.`
+          : `HS vận dụng kiến thức đã học giải quyết bài tập tình huống thực tế ngắn về "${defaultTitle}" (trình bày miệng hoặc ghi nhanh vào phiếu).`,
+        products: 'Phương án giải quyết tình huống thực tiễn của học sinh.',
         organization: {
-          transfer: 'GV giao nhiệm vụ vận dụng gắn với thực tiễn địa phương và phổ biến Rubric đánh giá.',
-          execution: 'HS lập kế hoạch nhóm, bắt đầu phác thảo trên lớp và hoàn thiện tại nhà (nếu cần).',
-          reporting: 'Nhóm nộp link sản phẩm lên Padlet/LMS và thuyết trình tóm tắt.',
-          conclusion: 'GV đánh giá theo Rubric, khen thưởng nhóm làm việc sáng tạo và dặn dò bài mới.',
+          transfer: 'GV nêu tình huống thực tế ngắn gọn và giao yêu cầu thực hiện trong những phút cuối tiết (hoặc mở rộng về nhà).',
+          execution: 'HS trao đổi nhanh theo cặp/nhóm để đề xuất hướng giải quyết.',
+          reporting: 'GV gọi đại diện 1–2 HS trình bày hướng giải quyết ngắn gọn trên lớp.',
+          conclusion: 'GV nhận xét, chốt ý nghĩa thực tiễn của bài học và dặn dò nhiệm vụ về nhà.',
         },
       },
     ],
@@ -837,28 +1040,31 @@ export function createStarterLessonPlan5512(params: {
       {
         id: 'app-1',
         title: 'Phụ lục 1: Phiếu học tập số 1',
-        purpose: 'Hỗ trợ học sinh thực hành khám phá kiến thức ở Hoạt động 2.',
-        columns: ['STT', 'Nhiệm vụ học tập', 'Gợi ý sử dụng công cụ số', 'Kết quả nhóm'],
+        purpose: 'Phục vụ học sinh thảo luận nhóm tìm hiểu kiến thức ở Hoạt động 2.',
+        columns: ['STT', 'Nhiệm vụ học tập', 'Yêu cầu cần đạt', 'Kết quả thực hiện của HS/Nhóm'],
         rows: [
-          ['1', 'Quan sát dữ liệu và mô tả hiện tượng/đặc điểm chính của bài học.', tools.digitalTools[0], ''],
-          ['2', 'Rút ra kết luận tổng quát và đối chiếu với kiến thức SGK.', 'Ghi chú nhóm / Padlet', ''],
+          ['1', 'Đọc SGK và tóm tắt nội dung/khái niệm trọng tâm.', 'Chính xác, đầy đủ ý chính.', ''],
+          ['2', 'Thực hiện ví dụ minh họa và rút ra nhận xét.', 'Trình bày rõ từng bước.', ''],
         ],
         bodyText: '',
       },
-      {
-        id: 'app-2',
-        title: 'Phụ lục 2: Rubric đánh giá sản phẩm số của học sinh (Thông tư 02/2025/TT-BGDĐT)',
-        purpose: 'Đánh giá sản phẩm số của học sinh ở Hoạt động 4.',
-        columns: ['Tiêu chí đánh giá', 'Mức Tốt (8–10đ)', 'Mức Đạt (5–7đ)', 'Cần cố gắng (<5đ)'],
-        rows: [
-          ['1. Tính chính xác kiến thức', 'Đúng hoàn toàn, lập luận khoa học.', 'Đúng phần lớn, còn vài thiếu sót nhỏ.', 'Còn sai kiến thức cơ bản.'],
-          [`2. Kĩ năng số (${lvl})`, 'Khai thác công cụ số thành thạo, trình bày đẹp, ghi rõ nguồn.', 'Sử dụng được công cụ ở mức cơ bản.', 'Thao tác rời rạc, chưa đảm bảo bản quyền nguồn.'],
-          ['3. Hợp tác & Thuyết trình', 'Phân công hợp lí, trình bày tự tin.', 'Có hợp tác nhóm, trình bày đủ ý.', 'Thiếu gắn kết khi báo cáo.'],
-        ],
-        bodyText: '',
-      },
+      ...(digitalLevel === 'chuyen_sau' && selectedSet.size > 0
+        ? [
+            {
+              id: 'app-2',
+              title: 'Phụ lục 2: Bảng kiểm nhanh đánh giá sản phẩm tích hợp Năng lực số (TT 02/2025)',
+              purpose: 'Đánh giá ngắn gọn hiệu quả ứng dụng công cụ số tại hoạt động đã chọn.',
+              columns: ['Tiêu chí đánh giá', 'Mức Tốt', 'Mức Đạt', 'Cần lưu ý'],
+              rows: [
+                ['1. Nội dung chuyên môn', 'Chính xác kiến thức bài học.', 'Cơ bản đúng trọng tâm.', 'Còn nhầm kiến thức.'],
+                [`2. Kĩ năng số (${lvl})`, 'Thao tác công cụ số đúng mục tiêu, an toàn.', 'Thực hiện được ở mức cơ bản.', 'Cần GV hỗ trợ thêm.'],
+              ],
+              bodyText: '',
+            },
+          ]
+        : []),
     ],
-    homework: `Hoàn thiện sản phẩm số nộp lên nền tảng lớp học và ôn tập kiến thức bài "${defaultTitle}".`,
+    homework: `Ôn lại nội dung trọng tâm bài "${defaultTitle}", làm đầy đủ bài tập SGK/SBT và chuẩn bị bài học tiếp theo.`,
   });
 }
 
