@@ -6,13 +6,21 @@ import {
 } from '@/lib/adminAuth';
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
 import { buildGeminiErrorPayload } from '@/lib/geminiError';
-import { generateLessonPlan5512WithGemini } from '@/lib/geminiLessonPlan5512';
+import {
+  generateLessonPlan5512WithGemini,
+  generateLessonPlanOutlineWithGemini,
+  generateLessonPlanPeriodBatchWithGemini,
+  type LessonPeriodOutlineItem,
+} from '@/lib/geminiLessonPlan5512';
 import {
   normalizeLessonPlan5512,
   type DigitalIntegrationLevel,
+  type DigitalScopeMode,
   type EducationLevel,
+  type InclusiveDisabilityType,
   type LessonActivityType,
   type LessonPlan5512Document,
+  type LessonPlanType,
 } from '@/lib/lessonPlan5512';
 import { isNeonConfigured } from '@/lib/neon';
 import {
@@ -88,23 +96,33 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const body = (await request.json().catch(() => ({}))) as {
-      action?: 'generate' | 'save';
+      action?: 'generate' | 'generate_outline' | 'generate_period_batch' | 'save';
       promptText?: string;
       educationLevel?: EducationLevel;
       grade?: number;
       subject?: string;
       lessonTitle?: string;
       periods?: number;
+      lessonPlanType?: LessonPlanType;
+      inclusiveDisabilities?: InclusiveDisabilityType[];
+      inclusiveNote?: string;
       digitalLevel?: DigitalIntegrationLevel;
+      digitalScope?: DigitalScopeMode;
+      digitalPeriodNumbers?: number[];
+      digitalPeriodActivities?: Record<number, LessonActivityType[]>;
       digitalActivities?: LessonActivityType[];
       schoolName?: string;
       departmentName?: string;
       teacherName?: string;
       geminiApiKey?: string;
       lessonPlan?: Partial<LessonPlan5512Document>;
+      outlinePlan?: Partial<LessonPlan5512Document>;
+      periodOutlines?: LessonPeriodOutlineItem[];
+      startPeriod?: number;
+      endPeriod?: number;
     };
 
-    const action = body.action === 'save' ? 'save' : 'generate';
+    const action = body.action || 'generate';
 
     if (action === 'save') {
       const session = await resolveSession(request);
@@ -139,7 +157,6 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // action === 'generate'
     const auth = await authenticateTeacherAiRequest(request, body.geminiApiKey);
     if (!auth.ok) return auth.response;
 
@@ -151,14 +168,27 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const result = await generateLessonPlan5512WithGemini({
+    const commonInput = {
       promptText,
       educationLevel: body.educationLevel,
       grade: body.grade,
       subject: body.subject,
       lessonTitle: body.lessonTitle,
       periods: body.periods,
+      lessonPlanType: body.lessonPlanType,
+      inclusiveDisabilities: Array.isArray(body.inclusiveDisabilities)
+        ? body.inclusiveDisabilities
+        : undefined,
+      inclusiveNote: body.inclusiveNote,
       digitalLevel: body.digitalLevel,
+      digitalScope: body.digitalScope,
+      digitalPeriodNumbers: Array.isArray(body.digitalPeriodNumbers)
+        ? body.digitalPeriodNumbers
+        : undefined,
+      digitalPeriodActivities:
+        body.digitalPeriodActivities && typeof body.digitalPeriodActivities === 'object'
+          ? body.digitalPeriodActivities
+          : undefined,
       digitalActivities: Array.isArray(body.digitalActivities) ? body.digitalActivities : undefined,
       schoolName: body.schoolName,
       departmentName: body.departmentName,
@@ -167,7 +197,41 @@ export async function POST(request: NextRequest) {
       apiKey: auth.clientApiKey,
       apiKeys: auth.clientApiKeys,
       allowSystemKeyFallback: auth.session.role === 'super_admin',
-    });
+    };
+
+    if (action === 'generate_outline') {
+      const result = await generateLessonPlanOutlineWithGemini(commonInput);
+      return NextResponse.json({
+        success: true,
+        outlinePlan: result.outlinePlan,
+        periodOutlines: result.periodOutlines,
+        modelUsed: result.modelUsed,
+      });
+    }
+
+    if (action === 'generate_period_batch') {
+      if (!body.outlinePlan || !Array.isArray(body.periodOutlines)) {
+        return NextResponse.json(
+          { error: 'Thiếu dữ liệu khung phân phối tiết (outlinePlan / periodOutlines).' },
+          { status: 400 }
+        );
+      }
+      const result = await generateLessonPlanPeriodBatchWithGemini({
+        ...commonInput,
+        outlinePlan: body.outlinePlan,
+        periodOutlines: body.periodOutlines,
+        startPeriod: Number(body.startPeriod) || 1,
+        endPeriod: Number(body.endPeriod) || Number(body.startPeriod) || 1,
+      });
+      return NextResponse.json({
+        success: true,
+        periodPlans: result.periodPlans,
+        modelUsed: result.modelUsed,
+      });
+    }
+
+    // action === 'generate'
+    const result = await generateLessonPlan5512WithGemini(commonInput);
 
     return NextResponse.json({
       success: true,

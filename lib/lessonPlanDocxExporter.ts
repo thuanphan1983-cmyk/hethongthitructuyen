@@ -686,11 +686,84 @@ export function buildSafeLessonPlanDocxFilename(doc: LessonPlan5512Document): st
   return `giao-an-${normalized || 'cv5512-nang-luc-so'}.docx`;
 }
 
+function appendActivityBlocksToDocx(
+  children: Array<Paragraph | Table>,
+  act: LessonActivity5512
+): void {
+  const digitalSuffix =
+    act.hasDigitalIntegration && act.digitalCompetencyTag
+      ? ` [Tích hợp NLS: ${act.digitalCompetencyTag}]`
+      : act.hasDigitalIntegration
+      ? ' [Có tích hợp Năng lực số]'
+      : '';
+  children.push(
+    new Paragraph({
+      spacing: { before: 110, after: 40 },
+      children: [
+        textRun(`${act.title} (${act.durationMinutes} phút)`, {
+          bold: true,
+          size: BODY_FONT_SIZE,
+        }),
+        ...(digitalSuffix
+          ? [textRun(digitalSuffix, { bold: true, italics: true, size: 24, color: '1D4ED8' })]
+          : []),
+      ],
+    })
+  );
+
+  children.push(
+    ...buildRichMathParagraphs(act.objectives, {
+      prefixRuns: [textRun('a) Mục tiêu: ', { bold: true, size: BODY_FONT_SIZE })],
+      indentLeftTwips: 160,
+    }),
+    ...buildRichMathParagraphs(act.content, {
+      prefixRuns: [textRun('b) Nội dung: ', { bold: true, size: BODY_FONT_SIZE })],
+      indentLeftTwips: 160,
+    }),
+    ...buildRichMathParagraphs(act.products, {
+      prefixRuns: [textRun('c) Sản phẩm: ', { bold: true, size: BODY_FONT_SIZE })],
+      indentLeftTwips: 160,
+    })
+  );
+
+  if (act.inclusiveSupport) {
+    children.push(
+      ...buildRichMathParagraphs(act.inclusiveSupport, {
+        prefixRuns: [
+          textRun('Điều chỉnh / Hỗ trợ HS hòa nhập: ', {
+            bold: true,
+            italics: true,
+            size: BODY_FONT_SIZE,
+            color: '0F766E',
+          }),
+        ],
+        indentLeftTwips: 160,
+      })
+    );
+  }
+
+  children.push(
+    new Paragraph({
+      indent: { left: 160 },
+      spacing: { before: 40, after: 40 },
+      children: [textRun('d) Tổ chức thực hiện:', { bold: true, size: BODY_FONT_SIZE })],
+    }),
+    buildActivityOrganizationTable(act)
+  );
+}
+
 export async function generateLessonPlan5512DocxBuffer(
   rawDoc: LessonPlan5512Document
 ): Promise<Buffer> {
   const docModel = normalizeLessonPlan5512(rawDoc);
   const children: Array<Paragraph | Table> = [];
+
+  const planHeading =
+    docModel.lessonPlanType === 'specialized_topic'
+      ? 'KẾ HOẠCH BÀI DẠY CHUYÊN ĐỀ HỌC TẬP'
+      : docModel.lessonPlanType === 'inclusive_education'
+      ? 'KẾ HOẠCH BÀI DẠY (GIÁO DỤC HÒA NHẬP)'
+      : 'KẾ HOẠCH BÀI DẠY';
 
   // 1. Tiêu ngữ & Thông tin hành chính
   children.push(buildAdminHeaderTable(docModel));
@@ -699,7 +772,7 @@ export async function generateLessonPlan5512DocxBuffer(
     new Paragraph({
       alignment: AlignmentType.CENTER,
       spacing: { before: 160, after: 40 },
-      children: [textRun('KẾ HOẠCH BÀI DẠY', { bold: true, size: 28 })],
+      children: [textRun(planHeading, { bold: true, size: 28 })],
     }),
     new Paragraph({
       alignment: AlignmentType.CENTER,
@@ -711,26 +784,42 @@ export async function generateLessonPlan5512DocxBuffer(
       spacing: { before: 10, after: 20 },
       children: [
         textRun(
-          `Môn học/Hoạt động giáo dục: ${docModel.subject}; Lớp: ${docModel.grade} (${docModel.educationLevel})`,
+          `Môn học/Hoạt động giáo dục: ${docModel.subject}; Lớp: ${docModel.grade} (${docModel.educationLevel}) · Bộ sách: ${docModel.bookSeries}`,
           { italics: true, size: BODY_FONT_SIZE }
         ),
       ],
     }),
     new Paragraph({
       alignment: AlignmentType.CENTER,
-      spacing: { before: 10, after: 100 },
+      spacing: { before: 10, after: docModel.knttAlignmentNote ? 20 : 100 },
       children: [
         textRun(
           docModel.objectives.digitalCompetencies.length > 0
             ? `Thời gian thực hiện: ${docModel.durationText} · Năng lực số chọn lọc (${
                 docModel.digitalLevel === 'chuyen_sau' ? 'Chuyên sâu' : 'Nhẹ nhàng, tự nhiên'
               } · TT 02/2025/TT-BGDĐT)`
-            : `Thời gian thực hiện: ${docModel.durationText} · Giáo án chuẩn Công văn 5512`,
+            : `Thời gian thực hiện: ${docModel.durationText} · Giáo án dạy học trực tiếp chuẩn Công văn 5512`,
           { italics: true, size: BODY_FONT_SIZE }
         ),
       ],
     })
   );
+
+  if (docModel.knttAlignmentNote) {
+    children.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 10, after: 100 },
+        children: [
+          textRun(`Đối chiếu SGK Kết nối tri thức: ${docModel.knttAlignmentNote}`, {
+            italics: true,
+            size: 22,
+            color: '0F766E',
+          }),
+        ],
+      })
+    );
+  }
 
   // I. MỤC TIÊU
   children.push(
@@ -822,6 +911,29 @@ export async function generateLessonPlan5512DocxBuffer(
     children.push(...buildRichMathParagraphs(`- ${item}`, { indentLeftTwips: 240 }));
   });
 
+  if (
+    docModel.lessonPlanType === 'inclusive_education' &&
+    docModel.objectives.inclusiveObjectives &&
+    docModel.objectives.inclusiveObjectives.length > 0
+  ) {
+    children.push(
+      new Paragraph({
+        spacing: { before: 80, after: 30 },
+        children: [
+          textRun('4. Mục tiêu điều chỉnh dành cho học sinh khuyết tật (Giáo dục hòa nhập)', {
+            bold: true,
+            italics: true,
+            size: BODY_FONT_SIZE,
+            color: '0F766E',
+          }),
+        ],
+      })
+    );
+    docModel.objectives.inclusiveObjectives.forEach((item) => {
+      children.push(...buildRichMathParagraphs(`- ${item}`, { indentLeftTwips: 240 }));
+    });
+  }
+
   // II. THIẾT BỊ DẠY HỌC VÀ HỌC LIỆU
   children.push(
     new Paragraph({
@@ -839,49 +951,44 @@ export async function generateLessonPlan5512DocxBuffer(
     })
   );
 
-  docModel.activities.forEach((act) => {
-    const digitalSuffix =
-      act.hasDigitalIntegration && act.digitalCompetencyTag
-        ? ` [Tích hợp NLS: ${act.digitalCompetencyTag}]`
-        : act.hasDigitalIntegration
-        ? ' [Có tích hợp Năng lực số]'
-        : '';
-    children.push(
-      new Paragraph({
-        spacing: { before: 120, after: 40 },
-        children: [
-          textRun(`${act.title} (${act.durationMinutes} phút)`, {
-            bold: true,
-            size: BODY_FONT_SIZE,
-          }),
-          ...(digitalSuffix
-            ? [textRun(digitalSuffix, { bold: true, italics: true, size: 24, color: '1D4ED8' })]
-            : []),
-        ],
-      })
-    );
-
-    children.push(
-      ...buildRichMathParagraphs(act.objectives, {
-        prefixRuns: [textRun('a) Mục tiêu: ', { bold: true, size: BODY_FONT_SIZE })],
-        indentLeftTwips: 160,
-      }),
-      ...buildRichMathParagraphs(act.content, {
-        prefixRuns: [textRun('b) Nội dung: ', { bold: true, size: BODY_FONT_SIZE })],
-        indentLeftTwips: 160,
-      }),
-      ...buildRichMathParagraphs(act.products, {
-        prefixRuns: [textRun('c) Sản phẩm: ', { bold: true, size: BODY_FONT_SIZE })],
-        indentLeftTwips: 160,
-      }),
-      new Paragraph({
-        indent: { left: 160 },
-        spacing: { before: 40, after: 40 },
-        children: [textRun('d) Tổ chức thực hiện:', { bold: true, size: BODY_FONT_SIZE })],
-      }),
-      buildActivityOrganizationTable(act)
-    );
-  });
+  if (docModel.periodPlans && docModel.periodPlans.length > 0) {
+    docModel.periodPlans.forEach((sec, pIdx) => {
+      const cleanPeriodHeading = sec.periodTitle.replace(/^Tiết\s*\d+\s*:?\s*/i, '').trim();
+      const nlsPeriodBadge =
+        sec.hasDigitalIntegration && sec.digitalCompetencyTag
+          ? ` [NLS: ${sec.digitalCompetencyTag}]`
+          : sec.hasDigitalIntegration
+          ? ' [Có tích hợp NLS]'
+          : ' [Dạy trực tiếp]';
+      children.push(
+        new Paragraph({
+          spacing: { before: pIdx === 0 ? 60 : 180, after: 40 },
+          children: [
+            textRun(
+              `TIẾT ${sec.periodNumber}: ${cleanPeriodHeading || docModel.title} (${sec.durationMinutes} phút)`,
+              { bold: true, size: 26, color: '065F46' }
+            ),
+            textRun(nlsPeriodBadge, {
+              italics: true,
+              size: 22,
+              color: sec.hasDigitalIntegration ? '1D4ED8' : '475569',
+            }),
+          ],
+        })
+      );
+      if (sec.mainFocus) {
+        children.push(
+          ...buildRichMathParagraphs(sec.mainFocus, {
+            prefixRuns: [textRun('Trọng tâm tiết học: ', { bold: true, italics: true, size: BODY_FONT_SIZE })],
+            indentLeftTwips: 120,
+          })
+        );
+      }
+      sec.activities.forEach((act) => appendActivityBlocksToDocx(children, act));
+    });
+  } else {
+    docModel.activities.forEach((act) => appendActivityBlocksToDocx(children, act));
+  }
 
   // IV. PHỤ LỤC
   if (docModel.appendices.length > 0) {

@@ -4,20 +4,25 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
+  BookOpen,
   BookOpenCheck,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   Edit3,
   Eye,
   FolderOpen,
   Laptop,
+  Layers,
   Loader2,
   Plus,
   Rocket,
   Save,
   Sparkles,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { MathRenderer } from './MathRenderer';
 import { useSupabase } from './SupabaseProvider';
@@ -29,7 +34,10 @@ import {
 import {
   DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES,
   DIGITAL_COMPETENCY_DOMAINS_TT02_2025,
+  INCLUSIVE_DISABILITY_META,
   LESSON_ACTIVITY_META,
+  LESSON_PLAN_TYPE_META,
+  MAX_LESSON_PERIODS,
   PREFILLED_LESSON_PLAN_STORAGE_KEY,
   THCS_GRADES,
   THPT_GRADES,
@@ -43,38 +51,43 @@ import {
   normalizeLessonSubjectForLevel,
   serializeLessonPlanForExamCreation,
   type DigitalIntegrationLevel,
+  type DigitalScopeMode,
   type EducationLevel,
+  type InclusiveDisabilityType,
+  type LessonActivity5512,
   type LessonActivityType,
+  type LessonPeriodSection,
   type LessonPlan5512Document,
+  type LessonPlanType,
 } from '@/lib/lessonPlan5512';
 
 const LOCAL_LESSON_PLANS_KEY = 'exam_system_saved_lesson_plans_5512_v1';
 
 const LESSON_SAMPLE_CHIPS = [
   {
-    label: 'Toán 12 · 1 tiết (Luyện tập GeoGebra)',
+    label: 'Toán 12 KNTT · 2 tiết (Khảo sát hàm số)',
     prompt:
-      'Soạn giáo án Toán 12 bài Khảo sát sự biến thiên và vẽ đồ thị hàm số, 1 tiết, lồng ghép nhẹ nhàng GeoGebra ở hoạt động Luyện tập.',
+      'Soạn giáo án Toán 12 SGK Kết nối tri thức bài Khảo sát sự biến thiên và vẽ đồ thị của một số hàm số, 2 tiết, lồng ghép nhẹ nhàng GeoGebra ở hoạt động Luyện tập.',
   },
   {
-    label: 'KHTN 8 · 1 tiết (Phản ứng hóa học)',
+    label: 'Chủ đề 6 tiết · Toán 11 KNTT (Cả bài)',
     prompt:
-      'Giáo án KHTN 8 bài Phản ứng hóa học và năng lượng của phản ứng, 1 tiết, tích hợp nhẹ nhàng mô phỏng PhET ở Hình thành kiến thức.',
+      'Soạn kế hoạch bài dạy chủ đề Hàm số lượng giác và phương trình lượng giác Toán 11 SGK Kết nối tri thức, 6 tiết, phân bổ nhẹ nhàng Năng lực số cả bài.',
   },
   {
-    label: 'Sử & Địa 9 · 1 tiết (Vận dụng bản đồ số)',
+    label: 'Chuyên đề học tập · Toán 10 KNTT (4 tiết)',
     prompt:
-      'Kế hoạch bài dạy Lịch sử và Địa lí 9 bài Vùng kinh tế trọng điểm, 1 tiết, lồng ghép bản đồ số Google Earth ở hoạt động Vận dụng.',
+      'Soạn giáo án Chuyên đề học tập Toán 10 Kết nối tri thức chủ đề Hệ phương trình bậc nhất ba ẩn, 4 tiết, lồng ghép GeoGebra ở Luyện tập.',
   },
   {
-    label: 'Ngữ văn 11 · 1 tiết (Nghị luận XH)',
+    label: 'Giáo dục hòa nhập · KHTN 8 KNTT (2 tiết)',
     prompt:
-      'Soạn kế hoạch bài dạy Ngữ văn 11 bài Đọc hiểu văn bản nghị luận xã hội, 1 tiết, lồng ghép nhẹ nhàng công cụ số ở hoạt động Khởi động.',
+      'Soạn giáo án Giáo dục hòa nhập (có học sinh khuyết tật trí tuệ / học tập) môn KHTN 8 Kết nối tri thức bài Phản ứng hóa học và năng lượng của phản ứng, 2 tiết.',
   },
   {
-    label: 'Tiếng Anh 10 · 1 tiết (Đọc & Nói)',
+    label: 'Sử & Địa 9 KNTT · 1 tiết (Bản đồ số)',
     prompt:
-      'Soạn giáo án Tiếng Anh 10 Unit Family Life (Reading & Speaking), 1 tiết, tích hợp nhẹ nhàng Quizizz ở hoạt động Luyện tập.',
+      'Kế hoạch bài dạy Lịch sử và Địa lí 9 Kết nối tri thức, 1 tiết, lồng ghép bản đồ số Google Earth ở hoạt động Vận dụng.',
   },
 ];
 
@@ -91,20 +104,31 @@ export function LessonPlanWorkspace() {
 
   // Trạng thái bộ lọc & Prompt
   const [promptText, setPromptText] = useState(
-    'Soạn giáo án Toán 12 bài Khảo sát sự biến thiên và vẽ đồ thị hàm số, 1 tiết, lồng ghép nhẹ nhàng GeoGebra ở hoạt động Luyện tập.'
+    'Soạn giáo án Toán 12 SGK Kết nối tri thức bài Khảo sát sự biến thiên và vẽ đồ thị của một số hàm số, 2 tiết, lồng ghép nhẹ nhàng GeoGebra ở hoạt động Luyện tập.'
   );
   const [autoDetectPrompt, setAutoDetectPrompt] = useState(true);
   const [educationLevel, setEducationLevel] = useState<EducationLevel>('THPT');
   const [grade, setGrade] = useState<number>(12);
   const [subject, setSubject] = useState<string>('Toán học');
   const [lessonTitle, setLessonTitle] = useState<string>(
-    'Khảo sát sự biến thiên và vẽ đồ thị hàm số'
+    'Khảo sát sự biến thiên và vẽ đồ thị của một số hàm số'
   );
-  const [periods, setPeriods] = useState<number>(1);
+  const [periods, setPeriods] = useState<number>(2);
+  const [lessonPlanType, setLessonPlanType] = useState<LessonPlanType>('standard');
+  const [inclusiveDisabilities, setInclusiveDisabilities] = useState<InclusiveDisabilityType[]>([
+    'tri_tue',
+  ]);
+  const [inclusiveNote, setInclusiveNote] = useState<string>('');
   const [digitalLevel, setDigitalLevel] = useState<DigitalIntegrationLevel>('co_ban');
+  const [digitalScope, setDigitalScope] = useState<DigitalScopeMode>('whole_lesson');
+  const [digitalPeriodNumbers, setDigitalPeriodNumbers] = useState<number[]>([1, 2]);
+  const [digitalPeriodActivities, setDigitalPeriodActivities] = useState<
+    Record<number, LessonActivityType[]>
+  >({});
   const [digitalActivities, setDigitalActivities] = useState<LessonActivityType[]>([
     ...DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES,
   ]);
+  const [showPerPeriodCustomize, setShowPerPeriodCustomize] = useState(false);
 
   const [schoolName, setSchoolName] = useState('TRƯỜNG THPT ..............................');
   const [departmentName, setDepartmentName] = useState('TỔ CHUYÊN MÔN TOÁN – TIN');
@@ -115,18 +139,24 @@ export function LessonPlanWorkspace() {
       educationLevel: 'THPT',
       grade: 12,
       subject: 'Toán học',
-      title: 'Khảo sát sự biến thiên và vẽ đồ thị hàm số',
-      periods: 1,
+      title: 'Khảo sát sự biến thiên và vẽ đồ thị của một số hàm số',
+      periods: 2,
+      lessonPlanType: 'standard',
       digitalLevel: 'co_ban',
+      digitalScope: 'whole_lesson',
+      digitalPeriodNumbers: [1, 2],
       digitalActivities: DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES,
     })
   );
 
   const [viewMode, setViewMode] = useState<'preview' | 'edit'>('preview');
+  const [activePreviewPeriod, setActivePreviewPeriod] = useState<number>(0); // 0 = Tất cả tiết
+  const [activeEditPeriodIdx, setActiveEditPeriodIdx] = useState<number>(0);
   const [showSavedDrawer, setShowSavedDrawer] = useState(false);
   const [savedPlans, setSavedPlans] = useState<LessonPlan5512Document[]>([]);
   const [loadingSaved, setLoadingSaved] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [generatingStatus, setGeneratingStatus] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [exportingDocx, setExportingDocx] = useState(false);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -212,10 +242,97 @@ export function LessonPlanWorkspace() {
     );
   };
 
-  const handleToggleDigitalActivity = (actType: LessonActivityType) => {
+  const handlePeriodsChange = (nextPeriodsRaw: number) => {
+    const nextPeriods = Math.max(1, Math.min(MAX_LESSON_PERIODS, Math.round(nextPeriodsRaw)));
+    setPeriods(nextPeriods);
+    setDigitalPeriodNumbers((prev) => {
+      if (digitalScope === 'none') return [];
+      if (digitalScope === 'whole_lesson') {
+        return Array.from({ length: nextPeriods }, (_, i) => i + 1);
+      }
+      const kept = prev.filter((n) => n >= 1 && n <= nextPeriods);
+      return kept.length > 0 ? kept : [1];
+    });
+    setDigitalPeriodActivities((prev) => {
+      const cleaned: Record<number, LessonActivityType[]> = {};
+      Object.entries(prev).forEach(([k, v]) => {
+        const p = Number(k);
+        if (p >= 1 && p <= nextPeriods) cleaned[p] = v;
+      });
+      return cleaned;
+    });
+  };
+
+  const handleDigitalScopeWholeLesson = () => {
+    const allPeriods = Array.from({ length: periods }, (_, i) => i + 1);
+    setDigitalScope('whole_lesson');
+    setDigitalPeriodNumbers(allPeriods);
     setDigitalActivities((prev) =>
-      prev.includes(actType) ? prev.filter((a) => a !== actType) : [...prev, actType]
+      prev.length > 0 ? prev : [...DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES]
     );
+  };
+
+  const handleDigitalScopeClearAll = () => {
+    setDigitalScope('none');
+    setDigitalPeriodNumbers([]);
+    setDigitalActivities([]);
+    setDigitalPeriodActivities({});
+    setShowPerPeriodCustomize(false);
+  };
+
+  const handleToggleDigitalPeriod = (pNum: number) => {
+    setDigitalPeriodNumbers((prev) => {
+      const exists = prev.includes(pNum);
+      const next = exists
+        ? prev.filter((p) => p !== pNum)
+        : [...prev, pNum].sort((a, b) => a - b);
+      if (next.length === 0) {
+        setDigitalScope('none');
+      } else {
+        setDigitalScope(next.length === periods ? 'whole_lesson' : 'per_period');
+        setDigitalActivities((cur) =>
+          cur.length > 0 ? cur : [...DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES]
+        );
+      }
+      return next;
+    });
+  };
+
+  const handleToggleDigitalActivity = (actType: LessonActivityType) => {
+    setDigitalActivities((prev) => {
+      const next = prev.includes(actType)
+        ? prev.filter((a) => a !== actType)
+        : [...prev, actType];
+      if (next.length === 0) {
+        setDigitalScope('none');
+      } else {
+        if (digitalScope === 'none') {
+          const allP = Array.from({ length: periods }, (_, i) => i + 1);
+          setDigitalPeriodNumbers(allP);
+          setDigitalScope('whole_lesson');
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleTogglePerPeriodActivity = (pNum: number, actType: LessonActivityType) => {
+    setDigitalPeriodActivities((prev) => {
+      const base = prev[pNum] ?? digitalActivities;
+      const next = base.includes(actType)
+        ? base.filter((a) => a !== actType)
+        : [...base, actType];
+      return { ...prev, [pNum]: next };
+    });
+  };
+
+  const handleToggleDisability = (type: InclusiveDisabilityType) => {
+    setInclusiveDisabilities((prev) => {
+      if (prev.includes(type)) {
+        return prev.length > 1 ? prev.filter((d) => d !== type) : prev;
+      }
+      return [...prev, type];
+    });
   };
 
   const handlePromptChange = (val: string) => {
@@ -226,15 +343,22 @@ export function LessonPlanWorkspace() {
         grade,
         subject,
         periods,
+        lessonPlanType,
         digitalLevel,
       });
       setEducationLevel(hints.educationLevel);
       setGrade(hints.grade);
       setSubject(hints.subject);
-      setPeriods(hints.periods);
+      handlePeriodsChange(hints.periods);
+      setLessonPlanType(hints.lessonPlanType);
+      if (hints.inclusiveDisabilities.length > 0) {
+        setInclusiveDisabilities(hints.inclusiveDisabilities);
+      }
       setDigitalLevel(hints.digitalLevel);
       if (hints.digitalActivities && hints.digitalActivities.length > 0) {
         setDigitalActivities(hints.digitalActivities);
+        setDigitalScope('whole_lesson');
+        setDigitalPeriodNumbers(Array.from({ length: hints.periods }, (_, i) => i + 1));
       }
       if (hints.lessonTitle) {
         setLessonTitle(hints.lessonTitle);
@@ -249,7 +373,13 @@ export function LessonPlanWorkspace() {
       subject,
       title: lessonTitle,
       periods,
+      lessonPlanType,
+      inclusiveDisabilities,
+      inclusiveNote,
       digitalLevel,
+      digitalScope,
+      digitalPeriodNumbers,
+      digitalPeriodActivities,
       digitalActivities,
       promptText,
     });
@@ -257,11 +387,13 @@ export function LessonPlanWorkspace() {
     starter.departmentName = departmentName;
     starter.teacherName = teacherName;
     setLessonPlan(starter);
+    setActivePreviewPeriod(0);
+    setActiveEditPeriodIdx(0);
     setNotice({
       type: 'success',
-      text: `Đã nạp khung giáo án mẫu CV 5512 cho ${subject} lớp ${grade} (${periods} tiết · ${
-        digitalActivities.length > 0
-          ? `lồng ghép NLS tại ${digitalActivities.length} hoạt động`
+      text: `Đã nạp khung giáo án mẫu CV 5512 bám sát SGK Kết nối tri thức cho ${subject} lớp ${grade} (${periods} tiết · ${
+        starter.digitalActivities && starter.digitalActivities.length > 0
+          ? `lồng ghép NLS tại ${starter.digitalPeriodNumbers?.length || periods}/${periods} tiết`
           : 'thuần dạy học trực tiếp'
       }).`,
     });
@@ -285,54 +417,171 @@ export function LessonPlanWorkspace() {
     }
 
     setGenerating(true);
+    setGeneratingStatus('Đang chuẩn bị đối chiếu SGK Kết nối tri thức (CT GDPT 2018)...');
     setNotice(null);
-    try {
-      const res = await fetch('/api/lesson-plans', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
-        },
-        body: JSON.stringify({
-          action: 'generate',
-          promptText,
-          educationLevel,
-          grade,
-          subject,
-          lessonTitle,
-          periods,
-          digitalLevel,
-          digitalActivities,
-          schoolName,
-          departmentName,
-          teacherName,
-          geminiApiKey: savedKey || undefined,
-        }),
-      });
 
-      const payload = (await res.json().catch(() => ({}))) as {
-        lessonPlan?: Partial<LessonPlan5512Document>;
+    const reqHeaders = {
+      'Content-Type': 'application/json',
+      ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+    };
+    const commonBody = {
+      promptText,
+      educationLevel,
+      grade,
+      subject,
+      lessonTitle,
+      periods,
+      lessonPlanType,
+      inclusiveDisabilities:
+        lessonPlanType === 'inclusive_education' ? inclusiveDisabilities : undefined,
+      inclusiveNote: lessonPlanType === 'inclusive_education' ? inclusiveNote : undefined,
+      digitalLevel,
+      digitalScope,
+      digitalPeriodNumbers,
+      digitalPeriodActivities,
+      digitalActivities,
+      schoolName,
+      departmentName,
+      teacherName,
+      geminiApiKey: savedKey || undefined,
+    };
+
+    try {
+      if (periods <= 2) {
+        setGeneratingStatus(
+          `AI đang soạn Giáo án ${periods} tiết chuẩn SGK Kết nối tri thức & CV 5512...`
+        );
+        const res = await fetch('/api/lesson-plans', {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify({ action: 'generate', ...commonBody }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as {
+          lessonPlan?: Partial<LessonPlan5512Document>;
+          modelUsed?: string;
+          code?: string;
+          error?: string;
+        };
+
+        if (!res.ok || !payload.lessonPlan) {
+          if (payload.code === 'MISSING_TEACHER_GEMINI_KEY') {
+            openGeminiKeyModal(payload.error);
+          }
+          throw new Error(
+            payload.error ||
+              'Không thể tạo giáo án từ Gemini AI. Vui lòng thử lại sau ít giây.'
+          );
+        }
+
+        const normalized = normalizeLessonPlan5512(payload.lessonPlan);
+        setLessonPlan(normalized);
+        setLessonTitle(normalized.title);
+        setActivePreviewPeriod(0);
+        setActiveEditPeriodIdx(0);
+        setNotice({
+          type: 'success',
+          text: `Đã soạn xong Giáo án 5512 chuẩn SGK Kết nối tri thức (${normalized.subject} · Lớp ${normalized.grade} · ${normalized.periods} tiết, model ${payload.modelUsed || 'gemini-2.5-flash'}). Bạn có thể xem trước, sửa từng tiết và tải Word (.docx).`,
+        });
+        return;
+      }
+
+      // Chuỗi dài 3–10 tiết: lập khung phân phối mạch tiết trước rồi soạn từng đợt 2 tiết để tránh timeout và giữ đủ 4 hoạt động mọi tiết
+      setGeneratingStatus(
+        `Bước 1: Đang đối chiếu SGK Kết nối tri thức & lập khung phân phối ${periods} tiết...`
+      );
+      const outlineRes = await fetch('/api/lesson-plans', {
+        method: 'POST',
+        headers: reqHeaders,
+        body: JSON.stringify({ action: 'generate_outline', ...commonBody }),
+      });
+      const outlinePayload = (await outlineRes.json().catch(() => ({}))) as {
+        outlinePlan?: Partial<LessonPlan5512Document>;
+        periodOutlines?: Array<{ periodNumber: number; periodTitle: string; mainFocus: string }>;
         modelUsed?: string;
         code?: string;
         error?: string;
       };
 
-      if (!res.ok || !payload.lessonPlan) {
-        if (payload.code === 'MISSING_TEACHER_GEMINI_KEY') {
-          openGeminiKeyModal(payload.error);
+      if (!outlineRes.ok || !outlinePayload.outlinePlan || !outlinePayload.periodOutlines) {
+        if (outlinePayload.code === 'MISSING_TEACHER_GEMINI_KEY') {
+          openGeminiKeyModal(outlinePayload.error);
         }
         throw new Error(
-          payload.error ||
-            'Không thể tạo giáo án từ Gemini AI. Vui lòng thử lại sau ít giây.'
+          outlinePayload.error ||
+            'Không thể lập khung phân phối tiết từ Gemini AI. Vui lòng thử lại.'
         );
       }
 
-      const normalized = normalizeLessonPlan5512(payload.lessonPlan);
-      setLessonPlan(normalized);
-      setLessonTitle(normalized.title);
+      const collectedPeriodPlans: LessonPeriodSection[] = [];
+      const usedModels = new Set<string>(
+        outlinePayload.modelUsed ? [outlinePayload.modelUsed] : []
+      );
+
+      for (let startP = 1; startP <= periods; startP += 2) {
+        const endP = Math.min(periods, startP + 1);
+        const labelRange = startP === endP ? `Tiết ${startP}` : `Tiết ${startP}–${endP}`;
+        setGeneratingStatus(
+          `Đang soạn chi tiết ${labelRange}/${periods} (giữ đủ 4 hoạt động chuẩn CV 5512)...`
+        );
+
+        const batchRes = await fetch('/api/lesson-plans', {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify({
+            action: 'generate_period_batch',
+            ...commonBody,
+            outlinePlan: outlinePayload.outlinePlan,
+            periodOutlines: outlinePayload.periodOutlines,
+            startPeriod: startP,
+            endPeriod: endP,
+          }),
+        });
+        const batchPayload = (await batchRes.json().catch(() => ({}))) as {
+          periodPlans?: LessonPeriodSection[];
+          modelUsed?: string;
+          code?: string;
+          error?: string;
+        };
+
+        if (!batchRes.ok || !batchPayload.periodPlans) {
+          if (batchPayload.code === 'MISSING_TEACHER_GEMINI_KEY') {
+            openGeminiKeyModal(batchPayload.error);
+          }
+          throw new Error(
+            batchPayload.error ||
+              `Lỗi khi soạn chi tiết ${labelRange}/${periods}. Vui lòng thử lại.`
+          );
+        }
+
+        collectedPeriodPlans.push(...batchPayload.periodPlans);
+        if (batchPayload.modelUsed) usedModels.add(batchPayload.modelUsed);
+
+        // Cập nhật xem trước từng phần ngay khi xong mỗi đợt tiết
+        setLessonPlan(
+          normalizeLessonPlan5512({
+            ...outlinePayload.outlinePlan,
+            periods,
+            periodPlans: collectedPeriodPlans,
+            modelUsed: Array.from(usedModels).join(' / '),
+          })
+        );
+      }
+
+      const modelSummary = Array.from(usedModels).filter(Boolean).join(' / ') || 'gemini-2.5-flash';
+      const finalized = normalizeLessonPlan5512({
+        ...outlinePayload.outlinePlan,
+        periods,
+        periodPlans: collectedPeriodPlans,
+        modelUsed: modelSummary,
+      });
+      setLessonPlan(finalized);
+      setLessonTitle(finalized.title);
+      setActivePreviewPeriod(0);
+      setActiveEditPeriodIdx(0);
       setNotice({
         type: 'success',
-        text: `Đã soạn xong Giáo án 5512 tích hợp Năng lực số (${normalized.subject} · Lớp ${normalized.grade}, model ${payload.modelUsed || 'Gemini'}). Bạn có thể xem trước, sửa trực tiếp và tải Word (.docx).`,
+        text: `Đã soạn trọn vẹn Giáo án ${finalized.periods} tiết (${finalized.durationText}) chuẩn SGK Kết nối tri thức (${finalized.subject} · Lớp ${finalized.grade}, model ${modelSummary}). Mỗi tiết đều có đủ 4 hoạt động CV 5512.`,
       });
     } catch (err) {
       const friendly = sanitizeFriendlyErrorMessage(
@@ -342,11 +591,12 @@ export function LessonPlanWorkspace() {
       setNotice({
         type: 'error',
         text: isDailyQuotaExhaustedError(err)
-          ? `${friendly} (Bạn vẫn có thể nhấn "Nạp mẫu chuẩn 5512" để tự biên soạn và xuất file Word).`
+          ? `${friendly} (Bạn vẫn có thể nhấn "Nạp mẫu 5512 nhanh" để tự biên soạn và xuất file Word).`
           : friendly,
       });
     } finally {
       setGenerating(false);
+      setGeneratingStatus('');
     }
   };
 
@@ -473,17 +723,18 @@ export function LessonPlanWorkspace() {
       <div className="rounded-2xl border border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50 to-sky-50 p-5 sm:p-6 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5 max-w-3xl">
-            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-300 bg-white px-3 py-1 text-xs font-bold text-emerald-800 shadow-sm">
-              <Cpu className="h-3.5 w-3.5 text-emerald-600" />
-              <span>Công văn 5512/BGDĐT-GDTrH &amp; Thông tư 02/2025/TT-BGDĐT (Năng lực số)</span>
+            <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-emerald-300 bg-white px-3 py-1 text-xs font-bold text-emerald-800 shadow-sm">
+              <BookOpen className="h-3.5 w-3.5 text-emerald-600" />
+              <span>SGK Kết nối tri thức với cuộc sống (CT GDPT 2018) · CV 5512 &amp; TT 02/2025</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
-              Soạn Giáo án (Kế hoạch bài dạy) tích hợp Năng lực số
+              Soạn Giáo án (Kế hoạch bài dạy) CV 5512 · 1–10 Tiết
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-              Hỗ trợ đầy đủ <strong>THCS (Lớp 6–9)</strong> gồm KHTN, Lịch sử &amp; Địa lí, GDCD… và{' '}
-              <strong>THPT (Lớp 10–12)</strong> theo Chương trình GDPT 2018 (SGK thống nhất 2026). Xuất
-              Word <code>.docx</code> chuẩn A4 dọc hành chính &amp; sinh bài tập củng cố 1 chạm.
+              Bám sát triệt để bộ <strong>SGK Kết nối tri thức với cuộc sống</strong> cho cả{' '}
+              <strong>THCS (Lớp 6–9)</strong> và <strong>THPT (Lớp 10–12)</strong>. Hỗ trợ đầy đủ{' '}
+              <strong>Bài học chuẩn</strong>, <strong>Chuyên đề học tập</strong>,{' '}
+              <strong>Giáo dục hòa nhập (có HS khuyết tật)</strong> và lồng ghép Năng lực số theo từng tiết / cả bài.
             </p>
           </div>
 
@@ -526,7 +777,7 @@ export function LessonPlanWorkspace() {
                     <p className="text-xs font-bold text-slate-900 line-clamp-2">{item.title}</p>
                     <p className="text-[11px] text-slate-600 mt-1">
                       {item.educationLevel} · {item.subject} Lớp {item.grade} · {item.periods} tiết ·{' '}
-                      {item.digitalLevel === 'chuyen_sau' ? 'NLS Chuyên sâu' : 'NLS Cơ bản'}
+                      {LESSON_PLAN_TYPE_META.find((m) => m.type === (item.lessonPlanType || 'standard'))?.shortLabel || 'Chuẩn'}
                     </p>
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200">
@@ -540,8 +791,20 @@ export function LessonPlanWorkspace() {
                         setSubject(opened.subject);
                         setLessonTitle(opened.title);
                         setPeriods(opened.periods);
+                        setLessonPlanType(opened.lessonPlanType || 'standard');
+                        setInclusiveDisabilities(
+                          opened.inclusiveDisabilities && opened.inclusiveDisabilities.length > 0
+                            ? opened.inclusiveDisabilities
+                            : ['tri_tue']
+                        );
+                        setInclusiveNote(opened.inclusiveNote || '');
                         setDigitalLevel(opened.digitalLevel);
+                        setDigitalScope(opened.digitalScope || 'whole_lesson');
+                        setDigitalPeriodNumbers(opened.digitalPeriodNumbers || []);
+                        setDigitalPeriodActivities(opened.digitalPeriodActivities || {});
                         setDigitalActivities(opened.digitalActivities || []);
+                        setActivePreviewPeriod(0);
+                        setActiveEditPeriodIdx(0);
                         setShowSavedDrawer(false);
                         setNotice({ type: 'success', text: `Đã nạp giáo án "${opened.title}".` });
                       }}
@@ -572,7 +835,7 @@ export function LessonPlanWorkspace() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <Sparkles className="h-4 w-4 text-emerald-600" />
-            <span>Mô tả yêu cầu &amp; Thông số Kế hoạch bài dạy (CV 5512)</span>
+            <span>Mô tả yêu cầu &amp; Thông số Kế hoạch bài dạy (SGK Kết nối tri thức · CV 5512)</span>
           </div>
           <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
             <input
@@ -581,9 +844,97 @@ export function LessonPlanWorkspace() {
               onChange={(e) => setAutoDetectPrompt(e.target.checked)}
               className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
             />
-            <span>Tự nhận diện Cấp học / Lớp / Môn từ mô tả</span>
+            <span>Tự nhận diện Lớp / Môn / Số tiết / Hình thức</span>
           </label>
         </div>
+
+        {/* Chế độ Kế hoạch bài dạy: Bài học chuẩn | Chuyên đề học tập | Giáo dục hòa nhập */}
+        <div className="space-y-2">
+          <label className="block text-xs font-bold text-slate-700">
+            Loại Kế hoạch bài dạy (bám sát CT GDPT 2018 &amp; SGK Kết nối tri thức):
+          </label>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {LESSON_PLAN_TYPE_META.map((modeMeta) => {
+              const active = lessonPlanType === modeMeta.type;
+              return (
+                <button
+                  key={modeMeta.type}
+                  type="button"
+                  onClick={() => {
+                    setLessonPlanType(modeMeta.type);
+                    if (modeMeta.type === 'inclusive_education' && inclusiveDisabilities.length === 0) {
+                      setInclusiveDisabilities(['tri_tue']);
+                    }
+                  }}
+                  className={`text-left rounded-xl border p-3 transition-all ${
+                    active
+                      ? modeMeta.type === 'inclusive_education'
+                        ? 'border-teal-500 bg-teal-50/80 ring-1 ring-teal-400 shadow-xs'
+                        : modeMeta.type === 'specialized_topic'
+                        ? 'border-purple-500 bg-purple-50/80 ring-1 ring-purple-400 shadow-xs'
+                        : 'border-emerald-500 bg-emerald-50/80 ring-1 ring-emerald-400 shadow-xs'
+                      : 'border-slate-200 bg-slate-50/50 hover:bg-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
+                    {modeMeta.type === 'inclusive_education' ? (
+                      <Users className="h-4 w-4 text-teal-600 shrink-0" />
+                    ) : modeMeta.type === 'specialized_topic' ? (
+                      <Layers className="h-4 w-4 text-purple-600 shrink-0" />
+                    ) : (
+                      <BookOpen className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                    <span>{modeMeta.label}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1 leading-snug">
+                    {modeMeta.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Tùy chọn chi tiết khi chọn Giáo dục hòa nhập (có HS khuyết tật) */}
+        {lessonPlanType === 'inclusive_education' && (
+          <div className="rounded-xl border border-teal-300 bg-teal-50/60 p-3.5 space-y-2.5">
+            <div className="flex items-center gap-2 text-xs font-bold text-teal-950">
+              <Users className="h-4 w-4 text-teal-700 shrink-0" />
+              <span>Chọn dạng khuyết tật cần hỗ trợ hòa nhập (có thể chọn nhiều):</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {INCLUSIVE_DISABILITY_META.map((dMeta) => {
+                const selected = inclusiveDisabilities.includes(dMeta.type);
+                return (
+                  <button
+                    key={dMeta.type}
+                    type="button"
+                    onClick={() => handleToggleDisability(dMeta.type)}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      selected
+                        ? 'border-teal-600 bg-teal-600 text-white shadow-2xs'
+                        : 'border-teal-200 bg-white text-teal-900 hover:bg-teal-100'
+                    }`}
+                  >
+                    {dMeta.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-teal-900 mb-1">
+                Ghi chú đặc điểm HS hòa nhập / hỗ trợ riêng (tùy chọn):
+              </label>
+              <input
+                type="text"
+                value={inclusiveNote}
+                onChange={(e) => setInclusiveNote(e.target.value)}
+                placeholder="VD: Có 1 HS chậm tiếp thu ngồi bàn 2 cạnh bạn học khá; hoặc HS khiếm thị cần đọc mô tả đồ thị..."
+                className="w-full rounded-lg border border-teal-200 bg-white px-3 py-1.5 text-xs text-slate-900 focus:border-teal-500 focus:outline-none"
+              />
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-2">
           {LESSON_SAMPLE_CHIPS.map((chip) => (
@@ -602,11 +953,11 @@ export function LessonPlanWorkspace() {
           rows={3}
           value={promptText}
           onChange={(e) => handlePromptChange(e.target.value)}
-          placeholder='VD: "Soạn giáo án Toán 12 bài Khảo sát sự biến thiên và vẽ đồ thị hàm số, 2 tiết, tích hợp GeoGebra"...'
+          placeholder='VD: "Soạn giáo án Toán 12 SGK Kết nối tri thức bài Khảo sát sự biến thiên và vẽ đồ thị của một số hàm số, 2 tiết"...'
           className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 focus:border-emerald-500 focus:outline-none"
         />
 
-        {/* Bộ chọn Cấp học - Khối lớp - Môn học - Số tiết - Mức độ NLS */}
+        {/* Bộ chọn Cấp học - Khối lớp - Môn học - Số tiết (1..10) - Mức độ NLS */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">Cấp học</label>
@@ -665,13 +1016,15 @@ export function LessonPlanWorkspace() {
           </div>
 
           <div>
-            <label className="block text-xs font-bold text-slate-700 mb-1">Thời lượng (Số tiết)</label>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              Thời lượng (1–10 tiết)
+            </label>
             <select
               value={periods}
-              onChange={(e) => setPeriods(Number(e.target.value))}
+              onChange={(e) => handlePeriodsChange(Number(e.target.value))}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
             >
-              {[1, 2, 3, 4].map((p) => (
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((p) => (
                 <option key={p} value={p}>
                   {p} tiết ({p * 45} phút)
                 </option>
@@ -688,19 +1041,115 @@ export function LessonPlanWorkspace() {
               onChange={(e) => setDigitalLevel(e.target.value as DigitalIntegrationLevel)}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
             >
-              <option value="co_ban">Nhẹ nhàng (1–2 điểm chạm thiết thực)</option>
+              <option value="co_ban">Nhẹ nhàng (1 điểm chạm chọn lọc)</option>
               <option value="chuyen_sau">Rõ nét (+ Rubric sản phẩm số)</option>
             </select>
           </div>
         </div>
 
-        {/* Tùy chọn hoạt động lồng ghép Năng lực số linh hoạt */}
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-2.5">
+        {/* Chọn nhanh các mốc số tiết hay dùng (đặc biệt chủ đề dài 6-8 tiết) */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+          <span className="font-semibold text-slate-700">Chọn nhanh số tiết:</span>
+          {[1, 2, 3, 4, 5, 6, 7, 8].map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => handlePeriodsChange(p)}
+              className={`rounded-lg border px-2.5 py-0.5 font-bold transition-colors ${
+                periods === p
+                  ? 'border-emerald-500 bg-emerald-600 text-white'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-emerald-50'
+              }`}
+            >
+              {p} tiết
+            </button>
+          ))}
+          {periods >= 3 && (
+            <span className="ml-1 text-emerald-700 font-medium">
+              (Tự động lập khung mạch tiết &amp; soạn chi tiết từng đợt 2 tiết để giữ đủ 4 hoạt động mọi tiết)
+            </span>
+          )}
+        </div>
+
+        {/* Tùy chọn Năng lực số theo tiết / cả bài / hoạt động */}
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-bold text-indigo-950">
               <Cpu className="h-4 w-4 text-indigo-600 shrink-0" />
-              <span>Chọn hoạt động lồng ghép Năng lực số (để trống những hoạt động dạy trực tiếp bình thường):</span>
+              <span>
+                Tích hợp Năng lực số linh hoạt (các tiết/hoạt động không chọn vẫn dạy trực tiếp bình thường):
+              </span>
             </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {periods >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleDigitalScopeWholeLesson}
+                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                    digitalScope === 'whole_lesson' && digitalPeriodNumbers.length === periods
+                      ? 'border-indigo-500 bg-indigo-600 text-white'
+                      : 'border-indigo-200 bg-white text-indigo-800 hover:bg-indigo-100'
+                  }`}
+                >
+                  Cả bài (tất cả {periods} tiết)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleDigitalScopeClearAll}
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  digitalScope === 'none' || digitalPeriodNumbers.length === 0 || digitalActivities.length === 0
+                    ? 'border-slate-500 bg-slate-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                Bỏ chọn hết (0 NLS)
+              </button>
+            </div>
+          </div>
+
+          {/* Bộ chọn từng tiết khi >= 2 tiết */}
+          {periods >= 2 && (
+            <div className="space-y-1.5 rounded-lg border border-indigo-100 bg-white/80 p-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-slate-700">
+                  Chọn tiết lồng ghép Năng lực số ({digitalPeriodNumbers.length}/{periods} tiết):
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {digitalScope === 'whole_lesson'
+                    ? 'Đang bật Cả bài — hệ thống tự phân bổ điểm chạm nhẹ nhàng xuyên suốt các tiết'
+                    : digitalScope === 'none'
+                    ? 'Đang tắt NLS — cả bài dạy trực tiếp 100%'
+                    : 'Chỉ các tiết đang bật mới tích hợp Năng lực số'}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {Array.from({ length: periods }, (_, i) => i + 1).map((pNum) => {
+                  const enabled = digitalScope !== 'none' && digitalPeriodNumbers.includes(pNum);
+                  return (
+                    <button
+                      key={pNum}
+                      type="button"
+                      onClick={() => handleToggleDigitalPeriod(pNum)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold transition-colors ${
+                        enabled
+                          ? 'border-indigo-400 bg-indigo-600 text-white shadow-2xs'
+                          : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      Tiết {pNum}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Chọn nhanh theo hoạt động */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-slate-700">
+              Chọn hoạt động lồng ghép trong các tiết đã bật:
+            </span>
             <div className="flex flex-wrap items-center gap-1.5">
               {[
                 { label: 'Chỉ Khởi động', acts: ['khoi_dong'] as LessonActivityType[] },
@@ -710,16 +1159,22 @@ export function LessonPlanWorkspace() {
                   label: 'Hình thành KT + Vận dụng',
                   acts: ['hinh_thanh_kien_thuc', 'van_dung'] as LessonActivityType[],
                 },
-                { label: 'Thuần trực tiếp (0 NLS)', acts: [] as LessonActivityType[] },
               ].map((preset) => {
                 const isSelectedPreset =
+                  digitalScope !== 'none' &&
                   preset.acts.length === digitalActivities.length &&
                   preset.acts.every((a) => digitalActivities.includes(a));
                 return (
                   <button
                     key={preset.label}
                     type="button"
-                    onClick={() => setDigitalActivities([...preset.acts])}
+                    onClick={() => {
+                      setDigitalActivities([...preset.acts]);
+                      if (digitalScope === 'none') {
+                        setDigitalScope('whole_lesson');
+                        setDigitalPeriodNumbers(Array.from({ length: periods }, (_, i) => i + 1));
+                      }
+                    }}
                     className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors ${
                       isSelectedPreset
                         ? 'border-indigo-400 bg-indigo-600 text-white'
@@ -735,7 +1190,7 @@ export function LessonPlanWorkspace() {
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {LESSON_ACTIVITY_META.map((meta) => {
-              const checked = digitalActivities.includes(meta.type);
+              const checked = digitalScope !== 'none' && digitalActivities.includes(meta.type);
               return (
                 <label
                   key={meta.type}
@@ -756,8 +1211,63 @@ export function LessonPlanWorkspace() {
               );
             })}
           </div>
+
+          {/* Tùy chỉnh hoạt động chi tiết riêng từng tiết nếu muốn */}
+          {periods >= 2 && digitalScope !== 'none' && digitalPeriodNumbers.length > 0 && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowPerPeriodCustomize((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-800 hover:text-indigo-950"
+              >
+                {showPerPeriodCustomize ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+                <span>Tùy chỉnh hoạt động NLS riêng cho từng tiết đã chọn (nâng cao)</span>
+              </button>
+              {showPerPeriodCustomize && (
+                <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {digitalPeriodNumbers.map((pNum) => {
+                    const actsForP = digitalPeriodActivities[pNum] ?? digitalActivities;
+                    return (
+                      <div
+                        key={pNum}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-[11px]"
+                      >
+                        <span className="font-bold text-indigo-900">Tiết {pNum}:</span>
+                        <div className="flex flex-wrap gap-1">
+                          {LESSON_ACTIVITY_META.map((m, idx) => {
+                            const active = actsForP.includes(m.type);
+                            const shortTags = ['KĐ', 'HTKT', 'LT', 'VD'];
+                            return (
+                              <button
+                                key={m.type}
+                                type="button"
+                                onClick={() => handleTogglePerPeriodActivity(pNum, m.type)}
+                                className={`rounded border px-2 py-0.5 font-semibold ${
+                                  active
+                                    ? 'border-indigo-400 bg-indigo-600 text-white'
+                                    : 'border-slate-200 bg-slate-50 text-slate-600'
+                                }`}
+                                title={m.shortLabel}
+                              >
+                                {shortTags[idx]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           <p className="text-[11px] text-slate-600">
-            Tiết học vẫn đầy đủ cả 4 hoạt động chuẩn CV 5512 với kiến thức môn học là trung tâm. Chỉ các hoạt động được tick chọn mới lồng ghép công cụ số &amp; mã chỉ báo Thông tư 02/2025; các hoạt động còn lại tổ chức dạy học trực tiếp tự nhiên.
+            Mỗi tiết học vẫn đầy đủ cả 4 hoạt động chuẩn CV 5512 với kiến thức SGK Kết nối tri thức là trung tâm. Nếu chọn &quot;Cả bài&quot;, điểm chạm công nghệ được rải nhẹ nhàng, không biến toàn bộ tiết dạy thành giờ học công nghệ.
           </p>
         </div>
 
@@ -765,13 +1275,13 @@ export function LessonPlanWorkspace() {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="md:col-span-2 lg:col-span-1">
             <label className="block text-xs font-bold text-slate-700 mb-1">
-              Tên bài dạy / Chủ đề
+              Tên bài dạy / Chủ đề / Chuyên đề
             </label>
             <input
               type="text"
               value={lessonTitle}
               onChange={(e) => setLessonTitle(e.target.value)}
-              placeholder="Nhập tên bài dạy..."
+              placeholder="Nhập tên bài dạy theo SGK KNTT..."
               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-900 focus:border-emerald-500 focus:outline-none"
             />
           </div>
@@ -845,10 +1355,21 @@ export function LessonPlanWorkspace() {
               ) : (
                 <Sparkles className="h-4 w-4" />
               )}
-              <span>{generating ? 'AI đang soạn Giáo án 5512...' : '✨ Soạn Giáo án ngay'}</span>
+              <span>
+                {generating
+                  ? generatingStatus || 'AI đang soạn Giáo án 5512...'
+                  : '✨ Soạn Giáo án ngay'}
+              </span>
             </button>
           </div>
         </div>
+
+        {generating && generatingStatus && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-900 flex items-center gap-2">
+            <Loader2 className="h-4 w-4 animate-spin text-emerald-600 shrink-0" />
+            <span className="font-medium">{generatingStatus}</span>
+          </div>
+        )}
 
         {notice && (
           <div
@@ -949,14 +1470,21 @@ export function LessonPlanWorkspace() {
             </div>
           </div>
 
-          <div className="text-center space-y-1">
-            <h2 className="text-lg sm:text-xl font-extrabold uppercase">KẾ HOẠCH BÀI DẠY</h2>
+          <div className="text-center space-y-1.5">
+            <h2 className="text-lg sm:text-xl font-extrabold uppercase">
+              {lessonPlan.lessonPlanType === 'specialized_topic'
+                ? 'KẾ HOẠCH BÀI DẠY CHUYÊN ĐỀ HỌC TẬP'
+                : lessonPlan.lessonPlanType === 'inclusive_education'
+                ? 'KẾ HOẠCH BÀI DẠY (GIÁO DỤC HÒA NHẬP)'
+                : 'KẾ HOẠCH BÀI DẠY'}
+            </h2>
             <p className="text-base font-bold text-emerald-900">
               TÊN BÀI DẠY: {lessonPlan.title.toUpperCase()}
             </p>
             <p className="text-xs sm:text-sm text-slate-600 italic">
               Môn học/Hoạt động giáo dục: <strong>{lessonPlan.subject}</strong> · Lớp{' '}
-              <strong>{lessonPlan.grade}</strong> ({lessonPlan.educationLevel}) · Thời lượng:{' '}
+              <strong>{lessonPlan.grade}</strong> ({lessonPlan.educationLevel}) · Bộ sách:{' '}
+              <strong>{lessonPlan.bookSeries}</strong> · Thời lượng:{' '}
               <strong>{lessonPlan.durationText}</strong> ·{' '}
               {lessonPlan.objectives.digitalCompetencies.length > 0 ? (
                 <>
@@ -972,6 +1500,11 @@ export function LessonPlanWorkspace() {
                 <strong>Giáo án dạy học trực tiếp chuẩn Công văn 5512</strong>
               )}
             </p>
+            {lessonPlan.knttAlignmentNote && (
+              <div className="mx-auto mt-1 max-w-2xl rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-900">
+                <strong>Đối chiếu SGK Kết nối tri thức:</strong> {lessonPlan.knttAlignmentNote}
+              </div>
+            )}
           </div>
 
           {/* I. MỤC TIÊU */}
@@ -1083,6 +1616,23 @@ export function LessonPlanWorkspace() {
                 ))}
               </ul>
             </div>
+
+            {lessonPlan.lessonPlanType === 'inclusive_education' &&
+              lessonPlan.objectives.inclusiveObjectives &&
+              lessonPlan.objectives.inclusiveObjectives.length > 0 && (
+                <div className="rounded-xl border border-teal-200 bg-teal-50/70 p-3.5 space-y-1.5 text-sm">
+                  <p className="font-bold italic text-teal-900">
+                    4. Mục tiêu điều chỉnh dành cho học sinh khuyết tật (Giáo dục hòa nhập):
+                  </p>
+                  <ul className="list-disc pl-6 space-y-1 text-teal-950">
+                    {lessonPlan.objectives.inclusiveObjectives.map((item, i) => (
+                      <li key={i}>
+                        <MathRenderer content={item} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
           </section>
 
           {/* II. THIẾT BỊ DẠY HỌC VÀ HỌC LIỆU */}
@@ -1155,84 +1705,181 @@ export function LessonPlanWorkspace() {
             </div>
           </section>
 
-          {/* III. TIẾN TRÌNH DẠY HỌC (4 HOẠT ĐỘNG 5512) */}
+          {/* III. TIẾN TRÌNH DẠY HỌC (THEO MẠCH TỪNG TIẾT HOẶC 4 HOẠT ĐỘNG 5512) */}
           <section className="space-y-5">
-            <h3 className="text-base font-extrabold uppercase text-slate-900 border-b border-slate-200 pb-1">
-              III. Tiến trình dạy học
-            </h3>
-
-            {lessonPlan.activities.map((act) => (
-              <div
-                key={act.id}
-                className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm sm:text-base font-bold text-slate-900">
-                    {act.title}{' '}
-                    <span className="text-xs font-semibold text-slate-500">
-                      ({act.durationMinutes} phút)
-                    </span>
-                  </h4>
-                  {act.hasDigitalIntegration && (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-800">
-                      <Cpu className="h-3 w-3" />
-                      <span>
-                        Rèn Năng lực số{act.digitalCompetencyTag ? `: ${act.digitalCompetencyTag}` : ''}
-                      </span>
-                    </span>
-                  )}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-1.5">
+              <h3 className="text-base font-extrabold uppercase text-slate-900">
+                III. Tiến trình dạy học
+              </h3>
+              {lessonPlan.periodPlans && lessonPlan.periodPlans.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setActivePreviewPeriod(0)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                      activePreviewPeriod === 0
+                        ? 'border-emerald-500 bg-emerald-600 text-white'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                    }`}
+                  >
+                    Tất cả ({lessonPlan.periodPlans.length} tiết)
+                  </button>
+                  {lessonPlan.periodPlans.map((sec) => (
+                    <button
+                      key={sec.periodNumber}
+                      type="button"
+                      onClick={() => setActivePreviewPeriod(sec.periodNumber)}
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-bold ${
+                        activePreviewPeriod === sec.periodNumber
+                          ? 'border-emerald-500 bg-emerald-600 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Tiết {sec.periodNumber}
+                    </button>
+                  ))}
                 </div>
+              )}
+            </div>
 
-                <div className="space-y-2 text-sm">
-                  <div>
-                    <span className="font-bold">a) Mục tiêu: </span>
-                    <MathRenderer content={act.objectives} inline />
+            {(() => {
+              const renderActivityCard = (act: LessonActivity5512) => (
+                <div
+                  key={act.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-sm sm:text-base font-bold text-slate-900">
+                      {act.title}{' '}
+                      <span className="text-xs font-semibold text-slate-500">
+                        ({act.durationMinutes} phút)
+                      </span>
+                    </h4>
+                    {act.hasDigitalIntegration && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-blue-300 bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-800">
+                        <Cpu className="h-3 w-3" />
+                        <span>
+                          Rèn Năng lực số{act.digitalCompetencyTag ? `: ${act.digitalCompetencyTag}` : ''}
+                        </span>
+                      </span>
+                    )}
                   </div>
-                  <div>
-                    <span className="font-bold">b) Nội dung: </span>
-                    <MathRenderer content={act.content} inline />
-                  </div>
-                  <div>
-                    <span className="font-bold">c) Sản phẩm: </span>
-                    <MathRenderer content={act.products} inline />
-                  </div>
-                  <div className="space-y-1.5 pt-1">
-                    <p className="font-bold">d) Tổ chức thực hiện:</p>
-                    <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white">
-                      <table className="w-full border-collapse text-xs sm:text-sm">
-                        <thead>
-                          <tr className="bg-slate-100 font-bold">
-                            <th className="border border-slate-300 px-3 py-1.5 w-48 text-left">
-                              Các bước
-                            </th>
-                            <th className="border border-slate-300 px-3 py-1.5 text-left">
-                              Hoạt động của Giáo viên và Học sinh
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {[
-                            { label: 'Bước 1: Chuyển giao nhiệm vụ', val: act.organization.transfer },
-                            { label: 'Bước 2: Thực hiện nhiệm vụ', val: act.organization.execution },
-                            { label: 'Bước 3: Báo cáo, thảo luận', val: act.organization.reporting },
-                            { label: 'Bước 4: Kết luận, nhận định', val: act.organization.conclusion },
-                          ].map((s) => (
-                            <tr key={s.label}>
-                              <td className="border border-slate-300 px-3 py-2 font-semibold bg-slate-50 align-top">
-                                {s.label}
-                              </td>
-                              <td className="border border-slate-300 px-3 py-2 align-top">
-                                <MathRenderer content={s.val} />
-                              </td>
+
+                  <div className="space-y-2 text-sm">
+                    <div>
+                      <span className="font-bold">a) Mục tiêu: </span>
+                      <MathRenderer content={act.objectives} inline />
+                    </div>
+                    <div>
+                      <span className="font-bold">b) Nội dung: </span>
+                      <MathRenderer content={act.content} inline />
+                    </div>
+                    <div>
+                      <span className="font-bold">c) Sản phẩm: </span>
+                      <MathRenderer content={act.products} inline />
+                    </div>
+                    {act.inclusiveSupport && (
+                      <div className="rounded-lg border border-teal-200 bg-teal-50/80 px-3 py-2 text-xs text-teal-950">
+                        <span className="font-bold text-teal-900">
+                          Điều chỉnh / Hỗ trợ HS khuyết tật (Giáo dục hòa nhập):{' '}
+                        </span>
+                        <MathRenderer content={act.inclusiveSupport} inline />
+                      </div>
+                    )}
+                    <div className="space-y-1.5 pt-1">
+                      <p className="font-bold">d) Tổ chức thực hiện:</p>
+                      <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white">
+                        <table className="w-full border-collapse text-xs sm:text-sm">
+                          <thead>
+                            <tr className="bg-slate-100 font-bold">
+                              <th className="border border-slate-300 px-3 py-1.5 w-48 text-left">
+                                Các bước
+                              </th>
+                              <th className="border border-slate-300 px-3 py-1.5 text-left">
+                                Hoạt động của Giáo viên và Học sinh
+                              </th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {[
+                              { label: 'Bước 1: Chuyển giao nhiệm vụ', val: act.organization.transfer },
+                              { label: 'Bước 2: Thực hiện nhiệm vụ', val: act.organization.execution },
+                              { label: 'Bước 3: Báo cáo, thảo luận', val: act.organization.reporting },
+                              { label: 'Bước 4: Kết luận, nhận định', val: act.organization.conclusion },
+                            ].map((s) => (
+                              <tr key={s.label}>
+                                <td className="border border-slate-300 px-3 py-2 font-semibold bg-slate-50 align-top">
+                                  {s.label}
+                                </td>
+                                <td className="border border-slate-300 px-3 py-2 align-top">
+                                  <MathRenderer content={s.val} />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+
+              if (lessonPlan.periodPlans && lessonPlan.periodPlans.length > 0) {
+                const visiblePeriods =
+                  activePreviewPeriod > 0
+                    ? lessonPlan.periodPlans.filter((p) => p.periodNumber === activePreviewPeriod)
+                    : lessonPlan.periodPlans;
+                return (
+                  <div className="space-y-6">
+                    {visiblePeriods.map((sec) => (
+                      <div
+                        key={sec.periodNumber}
+                        className="rounded-2xl border border-emerald-200 bg-emerald-50/20 p-4 space-y-4"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 pb-2">
+                          <div>
+                            <h4 className="text-sm sm:text-base font-extrabold text-emerald-950">
+                              TIẾT {sec.periodNumber}:{' '}
+                              {sec.periodTitle.replace(/^Tiết\s*\d+\s*:?\s*/i, '') ||
+                                lessonPlan.title}{' '}
+                              <span className="text-xs font-semibold text-emerald-700">
+                                ({sec.durationMinutes} phút)
+                              </span>
+                            </h4>
+                            {sec.mainFocus && (
+                              <p className="text-xs text-slate-700 mt-0.5">
+                                <strong>Trọng tâm tiết học:</strong>{' '}
+                                <MathRenderer content={sec.mainFocus} inline />
+                              </p>
+                            )}
+                          </div>
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                              sec.hasDigitalIntegration
+                                ? 'border-blue-300 bg-blue-50 text-blue-800'
+                                : 'border-slate-200 bg-white text-slate-600'
+                            }`}
+                          >
+                            {sec.hasDigitalIntegration
+                              ? `Tích hợp NLS${sec.digitalCompetencyTag ? `: ${sec.digitalCompetencyTag}` : ''}`
+                              : 'Dạy học trực tiếp'}
+                          </span>
+                        </div>
+                        <div className="space-y-4">
+                          {sec.activities.map((act) => renderActivityCard(act))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              }
+
+              return (
+                <div className="space-y-4">
+                  {lessonPlan.activities.map((act) => renderActivityCard(act))}
+                </div>
+              );
+            })()}
           </section>
 
           {/* IV. PHỤ LỤC */}
@@ -1303,7 +1950,7 @@ export function LessonPlanWorkspace() {
             hoặc tải thẳng <strong>Word (.docx)</strong> bất cứ lúc nào.
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">Tên bài dạy</label>
               <input
@@ -1322,6 +1969,19 @@ export function LessonPlanWorkspace() {
                 value={lessonPlan.curriculumBranch || ''}
                 onChange={(e) =>
                   setLessonPlan((p) => ({ ...p, curriculumBranch: e.target.value }))
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                Ghi chú đối chiếu SGK Kết nối tri thức
+              </label>
+              <input
+                type="text"
+                value={lessonPlan.knttAlignmentNote || ''}
+                onChange={(e) =>
+                  setLessonPlan((p) => ({ ...p, knttAlignmentNote: e.target.value }))
                 }
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
               />
@@ -1403,6 +2063,28 @@ export function LessonPlanWorkspace() {
                 />
               </div>
             </div>
+
+            {lessonPlan.lessonPlanType === 'inclusive_education' && (
+              <div>
+                <label className="block text-xs font-semibold text-teal-800 mb-1">
+                  4. Mục tiêu điều chỉnh cho HS khuyết tật (Giáo dục hòa nhập, mỗi dòng 1 ý)
+                </label>
+                <textarea
+                  rows={3}
+                  value={(lessonPlan.objectives.inclusiveObjectives || []).join('\n')}
+                  onChange={(e) =>
+                    setLessonPlan((p) => ({
+                      ...p,
+                      objectives: {
+                        ...p.objectives,
+                        inclusiveObjectives: linesToArray(e.target.value),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-lg border border-teal-200 bg-teal-50/40 p-2 text-xs"
+                />
+              </div>
+            )}
 
             {/* Chỉ báo Năng lực số */}
             <div className="space-y-2 pt-2">
@@ -1618,157 +2300,269 @@ export function LessonPlanWorkspace() {
             </div>
           </div>
 
-          {/* III. 4 Hoạt động */}
+          {/* III. Tiến trình dạy học (theo từng Tiết hoặc 4 hoạt động CV 5512) */}
           <div className="space-y-4 border-t border-slate-200 pt-4">
-            <h3 className="text-sm font-bold text-slate-900">
-              III. Tiến trình dạy học (4 hoạt động CV 5512)
-            </h3>
-            {lessonPlan.activities.map((act, aIdx) => (
-              <div key={act.id} className="rounded-xl border border-slate-300 p-3.5 space-y-2.5">
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
-                  <input
-                    type="text"
-                    value={act.title}
-                    onChange={(e) =>
-                      setLessonPlan((p) => ({
-                        ...p,
-                        activities: p.activities.map((a, i) =>
-                          i === aIdx ? { ...a, title: e.target.value } : a
-                        ),
-                      }))
-                    }
-                    className="md:col-span-6 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-bold"
-                  />
-                  <div className="md:col-span-2 flex items-center gap-1">
-                    <input
-                      type="number"
-                      min={1}
-                      value={act.durationMinutes}
-                      onChange={(e) =>
-                        setLessonPlan((p) => ({
-                          ...p,
-                          activities: p.activities.map((a, i) =>
-                            i === aIdx ? { ...a, durationMinutes: Number(e.target.value) || 5 } : a
-                          ),
-                        }))
-                      }
-                      className="w-16 rounded border border-slate-300 px-2 py-1.5 text-xs text-center"
-                    />
-                    <span className="text-xs text-slate-600">phút</span>
-                  </div>
-                  <label className="md:col-span-2 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-800">
-                    <input
-                      type="checkbox"
-                      checked={act.hasDigitalIntegration}
-                      onChange={(e) =>
-                        setLessonPlan((p) => ({
-                          ...p,
-                          activities: p.activities.map((a, i) =>
-                            i === aIdx ? { ...a, hasDigitalIntegration: e.target.checked } : a
-                          ),
-                        }))
-                      }
-                    />
-                    <span>Tích hợp NLS</span>
-                  </label>
-                  <input
-                    type="text"
-                    value={act.digitalCompetencyTag}
-                    placeholder="Mã NLS (VD: 1.1.TC1a)"
-                    onChange={(e) =>
-                      setLessonPlan((p) => ({
-                        ...p,
-                        activities: p.activities.map((a, i) =>
-                          i === aIdx ? { ...a, digitalCompetencyTag: e.target.value } : a
-                        ),
-                      }))
-                    }
-                    className="md:col-span-2 rounded border border-slate-300 px-2 py-1.5 text-xs"
-                  />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                III. Tiến trình dạy học (Chuẩn CV 5512)
+              </h3>
+              {lessonPlan.periodPlans && lessonPlan.periodPlans.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  {lessonPlan.periodPlans.map((sec, pIdx) => (
+                    <button
+                      key={sec.periodNumber}
+                      type="button"
+                      onClick={() => setActiveEditPeriodIdx(pIdx)}
+                      className={`rounded-lg border px-2.5 py-1 text-xs font-bold ${
+                        activeEditPeriodIdx === pIdx
+                          ? 'border-blue-500 bg-blue-600 text-white'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      Tiết {sec.periodNumber}
+                    </button>
+                  ))}
                 </div>
+              )}
+            </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700">a) Mục tiêu</label>
-                    <textarea
-                      rows={2}
-                      value={act.objectives}
-                      onChange={(e) =>
-                        setLessonPlan((p) => ({
-                          ...p,
-                          activities: p.activities.map((a, i) =>
-                            i === aIdx ? { ...a, objectives: e.target.value } : a
-                          ),
-                        }))
-                      }
-                      className="w-full rounded border border-slate-300 p-1.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700">b) Nội dung</label>
-                    <textarea
-                      rows={2}
-                      value={act.content}
-                      onChange={(e) =>
-                        setLessonPlan((p) => ({
-                          ...p,
-                          activities: p.activities.map((a, i) =>
-                            i === aIdx ? { ...a, content: e.target.value } : a
-                          ),
-                        }))
-                      }
-                      className="w-full rounded border border-slate-300 p-1.5 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-700">c) Sản phẩm</label>
-                    <textarea
-                      rows={2}
-                      value={act.products}
-                      onChange={(e) =>
-                        setLessonPlan((p) => ({
-                          ...p,
-                          activities: p.activities.map((a, i) =>
-                            i === aIdx ? { ...a, products: e.target.value } : a
-                          ),
-                        }))
-                      }
-                      className="w-full rounded border border-slate-300 p-1.5 text-xs"
-                    />
-                  </div>
-                </div>
+            {(() => {
+              const hasPeriodSections =
+                Array.isArray(lessonPlan.periodPlans) && lessonPlan.periodPlans.length > 0;
+              const safePeriodIdx = hasPeriodSections
+                ? Math.min(activeEditPeriodIdx, lessonPlan.periodPlans!.length - 1)
+                : 0;
+              const currentPeriod = hasPeriodSections
+                ? lessonPlan.periodPlans![safePeriodIdx]
+                : null;
+              const editableActivities = currentPeriod
+                ? currentPeriod.activities
+                : lessonPlan.activities;
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  {(
-                    [
-                      ['transfer', 'Bước 1: Chuyển giao nhiệm vụ'],
-                      ['execution', 'Bước 2: Thực hiện nhiệm vụ'],
-                      ['reporting', 'Bước 3: Báo cáo, thảo luận'],
-                      ['conclusion', 'Bước 4: Kết luận, nhận định'],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <div key={key}>
-                      <label className="block text-[11px] font-semibold text-slate-600">{label}</label>
-                      <textarea
-                        rows={2}
-                        value={act.organization[key]}
-                        onChange={(e) =>
-                          setLessonPlan((p) => ({
-                            ...p,
-                            activities: p.activities.map((a, i) =>
-                              i === aIdx
-                                ? { ...a, organization: { ...a.organization, [key]: e.target.value } }
-                                : a
-                            ),
-                          }))
-                        }
-                        className="w-full rounded border border-slate-300 p-1.5 text-xs"
-                      />
+              const updateEditableActivity = (
+                aIdx: number,
+                updater: (cur: LessonActivity5512) => LessonActivity5512
+              ) => {
+                setLessonPlan((p) => {
+                  if (Array.isArray(p.periodPlans) && p.periodPlans.length > 0) {
+                    const nextPeriodPlans = p.periodPlans.map((sec, pIdx) => {
+                      if (pIdx !== safePeriodIdx) return sec;
+                      const nextActs = sec.activities.map((a, i) =>
+                        i === aIdx ? updater(a) : a
+                      );
+                      return {
+                        ...sec,
+                        activities: nextActs,
+                        durationMinutes: nextActs.reduce((s, a) => s + a.durationMinutes, 0),
+                        hasDigitalIntegration: nextActs.some((a) => a.hasDigitalIntegration),
+                        digitalCompetencyTag: Array.from(
+                          new Set(nextActs.map((a) => a.digitalCompetencyTag).filter(Boolean))
+                        ).join(', '),
+                      };
+                    });
+                    return { ...p, periodPlans: nextPeriodPlans };
+                  }
+                  return {
+                    ...p,
+                    activities: p.activities.map((a, i) => (i === aIdx ? updater(a) : a)),
+                  };
+                });
+              };
+
+              return (
+                <div className="space-y-4">
+                  {currentPeriod && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-xl border border-blue-200 bg-blue-50/40 p-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-blue-950 mb-1">
+                          Tiêu đề Tiết {currentPeriod.periodNumber}
+                        </label>
+                        <input
+                          type="text"
+                          value={currentPeriod.periodTitle}
+                          onChange={(e) =>
+                            setLessonPlan((p) => ({
+                              ...p,
+                              periodPlans: p.periodPlans?.map((sec, idx) =>
+                                idx === safePeriodIdx
+                                  ? { ...sec, periodTitle: e.target.value }
+                                  : sec
+                              ),
+                            }))
+                          }
+                          className="w-full rounded border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-blue-950 mb-1">
+                          Trọng tâm nội dung Tiết {currentPeriod.periodNumber}
+                        </label>
+                        <input
+                          type="text"
+                          value={currentPeriod.mainFocus}
+                          onChange={(e) =>
+                            setLessonPlan((p) => ({
+                              ...p,
+                              periodPlans: p.periodPlans?.map((sec, idx) =>
+                                idx === safePeriodIdx ? { ...sec, mainFocus: e.target.value } : sec
+                              ),
+                            }))
+                          }
+                          className="w-full rounded border border-blue-200 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {editableActivities.map((act, aIdx) => (
+                    <div key={act.id} className="rounded-xl border border-slate-300 p-3.5 space-y-2.5">
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                        <input
+                          type="text"
+                          value={act.title}
+                          onChange={(e) =>
+                            updateEditableActivity(aIdx, (a) => ({ ...a, title: e.target.value }))
+                          }
+                          className="md:col-span-6 rounded border border-slate-300 px-2.5 py-1.5 text-xs font-bold"
+                        />
+                        <div className="md:col-span-2 flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={1}
+                            value={act.durationMinutes}
+                            onChange={(e) =>
+                              updateEditableActivity(aIdx, (a) => ({
+                                ...a,
+                                durationMinutes: Number(e.target.value) || 5,
+                              }))
+                            }
+                            className="w-16 rounded border border-slate-300 px-2 py-1.5 text-xs text-center"
+                          />
+                          <span className="text-xs text-slate-600">phút</span>
+                        </div>
+                        <label className="md:col-span-2 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-800">
+                          <input
+                            type="checkbox"
+                            checked={act.hasDigitalIntegration}
+                            onChange={(e) =>
+                              updateEditableActivity(aIdx, (a) => ({
+                                ...a,
+                                hasDigitalIntegration: e.target.checked,
+                              }))
+                            }
+                          />
+                          <span>Tích hợp NLS</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={act.digitalCompetencyTag}
+                          placeholder="Mã NLS (VD: 1.1.TC1a)"
+                          onChange={(e) =>
+                            updateEditableActivity(aIdx, (a) => ({
+                              ...a,
+                              digitalCompetencyTag: e.target.value,
+                            }))
+                          }
+                          className="md:col-span-2 rounded border border-slate-300 px-2 py-1.5 text-xs"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700">a) Mục tiêu</label>
+                          <textarea
+                            rows={2}
+                            value={act.objectives}
+                            onChange={(e) =>
+                              updateEditableActivity(aIdx, (a) => ({
+                                ...a,
+                                objectives: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded border border-slate-300 p-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700">b) Nội dung</label>
+                          <textarea
+                            rows={2}
+                            value={act.content}
+                            onChange={(e) =>
+                              updateEditableActivity(aIdx, (a) => ({
+                                ...a,
+                                content: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded border border-slate-300 p-1.5 text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-700">c) Sản phẩm</label>
+                          <textarea
+                            rows={2}
+                            value={act.products}
+                            onChange={(e) =>
+                              updateEditableActivity(aIdx, (a) => ({
+                                ...a,
+                                products: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded border border-slate-300 p-1.5 text-xs"
+                          />
+                        </div>
+                      </div>
+
+                      {(lessonPlan.lessonPlanType === 'inclusive_education' || act.inclusiveSupport) && (
+                        <div>
+                          <label className="block text-[11px] font-bold text-teal-800">
+                            Điều chỉnh / Hỗ trợ HS khuyết tật (Giáo dục hòa nhập)
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={act.inclusiveSupport || ''}
+                            onChange={(e) =>
+                              updateEditableActivity(aIdx, (a) => ({
+                                ...a,
+                                inclusiveSupport: e.target.value,
+                              }))
+                            }
+                            className="w-full rounded border border-teal-200 bg-teal-50/40 p-1.5 text-xs"
+                          />
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                        {(
+                          [
+                            ['transfer', 'Bước 1: Chuyển giao nhiệm vụ'],
+                            ['execution', 'Bước 2: Thực hiện nhiệm vụ'],
+                            ['reporting', 'Bước 3: Báo cáo, thảo luận'],
+                            ['conclusion', 'Bước 4: Kết luận, nhận định'],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <div key={key}>
+                            <label className="block text-[11px] font-semibold text-slate-600">
+                              {label}
+                            </label>
+                            <textarea
+                              rows={2}
+                              value={act.organization[key]}
+                              onChange={(e) =>
+                                updateEditableActivity(aIdx, (a) => ({
+                                  ...a,
+                                  organization: { ...a.organization, [key]: e.target.value },
+                                }))
+                              }
+                              className="w-full rounded border border-slate-300 p-1.5 text-xs"
+                            />
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   ))}
                 </div>
-              </div>
-            ))}
+              );
+            })()}
           </div>
 
           {/* IV. Phụ lục & Dặn dò */}

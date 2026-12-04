@@ -2,11 +2,107 @@ import type { ExamSubject } from './subjects';
 
 export type EducationLevel = 'THCS' | 'THPT';
 export type DigitalIntegrationLevel = 'co_ban' | 'chuyen_sau';
+export type LessonPlanType = 'standard' | 'specialized_topic' | 'inclusive_education';
+export type InclusiveDisabilityType =
+  | 'tri_tue'
+  | 'van_dong'
+  | 'khiem_thi'
+  | 'khiem_thinh'
+  | 'tu_ky_tang_dong';
+export type DigitalScopeMode = 'whole_lesson' | 'per_period' | 'none';
 export type LessonActivityType =
   | 'khoi_dong'
   | 'hinh_thanh_kien_thuc'
   | 'luyen_tap'
   | 'van_dung';
+
+export const MAX_LESSON_PERIODS = 10;
+export const DEFAULT_BOOK_SERIES_KNTT = 'Kết nối tri thức với cuộc sống (CT GDPT 2018)';
+
+export const LESSON_PLAN_TYPE_META: ReadonlyArray<{
+  type: LessonPlanType;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    type: 'standard',
+    label: 'Bài học chuẩn',
+    shortLabel: 'Bài học chuẩn',
+    description: 'Kế hoạch bài dạy bài học/chủ đề chuẩn SGK Kết nối tri thức với cuộc sống (CV 5512).',
+  },
+  {
+    type: 'specialized_topic',
+    label: 'Chuyên đề học tập',
+    shortLabel: 'Chuyên đề học tập',
+    description: 'Chuyên đề học tập CT GDPT 2018 & KNTT, nhấn mạnh khám phá, thực hành và vận dụng.',
+  },
+  {
+    type: 'inclusive_education',
+    label: 'Giáo dục hòa nhập (có HS khuyết tật)',
+    shortLabel: 'Giáo dục hòa nhập',
+    description: 'Điều chỉnh mục tiêu vừa sức, học liệu hỗ trợ và hình thức tổ chức ngay trong giờ học chung.',
+  },
+];
+
+export const INCLUSIVE_DISABILITY_META: ReadonlyArray<{
+  type: InclusiveDisabilityType;
+  label: string;
+  objectiveAdjustment: string;
+  materialSupport: string;
+  classroomAdjustment: string;
+}> = [
+  {
+    type: 'tri_tue',
+    label: 'Khuyết tật trí tuệ / học tập',
+    objectiveAdjustment:
+      'Nhận biết được ý chính cốt lõi ở mức độ đơn giản, làm theo mẫu hướng dẫn từng bước và tham gia trả lời câu hỏi gợi mở vừa sức.',
+    materialSupport:
+      'Phiếu học tập chia nhỏ từng bước (gợi ý khung điền từ/mẫu ví dụ trực quan, cỡ chữ rõ).',
+    classroomAdjustment:
+      'Chia nhiệm vụ thành từng chặng ngắn có ví dụ mẫu; ghép đôi bạn cùng tiến hỗ trợ; động viên kịp thời mọi cố gắng của học sinh.',
+  },
+  {
+    type: 'van_dong',
+    label: 'Khuyết tật vận động',
+    objectiveAdjustment:
+      'Hoàn thành đầy đủ mục tiêu nhận thức của bài học thông qua hình thức trình bày miệng, đánh dấu phiếu hoặc thao tác phù hợp điều kiện vận động.',
+    materialSupport:
+      'Bố trí chỗ ngồi thuận tiện di chuyển, phiếu in sẵn dạng khoanh/nối để giảm tải chép tay dài.',
+    classroomAdjustment:
+      'Không yêu cầu di chuyển nhiều hoặc lên bảng viết nhanh; ưu tiên trả lời tại chỗ, thảo luận nhóm tại bàn và có bạn hỗ trợ thao tác thực hành.',
+  },
+  {
+    type: 'khiem_thi',
+    label: 'Khiếm thị / nhìn kém',
+    objectiveAdjustment:
+      'Tiếp nhận kiến thức trọng tâm qua kênh thính giác, mô tả bằng lời rõ ràng hoặc tài liệu chữ phóng đại/nổi và tham gia thảo luận nhóm.',
+    materialSupport:
+      'Phiếu học tập/đề bài in cỡ chữ lớn (16–18pt), tương phản cao, mô tả bằng lời hình vẽ/đồ thị hoặc tệp audio/đọc màn hình hỗ trợ.',
+    classroomAdjustment:
+      'Sắp xếp ngồi bàn đầu gần bảng/GV; GV đọc to nội dung viết bảng, mô tả chi tiết hình minh họa/bảng biến thiên; hỗ trợ bạn đọc cùng nhóm.',
+  },
+  {
+    type: 'khiem_thinh',
+    label: 'Khiếm thính / nghe kém',
+    objectiveAdjustment:
+      'Nắm vững kiến thức cốt lõi qua kênh thị giác (chữ viết trên bảng, hình ảnh, sơ đồ, phiếu nhiệm vụ) và hoàn thành sản phẩm nhóm/cá nhân.',
+    materialSupport:
+      'Thẻ hướng dẫn nhiệm vụ viết ngắn gọn rõ ràng, hình ảnh minh họa, sơ đồ tóm tắt hoặc phụ đề chữ khi dùng video/trình chiếu.',
+    classroomAdjustment:
+      'GV nói rõ khẩu hình, hướng mặt về phía HS khi giảng; mọi yêu cầu chính đều ghi ngắn gọn lên bảng/phiếu; ưu tiên trao đổi qua giấy nháp và chỉ dẫn trực quan.',
+  },
+  {
+    type: 'tu_ky_tang_dong',
+    label: 'Rối loạn phổ tự kỷ / tăng động giảm chú ý',
+    objectiveAdjustment:
+      'Hoàn thành mục tiêu cốt lõi theo từng chặng thời gian ngắn, tuân thủ nhịp chuyển tiếp hoạt động rõ ràng trong không gian lớp học an toàn.',
+    materialSupport:
+      'Bảng lịch trình tiết học trực quan theo từng bước (Checklist 3–4 gạch đầu dòng), phiếu bài tập cấu trúc rõ ràng, ít chi tiết gây nhiễu.',
+    classroomAdjustment:
+      'Báo trước khi chuyển hoạt động; chia nhiệm vụ thành bước 5–7 phút rõ điểm kết thúc; bố trí chỗ ngồi ổn định ít xao nhãng cùng bạn hỗ trợ bình tĩnh.',
+  },
+];
 
 export const LESSON_ACTIVITY_META: Array<{
   type: LessonActivityType;
@@ -374,12 +470,23 @@ export interface LessonActivity5512 {
   objectives: string;
   content: string;
   products: string;
+  inclusiveSupport?: string;
   organization: {
     transfer: string;
     execution: string;
     reporting: string;
     conclusion: string;
   };
+}
+
+export interface LessonPeriodSection {
+  periodNumber: number;
+  periodTitle: string;
+  mainFocus: string;
+  durationMinutes: number;
+  hasDigitalIntegration: boolean;
+  digitalCompetencyTag: string;
+  activities: LessonActivity5512[];
 }
 
 export interface LessonWorksheetAppendix {
@@ -407,7 +514,14 @@ export interface LessonPlan5512Document {
   grade: number;
   periods: number;
   durationText: string;
+  lessonPlanType?: LessonPlanType;
+  knttAlignmentNote?: string;
+  inclusiveDisabilities?: InclusiveDisabilityType[];
+  inclusiveNote?: string;
   digitalLevel: DigitalIntegrationLevel;
+  digitalScope?: DigitalScopeMode;
+  digitalPeriodNumbers?: number[];
+  digitalPeriodActivities?: Record<number, LessonActivityType[]>;
   digitalActivities?: LessonActivityType[];
   bookSeries: string;
   promptText: string;
@@ -419,6 +533,7 @@ export interface LessonPlan5512Document {
     subjectCompetencies: string[];
     digitalCompetencies: DigitalCompetencyIndicator[];
     qualities: string[];
+    inclusiveObjectives?: string[];
   };
 
   equipmentAndMaterials: {
@@ -429,6 +544,7 @@ export interface LessonPlan5512Document {
   };
 
   activities: LessonActivity5512[];
+  periodPlans?: LessonPeriodSection[];
   appendices: LessonWorksheetAppendix[];
   homework: string;
 }
@@ -439,8 +555,41 @@ export interface ExtractedLessonPlanPromptHints {
   subject: string;
   lessonTitle: string;
   periods: number;
+  lessonPlanType: LessonPlanType;
+  inclusiveDisabilities: InclusiveDisabilityType[];
   digitalLevel: DigitalIntegrationLevel;
   digitalActivities?: LessonActivityType[];
+}
+
+export function getKnttSubjectCurriculumRules(
+  subject: string,
+  grade: number,
+  lessonPlanType: LessonPlanType
+): string {
+  const modeNote =
+    lessonPlanType === 'specialized_topic'
+      ? `Chế độ CHUYÊN ĐỀ HỌC TẬP (CT GDPT 2018 – Sách Chuyên đề học tập Kết nối tri thức với cuộc sống lớp ${grade}): tập trung đúng mạch chuyên đề lựa chọn của bộ KNTT, tăng cường hoạt động khám phá, mô hình hóa, thực hành và vận dụng giải quyết bài toán/dự án chuyên đề.`
+      : `Chế độ BÀI HỌC CHUẨN (SGK Kết nối tri thức với cuộc sống lớp ${grade} – CT GDPT 2018): bám đúng tên bài/mục lục, trình tự hình thành khái niệm – định lí – ví dụ – luyện tập – vận dụng của sách KNTT.`;
+
+  if (subject === 'Toán học') {
+    return `${modeNote}
+- BẮT BUỘC dùng kí hiệu, định nghĩa và phạm vi kiến thức chuẩn SGK Toán ${grade} Kết nối tri thức với cuộc sống:
+  + Đặc biệt với Toán 12 bài Khảo sát sự biến thiên và vẽ đồ thị hàm số: CHỈ khảo sát 3 dạng hàm chuẩn chương trình hiện hành: hàm bậc ba ($y = ax^3+bx^2+cx+d$), hàm phân thức hữu tỉ bậc nhất/bậc nhất ($y = \\frac{ax+b}{cx+d}$), và hàm phân thức bậc hai/bậc nhất có tiệm cận xiên ($y = \\frac{ax^2+bx+c}{px+q}$). TUYỆT ĐỐI KHÔNG đưa hàm trùng phương ($y = ax^4+bx^2+c$) hay kiến thức giảm tải của chương trình 2006.
+  + Dùng đúng thuật ngữ/kí hiệu KNTT (tọa độ vectơ trong không gian $Oxyz$, khoảng biến thiên/tứ phân vị mẫu số liệu ghép nhóm, nguyên hàm/tích phân, xác suất có điều kiện & công thức Bayes...).`;
+  }
+
+  if (subject === 'Hóa học' || subject === 'Khoa học tự nhiên (KHTN)' || subject === 'Vật lí' || subject === 'Sinh học') {
+    return `${modeNote}
+- BẮT BUỘC dùng chuẩn danh pháp quốc tế IUPAC, đơn vị SI và kí hiệu SGK Kết nối tri thức lớp ${grade} (VD: biến thiên enthalpy chuẩn $\\Delta_r H^\\circ_{298}$, $\\ce{...}$ cân bằng phản ứng, thuật ngữ KHTN đúng phân môn và mạch kiến thức KNTT). Không lấy ví dụ/thuật ngữ chương trình cũ (không dùng anđehit/axit axetic tên cũ sai chuẩn KNTT khi SGK đã dùng danh pháp IUPAC).`;
+  }
+
+  if (subject === 'Ngữ văn' || subject === 'Tiếng Anh') {
+    return `${modeNote}
+- Bám đúng cấu trúc đơn vị bài học (Ngữ văn: Đọc hiểu văn bản – Thực hành tiếng Việt – Viết – Nói và nghe; Tiếng Anh: Getting Started / Reading / Language / Speaking / Listening / Writing / Communication & Culture theo SGK Global Success – Kết nối tri thức lớp ${grade}). Không kéo ngữ liệu ngoài phạm vi sách KNTT khi đề không yêu cầu.`;
+  }
+
+  return `${modeNote}
+- Trình bày đúng phạm vi nội dung, thuật ngữ, ví dụ đặc trưng và Yêu cầu cần đạt của bộ SGK Kết nối tri thức với cuộc sống lớp ${grade} môn ${subject}; không chèn kiến thức của chương trình cũ hoặc bộ sách khác ngoài phạm vi KNTT.`;
 }
 
 export function inferActivityTypeFromRef(ref: string): LessonActivityType | null {
@@ -460,6 +609,13 @@ export function inferActivityTypeFromRef(ref: string): LessonActivityType | null
   return null;
 }
 
+export function extractPeriodNumberFromRef(ref: string): number | null {
+  const m = (ref || '').match(/ti[ếe]t\s*(\d{1,2})/i);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n >= 1 && n <= MAX_LESSON_PERIODS ? n : null;
+}
+
 export function extractLessonPlanHintsFromPrompt(
   promptText: string,
   fallback?: {
@@ -467,6 +623,7 @@ export function extractLessonPlanHintsFromPrompt(
     grade?: number;
     subject?: string;
     periods?: number;
+    lessonPlanType?: LessonPlanType;
     digitalLevel?: DigitalIntegrationLevel;
   }
 ): ExtractedLessonPlanPromptHints {
@@ -474,12 +631,15 @@ export function extractLessonPlanHintsFromPrompt(
   const lower = raw.toLowerCase();
 
   let grade = fallback?.grade && fallback.grade >= 6 && fallback.grade <= 12 ? fallback.grade : 12;
-  const gradeExplicit = raw.match(/(?:l[ớo]p|kh[ốo]i|to[áa]n|khtn|v[ăa]n|anh|s[ửu]|đ[ịi]a|l[ýí]|h[óo]a|sinh|tin|gdcd|c[ôo]ng\s*ngh[ệe])\s*(6|7|8|9|10|11|12)\b/i);
+  const gradeExplicit = raw.match(
+    /(?:l[ớo]p|kh[ốo]i|to[áa]n|khtn|v[ăa]n|anh|s[ửu]|đ[ịi]a|l[ýí]|h[óo]a|sinh|tin|gdcd|c[ôo]ng\s*ngh[ệe])\s*(6|7|8|9|10|11|12)\b/i
+  );
   if (gradeExplicit) {
     grade = Number(gradeExplicit[1]);
   } else {
-    const numMatch = raw.match(/\b(6|7|8|9|10|11|12)\b/);
-    if (numMatch && !new RegExp(`${numMatch[1]}\\s*(?:ti[ếe]t|ph[úu]t)`, 'i').test(raw)) {
+    const cleanedNoPeriods = raw.replace(/\b\d{1,2}\s*(?:ti[ếe]t|ph[úu]t)\b/gi, ' ');
+    const numMatch = cleanedNoPeriods.match(/\b(6|7|8|9|10|11|12)\b/);
+    if (numMatch) {
       grade = Number(numMatch[1]);
     }
   }
@@ -495,11 +655,33 @@ export function extractLessonPlanHintsFromPrompt(
 
   const subject = normalizeLessonSubjectForLevel(fallback?.subject, educationLevel, raw);
 
-  let periods = fallback?.periods && fallback.periods >= 1 && fallback.periods <= 6 ? fallback.periods : 1;
-  const periodMatch = raw.match(/(\d)\s*ti[ếe]t/i);
+  let periods =
+    fallback?.periods && fallback.periods >= 1 && fallback.periods <= MAX_LESSON_PERIODS
+      ? fallback.periods
+      : 1;
+  const periodMatch = raw.match(/\b(\d{1,2})\s*ti[ếe]t\b/i);
   if (periodMatch) {
     const val = Number(periodMatch[1]);
-    if (val >= 1 && val <= 6) periods = val;
+    if (val >= 1 && val <= MAX_LESSON_PERIODS) periods = val;
+  }
+
+  let lessonPlanType: LessonPlanType = fallback?.lessonPlanType || 'standard';
+  if (/h[òo]a\s*nh[ậa]p|khuy[ếe]t\s*t[ậa]t|khi[ếe]m\s*th[ịi]|khi[ếe]m\s*th[íi]nh|t[ựư]\s*k[ỷy]|t[ăa]ng\s*đ[ộo]ng/i.test(lower)) {
+    lessonPlanType = 'inclusive_education';
+  } else if (/chuy[êe]n\s*đ[ềe]/i.test(lower)) {
+    lessonPlanType = 'specialized_topic';
+  }
+
+  const inclusiveDisabilities: InclusiveDisabilityType[] = [];
+  if (/tr[íi]\s*tu[ệe]|ch[ậa]m\s*ph[áa]t\s*tri[ểe]n|kh[óo]\s*kh[ăa]n\s*h[ọo]c\s*t[ậa]p/i.test(lower)) {
+    inclusiveDisabilities.push('tri_tue');
+  }
+  if (/v[ậa]n\s*đ[ộo]ng/i.test(lower)) inclusiveDisabilities.push('van_dong');
+  if (/khi[ếe]m\s*th[ịi]|nh[ìi]n\s*k[ée]m/i.test(lower)) inclusiveDisabilities.push('khiem_thi');
+  if (/khi[ếe]m\s*th[íi]nh|nghe\s*k[ée]m/i.test(lower)) inclusiveDisabilities.push('khiem_thinh');
+  if (/t[ựư]\s*k[ỷy]|t[ăa]ng\s*đ[ộo]ng|adhd/i.test(lower)) inclusiveDisabilities.push('tu_ky_tang_dong');
+  if (lessonPlanType === 'inclusive_education' && inclusiveDisabilities.length === 0) {
+    inclusiveDisabilities.push('tri_tue');
   }
 
   let digitalLevel: DigitalIntegrationLevel = fallback?.digitalLevel || 'co_ban';
@@ -516,7 +698,9 @@ export function extractLessonPlanHintsFromPrompt(
   if (/v[ậa]n\s*d[ụu]ng/i.test(lower)) detectedActs.push('van_dung');
 
   let lessonTitle = '';
-  const titleMatch = raw.match(/(?:b[àa]i|ch[ủu]\s*đ[ềe])\s*:?\s*["“]?([^,\.\n”"]+?)["”]?(?=(?:,|\.|;|\s+\d\s*ti[ếe]t|\s+t[íi]ch\s*h[ợo]p|\s+l[ồo]ng\s*gh[ée]p|$))/i);
+  const titleMatch = raw.match(
+    /(?:b[àa]i|ch[ủu]\s*đ[ềe]|chuy[êe]n\s*đ[ềe])\s*:?\s*["“]?([^,\.\n”"]+?)["”]?(?=(?:,|\.|;|\s+\d{1,2}\s*ti[ếe]t|\s+t[íi]ch\s*h[ợo]p|\s+l[ồo]ng\s*gh[ée]p|\s+b[áa]m\s*s[áa]t|\s+sgk|$))/i
+  );
   if (titleMatch && titleMatch[1].trim().length >= 3) {
     lessonTitle = titleMatch[1].trim();
   }
@@ -527,6 +711,8 @@ export function extractLessonPlanHintsFromPrompt(
     subject,
     lessonTitle,
     periods,
+    lessonPlanType,
+    inclusiveDisabilities,
     digitalLevel,
     ...(detectedActs.length > 0 ? { digitalActivities: detectedActs } : {}),
   };
@@ -606,6 +792,98 @@ function buildFallbackIndicatorForActivity(
   };
 }
 
+const VALID_DISABILITY_SET = new Set<InclusiveDisabilityType>(
+  INCLUSIVE_DISABILITY_META.map((m) => m.type)
+);
+
+function normalizeInclusiveDisabilities(
+  rawList: unknown,
+  lessonPlanType: LessonPlanType
+): InclusiveDisabilityType[] {
+  if (lessonPlanType !== 'inclusive_education') return [];
+  const filtered = Array.isArray(rawList)
+    ? Array.from(
+        new Set(
+          rawList.filter((item): item is InclusiveDisabilityType =>
+            typeof item === 'string' && VALID_DISABILITY_SET.has(item as InclusiveDisabilityType)
+          )
+        )
+      )
+    : [];
+  return filtered.length > 0 ? filtered : ['tri_tue'];
+}
+
+function buildDefaultInclusiveSupportHint(
+  disabilities: InclusiveDisabilityType[],
+  inclusiveNote?: string
+): string {
+  const matched = INCLUSIVE_DISABILITY_META.filter((m) => disabilities.includes(m.type));
+  const base =
+    matched.length > 0
+      ? matched.map((m) => `${m.label}: ${m.classroomAdjustment}`).join(' ')
+      : 'Điều chỉnh nhiệm vụ vừa sức, ghép đôi bạn hỗ trợ và chấp nhận sản phẩm phù hợp với học sinh hòa nhập.';
+  return inclusiveNote?.trim() ? `${base} (Lưu ý HS: ${inclusiveNote.trim()})` : base;
+}
+
+function normalizeActivityItem(params: {
+  rawAct?: Partial<LessonActivity5512>;
+  type: LessonActivityType;
+  idx: number;
+  hasDigital: boolean;
+  defaultDuration: number;
+  idPrefix?: string;
+  inclusiveEnabled: boolean;
+  defaultInclusiveSupport?: string;
+}): LessonActivity5512 {
+  const { rawAct, type, idx, hasDigital, defaultDuration, idPrefix, inclusiveEnabled } = params;
+  const inclusiveText = inclusiveEnabled
+    ? (rawAct?.inclusiveSupport || params.defaultInclusiveSupport || '').trim()
+    : '';
+  return {
+    id: rawAct?.id || `${idPrefix || 'act'}-${idx + 1}`,
+    orderNumber: idx + 1,
+    activityType: type,
+    title: (rawAct?.title || DEFAULT_ACTIVITY_TITLES[type]).trim(),
+    durationMinutes:
+      Number(rawAct?.durationMinutes) > 0
+        ? Math.round(Number(rawAct!.durationMinutes))
+        : defaultDuration,
+    hasDigitalIntegration: hasDigital,
+    digitalCompetencyTag: hasDigital ? (rawAct?.digitalCompetencyTag || '').trim() : '',
+    objectives: (
+      rawAct?.objectives ||
+      'Học sinh hoàn thành mục tiêu kiến thức và kĩ năng trọng tâm của hoạt động.'
+    ).trim(),
+    content: (
+      rawAct?.content ||
+      'Thực hiện nhiệm vụ học tập cá nhân hoặc theo nhóm dưới sự hướng dẫn của giáo viên.'
+    ).trim(),
+    products: (
+      rawAct?.products ||
+      'Câu trả lời, bài giải trên vở/bảng hoặc phiếu học tập của học sinh.'
+    ).trim(),
+    ...(inclusiveText ? { inclusiveSupport: inclusiveText } : {}),
+    organization: {
+      transfer: (
+        rawAct?.organization?.transfer ||
+        'Giáo viên giao nhiệm vụ rõ ràng, nêu yêu cầu sản phẩm và thời gian thực hiện.'
+      ).trim(),
+      execution: (
+        rawAct?.organization?.execution ||
+        'Học sinh thực hiện nhiệm vụ cá nhân/nhóm; giáo viên quan sát, hỗ trợ kịp thời.'
+      ).trim(),
+      reporting: (
+        rawAct?.organization?.reporting ||
+        'Đại diện học sinh/nhóm trình bày kết quả; cả lớp nhận xét, bổ sung.'
+      ).trim(),
+      conclusion: (
+        rawAct?.organization?.conclusion ||
+        'Giáo viên nhận xét, chuẩn hóa kiến thức và chuyển tiếp sang hoạt động tiếp theo.'
+      ).trim(),
+    },
+  };
+}
+
 export function normalizeLessonPlan5512(
   raw: Partial<LessonPlan5512Document>
 ): LessonPlan5512Document {
@@ -617,7 +895,22 @@ export function normalizeLessonPlan5512(
       : inferEducationLevelFromGrade(grade);
   const subject = normalizeLessonSubjectForLevel(raw.subject, educationLevel, raw.promptText || raw.title || '');
   const rawPeriods = Number(raw.periods);
-  const periods = Number.isFinite(rawPeriods) && rawPeriods >= 1 && rawPeriods <= 6 ? Math.round(rawPeriods) : 1;
+  const periods =
+    Number.isFinite(rawPeriods) && rawPeriods >= 1 && rawPeriods <= MAX_LESSON_PERIODS
+      ? Math.round(rawPeriods)
+      : 1;
+  const lessonPlanType: LessonPlanType =
+    raw.lessonPlanType === 'specialized_topic' || raw.lessonPlanType === 'inclusive_education'
+      ? raw.lessonPlanType
+      : 'standard';
+  const inclusiveDisabilities = normalizeInclusiveDisabilities(
+    raw.inclusiveDisabilities,
+    lessonPlanType
+  );
+  const inclusiveNote =
+    lessonPlanType === 'inclusive_education' && typeof raw.inclusiveNote === 'string'
+      ? raw.inclusiveNote.trim()
+      : '';
   const digitalLevel: DigitalIntegrationLevel =
     raw.digitalLevel === 'chuyen_sau' ? 'chuyen_sau' : 'co_ban';
   const lvl = getDigitalLevelSuffixForGrade(grade);
@@ -632,64 +925,180 @@ export function normalizeLessonPlan5512(
       )
     : null;
 
+  const hasExplicitPeriodSelection = Array.isArray(raw.digitalPeriodNumbers);
+  const normalizedDigitalPeriodNumbers = hasExplicitPeriodSelection
+    ? Array.from(
+        new Set(
+          raw.digitalPeriodNumbers!
+            .map((n) => Math.round(Number(n)))
+            .filter((n) => Number.isFinite(n) && n >= 1 && n <= periods)
+        )
+      ).sort((a, b) => a - b)
+    : null;
+
+  const normalizedPeriodActivities: Record<number, LessonActivityType[]> = {};
+  if (raw.digitalPeriodActivities && typeof raw.digitalPeriodActivities === 'object') {
+    for (const [k, v] of Object.entries(raw.digitalPeriodActivities)) {
+      const pNum = Math.round(Number(k));
+      if (!Number.isFinite(pNum) || pNum < 1 || pNum > periods || !Array.isArray(v)) continue;
+      normalizedPeriodActivities[pNum] = Array.from(
+        new Set(v.filter((t): t is LessonActivityType => ACTIVITY_ORDER_TYPES.includes(t)))
+      );
+    }
+  }
+
+  let digitalScope: DigitalScopeMode =
+    raw.digitalScope === 'whole_lesson' || raw.digitalScope === 'per_period' || raw.digitalScope === 'none'
+      ? raw.digitalScope
+      : 'whole_lesson';
+  if (
+    (explicitSelectedSet && explicitSelectedSet.size === 0) ||
+    (normalizedDigitalPeriodNumbers && normalizedDigitalPeriodNumbers.length === 0)
+  ) {
+    digitalScope = 'none';
+  } else if (
+    normalizedDigitalPeriodNumbers &&
+    periods >= 2 &&
+    normalizedDigitalPeriodNumbers.length < periods
+  ) {
+    digitalScope = 'per_period';
+  }
+
+  const resolveAllowedSetForPeriod = (periodNum: number): Set<LessonActivityType> | null => {
+    if (digitalScope === 'none') return new Set<LessonActivityType>();
+    if (
+      normalizedDigitalPeriodNumbers &&
+      !normalizedDigitalPeriodNumbers.includes(periodNum)
+    ) {
+      return new Set<LessonActivityType>();
+    }
+    if (Array.isArray(normalizedPeriodActivities[periodNum])) {
+      return new Set<LessonActivityType>(normalizedPeriodActivities[periodNum]);
+    }
+    return explicitSelectedSet;
+  };
+
+  const defaultInclusiveActHint =
+    lessonPlanType === 'inclusive_education'
+      ? buildDefaultInclusiveSupportHint(inclusiveDisabilities, inclusiveNote)
+      : undefined;
+
+  const rawPeriodPlans = Array.isArray(raw.periodPlans) ? raw.periodPlans : [];
+  let periodPlans: LessonPeriodSection[] | undefined =
+    rawPeriodPlans.length > 0
+      ? rawPeriodPlans
+          .slice(0, MAX_LESSON_PERIODS)
+          .map((rawSec, secIdx) => {
+            const periodNumber =
+              Number(rawSec?.periodNumber) >= 1 && Number(rawSec?.periodNumber) <= periods
+                ? Math.round(Number(rawSec!.periodNumber))
+                : secIdx + 1;
+            const periodAllowedSet = resolveAllowedSetForPeriod(periodNumber);
+            const rawSecActs = Array.isArray(rawSec?.activities) ? rawSec.activities : [];
+            const secActs: LessonActivity5512[] = ACTIVITY_ORDER_TYPES.map((type, idx) => {
+              const matched = rawSecActs.find((a) => a?.activityType === type) || rawSecActs[idx];
+              const hasDigital = periodAllowedSet
+                ? periodAllowedSet.has(type)
+                : typeof matched?.hasDigitalIntegration === 'boolean'
+                ? matched.hasDigitalIntegration
+                : false;
+              return normalizeActivityItem({
+                rawAct: matched,
+                type,
+                idx,
+                hasDigital,
+                defaultDuration: DEFAULT_DURATIONS_BY_TYPE[type],
+                idPrefix: `p${periodNumber}-act`,
+                inclusiveEnabled: lessonPlanType === 'inclusive_education',
+                defaultInclusiveSupport: defaultInclusiveActHint,
+              });
+            });
+            const hasDigitalSec = secActs.some((a) => a.hasDigitalIntegration);
+            const tagSec = hasDigitalSec
+              ? Array.from(
+                  new Set(
+                    secActs
+                      .map((a) => a.digitalCompetencyTag)
+                      .filter(Boolean)
+                  )
+                ).join(', ')
+              : '';
+            const totalMin = secActs.reduce((sum, a) => sum + a.durationMinutes, 0);
+            return {
+              periodNumber,
+              periodTitle: (
+                rawSec?.periodTitle || `Tiết ${periodNumber}: ${raw.title || subject}`
+              ).trim(),
+              mainFocus: (
+                rawSec?.mainFocus ||
+                'Triển khai mạch kiến thức SGK Kết nối tri thức & rèn kĩ năng trọng tâm trong tiết học.'
+              ).trim(),
+              durationMinutes: totalMin > 0 ? totalMin : 45,
+              hasDigitalIntegration: hasDigitalSec,
+              digitalCompetencyTag: tagSec,
+              activities: secActs,
+            };
+          })
+          .sort((a, b) => a.periodNumber - b.periodNumber)
+      : undefined;
+
   const rawActivities = Array.isArray(raw.activities) ? raw.activities : [];
   const activities: LessonActivity5512[] = ACTIVITY_ORDER_TYPES.map((type, idx) => {
     const matched =
-      rawActivities.find((a) => a?.activityType === type) || rawActivities[idx];
-    const hasDigital = explicitSelectedSet
-      ? explicitSelectedSet.has(type)
-      : typeof matched?.hasDigitalIntegration === 'boolean'
-      ? matched.hasDigitalIntegration
-      : type === 'luyen_tap';
+      rawActivities.find((a) => a?.activityType === type) ||
+      rawActivities[idx] ||
+      periodPlans?.[0]?.activities[idx];
+    const hasDigital =
+      digitalScope === 'none' ||
+      (normalizedDigitalPeriodNumbers !== null && normalizedDigitalPeriodNumbers.length === 0)
+        ? false
+        : periodPlans && periodPlans.length > 0
+        ? periodPlans.some((p) => p.activities.some((a) => a.activityType === type && a.hasDigitalIntegration))
+        : explicitSelectedSet
+        ? explicitSelectedSet.has(type)
+        : typeof matched?.hasDigitalIntegration === 'boolean'
+        ? matched.hasDigitalIntegration
+        : type === 'luyen_tap';
 
-    return {
-      id: matched?.id || `act-${idx + 1}`,
-      orderNumber: idx + 1,
-      activityType: type,
-      title: (matched?.title || DEFAULT_ACTIVITY_TITLES[type]).trim(),
-      durationMinutes:
-        Number(matched?.durationMinutes) > 0
-          ? Math.round(Number(matched!.durationMinutes))
-          : DEFAULT_DURATIONS_BY_TYPE[type] * periods,
-      hasDigitalIntegration: hasDigital,
-      digitalCompetencyTag: hasDigital ? (matched?.digitalCompetencyTag || '').trim() : '',
-      objectives: (
-        matched?.objectives ||
-        'Học sinh hoàn thành mục tiêu kiến thức và kĩ năng trọng tâm của hoạt động.'
-      ).trim(),
-      content: (
-        matched?.content ||
-        'Thực hiện nhiệm vụ học tập cá nhân hoặc theo nhóm dưới sự hướng dẫn của giáo viên.'
-      ).trim(),
-      products: (
-        matched?.products ||
-        'Câu trả lời, bài giải trên vở/bảng hoặc phiếu học tập của học sinh.'
-      ).trim(),
-      organization: {
-        transfer: (
-          matched?.organization?.transfer ||
-          'Giáo viên giao nhiệm vụ rõ ràng, nêu yêu cầu sản phẩm và thời gian thực hiện.'
-        ).trim(),
-        execution: (
-          matched?.organization?.execution ||
-          'Học sinh thực hiện nhiệm vụ cá nhân/nhóm; giáo viên quan sát, hỗ trợ kịp thời.'
-        ).trim(),
-        reporting: (
-          matched?.organization?.reporting ||
-          'Đại diện học sinh/nhóm trình bày kết quả; cả lớp nhận xét, bổ sung.'
-        ).trim(),
-        conclusion: (
-          matched?.organization?.conclusion ||
-          'Giáo viên nhận xét, chuẩn hóa kiến thức và chuyển tiếp sang hoạt động tiếp theo.'
-        ).trim(),
-      },
-    };
+    return normalizeActivityItem({
+      rawAct: matched,
+      type,
+      idx,
+      hasDigital,
+      defaultDuration: DEFAULT_DURATIONS_BY_TYPE[type] * (periodPlans?.length ? 1 : periods),
+      idPrefix: 'act',
+      inclusiveEnabled: lessonPlanType === 'inclusive_education',
+      defaultInclusiveSupport: defaultInclusiveActHint,
+    });
   });
 
-  const activeDigitalActivities = activities
-    .filter((a) => a.hasDigitalIntegration)
-    .map((a) => a.activityType);
-  const activeDigitalSet = new Set<LessonActivityType>(activeDigitalActivities);
+  const activeDigitalSet = new Set<LessonActivityType>();
+  const activePeriodsSet = new Set<number>();
+  if (periodPlans && periodPlans.length > 0) {
+    periodPlans.forEach((p) => {
+      p.activities.forEach((a) => {
+        if (a.hasDigitalIntegration) {
+          activeDigitalSet.add(a.activityType);
+          activePeriodsSet.add(p.periodNumber);
+        }
+      });
+    });
+  } else {
+    activities.forEach((a) => {
+      if (a.hasDigitalIntegration) {
+        activeDigitalSet.add(a.activityType);
+      }
+    });
+    if (activeDigitalSet.size > 0) {
+      const srcPeriods =
+        normalizedDigitalPeriodNumbers && normalizedDigitalPeriodNumbers.length > 0
+          ? normalizedDigitalPeriodNumbers
+          : Array.from({ length: periods }, (_, i) => i + 1);
+      srcPeriods.forEach((n) => activePeriodsSet.add(n));
+    }
+  }
+  const activeDigitalActivities = Array.from(activeDigitalSet);
+  const effectiveDigitalPeriodNumbers = Array.from(activePeriodsSet).sort((a, b) => a - b);
 
   const rawIndicators = Array.isArray(raw.objectives?.digitalCompetencies)
     ? raw.objectives!.digitalCompetencies
@@ -703,39 +1112,66 @@ export function normalizeLessonPlan5512(
       activityRef: (d.activityRef || `Hoạt động ${(idx % 4) + 1}`).trim(),
     }));
 
-  if (hasExplicitDigitalSelection) {
-    if (activeDigitalSet.size === 0) {
-      digitalCompetencies = [];
-    } else {
-      digitalCompetencies = digitalCompetencies.filter((ind) => {
-        const refType = inferActivityTypeFromRef(ind.activityRef);
-        return refType ? activeDigitalSet.has(refType) : activeDigitalSet.size > 0;
-      });
-      if (digitalCompetencies.length === 0) {
-        digitalCompetencies = activeDigitalActivities
-          .slice(0, 2)
-          .map((t) => buildFallbackIndicatorForActivity(t, lvl, toolProfile.digitalTools[0]));
+  if (digitalScope === 'none' || activeDigitalSet.size === 0 || effectiveDigitalPeriodNumbers.length === 0) {
+    digitalCompetencies = [];
+  } else if (
+    hasExplicitDigitalSelection ||
+    hasExplicitPeriodSelection ||
+    Object.keys(normalizedPeriodActivities).length > 0
+  ) {
+    digitalCompetencies = digitalCompetencies.filter((ind) => {
+      const refPeriod = extractPeriodNumberFromRef(ind.activityRef);
+      const refType = inferActivityTypeFromRef(ind.activityRef);
+      if (refPeriod && !activePeriodsSet.has(refPeriod)) return false;
+      if (refPeriod && periodPlans) {
+        const sec = periodPlans.find((p) => p.periodNumber === refPeriod);
+        if (sec && refType) {
+          return sec.activities.some((a) => a.activityType === refType && a.hasDigitalIntegration);
+        }
       }
+      return refType ? activeDigitalSet.has(refType) : activeDigitalSet.size > 0;
+    });
+    if (digitalCompetencies.length === 0) {
+      digitalCompetencies = activeDigitalActivities
+        .slice(0, 3)
+        .map((t) => buildFallbackIndicatorForActivity(t, lvl, toolProfile.digitalTools[0]));
     }
   } else if (digitalCompetencies.length === 0 && activeDigitalActivities.length > 0) {
     digitalCompetencies = activeDigitalActivities
-      .slice(0, 2)
+      .slice(0, 3)
       .map((t) => buildFallbackIndicatorForActivity(t, lvl, toolProfile.digitalTools[0]));
   }
 
-  // Đồng bộ digitalCompetencyTag trên hoạt động nếu hoạt động có tích hợp nhưng chưa có tag
+  // Đồng bộ digitalCompetencyTag trên hoạt động & từng tiết nếu còn thiếu
   if (digitalCompetencies.length > 0) {
-    activities.forEach((act) => {
+    const syncTag = (act: LessonActivity5512, pNum?: number) => {
       if (act.hasDigitalIntegration && !act.digitalCompetencyTag) {
         const matchedTags = digitalCompetencies
-          .filter((d) => inferActivityTypeFromRef(d.activityRef) === act.activityType)
+          .filter((d) => {
+            const typeMatches = inferActivityTypeFromRef(d.activityRef) === act.activityType;
+            if (!typeMatches) return false;
+            if (!pNum) return true;
+            const refP = extractPeriodNumberFromRef(d.activityRef);
+            return !refP || refP === pNum;
+          })
           .map((d) => d.code)
           .filter(Boolean);
         if (matchedTags.length > 0) {
           act.digitalCompetencyTag = matchedTags.join(', ');
         }
       }
+    };
+    activities.forEach((act) => syncTag(act));
+    periodPlans?.forEach((p) => {
+      p.activities.forEach((act) => syncTag(act, p.periodNumber));
+      p.digitalCompetencyTag = p.hasDigitalIntegration
+        ? Array.from(new Set(p.activities.map((a) => a.digitalCompetencyTag).filter(Boolean))).join(', ')
+        : '';
     });
+  }
+
+  if (periodPlans && periodPlans.length === 0) {
+    periodPlans = undefined;
   }
 
   const rawAppendices = Array.isArray(raw.appendices) ? raw.appendices : [];
@@ -754,10 +1190,40 @@ export function normalizeLessonPlan5512(
 
   const defaultBranch =
     subject === 'Khoa học tự nhiên (KHTN)'
-      ? 'Mạch kiến thức KHTN (Hóa học / Vật lí / Sinh học)'
+      ? 'Mạch kiến thức KHTN (Hóa học / Vật lí / Sinh học) – SGK Kết nối tri thức'
       : subject === 'Lịch sử và Địa lí'
-      ? 'Phân môn Lịch sử & Phân môn Địa lí'
+      ? 'Phân môn Lịch sử & Phân môn Địa lí – SGK Kết nối tri thức'
+      : lessonPlanType === 'specialized_topic'
+      ? `Chuyên đề học tập ${subject} Lớp ${grade} – SGK Kết nối tri thức`
       : undefined;
+
+  const rawBookSeries = (raw.bookSeries || '').trim();
+  const bookSeries =
+    !rawBookSeries || rawBookSeries === 'GDPT 2018 (SGK thống nhất từ năm 2026)'
+      ? DEFAULT_BOOK_SERIES_KNTT
+      : rawBookSeries;
+
+  const defaultInclusiveObjectives =
+    lessonPlanType === 'inclusive_education'
+      ? [
+          ...INCLUSIVE_DISABILITY_META.filter((m) => inclusiveDisabilities.includes(m.type)).map(
+            (m) => `[${m.label}] ${m.objectiveAdjustment}`
+          ),
+          ...(inclusiveNote ? [`Lưu ý cá nhân hóa: ${inclusiveNote}`] : []),
+        ]
+      : undefined;
+
+  const inclusiveObjectives =
+    lessonPlanType === 'inclusive_education'
+      ? cleanStrList(raw.objectives?.inclusiveObjectives, defaultInclusiveObjectives)
+      : undefined;
+
+  const inclusiveEquipmentTeacher =
+    lessonPlanType === 'inclusive_education'
+      ? INCLUSIVE_DISABILITY_META.filter((m) => inclusiveDisabilities.includes(m.type)).map(
+          (m) => `Hỗ trợ ${m.label}: ${m.materialSupport}`
+        )
+      : [];
 
   return {
     id: raw.id,
@@ -774,17 +1240,26 @@ export function normalizeLessonPlan5512(
     grade,
     periods,
     durationText: (raw.durationText || `${periods} tiết (${periods * 45} phút)`).trim(),
+    lessonPlanType,
+    ...(raw.knttAlignmentNote?.trim() ? { knttAlignmentNote: raw.knttAlignmentNote.trim() } : {}),
+    ...(inclusiveDisabilities.length > 0 ? { inclusiveDisabilities } : {}),
+    ...(inclusiveNote ? { inclusiveNote } : {}),
     digitalLevel,
+    digitalScope,
+    digitalPeriodNumbers: effectiveDigitalPeriodNumbers,
+    ...(Object.keys(normalizedPeriodActivities).length > 0
+      ? { digitalPeriodActivities: normalizedPeriodActivities }
+      : {}),
     digitalActivities: activeDigitalActivities,
-    bookSeries: (raw.bookSeries || 'GDPT 2018 (SGK thống nhất từ năm 2026)').trim(),
+    bookSeries,
     promptText: (raw.promptText || '').trim(),
     curriculumBranch: raw.curriculumBranch?.trim() || defaultBranch,
     objectives: {
       knowledge: cleanStrList(raw.objectives?.knowledge, [
-        `Trình bày và vận dụng được các kiến thức trọng tâm của bài "${raw.title || subject}" theo Chương trình GDPT 2018.`,
+        `Trình bày và vận dụng được các kiến thức trọng tâm của bài "${raw.title || subject}" đúng phạm vi SGK Kết nối tri thức với cuộc sống (CT GDPT 2018).`,
       ]),
       generalCompetencies: cleanStrList(raw.objectives?.generalCompetencies, [
-        'Tự chủ và tự học: chủ động tìm đọc tài liệu SGK, hoàn thành nhiệm vụ cá nhân.',
+        'Tự chủ và tự học: chủ động tìm đọc tài liệu SGK Kết nối tri thức, hoàn thành nhiệm vụ cá nhân.',
         'Giao tiếp và hợp tác: tích cực thảo luận nhóm, trình bày rõ ràng kết quả thực hiện.',
         'Giải quyết vấn đề và sáng tạo: phân tích tình huống và đề xuất cách giải phù hợp.',
       ]),
@@ -798,10 +1273,12 @@ export function normalizeLessonPlan5512(
           ? 'Trách nhiệm khi làm việc nhóm và sử dụng học liệu/công cụ số an toàn, đúng mục đích.'
           : 'Trách nhiệm với nhiệm vụ học tập cá nhân và hợp tác nhóm trên lớp.',
       ]),
+      ...(inclusiveObjectives && inclusiveObjectives.length > 0 ? { inclusiveObjectives } : {}),
     },
     equipmentAndMaterials: {
       teacherTraditional: cleanStrList(raw.equipmentAndMaterials?.teacherTraditional, [
-        'SGK, SGV Chương trình GDPT 2018; bảng viết, bảng phụ, phiếu học tập in sẵn.',
+        'SGK, SGV Kết nối tri thức với cuộc sống (CT GDPT 2018); bảng viết, bảng phụ, phiếu học tập in sẵn.',
+        ...inclusiveEquipmentTeacher,
       ]),
       teacherDigital:
         activeDigitalActivities.length > 0
@@ -810,7 +1287,7 @@ export function normalizeLessonPlan5512(
               'Không bắt buộc (sử dụng máy chiếu/tivi lớp học trình chiếu bài giảng nếu cần).',
             ]),
       studentTraditional: cleanStrList(raw.equipmentAndMaterials?.studentTraditional, [
-        'SGK, vở ghi, đồ dùng học tập cá nhân theo đặc thù môn học.',
+        'SGK Kết nối tri thức, vở ghi, đồ dùng học tập cá nhân theo đặc thù môn học.',
       ]),
       studentDigital:
         activeDigitalActivities.length > 0
@@ -820,10 +1297,11 @@ export function normalizeLessonPlan5512(
           : cleanStrList(raw.equipmentAndMaterials?.studentDigital, ['Không yêu cầu thiết bị số.']),
     },
     activities,
+    ...(periodPlans ? { periodPlans } : {}),
     appendices,
     homework: (
       raw.homework ||
-      'Ôn tập nội dung trọng tâm của bài, hoàn thành bài tập trong SGK/SBT và chuẩn bị bài học tiếp theo.'
+      'Ôn tập nội dung trọng tâm trong SGK Kết nối tri thức với cuộc sống, hoàn thành bài tập SGK/SBT và chuẩn bị bài học tiếp theo.'
     ).trim(),
   };
 }
@@ -834,26 +1312,61 @@ export function createStarterLessonPlan5512(params: {
   subject?: string;
   title?: string;
   periods?: number;
+  lessonPlanType?: LessonPlanType;
+  inclusiveDisabilities?: InclusiveDisabilityType[];
+  inclusiveNote?: string;
   digitalLevel?: DigitalIntegrationLevel;
+  digitalScope?: DigitalScopeMode;
+  digitalPeriodNumbers?: number[];
+  digitalPeriodActivities?: Record<number, LessonActivityType[]>;
   digitalActivities?: LessonActivityType[];
   promptText?: string;
 }): LessonPlan5512Document {
   const grade = params.grade && params.grade >= 6 && params.grade <= 12 ? params.grade : 12;
   const level = params.educationLevel || inferEducationLevelFromGrade(grade);
-  const subject = normalizeLessonSubjectForLevel(params.subject, level, params.title || params.promptText || '');
-  const periods = params.periods && params.periods >= 1 ? params.periods : 1;
+  const subject = normalizeLessonSubjectForLevel(
+    params.subject,
+    level,
+    params.title || params.promptText || ''
+  );
+  const rawPeriods = Number(params.periods);
+  const periods =
+    Number.isFinite(rawPeriods) && rawPeriods >= 1 && rawPeriods <= MAX_LESSON_PERIODS
+      ? Math.round(rawPeriods)
+      : 1;
+  const lessonPlanType: LessonPlanType = params.lessonPlanType || 'standard';
+  const inclusiveDisabilities = normalizeInclusiveDisabilities(
+    params.inclusiveDisabilities,
+    lessonPlanType
+  );
   const digitalLevel = params.digitalLevel || 'co_ban';
   const selectedDigitalActivities = Array.isArray(params.digitalActivities)
     ? params.digitalActivities.filter((a) => ACTIVITY_ORDER_TYPES.includes(a))
     : [...DEFAULT_SELECTIVE_DIGITAL_ACTIVITIES];
   const selectedSet = new Set<LessonActivityType>(selectedDigitalActivities);
 
+  const digitalPeriodNumbers =
+    Array.isArray(params.digitalPeriodNumbers)
+      ? params.digitalPeriodNumbers.filter((n) => n >= 1 && n <= periods)
+      : selectedDigitalActivities.length === 0
+      ? []
+      : Array.from({ length: periods }, (_, i) => i + 1);
+  const digitalScope: DigitalScopeMode =
+    params.digitalScope ||
+    (digitalPeriodNumbers.length === 0 || selectedDigitalActivities.length === 0
+      ? 'none'
+      : periods >= 2 && digitalPeriodNumbers.length < periods
+      ? 'per_period'
+      : 'whole_lesson');
+
   const lvl = getDigitalLevelSuffixForGrade(grade);
   const tools = getSubjectDigitalToolProfile(subject, grade);
 
   const defaultTitle =
     params.title?.trim() ||
-    (subject === 'Toán học' && grade === 12
+    (lessonPlanType === 'specialized_topic'
+      ? `Chuyên đề ${subject} Lớp ${grade} (SGK Kết nối tri thức)`
+      : subject === 'Toán học' && grade === 12
       ? 'Khảo sát sự biến thiên và vẽ đồ thị hàm số'
       : subject === 'Khoa học tự nhiên (KHTN)'
       ? 'Phản ứng hóa học và năng lượng của phản ứng'
@@ -862,11 +1375,202 @@ export function createStarterLessonPlan5512(params: {
       : `Bài dạy môn ${subject} (Lớp ${grade})`);
 
   const isMath12Sample = subject === 'Toán học' && grade === 12;
-  const digitalIndicators = selectedDigitalActivities.map((actType) =>
-    buildFallbackIndicatorForActivity(actType, lvl, tools.digitalTools[0])
-  );
+  const isKhtnSample = subject === 'Khoa học tự nhiên (KHTN)';
+  const inclusiveHint =
+    lessonPlanType === 'inclusive_education'
+      ? buildDefaultInclusiveSupportHint(inclusiveDisabilities, params.inclusiveNote)
+      : undefined;
 
-  const useNls = (t: LessonActivityType) => selectedSet.has(t);
+  const isActivityEnabledInPeriod = (pNum: number, t: LessonActivityType): boolean => {
+    if (digitalScope === 'none' || !digitalPeriodNumbers.includes(pNum)) return false;
+    const override = params.digitalPeriodActivities?.[pNum];
+    if (Array.isArray(override)) return override.includes(t);
+    if (!selectedSet.has(t)) return false;
+    // Ở chế độ Cả bài mức cơ bản nhiều tiết (>= 2 tiết), phân bổ điểm chạm luân phiên nhẹ nhàng giữa các tiết
+    if (
+      digitalScope === 'whole_lesson' &&
+      digitalLevel === 'co_ban' &&
+      periods >= 2 &&
+      selectedDigitalActivities.length > 1
+    ) {
+      return selectedDigitalActivities[(pNum - 1) % selectedDigitalActivities.length] === t;
+    }
+    return true;
+  };
+
+  const buildPeriodActivities = (pNum: number, idPrefix: string): LessonActivity5512[] => {
+    const checkNls = (t: LessonActivityType) => isActivityEnabledInPeriod(pNum, t);
+    const phaseNote =
+      periods >= 2 ? ` (Tiết ${pNum}/${periods} – SGK Kết nối tri thức)` : '';
+    const mult = periods >= 2 ? 1 : periods;
+
+    return [
+      {
+        id: `${idPrefix}-1`,
+        orderNumber: 1,
+        activityType: 'khoi_dong',
+        title: 'Hoạt động 1: Xác định vấn đề / Mở đầu (Khởi động)',
+        durationMinutes: Math.round(mult * 5),
+        hasDigitalIntegration: checkNls('khoi_dong'),
+        digitalCompetencyTag: checkNls('khoi_dong') ? `1.1.${lvl}a` : '',
+        objectives: checkNls('khoi_dong')
+          ? `Tạo hứng thú, huy động kiến thức nền dẫn vào nội dung trọng tâm${phaseNote}; rèn Năng lực số (1.1.${lvl}a).`
+          : `Tạo hứng thú học tập, ôn lại kiến thức liên quan và dẫn dắt tự nhiên vào nội dung trọng tâm${phaseNote}.`,
+        content: checkNls('khoi_dong')
+          ? `HS quan sát tình huống gợi mở kết hợp trả lời 2–3 câu hỏi trắc nghiệm ngắn qua học liệu trực quan liên quan đến "${defaultTitle}".`
+          : isMath12Sample
+          ? 'HS trả lời nhanh câu hỏi gợi nhớ về mối liên hệ giữa dấu đạo hàm $y\'$ và tính đơn điệu, cực trị, đường tiệm cận của đồ thị hàm số theo SGK Kết nối tri thức.'
+          : `HS quan sát ví dụ thực tế trong SGK Kết nối tri thức hoặc trả lời câu hỏi gợi mở của giáo viên về "${defaultTitle}".`,
+        products: 'Câu trả lời miệng của học sinh và vấn đề trọng tâm đặt ra cho tiết học.',
+        ...(inclusiveHint ? { inclusiveSupport: inclusiveHint } : {}),
+        organization: {
+          transfer: checkNls('khoi_dong')
+            ? 'GV nêu tình huống mở đầu ngắn gọn (kết hợp trình chiếu/mã QR câu hỏi nhanh 3 phút).'
+            : 'GV nêu câu hỏi gợi mở trên bảng và yêu cầu HS suy nghĩ trong 2 phút.',
+          execution: 'HS suy nghĩ cá nhân, trao đổi ngắn với bạn cùng bàn.',
+          reporting: 'GV gọi 2 HS trả lời trước lớp; HS khác nhận xét bổ sung.',
+          conclusion: 'GV nhận xét, tổng hợp ý kiến và ghi mục tiêu tiết học lên bảng.',
+        },
+      },
+      {
+        id: `${idPrefix}-2`,
+        orderNumber: 2,
+        activityType: 'hinh_thanh_kien_thuc',
+        title: 'Hoạt động 2: Hình thành kiến thức mới',
+        durationMinutes: Math.round(mult * 18),
+        hasDigitalIntegration: checkNls('hinh_thanh_kien_thuc'),
+        digitalCompetencyTag: checkNls('hinh_thanh_kien_thuc') ? `1.1.${lvl}a` : '',
+        objectives: checkNls('hinh_thanh_kien_thuc')
+          ? `HS nắm vững kiến thức cốt lõi SGK Kết nối tri thức${phaseNote}; rèn Năng lực số (1.1.${lvl}a) thông qua ${tools.digitalTools[0]}.`
+          : `HS tự lực tìm hiểu SGK Kết nối tri thức, thảo luận để chiếm lĩnh kiến thức cốt lõi${phaseNote}.`,
+        content: checkNls('hinh_thanh_kien_thuc')
+          ? isMath12Sample
+            ? pNum % 3 === 1
+              ? 'HS hoàn thành Phiếu học tập số 1 trên giấy, kết hợp kiểm chứng nhanh đồ thị hàm bậc ba $y = x^3 - 3x + 2$ trên GeoGebra.'
+              : pNum % 3 === 2
+              ? 'HS tìm hiểu quy trình khảo sát hàm phân thức bậc nhất/bậc nhất $y = \\frac{2x-1}{x+1}$ và quan sát tiệm cận trên GeoGebra.'
+              : 'HS khảo sát hàm phân thức bậc hai/bậc nhất có tiệm cận xiên $y = \\frac{x^2+2x-1}{x+1}$ và đối chiếu hình dạng trên GeoGebra.'
+            : isKhtnSample
+            ? `HS thảo luận nhóm tìm hiểu biến thiên năng lượng phản ứng hóa học ($\\ce{2H2 + O2 -> 2H2O}$, $\\Delta_r H^\\circ_{298}$), kết hợp quan sát ngắn mô phỏng ${tools.digitalTools[0]}.`
+            : `HS thực hiện Phiếu học tập số 1 theo nhóm từ SGK Kết nối tri thức, kết hợp khai thác nhẹ nhàng học liệu số (${tools.digitalTools[0]}).`
+          : isMath12Sample
+          ? pNum % 3 === 1
+            ? 'HS nghiên cứu SGK Toán 12 Kết nối tri thức theo nhóm, thực hành 4 bước khảo sát và vẽ đồ thị hàm bậc ba $y = x^3 - 3x + 2$ trên bảng nhóm.'
+            : pNum % 3 === 2
+            ? 'HS nghiên cứu SGK Kết nối tri thức, thực hành khảo sát hàm phân thức hữu tỉ $y = \\frac{2x-1}{x+1}$ (tiệm cận đứng, tiệm cận ngang) trên bảng nhóm.'
+            : 'HS thực hành khảo sát hàm phân thức bậc hai/bậc nhất $y = \\frac{x^2+2x-1}{x+1}$ (xác định tiệm cận xiên) theo đúng trình tự SGK Kết nối tri thức.'
+          : isKhtnSample
+          ? 'HS đọc SGK KHTN Kết nối tri thức, phân tích thí nghiệm minh họa phản ứng tỏa nhiệt/thu nhiệt ($\ce{2H2 + O2 -> 2H2O}$) và hoàn thành Phiếu học tập số 1.'
+          : `HS đọc SGK Kết nối tri thức, thảo luận nhóm hoàn thành Phiếu học tập trên giấy để rút ra kiến thức trọng tâm${phaseNote}.`,
+        products: 'Nội dung hoàn chỉnh trên Phiếu học tập và phần ghi chép chuẩn xác trong vở.',
+        ...(inclusiveHint ? { inclusiveSupport: inclusiveHint } : {}),
+        organization: {
+          transfer: checkNls('hinh_thanh_kien_thuc')
+            ? 'GV chia lớp theo nhóm, phát Phiếu học tập trên giấy và hướng dẫn mở ngắn học liệu số minh họa.'
+            : 'GV chia lớp thành 4–6 nhóm, phát Phiếu học tập bằng giấy và hướng dẫn HS khai thác SGK Kết nối tri thức.',
+          execution: checkNls('hinh_thanh_kien_thuc')
+            ? 'HS thảo luận nhóm hoàn thành phiếu giấy, sử dụng công cụ số đối chiếu điểm nhấn trọng tâm trong 6–8 phút.'
+            : 'Các nhóm đọc SGK, thảo luận và trình bày kết quả vào phiếu học tập / bảng phụ.',
+          reporting: 'Đại diện 1–2 nhóm trình bày; các nhóm khác nhận xét, đặt câu hỏi phản biện.',
+          conclusion: 'GV nhận xét, chuẩn hóa kiến thức theo đúng SGK Kết nối tri thức cho cả lớp ghi vở.',
+        },
+      },
+      {
+        id: `${idPrefix}-3`,
+        orderNumber: 3,
+        activityType: 'luyen_tap',
+        title: 'Hoạt động 3: Luyện tập',
+        durationMinutes: Math.round(mult * 14),
+        hasDigitalIntegration: checkNls('luyen_tap'),
+        digitalCompetencyTag: checkNls('luyen_tap') ? `5.2.${lvl}a` : '',
+        objectives: checkNls('luyen_tap')
+          ? `Củng cố kiến thức qua hệ thống bài tập SGK Kết nối tri thức${phaseNote}; rèn Năng lực số (5.2.${lvl}a).`
+          : `Củng cố kiến thức và rèn kĩ năng trình bày bài giải chuẩn xác theo SGK Kết nối tri thức${phaseNote}.`,
+        content: checkNls('luyen_tap')
+          ? isMath12Sample
+            ? 'HS giải tay vào vở bài tập khảo sát hàm số chuẩn KNTT ($y = \\frac{2x-1}{x+1}$ hoặc $y = \\frac{x^2+2x-1}{x+1}$), sau đó dùng GeoGebra/Desmos đối chiếu nhanh hình dáng đồ thị.'
+            : `HS giải hệ thống bài tập trong SGK/SBT Kết nối tri thức ra vở, sau đó kiểm chứng nhanh kết quả bằng ${tools.digitalTools[0]}.`
+          : isMath12Sample
+          ? 'HS thực hành giải trực tiếp các bài tập trong SGK Toán 12 Kết nối tri thức vào vở và chữa bài trên bảng.'
+          : 'HS giải các bài tập củng cố trong SGK Kết nối tri thức phân hóa từ cơ bản đến vận dụng trong vở và chữa trực tiếp trên bảng.',
+        products: 'Lời giải chuẩn xác trong vở ghi và phần trình bày trên bảng của học sinh.',
+        ...(inclusiveHint ? { inclusiveSupport: inclusiveHint } : {}),
+        organization: {
+          transfer: 'GV giao hệ thống bài tập trọng tâm SGK Kết nối tri thức và hướng dẫn HS làm cá nhân / theo cặp.',
+          execution: checkNls('luyen_tap')
+            ? 'HS trình bày lời giải ra vở trước, sau đó đối chiếu nhanh kết quả bằng công cụ số theo hướng dẫn.'
+            : 'HS làm việc cá nhân vào vở; GV mời 2 HS lên bảng trình bày lời giải chi tiết.',
+          reporting: 'Cả lớp đối chiếu bài giải trên bảng, chỉ ra lỗi sai thường gặp để rút kinh nghiệm.',
+          conclusion: 'GV chấm/nhận xét, tổng kết phương pháp giải chuẩn và lưu ý các lỗi dễ mắc.',
+        },
+      },
+      {
+        id: `${idPrefix}-4`,
+        orderNumber: 4,
+        activityType: 'van_dung',
+        title: 'Hoạt động 4: Vận dụng',
+        durationMinutes: Math.round(mult * 8),
+        hasDigitalIntegration: checkNls('van_dung'),
+        digitalCompetencyTag: checkNls('van_dung') ? `2.2.${lvl}b` : '',
+        objectives: checkNls('van_dung')
+          ? `Vận dụng kiến thức giải quyết tình huống thực tế${phaseNote}; rèn Năng lực số (2.2.${lvl}b).`
+          : `Vận dụng kiến thức vừa học để giải quyết tình huống thực tế gắn với đời sống${phaseNote}.`,
+        content: checkNls('van_dung')
+          ? `HS phân tích tình huống thực tiễn gắn với bài "${defaultTitle}", tra cứu nhanh 1–2 dữ liệu xác thực và chia sẻ kết luận nhóm.`
+          : `HS vận dụng kiến thức đã học giải quyết bài tập tình huống thực tế trong SGK Kết nối tri thức về "${defaultTitle}".`,
+        products: 'Phương án giải quyết tình huống thực tiễn của học sinh.',
+        ...(inclusiveHint ? { inclusiveSupport: inclusiveHint } : {}),
+        organization: {
+          transfer: 'GV nêu tình huống thực tế ngắn gọn và giao yêu cầu thực hiện vào cuối tiết (hoặc mở rộng về nhà).',
+          execution: 'HS trao đổi nhanh theo cặp/nhóm để đề xuất hướng giải quyết.',
+          reporting: 'GV gọi đại diện 1–2 HS trình bày hướng giải quyết ngắn gọn trên lớp.',
+          conclusion: 'GV nhận xét, chốt ý nghĩa thực tiễn của bài học và dặn dò nhiệm vụ tiếp theo.',
+        },
+      },
+    ];
+  };
+
+  const periodPlans: LessonPeriodSection[] | undefined =
+    periods >= 2
+      ? Array.from({ length: periods }, (_, idx) => {
+          const pNum = idx + 1;
+          const pActs = buildPeriodActivities(pNum, `p${pNum}-act`);
+          const defaultFocus =
+            pNum === 1
+              ? `Khởi động, tiếp cận khái niệm cốt lõi mở đầu bài "${defaultTitle}" theo SGK Kết nối tri thức.`
+              : pNum === periods
+              ? `Hệ thống hóa kiến thức toàn bài, luyện tập tổng hợp và vận dụng thực tiễn.`
+              : `Triển khai mạch kiến thức tiếp theo (phần ${pNum}) và luyện tập củng cố từng bước.`;
+          return {
+            periodNumber: pNum,
+            periodTitle: `Tiết ${pNum}: ${defaultTitle} (Phần ${pNum}/${periods})`,
+            mainFocus: defaultFocus,
+            durationMinutes: pActs.reduce((s, a) => s + a.durationMinutes, 0),
+            hasDigitalIntegration: pActs.some((a) => a.hasDigitalIntegration),
+            digitalCompetencyTag: Array.from(
+              new Set(pActs.map((a) => a.digitalCompetencyTag).filter(Boolean))
+            ).join(', '),
+            activities: pActs,
+          };
+        })
+      : undefined;
+
+  const summaryActivities = buildPeriodActivities(1, 'act');
+  const digitalIndicators: DigitalCompetencyIndicator[] = [];
+  if (digitalScope !== 'none' && digitalPeriodNumbers.length > 0) {
+    selectedDigitalActivities.forEach((actType) => {
+      const ind = buildFallbackIndicatorForActivity(actType, lvl, tools.digitalTools[0]);
+      if (periods >= 2) {
+        const matchedPeriod = periodPlans?.find((p) =>
+          p.activities.some((a) => a.activityType === actType && a.hasDigitalIntegration)
+        );
+        if (matchedPeriod) {
+          ind.activityRef = `Tiết ${matchedPeriod.periodNumber} - ${ind.activityRef}`;
+        }
+      }
+      digitalIndicators.push(ind);
+    });
+  }
 
   return normalizeLessonPlan5512({
     schoolName: level === 'THCS' ? 'TRƯỜNG THCS ..............................' : 'TRƯỜNG THPT ..............................',
@@ -877,165 +1581,77 @@ export function createStarterLessonPlan5512(params: {
     subject,
     grade,
     periods,
+    lessonPlanType,
+    knttAlignmentNote:
+      lessonPlanType === 'specialized_topic'
+        ? `Bám sát Chuyên đề học tập ${subject} Lớp ${grade} – bộ sách Kết nối tri thức với cuộc sống (CT GDPT 2018).`
+        : `Bám sát chuẩn phạm vi, kí hiệu và trình tự bài học trong SGK ${subject} Lớp ${grade} – Kết nối tri thức với cuộc sống (CT GDPT 2018).`,
+    ...(inclusiveDisabilities.length > 0 ? { inclusiveDisabilities } : {}),
+    ...(params.inclusiveNote ? { inclusiveNote: params.inclusiveNote } : {}),
     digitalLevel,
+    digitalScope,
+    digitalPeriodNumbers,
+    ...(params.digitalPeriodActivities ? { digitalPeriodActivities: params.digitalPeriodActivities } : {}),
     digitalActivities: selectedDigitalActivities,
+    bookSeries: DEFAULT_BOOK_SERIES_KNTT,
     promptText: params.promptText || '',
     curriculumBranch:
       subject === 'Khoa học tự nhiên (KHTN)'
-        ? 'Phân môn: Hóa học – Biến đổi chất và năng lượng'
+        ? 'Phân môn: Hóa học – Biến đổi chất và năng lượng (KNTT)'
         : subject === 'Lịch sử và Địa lí'
-        ? 'Phân môn Lịch sử & Phân môn Địa lí tích hợp'
+        ? 'Phân môn Lịch sử & Phân môn Địa lí tích hợp (KNTT)'
+        : lessonPlanType === 'specialized_topic'
+        ? `Chuyên đề học tập ${subject} Lớp ${grade} (KNTT)`
         : undefined,
     objectives: {
       knowledge: isMath12Sample
         ? [
-            'Trình bày được đầy đủ các bước trong sơ đồ khảo sát và vẽ đồ thị hàm số bậc ba, hàm phân thức hữu tỉ.',
-            'Vận dụng được đạo hàm để xác định tính đơn điệu, cực trị, tiệm cận và bảng biến thiên của hàm số.',
+            'Trình bày được đầy đủ 4 bước trong sơ đồ khảo sát và vẽ đồ thị hàm số theo SGK Toán 12 Kết nối tri thức với cuộc sống.',
+            'Khảo sát và vẽ được đồ thị các dạng hàm số chuẩn chương trình hiện hành: hàm bậc ba ($y = ax^3+bx^2+cx+d$), hàm phân thức hữu tỉ bậc nhất/bậc nhất ($y = \\frac{ax+b}{cx+d}$) và bậc hai/bậc nhất có tiệm cận xiên ($y = \\frac{ax^2+bx+c}{px+q}$).',
           ]
         : [
-            `Hiểu và trình bày được kiến thức trọng tâm bài "${defaultTitle}" theo Yêu cầu cần đạt Chương trình GDPT 2018.`,
-            'Vận dụng được kiến thức để giải quyết các câu hỏi, bài tập trọng tâm trên lớp.',
+            `Hiểu và trình bày được kiến thức trọng tâm bài "${defaultTitle}" theo đúng SGK Kết nối tri thức với cuộc sống (CT GDPT 2018).`,
+            'Vận dụng được kiến thức để giải quyết các câu hỏi, bài tập trọng tâm và tình huống thực tiễn trong bài.',
           ],
       generalCompetencies: [
-        'Tự chủ và tự học: chủ động đọc SGK, phân tích ví dụ và hoàn thành nhiệm vụ học tập.',
+        'Tự chủ và tự học: chủ động đọc SGK Kết nối tri thức, phân tích ví dụ và hoàn thành nhiệm vụ học tập.',
         'Giao tiếp và hợp tác: trao đổi cặp đôi/nhóm mạch lạc, biết lắng nghe và phản biện tích cực.',
         'Giải quyết vấn đề và sáng tạo: phân tích bài toán/tình huống và trình bày cách giải hợp lí.',
       ],
       subjectCompetencies: [
         isMath12Sample
-          ? 'Tư duy và lập luận toán học; Mô hình hóa toán học; Kĩ năng phác thảo và đọc hiểu đồ thị hàm số.'
+          ? 'Tư duy và lập luận toán học; Mô hình hóa toán học; Kĩ năng phác thảo và đọc hiểu đồ thị hàm số chuẩn CT GDPT 2018.'
           : `Phát triển năng lực đặc thù môn ${subject} thông qua phân tích kiến thức, luyện tập và giải quyết vấn đề thực tiễn.`,
       ],
       digitalCompetencies: digitalIndicators,
       qualities: [
         'Chăm chỉ, cẩn thận, trung thực trong tính toán, trình bày bài và hợp tác nhóm.',
-        selectedSet.size > 0
+        digitalIndicators.length > 0
           ? 'Có ý thức tuân thủ quy tắc an toàn và liêm chính học thuật khi khai thác công cụ số.'
           : 'Tự giác, có trách nhiệm với nhiệm vụ học tập cá nhân và tập thể.',
       ],
     },
     equipmentAndMaterials: {
       teacherTraditional: [
-        'SGK, SGV GDPT 2018; kế hoạch bài dạy; bảng viết, thước kẻ, bảng phụ và Phiếu học tập in giấy.',
+        'SGK, SGV Kết nối tri thức với cuộc sống (CT GDPT 2018); kế hoạch bài dạy; bảng viết, thước kẻ, bảng phụ và Phiếu học tập in giấy.',
+        ...(lessonPlanType === 'inclusive_education'
+          ? INCLUSIVE_DISABILITY_META.filter((m) => inclusiveDisabilities.includes(m.type)).map(
+              (m) => `Học liệu hỗ trợ ${m.label}: ${m.materialSupport}`
+            )
+          : []),
       ],
       teacherDigital:
-        selectedSet.size > 0
+        digitalIndicators.length > 0
           ? [tools.digitalTools[0]]
           : ['Không bắt buộc (sử dụng máy chiếu trình chiếu slide bài giảng nếu có).'],
-      studentTraditional: ['SGK, vở ghi, vở bài tập và dụng cụ học tập cá nhân theo quy định môn học.'],
+      studentTraditional: ['SGK Kết nối tri thức, vở ghi, vở bài tập và dụng cụ học tập cá nhân theo quy định môn học.'],
       studentDigital:
-        selectedSet.size > 0
+        digitalIndicators.length > 0
           ? ['Thiết bị học tập có kết nối (dùng ngắn gọn theo nhóm tại hoạt động được tích hợp).']
           : ['Không yêu cầu thiết bị số.'],
     },
-    activities: [
-      {
-        id: 'act-1',
-        orderNumber: 1,
-        activityType: 'khoi_dong',
-        title: 'Hoạt động 1: Xác định vấn đề / Mở đầu (Khởi động)',
-        durationMinutes: Math.round(periods * 5),
-        hasDigitalIntegration: useNls('khoi_dong'),
-        digitalCompetencyTag: useNls('khoi_dong') ? `1.1.${lvl}a` : '',
-        objectives: useNls('khoi_dong')
-          ? `Tạo hứng thú, huy động kiến thức nền dẫn vào bài mới; lồng ghép nhẹ Năng lực số (1.1.${lvl}a): quan sát nhanh học liệu/câu hỏi khởi động trực quan.`
-          : 'Tạo hứng thú học tập, ôn lại kiến thức cũ và dẫn dắt tự nhiên vào bài học mới.',
-        content: useNls('khoi_dong')
-          ? `HS quan sát nhanh tình huống gợi mở kết hợp trả lời 2–3 câu hỏi ngắn trên học liệu trực quan/Quiz ngắn liên quan đến "${defaultTitle}".`
-          : isMath12Sample
-          ? 'HS trả lời nhanh câu hỏi gợi nhớ về mối liên hệ giữa dấu đạo hàm $y\'$ và tính đơn điệu, cực trị của hàm số thông qua hình vẽ/ví dụ trên bảng.'
-          : `HS quan sát ví dụ thực tế hoặc trả lời câu hỏi gợi mở của giáo viên về chủ đề "${defaultTitle}".`,
-        products: 'Câu trả lời miệng của học sinh và câu hỏi trọng tâm đặt ra cho tiết học.',
-        organization: {
-          transfer: useNls('khoi_dong')
-            ? 'GV nêu tình huống mở đầu ngắn gọn (kết hợp trình chiếu/mã QR câu hỏi nhanh 3 phút).'
-            : 'GV nêu câu hỏi gợi mở trên bảng và yêu cầu HS suy nghĩ trong 2 phút.',
-          execution: 'HS suy nghĩ cá nhân, trao đổi ngắn với bạn cùng bàn.',
-          reporting: 'GV gọi 2 HS trả lời trước lớp; HS khác nhận xét bổ sung.',
-          conclusion: 'GV nhận xét, tổng hợp ý kiến và ghi tên bài học lên bảng.',
-        },
-      },
-      {
-        id: 'act-2',
-        orderNumber: 2,
-        activityType: 'hinh_thanh_kien_thuc',
-        title: 'Hoạt động 2: Hình thành kiến thức mới',
-        durationMinutes: Math.round(periods * 18),
-        hasDigitalIntegration: useNls('hinh_thanh_kien_thuc'),
-        digitalCompetencyTag: useNls('hinh_thanh_kien_thuc') ? `1.1.${lvl}a` : '',
-        objectives: useNls('hinh_thanh_kien_thuc')
-          ? `HS nắm vững kiến thức cốt lõi của bài; rèn Năng lực số (1.1.${lvl}a): khai thác học liệu số (${tools.digitalTools[0]}) hỗ trợ trực quan hóa nội dung trọng tâm.`
-          : 'Học sinh tự lực tìm hiểu SGK, thảo luận để chiếm lĩnh kiến thức cốt lõi và quy trình giải quyết vấn đề trọng tâm.',
-        content: useNls('hinh_thanh_kien_thuc')
-          ? isMath12Sample
-            ? 'HS hoàn thành Phiếu học tập số 1 trên giấy, kết hợp quan sát/kiểm chứng nhanh đồ thị hàm số $y = x^3 - 3x + 2$ trên GeoGebra.'
-            : `HS thực hiện Phiếu học tập số 1 theo nhóm, kết hợp khai thác nhẹ nhàng học liệu số (${tools.digitalTools[0]}) theo hướng dẫn của GV.`
-          : isMath12Sample
-          ? 'HS nghiên cứu SGK theo nhóm, hoàn thành Phiếu học tập số 1 về sơ đồ 4 bước khảo sát hàm số và trực tiếp thực hành xét $y = x^3 - 3x + 2$ trên bảng nhóm.'
-          : `HS đọc SGK kết hợp làm việc nhóm hoàn thành Phiếu học tập số 1 trên giấy để rút ra kiến thức trọng tâm bài "${defaultTitle}".`,
-        products: 'Nội dung hoàn chỉnh trên Phiếu học tập số 1 và phần ghi chép kiến thức trọng tâm trong vở.',
-        organization: {
-          transfer: useNls('hinh_thanh_kien_thuc')
-            ? 'GV chia lớp theo nhóm, phát Phiếu học tập số 1 trên giấy và hướng dẫn mở ngắn học liệu số minh họa.'
-            : 'GV chia lớp thành 4–6 nhóm, phát Phiếu học tập số 1 bằng giấy và hướng dẫn HS khai thác SGK.',
-          execution: useNls('hinh_thanh_kien_thuc')
-            ? 'HS thảo luận nhóm hoàn thành phiếu giấy, sử dụng công cụ số đối chiếu điểm nhấn trọng tâm trong 6–8 phút.'
-            : 'Các nhóm đọc SGK, thảo luận sôi nổi và ghi kết quả vào phiếu học tập / bảng phụ.',
-          reporting: 'Đại diện 1–2 nhóm lên bảng trình bày; các nhóm khác nhận xét, đặt câu hỏi phản biện.',
-          conclusion: 'GV nhận xét, sửa sai sót (nếu có) và chốt kiến thức cốt lõi cho cả lớp ghi vở.',
-        },
-      },
-      {
-        id: 'act-3',
-        orderNumber: 3,
-        activityType: 'luyen_tap',
-        title: 'Hoạt động 3: Luyện tập',
-        durationMinutes: Math.round(periods * 14),
-        hasDigitalIntegration: useNls('luyen_tap'),
-        digitalCompetencyTag: useNls('luyen_tap') ? `5.2.${lvl}a` : '',
-        objectives: useNls('luyen_tap')
-          ? `Củng cố kiến thức qua bài tập trọng tâm trên lớp; rèn Năng lực số (5.2.${lvl}a): sử dụng công cụ số kiểm chứng nhanh kết quả hoặc làm bài trắc nghiệm củng cố ngắn.`
-          : 'Củng cố kiến thức và rèn kĩ năng trình bày bài giải chuẩn xác thông qua hệ thống bài tập trên lớp.',
-        content: useNls('luyen_tap')
-          ? isMath12Sample
-            ? 'HS giải tay vào vở bài tập khảo sát hàm số $y = \\frac{2x-1}{x+1}$, sau đó dùng GeoGebra/Desmos đối chiếu nhanh hình dáng đồ thị và kiểm tra kiến thức qua 3–4 câu hỏi nhanh.'
-            : `HS hoàn thành các bài tập củng cố trên vở/phiếu, sau đó kiểm chứng nhanh hoặc phản hồi đáp án ngắn bằng công cụ số (${tools.digitalTools[0]}).`
-          : isMath12Sample
-          ? 'HS thực hành giải trực tiếp các bài tập phân mức Biết – Hiểu (tập xác định, tiệm cận, bảng biến thiên và đồ thị $y = \\frac{2x-1}{x+1}$) vào vở và trình bày trên bảng.'
-          : 'HS giải các bài tập củng cố phân hóa từ cơ bản đến nâng cao trong vở bài tập và chữa bài trực tiếp trên bảng.',
-        products: 'Lời giải chuẩn xác trong vở ghi, bài làm trên bảng của học sinh.',
-        organization: {
-          transfer: 'GV giao hệ thống bài tập trọng tâm và hướng dẫn học sinh làm việc cá nhân / theo cặp.',
-          execution: useNls('luyen_tap')
-            ? 'HS trình bày lời giải ra vở trước, rồi đối chiếu nhanh kết quả bằng công cụ số theo hướng dẫn của GV.'
-            : 'HS làm việc cá nhân vào vở; GV mời 2 HS lên bảng trình bày lời giải chi tiết.',
-          reporting: 'Cả lớp đối chiếu bài giải trên bảng, chỉ ra lỗi sai thường gặp để rút kinh nghiệm.',
-          conclusion: 'GV chấm/nhận xét, tổng kết phương pháp giải chuẩn và lưu ý các lỗi dễ mắc.',
-        },
-      },
-      {
-        id: 'act-4',
-        orderNumber: 4,
-        activityType: 'van_dung',
-        title: 'Hoạt động 4: Vận dụng',
-        durationMinutes: Math.round(periods * 8),
-        hasDigitalIntegration: useNls('van_dung'),
-        digitalCompetencyTag: useNls('van_dung') ? `2.2.${lvl}b` : '',
-        objectives: useNls('van_dung')
-          ? `Vận dụng kiến thức giải quyết tình huống thực tế; lồng ghép Năng lực số (2.2.${lvl}b): tra cứu tư liệu thực tiễn có chọn lọc và chia sẻ kết quả ngắn gọn.`
-          : 'Vận dụng kiến thức vừa học để giải quyết tình huống thực tế hoặc bài toán mở rộng liên hệ đời sống.',
-        content: useNls('van_dung')
-          ? `HS phân tích tình huống thực tiễn gắn với bài "${defaultTitle}", có thể tra cứu thêm 1–2 số liệu thực tế xác thực và chia sẻ ngắn gọn sản phẩm/kết luận nhóm.`
-          : `HS vận dụng kiến thức đã học giải quyết bài tập tình huống thực tế ngắn về "${defaultTitle}" (trình bày miệng hoặc ghi nhanh vào phiếu).`,
-        products: 'Phương án giải quyết tình huống thực tiễn của học sinh.',
-        organization: {
-          transfer: 'GV nêu tình huống thực tế ngắn gọn và giao yêu cầu thực hiện trong những phút cuối tiết (hoặc mở rộng về nhà).',
-          execution: 'HS trao đổi nhanh theo cặp/nhóm để đề xuất hướng giải quyết.',
-          reporting: 'GV gọi đại diện 1–2 HS trình bày hướng giải quyết ngắn gọn trên lớp.',
-          conclusion: 'GV nhận xét, chốt ý nghĩa thực tiễn của bài học và dặn dò nhiệm vụ về nhà.',
-        },
-      },
-    ],
+    activities: summaryActivities,
+    ...(periodPlans ? { periodPlans } : {}),
     appendices: [
       {
         id: 'app-1',
@@ -1043,17 +1659,32 @@ export function createStarterLessonPlan5512(params: {
         purpose: 'Phục vụ học sinh thảo luận nhóm tìm hiểu kiến thức ở Hoạt động 2.',
         columns: ['STT', 'Nhiệm vụ học tập', 'Yêu cầu cần đạt', 'Kết quả thực hiện của HS/Nhóm'],
         rows: [
-          ['1', 'Đọc SGK và tóm tắt nội dung/khái niệm trọng tâm.', 'Chính xác, đầy đủ ý chính.', ''],
+          ['1', 'Đọc SGK Kết nối tri thức và tóm tắt nội dung/khái niệm trọng tâm.', 'Chính xác, đầy đủ ý chính.', ''],
           ['2', 'Thực hiện ví dụ minh họa và rút ra nhận xét.', 'Trình bày rõ từng bước.', ''],
         ],
         bodyText: '',
       },
-      ...(digitalLevel === 'chuyen_sau' && selectedSet.size > 0
+      ...(lessonPlanType === 'inclusive_education'
+        ? [
+            {
+              id: 'app-inclusive',
+              title: 'Phụ lục hỗ trợ Giáo dục hòa nhập: Phiếu hướng dẫn từng bước cho HS khuyết tật',
+              purpose: 'Giúp học sinh khuyết tật tham gia thực chất vào bài học chung vừa sức.',
+              columns: ['Bước', 'Nhiệm vụ rút gọn / Gợi ý trực quan', 'Cách HS thể hiện sản phẩm'],
+              rows: [
+                ['1', 'Quan sát ví dụ mẫu / hình ảnh minh họa nổi bật.', 'Chỉ/khoanh đáp án hoặc nhắc lại 1 ý chính.'],
+                ['2', 'Thực hiện bài tập tương tự ở mức độ cơ bản cùng bạn hỗ trợ.', 'Viết ngắn / trình bày miệng / hoàn thành bảng điền khuyết.'],
+              ],
+              bodyText: '',
+            },
+          ]
+        : []),
+      ...(digitalLevel === 'chuyen_sau' && digitalIndicators.length > 0
         ? [
             {
               id: 'app-2',
               title: 'Phụ lục 2: Bảng kiểm nhanh đánh giá sản phẩm tích hợp Năng lực số (TT 02/2025)',
-              purpose: 'Đánh giá ngắn gọn hiệu quả ứng dụng công cụ số tại hoạt động đã chọn.',
+              purpose: 'Đánh giá ngắn gọn hiệu quả ứng dụng công cụ số tại tiết/hoạt động đã chọn.',
               columns: ['Tiêu chí đánh giá', 'Mức Tốt', 'Mức Đạt', 'Cần lưu ý'],
               rows: [
                 ['1. Nội dung chuyên môn', 'Chính xác kiến thức bài học.', 'Cơ bản đúng trọng tâm.', 'Còn nhầm kiến thức.'],
@@ -1064,7 +1695,7 @@ export function createStarterLessonPlan5512(params: {
           ]
         : []),
     ],
-    homework: `Ôn lại nội dung trọng tâm bài "${defaultTitle}", làm đầy đủ bài tập SGK/SBT và chuẩn bị bài học tiếp theo.`,
+    homework: `Ôn lại nội dung trọng tâm bài "${defaultTitle}" trong SGK Kết nối tri thức với cuộc sống, hoàn thành bài tập SGK/SBT và chuẩn bị bài học tiếp theo.`,
   });
 }
 
