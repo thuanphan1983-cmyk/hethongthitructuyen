@@ -27,7 +27,9 @@ import {
   clearKeyCooldown,
   clearTransientRateLimitCooldowns,
   cooldownKeys,
+  isKeyModelDeprecated,
   markKeyCooldown,
+  markKeyModelDeprecated,
   maskGeminiApiKey,
   normalizeGeminiApiKeysList,
   selectOrderedKeysRoundRobin,
@@ -90,41 +92,41 @@ export type GeminiModelCandidate = string | GeminiModelAttempt;
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
 ] as const;
 
 export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
 ] as const;
 
 export const GEMINI_STANDARD_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
   { model: 'gemini-2.5-flash-lite' },
-  { model: 'gemini-flash-latest' },
-  { model: 'gemini-flash-lite-latest' },
   { model: 'gemini-3.5-flash-lite' },
+  { model: 'gemini-flash-lite-latest' },
+  { model: 'gemini-flash-latest' },
 ] as const;
 
 export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-pro', thinkingBudget: 8192 },
   { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
   { model: 'gemini-2.5-flash-lite' },
-  { model: 'gemini-flash-latest' },
+  { model: 'gemini-3.5-flash-lite' },
   { model: 'gemini-flash-lite-latest' },
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -385,9 +387,14 @@ function recordFailedAttemptCooldownAndTrace(params: {
   if (kind === 'auth') {
     params.authFailedKeys.add(params.currentKey);
     markKeyCooldown(params.currentKey, 'auth', Date.now(), detail.displayText);
-  } else if (kind === 'zero_limit' || kind === 'not_found') {
-    // Model không cấp hạn mức (limit: 0) hoặc 404 -> KHÔNG khóa cả Key sang PerDay
+  } else if (kind === 'zero_limit') {
+    // Model không cấp hạn mức (limit: 0) -> KHÔNG khóa cả Key sang PerDay
     params.keyModelSkipSet.add(`${params.currentKey}::${params.model}`);
+  } else if (kind === 'not_found') {
+    params.keyModelSkipSet.add(`${params.currentKey}::${params.model}`);
+    if (/no longer available|not found|is not supported/i.test(rawMsg)) {
+      markKeyModelDeprecated(params.currentKey, params.model);
+    }
   } else if (kind === 'per_day') {
     markKeyCooldown(params.currentKey, 'per_day', Date.now(), detail.displayText);
   } else if (kind === 'overload') {
@@ -397,6 +404,41 @@ function recordFailedAttemptCooldownAndTrace(params: {
   }
 
   return { kind, detail, rawMsg };
+}
+
+function promoteSuggestedModelInPlace(
+  models: GeminiModelCandidate[],
+  currentIdx: number,
+  rawMessage: string
+): void {
+  const match = (rawMessage || '').match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
+  const suggested = match?.[1]?.trim();
+  if (!suggested) return;
+
+  const existingIdx = models.findIndex(
+    (c) => (typeof c === 'string' ? c : c.model) === suggested
+  );
+  if (existingIdx !== -1 && existingIdx <= currentIdx) return;
+
+  const nextCandidate = models[currentIdx + 1];
+  const nextModelName = nextCandidate
+    ? typeof nextCandidate === 'string'
+      ? nextCandidate
+      : nextCandidate.model
+    : '';
+  const targetIdx =
+    nextModelName === 'gemini-2.5-flash-lite'
+      ? Math.min(models.length, currentIdx + 2)
+      : Math.min(models.length, currentIdx + 1);
+
+  if (existingIdx === targetIdx || existingIdx === currentIdx + 1) return;
+  if (existingIdx > currentIdx) {
+    const [picked] = models.splice(existingIdx, 1);
+    const adjustedTarget = existingIdx < targetIdx ? targetIdx - 1 : targetIdx;
+    models.splice(adjustedTarget, 0, picked);
+  } else {
+    models.splice(targetIdx, 0, suggested);
+  }
 }
 
 function reconcileFalsePerDayCooldowns(
@@ -439,11 +481,37 @@ function formatAttemptTraceSummary(
     latestPerPair.set(`${trace.key}::${trace.model}`, trace);
   }
 
-  const lines: string[] = [];
-  for (const trace of Array.from(latestPerPair.values()).slice(0, 8)) {
+  // Gom nhóm các key trả cùng lỗi trên cùng model để không bị tràn/cắt mất model về sau
+  const grouped = new Map<
+    string,
+    { model: string; detailText: string; keyTags: string[] }
+  >();
+  for (const trace of Array.from(latestPerPair.values())) {
     const keyNum = keyNumberByKey.get(trace.key) || 1;
-    const detailText = trace.detail.displayText || extractGeminiRawErrorText(trace.rawError) || 'Lỗi không xác định';
-    lines.push(`Key #${keyNum} (${trace.keyMask}) [${trace.model}]: ${detailText}`);
+    const detailText =
+      trace.detail.displayText ||
+      extractGeminiRawErrorText(trace.rawError) ||
+      'Lỗi không xác định';
+    const groupKey = `${trace.model}::${detailText}`;
+    const existing = grouped.get(groupKey);
+    const keyTag = `#${keyNum}(${trace.keyMask})`;
+    if (existing) {
+      if (!existing.keyTags.includes(keyTag)) {
+        existing.keyTags.push(keyTag);
+      }
+    } else {
+      grouped.set(groupKey, {
+        model: trace.model,
+        detailText,
+        keyTags: [keyTag],
+      });
+    }
+  }
+
+  const lines: string[] = [];
+  for (const entry of Array.from(grouped.values()).slice(-6)) {
+    const prefix = entry.keyTags.length > 1 ? `Keys ${entry.keyTags.join(',')}` : `Key ${entry.keyTags[0]}`;
+    lines.push(`${prefix} [${entry.model}]: ${entry.detailText}`);
   }
   return lines.join(' | ');
 }
@@ -717,6 +785,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     const candidateKeys = orderedActiveKeys.filter((k) => {
       if (authFailedKeys.has(k)) return false;
       if (keyModelSkipSet.has(`${k}::${model}`)) return false;
+      if (k !== DIRECT_AI_CLIENT_SENTINEL && isKeyModelDeprecated(k, model)) return false;
       const keyDiscovered = discoveredByKey.get(k);
       if (keyDiscovered && keyDiscovered.length > 0 && !keyDiscovered.includes(model)) {
         return false;
@@ -754,11 +823,15 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
         overallMs
       );
+      const effectiveFirstChunkLimit =
+        candidateKeys.length > 1 || !isLastModel
+          ? Math.min(firstChunkLimit, 9_500)
+          : firstChunkLimit;
       let firstChunkTimer: ReturnType<typeof setTimeout> | null =
         !isLastModel || !isLastKey
           ? setTimeout(
               () => controller.abort(new Error(`First chunk timeout on ${model}`)),
-              Math.min(overallMs, firstChunkLimit)
+              Math.min(overallMs, effectiveFirstChunkLimit)
             )
           : null;
 
@@ -890,6 +963,9 @@ export async function generateStructuredJsonWithFallback<T>(params: {
           `[Gemini AI] Lỗi model ${model} (Key ${kIdx + 1}/${candidateKeys.length}, kind=${kind}):`,
           detail.displayText || extractGeminiRawErrorText(error).slice(0, 220)
         );
+        if (kind === 'not_found') {
+          promoteSuggestedModelInPlace(models, i, detail.rawMessage);
+        }
 
         if (!shouldFallbackModel(error) && kind !== 'auth') {
           nonFallbackableCount += 1;
@@ -1067,6 +1143,7 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     const candidateKeys = orderedActiveKeys.filter((k) => {
       if (authFailedKeys.has(k)) return false;
       if (keyModelSkipSet.has(`${k}::${model}`)) return false;
+      if (k !== DIRECT_AI_CLIENT_SENTINEL && isKeyModelDeprecated(k, model)) return false;
       const keyDiscovered = discoveredByKey.get(k);
       if (keyDiscovered && keyDiscovered.length > 0 && !keyDiscovered.includes(model)) {
         return false;
@@ -1237,6 +1314,9 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
           `[Gemini Smart] Lỗi ${model} (Key ${kIdx + 1}/${candidateKeys.length}, kind=${kind}):`,
           detail.displayText || extractGeminiRawErrorText(err).slice(0, 240)
         );
+        if (kind === 'not_found') {
+          promoteSuggestedModelInPlace(models, i, detail.rawMessage);
+        }
 
         if (!shouldFallbackModel(err) && kind !== 'auth') {
           nonFallbackableCount += 1;
@@ -5493,21 +5573,27 @@ function getAuditModelChain(
     return [
       { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
       'gemini-2.5-flash-lite',
-      'gemini-flash-latest',
-      'gemini-flash-lite-latest',
       'gemini-3.5-flash-lite',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
     ];
   }
   if (isStem && (expectedLevel === 'VD' || part === 'short_answer' || part === 'true_false')) {
     return [
       { model: 'gemini-2.5-flash', thinkingBudget: 2048 },
       'gemini-2.5-flash-lite',
-      'gemini-flash-latest',
-      'gemini-flash-lite-latest',
       'gemini-3.5-flash-lite',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
     ];
   }
-  return GEMINI_MATRIX_MODEL_CHAIN;
+  return [
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-3.5-flash-lite',
+    'gemini-flash-lite-latest',
+    'gemini-flash-latest',
+  ];
 }
 
 function applySingleQuestionSpecAndCleanup<T extends { question_number: number; points: number; prompt?: string }>(params: {
@@ -7741,9 +7827,9 @@ const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
     label: 'gemini-2.5-flash-lite',
   },
   {
-    model: 'gemini-flash-latest',
-    useCodeExecution: true,
-    label: 'gemini-flash-latest (Python)',
+    model: 'gemini-3.5-flash-lite',
+    useCodeExecution: false,
+    label: 'gemini-3.5-flash-lite',
   },
   {
     model: 'gemini-flash-lite-latest',
@@ -7751,18 +7837,18 @@ const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
     label: 'gemini-flash-lite-latest',
   },
   {
-    model: 'gemini-3.5-flash-lite',
-    useCodeExecution: false,
-    label: 'gemini-3.5-flash-lite',
+    model: 'gemini-flash-latest',
+    useCodeExecution: true,
+    label: 'gemini-flash-latest (Python)',
   },
 ] as const;
 
 const GEMINI_NON_STEM_ESSAY_GRADING_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
 ] as const;
 
 interface RawEssayGradePayload {

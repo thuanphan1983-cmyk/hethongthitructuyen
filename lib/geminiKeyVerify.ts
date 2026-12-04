@@ -11,15 +11,16 @@ import {
   getAvailableGeminiModels,
   mergeDiscoveredWithConfiguredChain,
 } from './geminiModels';
+import { markKeyModelDeprecated } from './geminiKeyPool';
 
 export { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat };
 
 const DEFAULT_VERIFY_KEY_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
   'gemini-2.0-flash',
 ] as const;
 
@@ -177,6 +178,10 @@ export async function probeGeminiKeyHealth(apiKey: string): Promise<GeminiKeyPro
     };
   }
 
+  if (primary.httpStatus === 404 || /no longer available|not found/i.test(primary.rawMessage)) {
+    markKeyModelDeprecated(trimmedKey, 'gemini-2.5-flash');
+  }
+
   // Nếu gemini-2.5-flash lỗi không phải Auth (VD: 404 hết hỗ trợ cho key mới, limit 0, 429...), dò model thực tế đang mở trên Key
   clearDiscoveredModelsCache(trimmedKey);
   const discoveredFast = await getAvailableGeminiModels(trimmedKey, 'fast').catch(
@@ -191,10 +196,10 @@ export async function probeGeminiKeyHealth(apiKey: string): Promise<GeminiKeyPro
         ? ['gemini-2.5-flash-lite']
         : []),
       ...(suggestedModel && suggestedModel !== 'gemini-2.5-flash' ? [suggestedModel] : []),
-      ...discoveredFast.filter((m) => m !== 'gemini-2.5-flash'),
-      'gemini-flash-latest',
-      'gemini-flash-lite-latest',
       'gemini-3.5-flash-lite',
+      'gemini-flash-lite-latest',
+      'gemini-flash-latest',
+      ...discoveredFast.filter((m) => m !== 'gemini-2.5-flash'),
     ])
   )
     .filter((m) => m && m !== 'gemini-2.5-flash')
@@ -217,6 +222,10 @@ export async function probeGeminiKeyHealth(apiKey: string): Promise<GeminiKeyPro
         ...(discoveredFast.length > 0 ? { availableModels: discoveredFast } : {}),
         latencyMs: totalLatency,
       };
+    }
+
+    if (attempt.httpStatus === 404 || /no longer available|not found/i.test(attempt.rawMessage)) {
+      markKeyModelDeprecated(trimmedKey, candidateModel);
     }
 
     probeTraces.push(`[${candidateModel}] ${attempt.displayText}`);

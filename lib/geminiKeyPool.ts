@@ -19,7 +19,10 @@ export interface CooldownKeyEntry {
 const globalForKeyPool = globalThis as unknown as {
   __geminiCooldownKeys?: Map<string, CooldownKeyEntry>;
   __geminiRoundRobinCursor?: Map<string, number>;
+  __geminiDeprecatedKeyModels?: Map<string, number>;
 };
+
+export const DEPRECATED_KEY_MODEL_TTL_MS = 6 * 60 * 60 * 1000; // 6 giờ
 
 /**
  * Bộ nhớ tạm lưu các API Key đang tạm nghỉ do chạm hạn mức ngày (1 giờ),
@@ -37,6 +40,34 @@ export const teacherRoundRobinCursor: Map<string, number> =
 
 if (!globalForKeyPool.__geminiRoundRobinCursor) {
   globalForKeyPool.__geminiRoundRobinCursor = teacherRoundRobinCursor;
+}
+
+export const deprecatedKeyModels: Map<string, number> =
+  globalForKeyPool.__geminiDeprecatedKeyModels ?? new Map<string, number>();
+
+if (!globalForKeyPool.__geminiDeprecatedKeyModels) {
+  globalForKeyPool.__geminiDeprecatedKeyModels = deprecatedKeyModels;
+}
+
+export function markKeyModelDeprecated(apiKey: string, model: string): void {
+  const k = (apiKey || '').trim();
+  const m = (model || '').trim();
+  if (!k || !m) return;
+  deprecatedKeyModels.set(`${k}::${m}`, Date.now() + DEPRECATED_KEY_MODEL_TTL_MS);
+}
+
+export function isKeyModelDeprecated(apiKey: string, model: string, now = Date.now()): boolean {
+  const k = (apiKey || '').trim();
+  const m = (model || '').trim();
+  if (!k || !m) return false;
+  const cacheKey = `${k}::${m}`;
+  const exp = deprecatedKeyModels.get(cacheKey);
+  if (!exp) return false;
+  if (exp <= now) {
+    deprecatedKeyModels.delete(cacheKey);
+    return false;
+  }
+  return true;
 }
 
 export function normalizeGeminiApiKeysList(
