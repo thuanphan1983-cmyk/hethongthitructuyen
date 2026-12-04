@@ -1,5 +1,5 @@
 import type { ParsedExamData } from './types';
-import { cleanEdgeArtifactsOnCanvas } from './figureCleanup';
+import { cleanEdgeArtifactsOnCanvas, refineFigureBboxOnCanvas } from './figureCleanup';
 import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
@@ -16,12 +16,11 @@ export interface RenderedExamPage {
 
 /**
  * Chuẩn hóa và kẹp tọa độ khung bao [ymin, xmin, ymax, xmax] trong thang 0..1000,
- * chỉ cộng thêm lề tinh gọn 5–8 đơn vị (mặc định 6 đơn vị = 0.6%) để ôm sát hình vẽ
- * và không ăn lẹm sang chữ hay hình của câu bên cạnh.
+ * mặc định chừa lề an toàn 10 đơn vị (~1%) để không cắt mất mũi tên, nhãn trục hoặc chữ ở viền BBT.
  */
 export function normalizeFigureBbox(
   rawBbox?: number[] | null,
-  safetyPad = 6
+  safetyPad = 10
 ): [number, number, number, number] | null {
   if (!Array.isArray(rawBbox) || rawBbox.length !== 4) return null;
   const nums = rawBbox.map((v) => Number(v));
@@ -215,8 +214,8 @@ export async function renderPdfToPages(
     const hasTextLayer = extractedText.replace(/\s+/g, '').length >= 40;
 
     const baseViewport = page.getViewport({ scale: 1.0 });
-    // Giữ Canvas gốc độ phân giải cao (scale 2.0) để cắt hình minh họa sắc nét nếu có
-    const hiResScale = Math.max(1.9, Math.min(2.4, 2000 / Math.max(1, baseViewport.width)));
+    // Giữ Canvas gốc độ phân giải cao (tới ~2400px ngang) để khi cắt hình đồ thị/BBT sắc nét không vỡ nét
+    const hiResScale = Math.max(2.5, Math.min(3.4, 2400 / Math.max(1, baseViewport.width)));
     const hiResViewport = page.getViewport({ scale: hiResScale });
 
     const hiResCanvas = document.createElement('canvas');
@@ -232,12 +231,12 @@ export async function renderPdfToPages(
 
     await page.render({ canvasContext: ctx, viewport: hiResViewport }).promise;
 
-    // Đóng gói ảnh cỡ vừa gọn nhẹ (1180px, JPEG 0.76 -> ~140-240 KB/trang) tránh nghẽn GEMINI_TIMEOUT
+    // Đóng gói ảnh cỡ vừa gọn nhẹ (1280px, JPEG 0.80 -> đọc rõ nhãn trục & công thức nhỏ) tránh nghẽn GEMINI_TIMEOUT
     const uploadFile = await encodeCanvasForUpload(
       hiResCanvas,
       `page-${globalPageNumber}.jpg`,
-      1180,
-      0.76
+      1280,
+      0.8
     );
     pages.push({
       pageNumber: globalPageNumber,
@@ -336,13 +335,15 @@ export async function renderImageFileToPage(
  * Cắt trực tiếp vùng ảnh [ymin, xmin, ymax, xmax] từ Canvas trang độ phân giải cao.
  * Tùy chọn `cleanEdges` tự động tẩy chữ thừa rời rạc ở dải lề ngoài cùng (trên/dưới/trái).
  */
-export async function cropFigureFromCanvas(
+export function renderCroppedFigureCanvas(
   hiResCanvas: HTMLCanvasElement,
   bbox: [number, number, number, number],
-  outputName = 'crop.png',
-  options?: { cleanEdges?: boolean }
-): Promise<File | null> {
-  const [ymin, xmin, ymax, xmax] = bbox;
+  options?: { cleanEdges?: boolean; peerBboxes?: Array<[number, number, number, number]>; autoRefine?: boolean }
+): HTMLCanvasElement | null {
+  const effectiveBbox = options?.autoRefine
+    ? refineFigureBboxOnCanvas(hiResCanvas, bbox, options?.peerBboxes || [])
+    : bbox;
+  const [ymin, xmin, ymax, xmax] = effectiveBbox;
   const sx = Math.max(0, Math.floor((xmin / 1000) * hiResCanvas.width));
   const sy = Math.max(0, Math.floor((ymin / 1000) * hiResCanvas.height));
   const ex = Math.min(hiResCanvas.width, Math.ceil((xmax / 1000) * hiResCanvas.width));
@@ -368,11 +369,22 @@ export async function cropFigureFromCanvas(
   if (options?.cleanEdges) {
     cropCanvas = cleanEdgeArtifactsOnCanvas(cropCanvas);
   }
+  return cropCanvas;
+}
+
+export async function cropFigureFromCanvas(
+  hiResCanvas: HTMLCanvasElement,
+  bbox: [number, number, number, number],
+  outputName = 'crop.png',
+  options?: { cleanEdges?: boolean; peerBboxes?: Array<[number, number, number, number]>; autoRefine?: boolean }
+): Promise<File | null> {
+  const cropCanvas = renderCroppedFigureCanvas(hiResCanvas, bbox, options);
+  if (!cropCanvas) return null;
 
   let blob = await canvasToBlob(cropCanvas, 'image/png');
   let mime = 'image/png';
-  if (blob.size > 1.8 * 1024 * 1024) {
-    blob = await canvasToBlob(cropCanvas, 'image/jpeg', 0.92);
+  if (blob.size > 2.4 * 1024 * 1024) {
+    blob = await canvasToBlob(cropCanvas, 'image/jpeg', 0.94);
     mime = 'image/jpeg';
   }
   return new File([blob], outputName, { type: mime });
@@ -434,19 +446,45 @@ export async function attachCroppedFiguresFromPages(
 
   onProgress?.(`Đang cắt ${targets.length} hình minh họa sắc nét từ trang đề gốc...`);
 
+  // Thu thập tọa độ tất cả các hình trên cùng một trang để kẹp ranh giới, không cho vùng đệm lẹm sang câu bên cạnh
+  const resolvePageNumber = (q: CropTarget): number => {
+    const p = q.figure_page && q.figure_page >= 1 ? pages[q.figure_page - 1] : pages.length === 1 ? pages[0] : null;
+    return p ? p.pageNumber : 0;
+  };
+  const pageRawBoxes = new Map<number, Array<{ ref: CropTarget; box: [number, number, number, number] }>>();
+  for (const t of targets) {
+    const rawBox = normalizeFigureBbox(t.figure_bbox, 0);
+    const pNum = resolvePageNumber(t);
+    if (rawBox && pNum > 0) {
+      const list = pageRawBoxes.get(pNum) || [];
+      list.push({ ref: t, box: rawBox });
+      pageRawBoxes.set(pNum, list);
+    }
+  }
+
   const cropOne = async <T extends CropTarget>(q: T, prefix: string): Promise<T> => {
     if (q.figure_url || hasDuplicateTableOnly(q)) return q;
-    const normalized = normalizeFigureBbox(q.figure_bbox, 6);
-    if (!normalized) return q;
+    const rawNormalized = normalizeFigureBbox(q.figure_bbox, 0);
+    if (!rawNormalized) return q;
 
     const pageObj =
       (q.figure_page && q.figure_page >= 1 ? pages[q.figure_page - 1] : null) ||
       (pages.length === 1 ? pages[0] : null);
     if (!pageObj) return q;
 
+    const peersOnPage = (pageRawBoxes.get(pageObj.pageNumber) || [])
+      .filter((entry) => entry.ref !== (q as CropTarget))
+      .map((entry) => entry.box);
+
+    const refinedBbox = refineFigureBboxOnCanvas(
+      pageObj.hiResCanvas,
+      rawNormalized,
+      peersOnPage
+    );
+
     const croppedFile = await cropFigureFromCanvas(
       pageObj.hiResCanvas,
-      normalized,
+      refinedBbox,
       `${prefix}-q${q.question_number || 1}.png`,
       { cleanEdges: true }
     );
@@ -456,7 +494,7 @@ export async function attachCroppedFiguresFromPages(
     return {
       ...q,
       figure_url: url,
-      figure_bbox: normalized,
+      figure_bbox: refinedBbox,
       figure_page: pageObj.pageNumber,
     };
   };

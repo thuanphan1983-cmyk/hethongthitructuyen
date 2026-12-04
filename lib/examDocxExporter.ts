@@ -220,10 +220,10 @@ function scaleToFitFigureBox(
   const safeH = natHeight > 0 ? natHeight : 260;
 
   if (figureKind === 'variation') {
-    // Bảng biến thiên: rộng 11–13 cm (416–491 px @ 96 DPI), cao cân đối
+    // Bảng biến thiên: rộng 11.6–13.0 cm (440–490 px @ 96 DPI), cao cân đối
     const aspect = safeW / safeH;
-    const targetW = aspect < 2.15 ? 430 : aspect < 2.6 ? 465 : 485;
-    const maxH = 245;
+    const targetW = aspect < 2.15 ? 440 : aspect < 2.6 ? 470 : 490;
+    const maxH = 250;
     const scale = Math.min(targetW / safeW, maxH / safeH);
     return {
       width: Math.max(24, Math.round(safeW * scale)),
@@ -232,8 +232,8 @@ function scaleToFitFigureBox(
   }
 
   if (figureKind === 'graph') {
-    // Đồ thị hàm số: rộng 6.5–7.5 cm (~7.0 cm = 265 px @ 96 DPI)
-    const scale = Math.min(265 / safeW, 265 / safeH);
+    // Đồ thị hàm số: rộng ~7.3 cm = 276 px @ 96 DPI
+    const scale = Math.min(276 / safeW, 276 / safeH);
     return {
       width: Math.max(24, Math.round(safeW * scale)),
       height: Math.max(24, Math.round(safeH * scale)),
@@ -241,8 +241,8 @@ function scaleToFitFigureBox(
   }
 
   if (figureKind === 'geometry') {
-    // Hình học phẳng & không gian: rộng 6.5–7.5 cm (~7.2 cm = 272 px @ 96 DPI)
-    const scale = Math.min(272 / safeW, 272 / safeH);
+    // Hình học phẳng & không gian: rộng ~7.4 cm = 280 px @ 96 DPI
+    const scale = Math.min(280 / safeW, 280 / safeH);
     return {
       width: Math.max(24, Math.round(safeW * scale)),
       height: Math.max(24, Math.round(safeH * scale)),

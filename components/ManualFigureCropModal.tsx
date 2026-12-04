@@ -9,15 +9,18 @@ import {
   Loader2,
   RotateCcw,
   Sparkles,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
   cropFigureFromCanvas,
+  renderCroppedFigureCanvas,
   uploadOrInlineCroppedFile,
   type RenderedExamPage,
 } from '@/lib/pdfClient';
+import { refineFigureBboxOnCanvas } from '@/lib/figureCleanup';
 
 interface ManualFigureCropModalProps {
   isOpen: boolean;
@@ -122,8 +125,14 @@ export function ManualFigureCropModal({
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
 
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const dragStateRef = useRef<
+    | { mode: 'draw'; startPt: { x: number; y: number } }
+    | { mode: 'move'; startPt: { x: number; y: number }; startBbox: Bbox4 }
+    | null
+  >(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [previewSize, setPreviewSize] = useState<{ w: number; h: number } | null>(null);
 
   // Khởi tạo lại trạng thái mỗi lần mở modal
   useEffect(() => {
@@ -190,6 +199,29 @@ export function ManualFigureCropModal({
     ctx.drawImage(activeCanvas, 0, 0);
   }, [isOpen, activeCanvas]);
 
+  // Cập nhật bản xem trước ảnh thực tế sau cắt + tẩy viền theo thời gian thực
+  useEffect(() => {
+    const previewEl = previewCanvasRef.current;
+    if (!isOpen || !previewEl || !activeCanvas) {
+      setPreviewSize(null);
+      return;
+    }
+    const valid = clampValidBbox(bbox);
+    const cropped = renderCroppedFigureCanvas(activeCanvas, valid, { cleanEdges });
+    if (!cropped) {
+      setPreviewSize(null);
+      return;
+    }
+    previewEl.width = cropped.width;
+    previewEl.height = cropped.height;
+    const ctx = previewEl.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, cropped.width, cropped.height);
+      ctx.drawImage(cropped, 0, 0);
+    }
+    setPreviewSize({ w: cropped.width, h: cropped.height });
+  }, [isOpen, activeCanvas, bbox, cleanEdges]);
+
   const handleLoadFileIntoStage = useCallback(async (file: File, fromPaste = false) => {
     setErrorMsg(null);
     try {
@@ -245,21 +277,74 @@ export function ManualFigureCropModal({
     return { x: Math.round(x), y: Math.round(y) };
   };
 
+  const nudgeEdge = (edge: 'top' | 'left' | 'bottom' | 'right' | 'all', delta: number) => {
+    setBbox((prev) => {
+      let [ymin, xmin, ymax, xmax] = prev;
+      if (edge === 'all') {
+        ymin -= delta;
+        xmin -= delta;
+        ymax += delta;
+        xmax += delta;
+      } else if (edge === 'top') {
+        ymin -= delta;
+      } else if (edge === 'bottom') {
+        ymax += delta;
+      } else if (edge === 'left') {
+        xmin -= delta;
+      } else if (edge === 'right') {
+        xmax += delta;
+      }
+      return clampValidBbox([ymin, xmin, ymax, xmax]);
+    });
+  };
+
+  const handleAutoBalanceBbox = () => {
+    if (!activeCanvas) return;
+    const refined = refineFigureBboxOnCanvas(activeCanvas, clampValidBbox(bbox), []);
+    setBbox(clampValidBbox(refined));
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!activeCanvas) return;
     const pt = getNormalizedPoint(e.clientX, e.clientY);
     if (!pt) return;
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragStartRef.current = pt;
+    const insideExisting =
+      !e.altKey &&
+      pt.y >= bbox[0] + 4 &&
+      pt.y <= bbox[2] - 4 &&
+      pt.x >= bbox[1] + 4 &&
+      pt.x <= bbox[3] - 4 &&
+      bbox[2] - bbox[0] >= 24 &&
+      bbox[3] - bbox[1] >= 24;
+
+    if (insideExisting) {
+      dragStateRef.current = { mode: 'move', startPt: pt, startBbox: [...bbox] as Bbox4 };
+      setIsDragging(true);
+      return;
+    }
+
+    dragStateRef.current = { mode: 'draw', startPt: pt };
     setIsDragging(true);
     setBbox([pt.y, pt.x, Math.min(1000, pt.y + 8), Math.min(1000, pt.x + 8)]);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDragging || !dragStartRef.current) return;
+    if (!isDragging || !dragStateRef.current) return;
     const pt = getNormalizedPoint(e.clientX, e.clientY);
     if (!pt) return;
-    const start = dragStartRef.current;
+    const drag = dragStateRef.current;
+    if (drag.mode === 'move') {
+      const boxH = drag.startBbox[2] - drag.startBbox[0];
+      const boxW = drag.startBbox[3] - drag.startBbox[1];
+      const dy = pt.y - drag.startPt.y;
+      const dx = pt.x - drag.startPt.x;
+      const ny = Math.max(0, Math.min(1000 - boxH, drag.startBbox[0] + dy));
+      const nx = Math.max(0, Math.min(1000 - boxW, drag.startBbox[1] + dx));
+      setBbox([ny, nx, ny + boxH, nx + boxW]);
+      return;
+    }
+    const start = drag.startPt;
     const ymin = Math.min(start.y, pt.y);
     const ymax = Math.max(start.y, pt.y);
     const xmin = Math.min(start.x, pt.x);
@@ -280,7 +365,7 @@ export function ManualFigureCropModal({
     } catch {
       // Ignore if capture already released
     }
-    dragStartRef.current = null;
+    dragStateRef.current = null;
   };
 
   const cropPixelSize = activeCanvas
@@ -340,7 +425,7 @@ export function ManualFigureCropModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-2 sm:p-4">
-      <div className="flex max-h-[94vh] w-full max-w-5xl flex-col rounded-2xl bg-white shadow-2xl overflow-hidden border border-slate-200">
+      <div className="flex max-h-[95vh] w-full max-w-6xl flex-col rounded-2xl bg-white shadow-2xl overflow-hidden border border-slate-200">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -352,11 +437,11 @@ export function ManualFigureCropModal({
                 Cắt lại / Sửa ảnh — {questionLabel}
               </h3>
               <p className="text-xs text-slate-600">
-                Kéo chuột khoanh sát hình trên trang đề gốc hoặc nhấn{' '}
+                Kéo bên ngoài để khoanh khung mới, kéo bên trong để di chuyển khung, hoặc nhấn{' '}
                 <kbd className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold">
                   Ctrl+V
                 </kbd>{' '}
-                để dán ảnh chụp màn hình và lưu đè ngay.
+                để dán ảnh chụp màn hình.
               </p>
             </div>
           </div>
@@ -426,7 +511,7 @@ export function ManualFigureCropModal({
                 </span>
                 <button
                   type="button"
-                  onClick={() => setZoomPercent((z) => Math.min(200, z + 20))}
+                  onClick={() => setZoomPercent((z) => Math.min(250, z + 25))}
                   className="rounded p-1 text-slate-600 hover:bg-white"
                   title="Phóng to để khoanh chuẩn từng pixel"
                 >
@@ -436,15 +521,42 @@ export function ManualFigureCropModal({
             )}
 
             {activeCanvas && (
-              <button
-                type="button"
-                onClick={() => setBbox([0, 0, 1000, 1000])}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
-                title="Chọn toàn bộ khung ảnh"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                <span>Chọn cả ảnh</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleAutoBalanceBbox}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700 hover:bg-emerald-100"
+                  title="Tự cân vùng cắt vừa khít hình vẽ & chừa lề trắng cân đối"
+                >
+                  <Wand2 className="h-3.5 w-3.5" />
+                  <span>Tự cân viền</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => nudgeEdge('all', 10)}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                  title="Nới rộng đều 4 cạnh để không mất nét mũi tên/chữ rìa"
+                >
+                  Nới +10
+                </button>
+                <button
+                  type="button"
+                  onClick={() => nudgeEdge('all', -8)}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                  title="Thu gọn đều 4 cạnh"
+                >
+                  Thu -8
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBbox([0, 0, 1000, 1000])}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                  title="Chọn toàn bộ khung ảnh"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Chọn cả ảnh</span>
+                </button>
+              </>
             )}
 
             <label className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-700 hover:bg-blue-100 cursor-pointer">
@@ -480,51 +592,118 @@ export function ManualFigureCropModal({
           </div>
         )}
 
-        {/* Interactive Crop Stage */}
-        <div className="flex-1 overflow-auto bg-slate-900 p-4 flex justify-center items-start min-h-[340px]">
-          {activeCanvas ? (
-            <div
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
-              style={{ width: zoomPercent === 100 ? '100%' : `${stageDisplayWidth}px`, maxWidth: zoomPercent === 100 ? `${stageDisplayWidth}px` : 'none' }}
-              className="relative inline-block overflow-hidden rounded-lg bg-white shadow-xl select-none touch-none cursor-crosshair"
-            >
-              <canvas
-                ref={stageCanvasRef}
-                className="block w-full h-auto pointer-events-none"
-              />
-
-              {/* Khung cắt tương tác kèm làm tối vùng bên ngoài */}
+        {/* Interactive Crop Stage + Live Cropped Preview */}
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+          <div className="lg:col-span-8 overflow-auto bg-slate-900 p-4 flex justify-center items-start min-h-[320px]">
+            {activeCanvas ? (
               <div
-                style={{
-                  top: `${bbox[0] / 10}%`,
-                  left: `${bbox[1] / 10}%`,
-                  width: `${(bbox[3] - bbox[1]) / 10}%`,
-                  height: `${(bbox[2] - bbox[0]) / 10}%`,
-                  boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.56)',
-                }}
-                className="pointer-events-none absolute border-2 border-blue-500 ring-1 ring-white/90"
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
+                style={{ width: zoomPercent === 100 ? '100%' : `${stageDisplayWidth}px`, maxWidth: zoomPercent === 100 ? `${stageDisplayWidth}px` : 'none' }}
+                className="relative inline-block overflow-hidden rounded-lg bg-white shadow-xl select-none touch-none cursor-crosshair"
               >
-                {cropPixelSize && (
-                  <span className="absolute -top-6 left-0 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-mono font-bold text-white shadow whitespace-nowrap">
-                    {cropPixelSize.w} × {cropPixelSize.h} px
-                  </span>
-                )}
+                <canvas
+                  ref={stageCanvasRef}
+                  className="block w-full h-auto pointer-events-none"
+                />
+
+                {/* Khung cắt tương tác kèm làm tối vùng bên ngoài */}
+                <div
+                  style={{
+                    top: `${bbox[0] / 10}%`,
+                    left: `${bbox[1] / 10}%`,
+                    width: `${(bbox[3] - bbox[1]) / 10}%`,
+                    height: `${(bbox[2] - bbox[0]) / 10}%`,
+                    boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.56)',
+                  }}
+                  className="pointer-events-none absolute border-2 border-blue-500 ring-1 ring-white/90"
+                >
+                  {cropPixelSize && (
+                    <span className="absolute -top-6 left-0 rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-mono font-bold text-white shadow whitespace-nowrap">
+                      {cropPixelSize.w} × {cropPixelSize.h} px
+                    </span>
+                  )}
+                </div>
               </div>
+            ) : (
+              <div className="my-auto max-w-md rounded-2xl border-2 border-dashed border-slate-600 bg-slate-800/70 p-8 text-center text-slate-200 space-y-3">
+                <ClipboardPaste className="h-10 w-10 text-blue-400 mx-auto" />
+                <p className="text-sm font-bold">
+                  Dán ảnh chụp màn hình bằng Ctrl+V hoặc chọn ảnh từ máy
+                </p>
+                <p className="text-xs text-slate-400">
+                  Đề này được mở từ ngân hàng đề đã lưu hoặc file Word nên không có sẵn các trang PDF gốc. Bạn chỉ cần chụp màn hình hình vẽ và nhấn Ctrl+V ngay tại đây!
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-4 border-t lg:border-t-0 lg:border-l border-slate-200 bg-slate-50 p-4 overflow-y-auto flex flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800">Xem trước ảnh sau cắt</span>
+              {previewSize && (
+                <span className="rounded bg-white border border-slate-200 px-2 py-0.5 text-[11px] font-mono font-semibold text-slate-600">
+                  {previewSize.w} × {previewSize.h} px
+                </span>
+              )}
             </div>
-          ) : (
-            <div className="my-auto max-w-md rounded-2xl border-2 border-dashed border-slate-600 bg-slate-800/70 p-8 text-center text-slate-200 space-y-3">
-              <ClipboardPaste className="h-10 w-10 text-blue-400 mx-auto" />
-              <p className="text-sm font-bold">
-                Dán ảnh chụp màn hình bằng Ctrl+V hoặc chọn ảnh từ máy
-              </p>
-              <p className="text-xs text-slate-400">
-                Đề này được mở từ ngân hàng đề đã lưu hoặc file Word nên không có sẵn các trang PDF gốc. Bạn chỉ cần chụp màn hình hình vẽ và nhấn Ctrl+V ngay tại đây!
-              </p>
+
+            <div className="flex-1 min-h-[180px] rounded-xl border border-slate-200 bg-white p-3 flex items-center justify-center shadow-inner">
+              {activeCanvas ? (
+                <canvas
+                  ref={previewCanvasRef}
+                  className="max-w-full max-h-[300px] w-auto h-auto object-contain rounded"
+                />
+              ) : (
+                <span className="text-xs text-slate-400 text-center">
+                  Chưa có dữ liệu ảnh để xem trước
+                </span>
+              )}
             </div>
-          )}
+
+            {activeCanvas && (
+              <div className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-2">
+                <p className="text-[11px] font-semibold text-slate-700">
+                  Tinh chỉnh từng mép vùng cắt (nếu thiếu mũi tên / chữ rìa):
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <div className="flex items-center justify-between rounded border border-slate-200 px-2 py-1">
+                    <span className="font-medium text-slate-600">Trên</span>
+                    <div className="flex items-center gap-1">
+                      <button type="button" onClick={() => nudgeEdge('top', 6)} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold hover:bg-slate-200" title="Mở rộng lên trên">+</button>
+                      <button type="button" onClick={() => nudgeEdge('top', -6)} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold hover:bg-slate-200" title="Thu gọn mép trên">-</button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-slate-200 px-2 py-1">
+                    <span className="font-medium text-slate-600">Dưới</span>
+                    <div className="flex items-center gap-1">
+                      <button type="button" onClick={() => nudgeEdge('bottom', 6)} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold hover:bg-slate-200" title="Mở rộng xuống dưới">+</button>
+                      <button type="button" onClick={() => nudgeEdge('bottom', -6)} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold hover:bg-slate-200" title="Thu gọn mép dưới">-</button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-slate-200 px-2 py-1">
+                    <span className="font-medium text-slate-600">Trái</span>
+                    <div className="flex items-center gap-1">
+                      <button type="button" onClick={() => nudgeEdge('left', 6)} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold hover:bg-slate-200" title="Mở rộng sang trái">+</button>
+                      <button type="button" onClick={() => nudgeEdge('left', -6)} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold hover:bg-slate-200" title="Thu gọn mép trái">-</button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between rounded border border-slate-200 px-2 py-1">
+                    <span className="font-medium text-slate-600">Phải</span>
+                    <div className="flex items-center gap-1">
+                      <button type="button" onClick={() => nudgeEdge('right', 6)} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold hover:bg-slate-200" title="Mở rộng sang phải">+</button>
+                      <button type="button" onClick={() => nudgeEdge('right', -6)} className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-bold hover:bg-slate-200" title="Thu gọn mép phải">-</button>
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Mẹo: Kéo bên trong khung để dời vị trí; giữ <kbd className="rounded border border-slate-300 px-1 font-mono">Alt</kbd> + kéo để vẽ lại từ đầu.
+                </p>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Footer */}

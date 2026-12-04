@@ -7,6 +7,7 @@ import { examQuestionsToParsedData } from '@/lib/examMapper';
 import { buildSafeDocxFilename, type DocxExportMode } from '@/lib/examDocxExporter';
 import { sanitizeClientSvg } from '@/components/QuestionFigure';
 import {
+  normalizeSvgXmlEntities,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
   shouldPreferStructuredSvg,
@@ -14,7 +15,7 @@ import {
 import type { ExamRecord, ParsedExamData } from '@/lib/types';
 
 const PNG_300DPI_SCALE = 3.125; // 300 DPI / 96 CSS DPI
-const MAX_RASTER_DIM_PX = 2400;
+const MAX_RASTER_DIM_PX = 2600;
 
 function extractSvgViewportSize(svgMarkup: string): { width: number; height: number } {
   const vbMatch = svgMarkup.match(
@@ -45,7 +46,7 @@ async function rasterizeSvgTo300DpiPngDataUrl(rawSvg: string): Promise<string | 
   if (!safeSvg) return null;
 
   const { width, height } = extractSvgViewportSize(safeSvg);
-  const normalizedSvg = safeSvg.replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
+  const normalizedSvg = normalizeSvgXmlEntities(safeSvg).replace(/<svg\b([^>]*)>/i, (_full, attrs: string) => {
     let nextAttrs = attrs
       .replace(/\swidth\s*=\s*["'][^"']*["']/gi, '')
       .replace(/\sheight\s*=\s*["'][^"']*["']/gi, '');
@@ -82,12 +83,58 @@ async function rasterizeSvgTo300DpiPngDataUrl(rawSvg: string): Promise<string | 
 
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, outW, outH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, 0, 0, outW, outH);
     return canvas.toDataURL('image/png');
   } catch {
     return null;
   } finally {
     URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function convertUnsupportedUrlToPngDataUrl(url: string): Promise<string | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return null;
+  }
+  const isWebp = /\.webp(?:[?#]|$)/i.test(url) || /^data:image\/webp/i.test(url);
+  const isSvgUrl = /\.svg(?:[?#]|$)/i.test(url) || /^data:image\/svg\+xml/i.test(url);
+  if (!isWebp && !isSvgUrl) return null;
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      if (/^https?:\/\//i.test(url)) {
+        el.crossOrigin = 'anonymous';
+      }
+      el.onload = () => resolve(el);
+      el.onerror = (err) => reject(err);
+      el.src = url;
+    });
+
+    const w = img.naturalWidth || img.width || 560;
+    const h = img.naturalHeight || img.height || 320;
+    const scale = isSvgUrl
+      ? Math.min(PNG_300DPI_SCALE, MAX_RASTER_DIM_PX / Math.max(1, w), MAX_RASTER_DIM_PX / Math.max(1, h))
+      : Math.min(2, MAX_RASTER_DIM_PX / Math.max(1, w), MAX_RASTER_DIM_PX / Math.max(1, h));
+    const outW = Math.max(1, Math.round(w * scale));
+    const outH = Math.max(1, Math.round(h * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, outW, outH);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return null;
   }
 }
 
@@ -114,8 +161,20 @@ async function enrichExamWithRasterizedPngs(
         ? structuredSvg
         : q.figure_svg?.trim() || structuredSvg;
 
-    if (existingUrl || !resolvedSvg) {
+    if (existingUrl) {
+      const convertedPng = await convertUnsupportedUrlToPngDataUrl(existingUrl);
+      if (convertedPng) {
+        return {
+          ...q,
+          ...(resolvedSvg ? { figure_svg: resolvedSvg } : {}),
+          figure_url: convertedPng,
+        };
+      }
       return resolvedSvg && resolvedSvg !== q.figure_svg ? { ...q, figure_svg: resolvedSvg } : q;
+    }
+
+    if (!resolvedSvg) {
+      return q;
     }
 
     const pngDataUrl = await rasterizeSvgTo300DpiPngDataUrl(resolvedSvg);

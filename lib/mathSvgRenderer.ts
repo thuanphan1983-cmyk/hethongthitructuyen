@@ -9,6 +9,53 @@ function escapeXml(text: string): string {
     .replace(/'/g, '&apos;');
 }
 
+const SVG_HTML_ENTITY_MAP: Record<string, string> = {
+  nbsp: '&#160;',
+  deg: '°',
+  times: '×',
+  middot: '·',
+  minus: '−',
+  plusmn: '±',
+  le: '≤',
+  ge: '≥',
+  ne: '≠',
+  approx: '≈',
+  infin: '∞',
+  infty: '∞',
+  alpha: 'α',
+  beta: 'β',
+  gamma: 'γ',
+  delta: 'δ',
+  theta: 'θ',
+  pi: 'π',
+  phi: 'φ',
+  omega: 'ω',
+  Omega: 'Ω',
+  Delta: 'Δ',
+  Sigma: 'Σ',
+  rarr: '→',
+  larr: '←',
+  harr: '↔',
+  rArr: '⇒',
+  hArr: '⇔',
+};
+
+/**
+ * Chuẩn hóa HTML named entities và dấu `&` trần thành XML entities hợp lệ
+ * để trình duyệt luôn rasterize SVG sang PNG 300 DPI không bị lỗi parse XML.
+ */
+export function normalizeSvgXmlEntities(svg: string): string {
+  if (!svg || typeof svg !== 'string') return '';
+  let out = svg.replace(/&([a-zA-Z]+);/g, (full, name: string) => {
+    if (name === 'amp' || name === 'lt' || name === 'gt' || name === 'quot' || name === 'apos') {
+      return full;
+    }
+    return SVG_HTML_ENTITY_MAP[name] || '';
+  });
+  out = out.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
+  return out;
+}
+
 /**
  * Chuyển đổi biểu thức LaTeX ngắn sang chuỗi ký tự Toán học sạch hiển thị trong SVG thuần
  * (không dùng <foreignObject> để đảm bảo rasterize PNG 300 DPI qua <canvas> hoạt động 100%).
@@ -284,10 +331,21 @@ export function renderVariationTableSvg(data: VariationTableData): string {
   } = layout;
 
   // Tính tọa độ SVG chuẩn SGK (max-w-[560px], hàng x=34, y'=34, y=96 với 3 mức cao độ Đỉnh=20, Giữa=49, Đáy=78)
-  const padX = 8;
-  const padY = 8;
+  const padX = 10;
+  const padY = 10;
   const labelColW = 54;
-  const dataInnerPad = 32;
+  const firstColMaxW = Math.max(
+    estimateSvgMathTextWidth(formatMathSvgLabel(xValuesRaw[0]), 14),
+    estimateSvgMathTextWidth(formatMathSvgLabel(yRightAtCol[0] || ''), 14)
+  );
+  const lastColMaxW = Math.max(
+    estimateSvgMathTextWidth(formatMathSvgLabel(xValuesRaw[N - 1]), 14),
+    estimateSvgMathTextWidth(formatMathSvgLabel(yLeftAtCol[N - 1] || ''), 14)
+  );
+  const dataInnerPad = Math.max(
+    34,
+    Math.ceil(Math.max(firstColMaxW, lastColMaxW) / 2) + 14
+  );
   const rowXH = 34;
   const rowYpH = 34;
   const rowYH = 96;
@@ -912,9 +970,9 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
     if (ky >= yMax) yMax = Math.ceil(ky) + 1;
   }
 
-  const svgW = 300;
-  const svgH = 300;
-  const pad = { left: 26, right: 24, top: 24, bottom: 24 };
+  const svgW = 320;
+  const svgH = 320;
+  const pad = { left: 32, right: 30, top: 30, bottom: 28 };
   const plotW = svgW - pad.left - pad.right;
   const plotH = svgH - pad.top - pad.bottom;
 
@@ -930,10 +988,10 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
   const axisX = yAxisInView ? toPxX(0) : pad.left;
 
   elements.push(
-    `<line x1="${pad.left - 8}" y1="${axisY.toFixed(1)}" x2="${pad.left + plotW + 12}" y2="${axisY.toFixed(1)}" stroke="#334155" stroke-width="1.2" marker-end="url(#fg-arrow)"/>`
+    `<line x1="${pad.left - 10}" y1="${axisY.toFixed(1)}" x2="${pad.left + plotW + 14}" y2="${axisY.toFixed(1)}" stroke="#334155" stroke-width="1.2" marker-end="url(#fg-arrow)"/>`
   );
   elements.push(
-    `<line x1="${axisX.toFixed(1)}" y1="${pad.top + plotH + 8}" x2="${axisX.toFixed(1)}" y2="${pad.top - 12}" stroke="#334155" stroke-width="1.2" marker-end="url(#fg-arrow)"/>`
+    `<line x1="${axisX.toFixed(1)}" y1="${pad.top + plotH + 10}" x2="${axisX.toFixed(1)}" y2="${pad.top - 14}" stroke="#334155" stroke-width="1.2" marker-end="url(#fg-arrow)"/>`
   );
 
   // Ghi nhận vùng chiếm chỗ của nhãn x, y, O để tránh đè nhãn số
@@ -945,29 +1003,19 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
   }
   const placedLabelBoxes: BBox[] = [];
 
-  const xAxisLblX = pad.left + plotW + 14;
+  const xAxisLblX = Math.min(svgW - 12, pad.left + plotW + 16);
   const xAxisLblY = axisY + 4;
   elements.push(
     `<text x="${xAxisLblX.toFixed(1)}" y="${xAxisLblY.toFixed(1)}" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">x</text>`
   );
   placedLabelBoxes.push({ x1: xAxisLblX - 1, y1: xAxisLblY - 11, x2: xAxisLblX + 10, y2: xAxisLblY + 2 });
 
-  const yAxisLblX = axisX + 7;
-  const yAxisLblY = pad.top - 7;
+  const yAxisLblX = Math.min(svgW - 14, axisX + 8);
+  const yAxisLblY = Math.max(14, pad.top - 9);
   elements.push(
     `<text x="${yAxisLblX.toFixed(1)}" y="${yAxisLblY.toFixed(1)}" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">y</text>`
   );
   placedLabelBoxes.push({ x1: yAxisLblX - 1, y1: yAxisLblY - 11, x2: yAxisLblX + 10, y2: yAxisLblY + 3 });
-
-  if (xAxisInView && yAxisInView) {
-    // Chữ O đặt góc dưới bên trái gốc tọa độ, cách mỗi trục 6px
-    const ox = axisX - 6;
-    const oy = axisY + 15;
-    elements.push(
-      `<text x="${ox.toFixed(1)}" y="${oy.toFixed(1)}" text-anchor="end" font-family="Times New Roman, serif" font-style="italic" font-size="14" fill="#0f172a">O</text>`
-    );
-    placedLabelBoxes.push({ x1: ox - 11, y1: oy - 11, x2: ox + 1, y2: oy + 2 });
-  }
 
   // Tiệm cận đứng / ngang / xiên nét đứt mảnh stroke-dasharray="4,3" màu #64748b
   const clippedElements: string[] = [];
@@ -1012,6 +1060,7 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
 
   // Vẽ đường cong hàm số y = f(x) màu #0f172a nét 1.8px với tự động ngắt nhánh tại tiệm cận
   const samples = 480;
+  const stepX = (xMax - xMin) / samples;
   const ySpan = yMax - yMin;
   const yPadMargin = ySpan * 0.45;
   const segments: Array<Array<[number, number]>> = [];
@@ -1019,9 +1068,9 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
   let prevY: number | null = null;
 
   for (let s = 0; s <= samples; s += 1) {
-    const x = xMin + (s / samples) * (xMax - xMin);
+    const x = xMin + s * stepX;
     const nearAsym = asymptotesX.some(
-      (ax) => Math.abs(x - Number(ax)) < (xMax - xMin) / (samples * 1.1)
+      (ax) => Math.abs(x - Number(ax)) < stepX * 1.35
     );
     const y = nearAsym ? null : evaluateMathExpression(expr, x);
 
@@ -1032,7 +1081,11 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
       continue;
     }
 
-    if (prevY !== null && Math.abs(y - prevY) > ySpan * 1.2) {
+    if (
+      prevY !== null &&
+      (Math.abs(y - prevY) > ySpan * 1.1 ||
+        (prevY * y < 0 && Math.abs(y - prevY) > ySpan * 0.72))
+    ) {
       if (currentSeg.length > 1) segments.push(currentSeg);
       currentSeg = [];
     }
@@ -1137,7 +1190,8 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
     labelText: string,
     candidates: LabelCandidate[],
     fontSize = 11.5,
-    fillColor = '#0f172a'
+    fillColor = '#0f172a',
+    italic = false
   ) => {
     const w = estimateSvgMathTextWidth(labelText, fontSize);
     let best: { cand: LabelCandidate; box: BBox; score: number } | null = null;
@@ -1189,11 +1243,28 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
 
     if (best) {
       placedLabelBoxes.push(best.box);
+      const italicAttr = italic ? ' font-style="italic"' : '';
       elements.push(
-        `<text x="${best.cand.x.toFixed(1)}" y="${best.cand.y.toFixed(1)}" text-anchor="${best.cand.anchor}" font-family="Times New Roman, serif" font-size="${fontSize}" fill="${fillColor}">${escapeXml(labelText)}</text>`
+        `<text x="${best.cand.x.toFixed(1)}" y="${best.cand.y.toFixed(1)}" text-anchor="${best.cand.anchor}" font-family="Times New Roman, serif"${italicAttr} font-size="${fontSize}" fill="${fillColor}">${escapeXml(labelText)}</text>`
       );
     }
   };
+
+  if (xAxisInView && yAxisInView) {
+    // Chữ O ưu tiên góc dưới-trái gốc tọa độ, tự dời sang góc khác nếu bị đồ thị hoặc tiệm cận cắt qua
+    placeNonOverlappingAxisLabel(
+      'O',
+      [
+        { x: axisX - 6, y: axisY + 15, anchor: 'end', bias: 0 },
+        { x: axisX + 6, y: axisY + 15, anchor: 'start', bias: 4 },
+        { x: axisX - 6, y: axisY - 6, anchor: 'end', bias: 6 },
+        { x: axisX + 6, y: axisY - 6, anchor: 'start', bias: 10 },
+      ],
+      14,
+      '#0f172a',
+      true
+    );
+  }
 
   // Thu thập điểm đặc biệt (cực trị, giao trục, tiệm cận) — KHÔNG rải nhãn dày đặc
   const labeledX = new Set<string>(['0']);
@@ -1357,6 +1428,29 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
         );
       }
     }
+  }
+
+  // Đặt tên điểm đặc biệt dạng chữ (A, B, I, M...) nếu có, chống chồng lấn lên nét cong & trục
+  for (const kp of keyPoints) {
+    const rawLbl = typeof kp.label === 'string' ? kp.label.trim() : '';
+    if (!rawLbl || !/^[A-Za-z][A-Za-z0-9'₀-₉]{0,4}$/.test(rawLbl)) continue;
+    const kx = Number(kp.x);
+    const ky = Number(kp.y);
+    const px = toPxX(kx);
+    const py = toPxY(ky);
+    if (px < pad.left || px > pad.left + plotW || py < pad.top || py > pad.top + plotH) continue;
+    placeNonOverlappingAxisLabel(
+      rawLbl,
+      [
+        { x: px + 7, y: py - 6, anchor: 'start', bias: 0 },
+        { x: px - 7, y: py - 6, anchor: 'end', bias: 2 },
+        { x: px + 7, y: py + 13, anchor: 'start', bias: 4 },
+        { x: px - 7, y: py + 13, anchor: 'end', bias: 6 },
+      ],
+      13,
+      '#0f172a',
+      true
+    );
   }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">
@@ -1850,6 +1944,82 @@ export function extractAutoFallbackFunctionGraph(input: {
       const svg = renderFunctionGraphSvg(graphData);
       if (svg) {
         return { function_graph: graphData, figure_svg: svg };
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Kiểm tra tính nhất quán toán học nội bộ của variation_table:
+ * thứ tự tăng dần của các mốc x, và chiều biến thiên khớp dấu y' (+ tăng, - giảm).
+ */
+export function auditVariationTableConsistency(data?: VariationTableData | null): string | null {
+  if (!data) return null;
+  const parsed = parseAndSanitizeVariationTable(data);
+  if (!parsed) {
+    return 'variation_table thiếu dữ liệu cột hoặc cấu trúc không hợp lệ.';
+  }
+
+  const { N, xValuesRaw, intervalSigns, yLeftAtCol, yRightAtCol } = parsed;
+
+  // 1. Kiểm tra thứ tự tăng dần của hàng x (nếu các mốc đọc được thành số / ±∞)
+  for (let i = 0; i < N - 1; i += 1) {
+    const curX = parseNumericComparable(xValuesRaw[i]);
+    const nextX = parseNumericComparable(xValuesRaw[i + 1]);
+    if (curX !== null && nextX !== null && curX >= nextX - 1e-6) {
+      return `Thứ tự nghiệm hàng x trong variation_table không tăng dần (${xValuesRaw[i]} >= ${xValuesRaw[i + 1]}).`;
+    }
+  }
+
+  // 2. Kiểm tra chiều biến thiên y theo dấu y'
+  for (let k = 0; k < N - 1; k += 1) {
+    const rawSign = (intervalSigns[k] || '').trim();
+    const isPlus = rawSign.includes('+') && !rawSign.includes('-');
+    const isMinus = rawSign.includes('-') && !rawSign.includes('+');
+    if (!isPlus && !isMinus) continue;
+
+    const leftVal = parseNumericComparable(yRightAtCol[k]);
+    const rightVal = parseNumericComparable(yLeftAtCol[k + 1]);
+    if (leftVal === null || rightVal === null) continue;
+
+    if (isPlus && leftVal >= rightVal - 1e-6) {
+      return `Bảng biến thiên mâu thuẫn: khoảng y' mang dấu "+" (đồng biến) nhưng giá trị trái (${yRightAtCol[k]}) >= giá trị phải (${yLeftAtCol[k + 1]}).`;
+    }
+    if (isMinus && leftVal <= rightVal + 1e-6) {
+      return `Bảng biến thiên mâu thuẫn: khoảng y' mang dấu "-" (nghịch biến) nhưng giá trị trái (${yRightAtCol[k]}) <= giá trị phải (${yLeftAtCol[k + 1]}).`;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Kiểm tra các điểm đặc biệt key_points trên function_graph có thực sự nằm trên biểu thức expression hay không.
+ */
+export function auditFunctionGraphConsistency(data?: FunctionGraphData | null): string | null {
+  if (!data || !data.expression) return null;
+  const expr = latexToPlottableExpression(data.expression) || data.expression;
+  const probeSamples = [1.2345, -1.2345, 2.3456, 0.5];
+  const hasAnyNumericEval = probeSamples.some((px) => evaluateMathExpression(expr, px) !== null);
+  if (!hasAnyNumericEval) {
+    return null; // Có thể chứa tham số tự do -> bỏ qua kiểm tra số học cứng
+  }
+
+  const asymX = Array.isArray(data.asymptotes_x) ? data.asymptotes_x.map(Number) : [];
+  const keyPoints = Array.isArray(data.key_points) ? data.key_points : [];
+  for (const kp of keyPoints) {
+    const kx = Number(kp.x);
+    const ky = Number(kp.y);
+    if (!Number.isFinite(kx) || !Number.isFinite(ky)) continue;
+    if (asymX.some((ax) => Number.isFinite(ax) && Math.abs(kx - ax) < 1e-4)) continue;
+
+    const computed = evaluateMathExpression(expr, kx);
+    if (computed !== null) {
+      const tol = Math.max(0.25, 0.08 * Math.max(1, Math.abs(ky)));
+      if (Math.abs(computed - ky) > tol) {
+        return `Điểm (${kx}; ${ky}) trong function_graph.key_points không khớp biểu thức "${data.expression}" (tính tại x=${kx} được y ≈ ${Number(computed.toFixed(2))}).`;
       }
     }
   }

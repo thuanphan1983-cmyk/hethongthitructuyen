@@ -6,6 +6,7 @@ import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { hasNonVariationQuestionTable } from '@/lib/questionContent';
 import {
   classifySvgFigureKind,
+  normalizeSvgXmlEntities,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
   shouldPreferStructuredSvg,
@@ -53,7 +54,7 @@ export function sanitizeClientSvg(rawSvg?: string | null): string | null {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
-  cleaned = stripAccidentalSvgOuterBorderFrame(cleaned);
+  cleaned = normalizeSvgXmlEntities(stripAccidentalSvgOuterBorderFrame(cleaned));
 
   const openTagMatch = cleaned.match(/^<svg\b[^>]*>/i);
   if (openTagMatch && !/\bviewBox\s*=/i.test(openTagMatch[0])) {

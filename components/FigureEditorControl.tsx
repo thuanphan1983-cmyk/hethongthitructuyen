@@ -144,6 +144,17 @@ export function FigureEditorControl({
 
       {uploadError && <p className="text-[11px] text-red-600">{uploadError}</p>}
 
+      {hasFigure && !svgOpen && (
+        <div className="rounded-md border border-slate-200 bg-slate-50/80 p-2 flex items-center justify-center">
+          <QuestionFigure
+            figureUrl={figureUrl}
+            figureSvg={figureSvg}
+            alt="Xem trước hình minh họa"
+            className="max-h-[190px] w-full flex justify-center"
+          />
+        </div>
+      )}
+
       {svgOpen && (
         <div className="space-y-2 pt-1">
           <textarea

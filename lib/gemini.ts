@@ -53,7 +53,10 @@ import {
   transposeVerticalStatsMarkdownInText,
 } from './questionContent';
 import {
+  auditFunctionGraphConsistency,
+  auditVariationTableConsistency,
   extractAutoFallbackFunctionGraph,
+  normalizeSvgXmlEntities,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
   sanitizeVariationTableData,
@@ -1462,7 +1465,7 @@ const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
     type: Type.ARRAY,
     items: { type: Type.INTEGER },
     description:
-      'CHỈ DÙNG cho PDF hoặc Ảnh khi câu hỏi có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị, hình học, biểu đồ): mảng đúng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang 0–1000 của chính trang đó. KHOANH VÙNG ÔM SÁT (TIGHT BOUNDING BOX) CHỈ ĐÚNG PHẦN HÌNH VẼ: đường biên ngoài cùng của hình, trục tọa độ Ox/Oy, nhãn đỉnh (S, A, B, C, H, O...), giá trị ±∞ và khung bảng biến thiên của chính câu đó. TUYỆT ĐỐI KHÔNG bao gồm các dòng văn bản đề bài phía trên/phía dưới hay các chữ cái chạy dọc sát lề trái/lề phải của hình (bố cục Wrap Text). Trả [] nếu không có hình.',
+      'CHỈ DÙNG cho PDF hoặc Ảnh khi câu hỏi có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị, hình học, biểu đồ): mảng đúng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang 0–1000 của chính trang đó. KHOANH VÙNG ÔM SÁT (TIGHT BOUNDING BOX) BAO TRỌN 100% PHẦN HÌNH VẼ CỦA CHÍNH CÂU ĐÓ: đường biên ngoài cùng của hình, trọn đầu mũi tên và nhãn trục Ox/Oy/O, đầy đủ chữ số trên trục, nhãn đỉnh (S, A, B, C, H, O...), giá trị ±∞ và khung bảng biến thiên (chừa lề thoáng nhẹ quanh nét ngoài để không cắt cụt). TUYỆT ĐỐI KHÔNG bao gồm các dòng văn bản đề bài phía trên/dưới, đáp án A/B/C/D, hay chữ cái chạy dọc sát lề trái/phải của hình (bố cục Wrap Text) và KHÔNG lẹm sang câu bên cạnh. Trả [] nếu không có hình.',
   },
 };
 
@@ -2394,7 +2397,7 @@ export function sanitizeSvgMarkup(rawSvg: unknown): string | undefined {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
-  cleaned = stripAccidentalSvgOuterBorderFrame(cleaned);
+  cleaned = normalizeSvgXmlEntities(stripAccidentalSvgOuterBorderFrame(cleaned));
 
   return cleaned || undefined;
 }
@@ -3085,7 +3088,7 @@ export async function parseExamWithGemini(params: {
      + Bảng số liệu HTML <table> (kể cả colspan/rowspan): giữ nguyên toàn bộ mọi hàng, mọi cột và công thức ($...$) đưa đúng vào vị trí câu hỏi (Markdown |...| chuẩn nếu đơn giản, hoặc HTML <table> nếu có colspan/rowspan).
    - Với file PDF hoặc Ảnh (theo trang [Trang 1], [Trang 2]...):
      + Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị: trích xuất đầy đủ thành bảng Markdown chuẩn trong "prompt" (mỗi hàng 1 dòng |...|) VÀ đặt figure_page = 0, figure_bbox = [] (không cắt ảnh bảng để tránh lặp 2 lần).
-     + Nếu câu hỏi có đồ thị, hình học, sơ đồ, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát chỉ phần hình vẽ/trục/nhãn đỉnh của đúng câu đó (không dính chữ đề bài hay Wrap Text bên cạnh).
+     + Nếu câu hỏi có đồ thị, hình học, sơ đồ, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát TRỌN VẸN phần hình vẽ của đúng câu đó (bao gồm trọn vẹn đầu mũi tên, nhãn trục Ox/Oy/O, số trên trục, nhãn đỉnh S,A,B,C... và giá trị ±∞ ngoài BBT; tuyệt đối KHÔNG dính chữ đề bài phía trên/dưới, đáp án hay Wrap Text của câu khác).
    - TUYỆT ĐỐI KHÔNG chèn thẻ <br>, <br/> vào chuỗi JSON (dùng ký tự xuống dòng thật \\n), và không để sót thẻ <img src="DOCX_IMG_..." /> bên trong "prompt".`;
 
   const persona = getSubjectExpertPersona(resolvedSubject, 'parse');
@@ -3572,9 +3575,9 @@ export const VIETNAMESE_LIMIT_SUM_LATEX_RULE = `- Mọi ký hiệu giới hạn 
 const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHIÊM NGẶT (BẮT BUỘC TUÂN THỦ 100%):
 1. KHÔNG RA CÂU HỎI PHỤ THUỘC HÌNH VẼ THIẾU DỮ LIỆU, CẤM LẶP BẢNG MARKDOWN & ĐỒNG BỘ HÌNH SVG CHUẨN SGK:
    - Tuyệt đối KHÔNG viết "như hình vẽ dưới đây", "như bảng biến thiên dưới đây", "đồ thị", "đường cong" nếu KHÔNG sinh kèm dữ liệu hình trong \`variation_table\`, \`function_graph\` hoặc \`svg_code\`.
-   - **Nếu câu hỏi dùng Bảng biến thiên / Bảng xét dấu:** BẮT BUỘC điền dữ liệu vào trường \`variation_table\` và **KIỂM TRA CHÉO TOÁN HỌC 100%**: trên mỗi khoảng mang dấu \`+\`, giá trị bên trái PHẢI nhỏ hơn giá trị bên phải (đặc biệt tại điểm không xác định \`||\`, giới hạn trái là \`+\\infty\` ở đỉnh và giới hạn phải là \`-\\infty\` ở đáy: \`"+\\infty||-\\infty"\`); trên mỗi khoảng mang dấu \`-\`, giá trị bên trái PHẢI lớn hơn giá trị bên phải (tại \`||\`, giới hạn trái là \`-\\infty\` ở đáy và giới hạn phải là \`+\\infty\` ở đỉnh: \`"-\\infty||+\\infty"\`). **NGHIÊM CẤM chèn thêm bảng Markdown \`| x | ... |\`, bảng HTML hay ký tự mũi tên text vào trong trường \`question_text\`** khi đã dùng \`variation_table\` (chỉ viết phần lời dẫn câu hỏi trong \`question_text\`).
-   - **Nếu câu hỏi nhắc đến "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc câu nhận diện đồ thị hàm số:** BẮT BUỘC điền ĐẦY ĐỦ trường \`function_graph\` (gồm \`expression\` chuẩn toán như \`x^3 - 3*x + 2\` hoặc \`(2*x - 1)/(x + 1)\`, miền \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\` và danh sách \`key_points\` để gióng nét đứt tọa độ). Không bao giờ để \`function_graph = null\` khi câu hỏi có nhắc đồ thị/đường cong!
-   - **Nếu câu hỏi Hình học không gian / Hình học phẳng cần hình minh họa:** điền \`svg_code\` là mã \`<svg viewBox="0 0 320 240" ...>...</svg>\` nền trắng tinh khiết (KHÔNG vẽ khung viền \`<rect>\` bao quanh hình), nét thấy \`#0f172a\` \`stroke-width="1.5"\`, nét khuất \`#475569\` \`stroke-dasharray="4,3"\`, ký hiệu góc vuông nhỏ gọn \`8x8\`, chấm đỉnh tròn nhỏ \`r="2"\`, nhãn đỉnh chữ in nghiêng \`Times New Roman\` \`14px\` đặt cách đỉnh \`12px\` hướng ra ngoài hình (KHÔNG dùng \`<foreignObject>\` hay \`<script>\`).
+   - **Nếu câu hỏi dùng Bảng biến thiên / Bảng xét dấu:** BẮT BUỘC điền dữ liệu vào trường \`variation_table\` và **KIỂM TRA CHÉO TOÁN HỌC 100%**: thứ tự nghiệm hàng \`x\` phải tăng dần từ trái sang phải; trên mỗi khoảng mang dấu \`+\`, giá trị bên trái PHẢI nhỏ hơn giá trị bên phải (tại điểm không xác định \`||\`, giới hạn trái là \`+\\infty\` ở đỉnh và giới hạn phải là \`-\\infty\` ở đáy: \`"+\\infty||-\\infty"\`); trên mỗi khoảng mang dấu \`-\`, giá trị bên trái PHẢI lớn hơn giá trị bên phải (tại \`||\`, \`"-\\infty||+\\infty"\`). **NGHIÊM CẤM chèn thêm bảng Markdown \`| x | ... |\`, bảng HTML hay ký tự mũi tên text vào trong trường \`question_text\`** khi đã dùng \`variation_table\`.
+   - **Nếu câu hỏi nhắc đến "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc câu nhận diện đồ thị hàm số:** BẮT BUỘC điền ĐẦY ĐỦ trường \`function_graph\` (gồm \`expression\` chuẩn toán như \`x^3 - 3*x + 2\` hoặc \`(2*x - 1)/(x + 1)\`, miền \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\` và danh sách \`key_points\` có \`(x, y)\` nằm ĐÚNG trên biểu thức \`expression\` để gióng nét đứt tọa độ). Không bao giờ để \`function_graph = null\` khi câu hỏi có nhắc đồ thị/đường cong!
+   - **Nếu câu hỏi Hình học không gian / Hình học phẳng cần hình minh họa:** điền \`svg_code\` là mã \`<svg viewBox="0 0 360 270" ...>...</svg>\` nền trắng tinh khiết (KHÔNG vẽ khung viền \`<rect>\` bao quanh hình), giữ toàn bộ nét vẽ nằm gọn trong vùng an toàn \`x: 36..324, y: 28..242\` để chữ nhãn không chạm mép. Dựng đúng chuẩn giả thiết (cạnh/đường cao vuông góc đáy phải dựng thẳng đứng), nét thấy \`#0f172a\` \`stroke-width="1.5"\`, nét khuất \`#475569\` \`stroke-dasharray="4,3"\`, ký hiệu góc vuông nhỏ \`8x8\`, chấm đỉnh tròn \`r="2"\`, nhãn đỉnh in hoa nghiêng \`Times New Roman Italic\` \`14px\` đặt cách đỉnh \`10-14px\` về phía ngoài hình, tuyệt đối không để chữ cắt ngang nét vẽ hay chồng lên nhau (KHÔNG dùng \`<foreignObject>\`, \`<script>\` hay HTML entity như \`&nbsp;\`).
 2. ĐIỀU KIỆN XÁC ĐỊNH & TÍNH DUY NHẤT CỦA ĐÁP ÁN:
    - Mọi phương trình, bất phương trình, hàm số, bài toán thực tế đều phải có điều kiện xác định chặt chẽ.
    - Với Trắc nghiệm 4 lựa chọn (A, B, C, D): chỉ được phép có DUY NHẤT 1 phương án đúng; 3 phương án nhiễu phải sai rõ ràng về bản chất toán học (không mập mờ, không làm tròn gây trùng hoặc gần trùng đáp án).
@@ -3590,9 +3593,9 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
 
 export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
-- \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu. Mẫu hàm đa thức: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. Mẫu hàm phân thức có tiệm cận đứng \`x = 1\`: nếu \`y'\` mang dấu \`+\` thì \`{ "x_values": ["-\\\\infty", "1", "+\\\\infty"], "y_prime_signs": ["+", "||", "+"], "y_values": ["4", "+\\\\infty||-\\\\infty", "4"], "asymptotes": ["1"] }\` (nếu \`y'\` mang dấu \`-\` thì \`y_values\` tại \`||\` PHẢI là \`"-\\\\infty||+\\\\infty"\`). Kiểm tra chéo: khoảng dấu \`+\` giá trị trái < phải; khoảng dấu \`-\` giá trị trái > phải. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
-- \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\`.
-- \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 320 240\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền trắng không vẽ khung viền ngoài, thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle r=\\"2\\">\`, \`<text font-family=\\"Times New Roman, serif\\" font-style=\\"italic\\" font-size=\\"14\\">\` cách đỉnh \`12px\` ra ngoài hình (nét thấy \`1.5px\` \`#0f172a\`, nét khuất \`stroke-dasharray=\\"4,3\\"\` \`#475569\`, góc vuông \`8x8\`, không \`<foreignObject>\`).
+- \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu. Mẫu hàm đa thức: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. Mẫu hàm phân thức có tiệm cận đứng \`x = 1\`: nếu \`y'\` mang dấu \`+\` thì \`{ "x_values": ["-\\\\infty", "1", "+\\\\infty"], "y_prime_signs": ["+", "||", "+"], "y_values": ["4", "+\\\\infty||-\\\\infty", "4"], "asymptotes": ["1"] }\` (nếu \`y'\` mang dấu \`-\` thì \`y_values\` tại \`||\` PHẢI là \`"-\\\\infty||+\\\\infty"\`). Kiểm tra chéo: thứ tự \`x_values\` tăng dần; khoảng dấu \`+\` giá trị trái < phải; khoảng dấu \`-\` giá trị trái > phải. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
+- \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\` (mọi điểm trong \`key_points\` phải thỏa \`y = expression\`).
+- \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 360 270\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền trắng không vẽ khung viền ngoài, vẽ gọn trong vùng an toàn \`x: 36..324, y: 28..242\`, thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle r=\\"2\\">\`, \`<text font-family=\\"Times New Roman, serif\\" font-style=\\"italic\\" font-size=\\"14\\">\` cách đỉnh \`10-14px\` ra ngoài hình không đè nét (nét thấy \`1.5px\` \`#0f172a\`, nét khuất \`stroke-dasharray=\\"4,3\\"\` \`#475569\`, góc vuông \`8x8\`, không \`<foreignObject>\` hay \`&nbsp;\`).
 - \`"shared_passage_id"\`, \`"shared_passage_title"\`, \`"shared_passage"\`: BẮT BUỘC dùng khi nhiều câu liên tiếp chia sẻ chung 1 đoạn đọc hiểu / bài thơ / đoạn điền khuyết / tư liệu / thí nghiệm (VD Ngữ văn Đọc hiểu, Tiếng Anh Reading/Cloze). Các câu dùng chung PHẢI mang cùng \`shared_passage_id\` (VD \`"reading-1"\`), chỉ cần điền nguyên văn đoạn ngữ liệu vào \`shared_passage\` ở câu đầu nhóm (hoặc giống hệt nhau trong cùng nhóm) và KHÔNG lặp lại cả đoạn văn dài vào \`question_text\` từng câu con; câu hỏi độc lập để \`null\`.`;
 
 export function getSubjectExpertPersona(
@@ -4741,9 +4744,9 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode, res
 ${JSON.stringify(brokenItems, null, 2)}
 
 Hãy biên soạn lại ĐÚNG ${orphanIndices.length} câu hỏi này ở cùng mức độ và dạng toán (giữ nguyên question_number, cognitive_level, points = ${params.pointsPerQuestion}) sao cho:
-- Nếu cần BBT -> BẮT BUỘC điền đầy đủ object "variation_table".
-- Nếu cần đồ thị -> BẮT BUỘC điền đầy đủ object "function_graph" (expression, x_min, x_max, y_min, y_max, key_points...).
-- Nếu cần hình học -> BẮT BUỘC điền "svg_code" (<svg viewBox="0 0 320 240" ...>...</svg> nền trắng không khung viền ngoài, nét thấy 1.5px #0f172a, nét khuất 4,3 #475569, nhãn Times New Roman 14px in nghiêng ngoài đỉnh 12px), hoặc viết lại đề bài đầy đủ giả thiết bằng văn bản/công thức KHÔNG phụ thuộc hình vẽ.`;
+- Nếu cần BBT -> BẮT BUỘC điền đầy đủ object "variation_table" khớp đúng dấu y' và chiều mũi tên y.
+- Nếu cần đồ thị -> BẮT BUỘC điền đầy đủ object "function_graph" (expression, x_min, x_max, y_min, y_max, key_points nằm đúng trên đồ thị...).
+- Nếu cần hình học -> BẮT BUỘC điền "svg_code" (<svg viewBox="0 0 360 270" ...>...</svg> nền trắng không khung viền ngoài, vẽ gọn trong vùng x:36..324, y:28..242, nét thấy 1.5px #0f172a, nét khuất 4,3 #475569, nhãn Times New Roman 14px in nghiêng ngoài đỉnh 10-14px không đè nét), hoặc viết lại đề bài đầy đủ giả thiết bằng văn bản/công thức KHÔNG phụ thuộc hình vẽ.`;
 
       const repaired = await generateStructuredJsonWithFallback<
         { questions?: unknown[]; [key: string]: unknown } | unknown[]
@@ -5807,6 +5810,41 @@ function buildBlindAuditJsonTemplate(
 ${fullTpl} */`;
 }
 
+/**
+ * Kiểm định tự động tính đồng bộ toán học giữa dữ liệu hình/BBT/đồ thị và đề bài.
+ */
+export function auditQuestionVisualConsistency(
+  draftObj: Record<string, unknown>
+): { ok: boolean; issue?: string } {
+  if (draftObj.variation_table && typeof draftObj.variation_table === 'object') {
+    const issue = auditVariationTableConsistency(draftObj.variation_table as VariationTableData);
+    if (issue) return { ok: false, issue };
+  }
+
+  if (draftObj.function_graph && typeof draftObj.function_graph === 'object') {
+    const issue = auditFunctionGraphConsistency(draftObj.function_graph as FunctionGraphData);
+    if (issue) return { ok: false, issue };
+  }
+
+  if (
+    typeof draftObj.figure_svg === 'string' &&
+    draftObj.figure_svg.trim() &&
+    !draftObj.variation_table &&
+    !draftObj.function_graph
+  ) {
+    const svg = draftObj.figure_svg.trim();
+    const primMatches = svg.match(/<(?:line|path|polygon|polyline|rect|circle|ellipse)\b/gi) || [];
+    if (primMatches.length < 2) {
+      return {
+        ok: false,
+        issue: 'figure_svg quá sơ sài (ít hơn 2 đối tượng hình học cơ bản).',
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
 async function reconcileQuestionConflictWithGemini(params: {
   part: ExamMatrixPartKey;
   subject: ExamSubject;
@@ -5847,10 +5885,10 @@ QUÁ TRÌNH KIỂM CHỨNG ĐỘC LẬP ĐÃ PHÁT HIỆN VẤN ĐỀ / MÂU THU
 - Lý do cần hiệu chỉnh: ${params.conflictReason}
 
 NHIỆM VỤ:
-1. Kiểm tra kỹ từ đầu nguyên văn đề bài, lời giải nháp ban đầu và lời giải độc lập không nhìn đáp án cũ.
-2. Phân tích sai sót tính toán, mâu thuẫn giả thiết, chi tiết phi thực tế, thiếu quy tắc làm tròn hoặc độ khó lệch mức mục tiêu [${params.expectedLevel}] ${expectedLevelVi}.
+1. Kiểm tra kỹ từ đầu nguyên văn đề bài, hình vẽ (\`variation_table\`, \`function_graph\`, \`svg_code\`), lời giải nháp ban đầu và lời giải độc lập không nhìn đáp án cũ.
+2. Phân tích sai sót tính toán, mâu thuẫn giả thiết, lỗi sai chiều biến thiên / tọa độ điểm trên đồ thị / cạnh khuất-nhãn hình học SVG, chi tiết phi thực tế, thiếu quy tắc làm tròn hoặc độ khó lệch mức mục tiêu [${params.expectedLevel}] ${expectedLevelVi}.
 3. Tự do dùng số liệu thực tế tự nhiên (KHÔNG gượng ép số chẵn nhân tạo), bảo đảm có nghĩa thực tiễn/vật lý và ghi rõ quy ước làm tròn nếu kết quả thập phân.
-4. Sửa dứt điểm đề bài (nếu cần), viết lại lời giải chi tiết từng bước chuẩn 100% và chốt đáp án duy nhất vào "revised_question".
+4. Sửa dứt điểm đề bài, cập nhật lại đồng bộ \`variation_table\` / \`function_graph\` / \`svg_code\` (nếu có hình), viết lại lời giải chi tiết từng bước chuẩn 100% và chốt đáp án duy nhất vào "revised_question".
 
 ${getSubjectDomainQualityRules(params.subject)}
 ${getSubjectSolutionAndVerificationRules(params.subject, false)}
@@ -5994,6 +6032,9 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
     prompt: draftRec.prompt,
     ...(draftRec.variation_table ? { variation_table: draftRec.variation_table } : {}),
     ...(draftRec.function_graph ? { function_graph: draftRec.function_graph } : {}),
+    ...(draftRec.figure_svg && !draftRec.variation_table && !draftRec.function_graph
+      ? { figure_svg: String(draftRec.figure_svg).slice(0, 4500) }
+      : {}),
     ...(draftRec.figure_svg ? { has_svg_figure: true } : {}),
     ...(Array.isArray(draftRec.options)
       ? {
@@ -6016,8 +6057,9 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
   const systemInstruction = `Bạn là CHUYÊN GIA GIẢI ĐỀ & KIỂM CHỨNG ĐỘC LẬP môn ${resolvedSubject} (${getSubjectExpertPersona(resolvedSubject, 'solve')}).
 NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI (hoàn toàn KHÔNG có đáp án hay lời giải nháp). Hãy tự đọc đề, giải độc lập từ đầu và thẩm định câu hỏi (${params.slotCode || `Câu ${params.questionNumber}`} · ${EXAM_PART_NAME_MAP[params.part]} · ${params.points} điểm):
 
-1. GIẢI ĐỘC LẬP TỪ ĐẦU (Không thiên kiến đáp án cũ):
-   - Đọc kỹ từng giả thiết, bảng số liệu, đồ thị/BBT và tự giải hoàn chỉnh từng bước trong "independent_solution".
+1. GIẢI ĐỘC LẬP TỪ ĐẦU & KIỂM TRA ĐỒNG BỘ HÌNH/BBT/ĐỒ THỊ (Không thiên kiến đáp án cũ):
+   - Đọc kỹ từng giả thiết, bảng số liệu, \`variation_table\`, \`function_graph\`, \`figure_svg\` và tự giải hoàn chỉnh từng bước trong "independent_solution".
+   - KIỂM TRA CHÉO HÌNH VẼ: Nếu câu hỏi có \`variation_table\`, \`function_graph\` hoặc \`figure_svg\`, BẮT BUỘC đối chiếu chiều biến thiên, tiệm cận, điểm cực trị/giao trục, đỉnh/cạnh khuất nét đứt/đường vuông góc đáy và độ rõ nhãn với đề bài + lời giải. Nếu phát hiện hình vẽ sai giả thiết, lệch chiều biến thiên, sai tọa độ điểm đặc biệt hoặc chữ chồng đè nét vẽ -> đặt "question_has_flaw": true và trả về "revised_question" đã sửa chuẩn cả dữ liệu hình!
    - Tự chốt đáp án độc lập:
      + Trắc nghiệm nhiều lựa chọn: xác định đúng 01 ký tự "solved_correct_answer" (A/B/C/D) và kiểm tra không có 2 phương án đều đúng hoặc không có phương án đúng.
      + Đúng – Sai: tự xét ĐÚNG / SAI độc lập cho CẢ 4 mệnh đề a, b, c, d vào "solved_statements".
@@ -6105,6 +6147,7 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
     const parsedActualLevel = normalizeCognitiveLevel(rawBlind?.actual_level) || expectedLevel;
 
     const draftObj = cleanDraft as unknown as Record<string, unknown>;
+    const visualConsistency = auditQuestionVisualConsistency(draftObj);
     const pinnedPassage = params.existingSharedPassage?.text
       ? params.existingSharedPassage
       : typeof draftObj.shared_passage === 'string' && draftObj.shared_passage.trim()
@@ -6185,7 +6228,11 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
     });
 
     const needsReconcile =
-      !comparison.matched || rawHasFlaw || !rawRealismOk || !rawMatchesLevel;
+      !comparison.matched ||
+      !visualConsistency.ok ||
+      rawHasFlaw ||
+      !rawRealismOk ||
+      !rawMatchesLevel;
 
     if (!needsReconcile) {
       const cleanNote = String(
@@ -6216,6 +6263,7 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
     // Trường hợp 3: Phát hiện lệch đáp án (Draft !== Blind) hoặc lỗi chưa có revised_question -> Đối chiếu & Tự sửa
     const conflictSummary = [
       !comparison.matched ? comparison.mismatchSummary : '',
+      !visualConsistency.ok && visualConsistency.issue ? visualConsistency.issue : '',
       rawHasFlaw && rawBlind?.flaw_reason ? rawBlind.flaw_reason : '',
       !rawRealismOk && rawBlind?.realism_check ? rawBlind.realism_check : '',
       !rawMatchesLevel && rawBlind?.level_evaluation ? rawBlind.level_evaluation : '',
@@ -6283,7 +6331,7 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       actualLevel: parsedActualLevel,
       matchesLevel: rawMatchesLevel,
       matchesSpec: rawMatchesSpec,
-      accuracyOk: comparison.matched && !rawHasFlaw,
+      accuracyOk: comparison.matched && visualConsistency.ok && !rawHasFlaw,
       realismOk: rawRealismOk,
       independentMatch: comparison.matched,
       adjusted: false,
@@ -6593,6 +6641,9 @@ function buildVerbatimQuestionForBlindVerify(params: {
     prompt: rec.prompt,
     ...(rec.variation_table ? { variation_table: rec.variation_table } : {}),
     ...(rec.function_graph ? { function_graph: rec.function_graph } : {}),
+    ...(rec.figure_svg && !rec.variation_table && !rec.function_graph
+      ? { figure_svg: String(rec.figure_svg).slice(0, 4500) }
+      : {}),
     ...(rec.figure_svg ? { has_svg_figure: true } : {}),
     ...(Array.isArray(rec.options)
       ? {
@@ -6955,9 +7006,9 @@ ${getSectionJsonTemplate(params.part, false, false, resolvedSubject)}`;
 
   const verifySystemInstruction = `Bạn là CHUYÊN GIA GIẢI ĐỀ & KIỂM CHỨNG ĐỘC LẬP môn ${resolvedSubject}.
 NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI của ${cleanDrafts.length} câu hỏi (KHÔNG hề có đáp án hay lời giải cũ). Hãy đọc từng câu, tự giải độc lập từ đầu và thẩm định nhanh từng câu:
-1. TỰ GIẢI ĐỘC LẬP TỪ ĐẦU: Tính/xét đáp án cho TỪNG câu trong "independent_solution" rồi chốt rõ "solved_correct_answer" (hoặc "solved_statements" cho Đúng-Sai).
+1. TỰ GIẢI ĐỘC LẬP TỪ ĐẦU & KIỂM TRA ĐỒNG BỘ HÌNH/BBT/ĐỒ THỊ: Tính/xét đáp án cho TỪNG câu trong "independent_solution" rồi chốt rõ "solved_correct_answer" (hoặc "solved_statements" cho Đúng-Sai). Nếu câu có \`variation_table\`, \`function_graph\` hoặc \`figure_svg\`, BẮT BUỘC đối chiếu chiều biến thiên, tiệm cận, tọa độ cực trị/giao trục, nét khuất đứt đoạn và nhãn đỉnh với đề bài; nếu sai/mâu thuẫn/chồng đè -> đánh dấu "question_has_flaw": true và ghi rõ lỗi ở "flaw_reason".
 2. TÍNH HỢP LÝ THỰC TIỄN ("realism_ok"): KHÔNG ép buộc số liệu thực tế phải chẵn/đẹp nhân tạo; chỉ kiểm tra số liệu đúng bản chất, hợp lý thực tiễn, không vi phạm điều kiện và có quy ước làm tròn nếu thập phân.
-3. MỨC ĐỘ NHẬN THỨC ("matches_level") & ĐẶC TẢ ("matches_spec"): Đối chiếu đúng mức NB / TH / VD / VDC và YCCĐ mục tiêu. Nếu câu có lỗi giả thiết/phi thực tế/lệch mức nghiêm trọng -> "question_has_flaw": true và nêu ngắn gọn "flaw_reason".
+3. MỨC ĐỘ NHẬN THỨC ("matches_level") & ĐẶC TẢ ("matches_spec"): Đối chiếu đúng mức NB / TH / VD / VDC và YCCĐ mục tiêu. Nếu câu có lỗi giả thiết/phi thực tế/hình vẽ sai/lệch mức nghiêm trọng -> "question_has_flaw": true và nêu ngắn gọn "flaw_reason".
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần tử theo thứ tự):
 {
@@ -7068,9 +7119,14 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
         cleanDraft: draftObj,
         blindData: blindItem,
       });
+      const visualConsistency = auditQuestionVisualConsistency(draftObj);
 
       const needsReconcile =
-        !comparison.matched || rawHasFlaw || !rawRealismOk || !rawMatchesLevel;
+        !comparison.matched ||
+        !visualConsistency.ok ||
+        rawHasFlaw ||
+        !rawRealismOk ||
+        !rawMatchesLevel;
 
       if (!needsReconcile) {
         const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[slot.cognitiveLevel] || 'Thông hiểu';
@@ -7098,6 +7154,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
         reconcileAttemptsLeft -= 1;
         const conflictSummary = [
           !comparison.matched ? comparison.mismatchSummary : '',
+          !visualConsistency.ok && visualConsistency.issue ? visualConsistency.issue : '',
           rawHasFlaw && blindItem.flaw_reason ? blindItem.flaw_reason : '',
           !rawRealismOk ? 'Cần điều chỉnh hợp lý thực tế.' : '',
           !rawMatchesLevel ? `Lệch mức độ (thực tế: ${parsedActualLevel}).` : '',
@@ -7179,11 +7236,12 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
         actualLevel: parsedActualLevel,
         matchesLevel: rawMatchesLevel,
         matchesSpec: rawMatchesSpec,
-        accuracyOk: comparison.matched && !rawHasFlaw,
+        accuracyOk: comparison.matched && visualConsistency.ok && !rawHasFlaw,
         realismOk: rawRealismOk,
         independentMatch: comparison.matched,
         adjusted: false,
         note:
+          (!visualConsistency.ok && visualConsistency.issue ? visualConsistency.issue : '') ||
           (!comparison.matched ? comparison.mismatchSummary : '') ||
           String(blindItem.flaw_reason || blindItem.audit_note || 'Cần giáo viên rà soát thêm.'),
       });

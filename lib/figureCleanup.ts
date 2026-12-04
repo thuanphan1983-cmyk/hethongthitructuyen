@@ -33,7 +33,228 @@ function isInkPixel(
   const maxC = Math.max(r, g, b);
   const minC = Math.min(r, g, b);
   const satDelta = maxC - minC;
-  return luma < 228 || satDelta > 24;
+  return luma < 234 || satDelta > 20;
+}
+
+export interface RefinedBboxResult {
+  bbox: [number, number, number, number];
+  pixelBox: { sx: number; sy: number; sw: number; sh: number };
+}
+
+/**
+ * Hiệu chỉnh thông minh tọa độ khung bao [ymin, xmin, ymax, xmax] (thang 0..1000) trực tiếp trên pixel gốc:
+ * - Cứu các nét mảnh, đầu mũi tên, nhãn trục (x, y, O), số hoặc đỉnh ló nhẹ ra sát viền bbox AI.
+ * - Kẹp ranh giới không lẹm sang vùng hình/câu hỏi lân cận trên cùng trang.
+ * - Tự động chừa vùng đệm trắng (padding) cân đối để không bao giờ mất nét biên.
+ */
+export function refineFigureBboxOnRgba(
+  data: Uint8ClampedArray,
+  pageW: number,
+  pageH: number,
+  rawBbox: [number, number, number, number],
+  peerBboxes: Array<[number, number, number, number]> = []
+): RefinedBboxResult {
+  let [ymin, xmin, ymax, xmax] = rawBbox;
+  if (ymin > ymax) [ymin, ymax] = [ymax, ymin];
+  if (xmin > xmax) [xmin, xmax] = [xmax, xmin];
+  ymin = Math.max(0, Math.min(1000, ymin));
+  xmin = Math.max(0, Math.min(1000, xmin));
+  ymax = Math.max(0, Math.min(1000, ymax));
+  xmax = Math.max(0, Math.min(1000, xmax));
+
+  const clampDefault = (): RefinedBboxResult => {
+    const sx = Math.max(0, Math.floor((xmin / 1000) * pageW));
+    const sy = Math.max(0, Math.floor((ymin / 1000) * pageH));
+    const ex = Math.min(pageW, Math.ceil((xmax / 1000) * pageW));
+    const ey = Math.min(pageH, Math.ceil((ymax / 1000) * pageH));
+    return {
+      bbox: [Math.round(ymin), Math.round(xmin), Math.round(ymax), Math.round(xmax)],
+      pixelBox: { sx, sy, sw: Math.max(12, ex - sx), sh: Math.max(12, ey - sy) },
+    };
+  };
+
+  if (pageW < 40 || pageH < 40 || data.length < pageW * pageH * 4) {
+    return clampDefault();
+  }
+
+  // Giới hạn cứng theo các hình khác cùng trang để tránh mở rộng lẹm sang câu trên/dưới/bên cạnh
+  let limitYmin = 0;
+  let limitYmax = 1000;
+  let limitXmin = 0;
+  let limitXmax = 1000;
+
+  for (const peer of peerBboxes) {
+    const [py0, px0, py1, px1] = peer;
+    const xOverlap = Math.min(xmax, px1) - Math.max(xmin, px0);
+    const yOverlap = Math.min(ymax, py1) - Math.max(ymin, py0);
+    const minW = Math.max(1, Math.min(xmax - xmin, px1 - px0));
+    const minH = Math.max(1, Math.min(ymax - ymin, py1 - py0));
+
+    if (xOverlap / minW >= 0.2) {
+      if (py1 <= ymin + 18) {
+        limitYmin = Math.max(limitYmin, Math.min(ymin, Math.round((py1 + ymin) / 2) + 1));
+      } else if (py0 >= ymax - 18) {
+        limitYmax = Math.min(limitYmax, Math.max(ymax, Math.round((ymax + py0) / 2) - 1));
+      }
+    }
+    if (yOverlap / minH >= 0.2) {
+      if (px1 <= xmin + 18) {
+        limitXmin = Math.max(limitXmin, Math.min(xmin, Math.round((px1 + xmin) / 2) + 1));
+      } else if (px0 >= xmax - 18) {
+        limitXmax = Math.min(limitXmax, Math.max(xmax, Math.round((xmax + px0) / 2) - 1));
+      }
+    }
+  }
+
+  const halo = 16; // Quét mở rộng 1.6% quanh hộp AI để cứu mũi tên & nhãn sát viền
+  const scanYmin = Math.max(limitYmin, ymin - halo);
+  const scanXmin = Math.max(limitXmin, xmin - halo);
+  const scanYmax = Math.min(limitYmax, ymax + halo);
+  const scanXmax = Math.min(limitXmax, xmax + halo);
+
+  const coreSx = Math.max(0, Math.floor((xmin / 1000) * pageW));
+  const coreSy = Math.max(0, Math.floor((ymin / 1000) * pageH));
+  const coreEx = Math.min(pageW - 1, Math.ceil((xmax / 1000) * pageW));
+  const coreEy = Math.min(pageH - 1, Math.ceil((ymax / 1000) * pageH));
+
+  const scanSx = Math.max(0, Math.floor((scanXmin / 1000) * pageW));
+  const scanSy = Math.max(0, Math.floor((scanYmin / 1000) * pageH));
+  const scanEx = Math.min(pageW - 1, Math.ceil((scanXmax / 1000) * pageW));
+  const scanEy = Math.min(pageH - 1, Math.ceil((scanYmax / 1000) * pageH));
+
+  const hasInkAtPixel = (x: number, y: number): boolean => {
+    const o = (y * pageW + x) * 4;
+    return isInkPixel(data[o], data[o + 1], data[o + 2], data[o + 3]);
+  };
+
+  const rowHasInk = (y: number, xStart: number, xEnd: number): boolean => {
+    for (let x = xStart; x <= xEnd; x += 1) {
+      if (hasInkAtPixel(x, y)) return true;
+    }
+    return false;
+  };
+
+  const colHasInk = (x: number, yStart: number, yEnd: number): boolean => {
+    for (let y = yStart; y <= yEnd; y += 1) {
+      if (hasInkAtPixel(x, y)) return true;
+    }
+    return false;
+  };
+
+  // Mở rộng nhẹ từng cạnh chỉ khi đường nét hình thật sự chạm/sát biên, và dừng ngay tại rãnh trắng
+  const gutterStopPx = Math.max(5, Math.round(Math.min(pageW, pageH) * 0.004));
+
+  const scanOutwardTop = (): number => {
+    let curY = coreSy;
+    const bandTouch = rowHasInk(Math.max(0, coreSy), coreSx, coreEx) || rowHasInk(Math.min(pageH - 1, coreSy + 2), coreSx, coreEx);
+    if (!bandTouch) return coreSy;
+    let cleanStreak = 0;
+    let lastInkY = coreSy;
+    for (let y = coreSy - 1; y >= scanSy; y -= 1) {
+      if (rowHasInk(y, Math.max(scanSx, coreSx - 6), Math.min(scanEx, coreEx + 6))) {
+        lastInkY = y;
+        cleanStreak = 0;
+      } else {
+        cleanStreak += 1;
+        if (cleanStreak >= gutterStopPx) break;
+      }
+    }
+    curY = lastInkY;
+    return curY;
+  };
+
+  const scanOutwardBottom = (): number => {
+    let curY = coreEy;
+    const bandTouch = rowHasInk(Math.min(pageH - 1, coreEy), coreSx, coreEx) || rowHasInk(Math.max(0, coreEy - 2), coreSx, coreEx);
+    if (!bandTouch) return coreEy;
+    let cleanStreak = 0;
+    let lastInkY = coreEy;
+    for (let y = coreEy + 1; y <= scanEy; y += 1) {
+      if (rowHasInk(y, Math.max(scanSx, coreSx - 6), Math.min(scanEx, coreEx + 6))) {
+        lastInkY = y;
+        cleanStreak = 0;
+      } else {
+        cleanStreak += 1;
+        if (cleanStreak >= gutterStopPx) break;
+      }
+    }
+    curY = lastInkY;
+    return curY;
+  };
+
+  const scanOutwardLeft = (): number => {
+    let curX = coreSx;
+    const bandTouch = colHasInk(Math.max(0, coreSx), coreSy, coreEy) || colHasInk(Math.min(pageW - 1, coreSx + 2), coreSy, coreEy);
+    if (!bandTouch) return coreSx;
+    let cleanStreak = 0;
+    let lastInkX = coreSx;
+    for (let x = coreSx - 1; x >= scanSx; x -= 1) {
+      if (colHasInk(x, Math.max(scanSy, coreSy - 6), Math.min(scanEy, coreEy + 6))) {
+        lastInkX = x;
+        cleanStreak = 0;
+      } else {
+        cleanStreak += 1;
+        if (cleanStreak >= gutterStopPx) break;
+      }
+    }
+    curX = lastInkX;
+    return curX;
+  };
+
+  const scanOutwardRight = (): number => {
+    let curX = coreEx;
+    const bandTouch = colHasInk(Math.min(pageW - 1, coreEx), coreSy, coreEy) || colHasInk(Math.max(0, coreEx - 2), coreSy, coreEy);
+    if (!bandTouch) return coreEx;
+    let cleanStreak = 0;
+    let lastInkX = coreEx;
+    for (let x = coreEx + 1; x <= scanEx; x += 1) {
+      if (colHasInk(x, Math.max(scanSy, coreSy - 6), Math.min(scanEy, coreEy + 6))) {
+        lastInkX = x;
+        cleanStreak = 0;
+      } else {
+        cleanStreak += 1;
+        if (cleanStreak >= gutterStopPx) break;
+      }
+    }
+    curX = lastInkX;
+    return curX;
+  };
+
+  const inkTop = scanOutwardTop();
+  const inkBottom = scanOutwardBottom();
+  const inkLeft = scanOutwardLeft();
+  const inkRight = scanOutwardRight();
+
+  // Thêm vùng đệm trắng cân đối quanh biên nét mực thật, nhưng vẫn tôn trọng giới hạn giữa các câu
+  const padPx = Math.max(10, Math.round(Math.min(pageW, pageH) * 0.008));
+  const minBoundSx = Math.floor((limitXmin / 1000) * pageW);
+  const minBoundSy = Math.floor((limitYmin / 1000) * pageH);
+  const maxBoundEx = Math.min(pageW, Math.ceil((limitXmax / 1000) * pageW));
+  const maxBoundEy = Math.min(pageH, Math.ceil((limitYmax / 1000) * pageH));
+
+  const finalSx = Math.max(minBoundSx, inkLeft - padPx);
+  const finalSy = Math.max(minBoundSy, inkTop - padPx);
+  const finalEx = Math.min(maxBoundEx, inkRight + 1 + padPx);
+  const finalEy = Math.min(maxBoundEy, inkBottom + 1 + padPx);
+
+  if (finalEx - finalSx < 12 || finalEy - finalSy < 12) {
+    return clampDefault();
+  }
+
+  return {
+    bbox: [
+      Math.max(0, Math.min(1000, Math.round((finalSy / pageH) * 1000))),
+      Math.max(0, Math.min(1000, Math.round((finalSx / pageW) * 1000))),
+      Math.max(0, Math.min(1000, Math.round((finalEy / pageH) * 1000))),
+      Math.max(0, Math.min(1000, Math.round((finalEx / pageW) * 1000))),
+    ],
+    pixelBox: {
+      sx: finalSx,
+      sy: finalSy,
+      sw: finalEx - finalSx,
+      sh: finalEy - finalSy,
+    },
+  };
 }
 
 function distanceToMaskWithinRadius(
@@ -209,23 +430,25 @@ export function cleanEdgeArtifactsOnRgba(
     }
   }
 
-  // Độ sâu vùng lề ngoài theo tỷ lệ phân giải (tối thiểu 12-15px ở kích thước chuẩn, mở rộng theo Hi-Res)
-  const scaleFactor = Math.max(1, Math.min(2.2, Math.max(width, height) / 420));
-  const edgeX = Math.min(Math.round(width * 0.14), Math.round(15 * scaleFactor));
-  const edgeRightX = Math.min(Math.round(width * 0.12), Math.round(13 * scaleFactor));
-  const edgeY = Math.min(Math.round(height * 0.14), Math.round(15 * scaleFactor));
-  const borderTouchPx = Math.max(2, Math.round(2 * scaleFactor));
-  const attachedLabelGapPx = Math.round(9 * scaleFactor);
-  const borderClipGapPx = Math.round(5 * scaleFactor);
-  const maxStrayGlyphW = width * 0.35;
-  const maxStrayGlyphH = height * 0.35;
+  // Độ sâu dải biên kiểm tra chữ câu lân cận & wrap-text: chỉ xóa thành phần chữ/mẩu thừa thật sự tách rời,
+  // TUYỆT ĐỐI bảo toàn nhãn đỉnh đơn lẻ (S, A, B, C), nhãn trục (x, y, O), số (-1, 2) và ±∞ gần hình.
+  const scaleFactor = Math.max(1, Math.min(2.6, Math.max(width, height) / 420));
+  const edgeX = Math.min(Math.round(width * 0.18), Math.round(28 * scaleFactor));
+  const edgeRightX = Math.min(Math.round(width * 0.18), Math.round(28 * scaleFactor));
+  const edgeTopY = Math.min(Math.round(height * 0.24), Math.round(36 * scaleFactor));
+  const edgeBottomY = Math.min(Math.round(height * 0.24), Math.round(36 * scaleFactor));
+  const borderTouchPx = Math.max(1, Math.round(1.5 * scaleFactor));
+  const borderClipGapPx = Math.round(9 * scaleFactor);
+  const maxStrayGlyphW = Math.min(width * 0.3, Math.round(34 * scaleFactor));
+  const maxStrayGlyphH = Math.min(height * 0.22, Math.round(26 * scaleFactor));
 
   const toErase = new Set<number>();
 
-  // Nhóm các cụm chữ nhỏ nằm hẳn trong dải lề top / bottom / left để phát hiện dòng chữ nối tiếp nhau
+  // Nhóm các cụm chữ nhỏ nằm hẳn trong dải lề top / bottom / left / right để phát hiện dòng chữ câu lân cận
   const topStripCandidates: ConnectedComponent[] = [];
   const bottomStripCandidates: ConnectedComponent[] = [];
   const leftStripCandidates: ConnectedComponent[] = [];
+  const rightStripCandidates: ConnectedComponent[] = [];
 
   for (const c of components) {
     if (c.isMain) continue;
@@ -233,8 +456,8 @@ export function cleanEdgeArtifactsOnRgba(
     const bh = c.maxY - c.minY + 1;
     if (bw > maxStrayGlyphW || bh > maxStrayGlyphH) continue;
 
-    const inTopStrip = c.maxY <= edgeY;
-    const inBottomStrip = c.minY >= height - edgeY;
+    const inTopStrip = c.maxY <= edgeTopY;
+    const inBottomStrip = c.minY >= height - edgeBottomY;
     const inLeftStrip = c.maxX <= edgeX;
     const inRightStrip = c.minX >= width - edgeRightX;
 
@@ -248,95 +471,126 @@ export function cleanEdgeArtifactsOnRgba(
       c.maxX >= width - 1 - borderTouchPx ||
       c.maxY >= height - 1 - borderTouchPx;
 
-    const searchRadius = attachedLabelGapPx + 4;
-    const distToMain = distanceToMaskWithinRadius(
-      c,
-      isMainMask,
-      width,
-      height,
-      searchRadius
-    );
-
-    // 1. Ký tự/vết chữ bị cắt ngang ngay sát biên ảnh (thường là chữ câu bên cạnh hoặc dòng câu trên/dưới)
-    if (touchesBorder && distToMain > borderClipGapPx) {
-      toErase.add(c.id);
-      continue;
-    }
-
-    // 2. Điểm ảnh nhỏ nằm hẳn trong dải lề ngoài và tách biệt hoàn toàn khỏi khối hình vẽ chính
-    if (distToMain > attachedLabelGapPx) {
-      toErase.add(c.id);
-      continue;
+    // 1. Chỉ xóa các mẩu ký tự bị dao cắt ngang sát mép ảnh (nhỏ, tách rời rõ ràng với hình chính)
+    const maxSliceArea = Math.round(180 * scaleFactor * scaleFactor);
+    const maxSliceW = Math.round(28 * scaleFactor);
+    const maxSliceH = Math.round(24 * scaleFactor);
+    if (touchesBorder && c.pixelCount < maxSliceArea && bw <= maxSliceW && bh <= maxSliceH) {
+      const distToMain = distanceToMaskWithinRadius(
+        c,
+        isMainMask,
+        width,
+        height,
+        borderClipGapPx + 4
+      );
+      if (distToMain > borderClipGapPx) {
+        toErase.add(c.id);
+      }
     }
 
     if (inTopStrip) topStripCandidates.push(c);
     if (inBottomStrip) bottomStripCandidates.push(c);
     if (inLeftStrip) leftStripCandidates.push(c);
+    if (inRightStrip) rightStripCandidates.push(c);
   }
 
-  // 3. Nếu có từ 3 ký tự rời rạc trở lên chạy thành dòng chữ ở mép trên / mép dưới (không phải nhãn đỉnh đơn lẻ như S hay y)
+  // 2. Phát hiện dòng chữ câu trên/câu dưới (từ >= 4 glyph xếp cùng hàng ngang, trải >= 26% bề rộng, có khe trắng rõ ngăn hình chính)
   const checkHorizontalTextRun = (list: ConnectedComponent[], isTop: boolean) => {
-    if (list.length < 3) return;
-    let spanMinX = width;
-    let spanMaxX = -1;
-    for (const c of list) {
-      if (c.minX < spanMinX) spanMinX = c.minX;
-      if (c.maxX > spanMaxX) spanMaxX = c.maxX;
+    if (list.length < 4) return;
+    // Phân cụm theo cao độ tâm Y để tránh xóa nhầm 2 nhãn trục xa nhau
+    const rowBuckets: ConnectedComponent[][] = [];
+    const sorted = [...list].sort((a, b) => (a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2);
+    const maxCenterDiff = Math.max(10, Math.round(9 * scaleFactor));
+    for (const c of sorted) {
+      const cy = (c.minY + c.maxY) / 2;
+      const bucket = rowBuckets.find((b) => {
+        const ref = b[0];
+        return Math.abs(cy - (ref.minY + ref.maxY) / 2) <= maxCenterDiff;
+      });
+      if (bucket) bucket.push(c);
+      else rowBuckets.push([c]);
     }
-    if (spanMaxX - spanMinX < width * 0.14) return;
 
-    // Kiểm tra xem có khe hở trắng (hoặc gần trắng) ngăn giữa hàng chữ này với khối hình chính hay không
-    const bandBorderY = isTop
-      ? Math.max(...list.map((c) => c.maxY))
-      : Math.min(...list.map((c) => c.minY));
-    const checkStart = isTop ? bandBorderY + 1 : Math.max(0, bandBorderY - 5);
-    const checkEnd = isTop ? Math.min(height - 1, bandBorderY + 5) : bandBorderY - 1;
-    let hasClearGap = false;
-    for (let y = checkStart; y <= checkEnd; y += 1) {
-      let rowInk = 0;
-      const off = y * width;
-      for (let x = spanMinX; x <= spanMaxX; x += 1) {
-        if (isMainMask[off + x]) rowInk += 1;
+    const minClearRows = Math.max(4, Math.round(4 * scaleFactor));
+    for (const row of rowBuckets) {
+      if (row.length < 4) continue;
+      let spanMinX = width;
+      let spanMaxX = -1;
+      for (const c of row) {
+        if (c.minX < spanMinX) spanMinX = c.minX;
+        if (c.maxX > spanMaxX) spanMaxX = c.maxX;
       }
-      if (rowInk === 0) {
-        hasClearGap = true;
-        break;
+      if (spanMaxX - spanMinX < width * 0.26) continue;
+
+      const bandBorderY = isTop
+        ? Math.max(...row.map((c) => c.maxY))
+        : Math.min(...row.map((c) => c.minY));
+      const checkStart = isTop ? bandBorderY + 1 : Math.max(0, bandBorderY - Math.round(14 * scaleFactor));
+      const checkEnd = isTop ? Math.min(height - 1, bandBorderY + Math.round(14 * scaleFactor)) : bandBorderY - 1;
+      let cleanRowStreak = 0;
+      let hasClearGap = false;
+      for (let y = checkStart; y <= checkEnd; y += 1) {
+        let rowInk = 0;
+        const off = y * width;
+        for (let x = spanMinX; x <= spanMaxX; x += 1) {
+          if (isMainMask[off + x]) rowInk += 1;
+        }
+        if (rowInk === 0) {
+          cleanRowStreak += 1;
+          if (cleanRowStreak >= minClearRows) {
+            hasClearGap = true;
+            break;
+          }
+        } else {
+          cleanRowStreak = 0;
+        }
       }
-    }
-    if (hasClearGap) {
-      for (const c of list) toErase.add(c.id);
+      if (hasClearGap) {
+        for (const c of row) toErase.add(c.id);
+      }
     }
   };
 
   checkHorizontalTextRun(topStripCandidates, true);
   checkHorizontalTextRun(bottomStripCandidates, false);
 
-  // 4. Nếu có >= 2 chữ cái xếp dọc sát lề trái (dính chữ Wrap Text) tách khỏi hình chính bằng khe dọc
-  if (leftStripCandidates.length >= 2) {
-    const minCY = Math.min(...leftStripCandidates.map((c) => c.minY));
-    const maxCY = Math.max(...leftStripCandidates.map((c) => c.maxY));
-    if (maxCY - minCY >= height * 0.16) {
-      const stripRight = Math.max(...leftStripCandidates.map((c) => c.maxX));
-      let hasVertGap = false;
-      for (
-        let x = stripRight + 1;
-        x <= Math.min(width - 1, stripRight + Math.round(5 * scaleFactor));
-        x += 1
-      ) {
-        let colMainInk = 0;
-        for (let y = minCY; y <= maxCY; y += 1) {
-          if (isMainMask[y * width + x]) colMainInk += 1;
-        }
-        if (colMainInk === 0) {
+  // 3. Phát hiện cột chữ Wrap Text dọc sát mép trái hoặc mép phải tách biệt bằng khe trắng dọc rộng (>= 9px)
+  const checkVerticalWrapColumn = (list: ConnectedComponent[], isLeft: boolean) => {
+    if (list.length < 3) return;
+    const minCY = Math.min(...list.map((c) => c.minY));
+    const maxCY = Math.max(...list.map((c) => c.maxY));
+    if (maxCY - minCY < height * 0.18) return;
+    const innerBoundX = isLeft
+      ? Math.max(...list.map((c) => c.maxX))
+      : Math.min(...list.map((c) => c.minX));
+    const maxGutterScan = Math.round(24 * scaleFactor);
+    const scanStartX = isLeft ? innerBoundX + 1 : Math.max(0, innerBoundX - maxGutterScan);
+    const scanEndX = isLeft ? Math.min(width - 1, innerBoundX + maxGutterScan) : innerBoundX - 1;
+    const minClearCols = Math.max(9, Math.round(9 * scaleFactor));
+    let cleanColStreak = 0;
+    let hasVertGap = false;
+    for (let x = scanStartX; x <= scanEndX; x += 1) {
+      let colMainInk = 0;
+      for (let y = minCY; y <= maxCY; y += 1) {
+        if (isMainMask[y * width + x]) colMainInk += 1;
+      }
+      if (colMainInk === 0) {
+        cleanColStreak += 1;
+        if (cleanColStreak >= minClearCols) {
           hasVertGap = true;
           break;
         }
-      }
-      if (hasVertGap) {
-        for (const c of leftStripCandidates) toErase.add(c.id);
+      } else {
+        cleanColStreak = 0;
       }
     }
-  }
+    if (hasVertGap) {
+      for (const c of list) toErase.add(c.id);
+    }
+  };
+
+  checkVerticalWrapColumn(leftStripCandidates, true);
+  checkVerticalWrapColumn(rightStripCandidates, false);
 
   let removedPixels = 0;
   for (const c of components) {
@@ -352,7 +606,7 @@ export function cleanEdgeArtifactsOnRgba(
     }
   }
 
-  // Tính khung cắt gọn sau khi đã tẩy sạch chữ rìa (chừa lề trắng cân đối 6px * scale)
+  // Tính khung cắt gọn sau khi đã tẩy sạch chữ rìa (chừa vùng đệm trắng cân đối >= 10px * scale)
   let remMinX = width;
   let remMaxX = -1;
   let remMinY = height;
@@ -368,7 +622,7 @@ export function cleanEdgeArtifactsOnRgba(
     }
   }
 
-  const trimPad = Math.max(6, Math.round(6 * scaleFactor));
+  const trimPad = Math.max(10, Math.round(10 * scaleFactor));
   let trimmedBox = { sx: 0, sy: 0, sw: width, sh: height };
   if (remMaxX > remMinX && remMaxY > remMinY) {
     const sx = Math.max(0, remMinX - trimPad);
@@ -430,4 +684,23 @@ export function cleanEdgeArtifactsOnCanvas(
   }
 
   return sourceCanvas;
+}
+
+export function refineFigureBboxOnCanvas(
+  hiResCanvas: HTMLCanvasElement,
+  rawBbox: [number, number, number, number],
+  peerBboxes: Array<[number, number, number, number]> = []
+): [number, number, number, number] {
+  const ctx = hiResCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx || hiResCanvas.width < 40 || hiResCanvas.height < 40) {
+    return rawBbox;
+  }
+  const imgData = ctx.getImageData(0, 0, hiResCanvas.width, hiResCanvas.height);
+  return refineFigureBboxOnRgba(
+    imgData.data,
+    hiResCanvas.width,
+    hiResCanvas.height,
+    rawBbox,
+    peerBboxes
+  ).bbox;
 }

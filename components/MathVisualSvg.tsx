@@ -37,7 +37,7 @@ export function FunctionGraphSVG({ data, className = '' }: FunctionGraphSVGProps
 
   return (
     <div
-      className={`question-figure-svg question-figure-svg--graph w-[300px] max-w-full mx-auto overflow-x-auto ${className}`}
+      className={`question-figure-svg question-figure-svg--graph w-[320px] max-w-full mx-auto overflow-x-auto ${className}`}
       dangerouslySetInnerHTML={{ __html: svgMarkup }}
     />
   );
