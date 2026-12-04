@@ -36,6 +36,7 @@ import {
   extractMatrix7991HintsFromPrompt,
   formatVnNumber,
   getDefaultMatrix7991Profile,
+  isMatrixVandungCaoActive,
   normalizeMatrix7991Document,
   serializeMatrix7991ForExamCreation,
   syncMatrix7991QuestionCodes,
@@ -43,7 +44,9 @@ import {
   type Matrix7991Document,
   type Matrix7991EnabledFormats,
   type Matrix7991UnitRow,
+  type MatrixCognitiveLevelKey,
   type MatrixExamPeriodType,
+  type MatrixRatioTarget,
 } from '@/lib/matrix7991';
 import { EXAM_SUBJECTS_LIST, type ExamSubject } from '@/lib/subjects';
 
@@ -90,11 +93,12 @@ export function Matrix7991Workspace() {
   const [enabledFormats, setEnabledFormats] = useState<Matrix7991EnabledFormats>(
     () => getDefaultMatrix7991Profile('Toán học', 'Cuối HK1').enabledFormats
   );
-  const [targetRatios, setTargetRatios] = useState<{
-    biet: number;
-    hieu: number;
-    vandung: number;
-  }>({ biet: 40, hieu: 30, vandung: 30 });
+  const [targetRatios, setTargetRatios] = useState<MatrixRatioTarget>({
+    biet: 40,
+    hieu: 30,
+    vandung: 20,
+    vandungCao: 10,
+  });
 
   // Tài liệu ma trận hiện tại
   const [matrixDoc, setMatrixDoc] = useState<Matrix7991Document>(() =>
@@ -103,6 +107,7 @@ export function Matrix7991Workspace() {
       grade: 12,
       examType: 'Cuối HK1',
       promptText: 'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12',
+      targetRatios: { biet: 40, hieu: 30, vandung: 20, vandungCao: 10 },
     })
   );
 
@@ -186,10 +191,77 @@ export function Matrix7991Workspace() {
     );
   };
 
+  const applyTargetRatios = (nextRatios: MatrixRatioTarget, toastMessage?: string) => {
+    setTargetRatios(nextRatios);
+    const collapseVdc = nextRatios.vandungCao <= 0;
+    setMatrixDoc((prev) =>
+      syncMatrix7991QuestionCodes({
+        ...prev,
+        targetRatios: nextRatios,
+        ...(collapseVdc
+          ? {
+              chapters: prev.chapters.map((ch) => ({
+                ...ch,
+                units: ch.units.map((u) => ({
+                  ...u,
+                  mc: {
+                    biet: u.mc.biet,
+                    hieu: u.mc.hieu,
+                    vandung: u.mc.vandung + (u.mc.vandungCao || 0),
+                    vandungCao: 0,
+                  },
+                  tf: {
+                    biet: u.tf.biet,
+                    hieu: u.tf.hieu,
+                    vandung: u.tf.vandung + (u.tf.vandungCao || 0),
+                    vandungCao: 0,
+                  },
+                  sa: {
+                    biet: u.sa.biet,
+                    hieu: u.sa.hieu,
+                    vandung: u.sa.vandung + (u.sa.vandungCao || 0),
+                    vandungCao: 0,
+                  },
+                  es: {
+                    biet: u.es.biet,
+                    hieu: u.es.hieu,
+                    vandung: u.es.vandung + (u.es.vandungCao || 0),
+                    vandungCao: 0,
+                  },
+                  ...(u.esPoints
+                    ? {
+                        esPoints: {
+                          biet: u.esPoints.biet,
+                          hieu: u.esPoints.hieu,
+                          vandung:
+                            Math.round(
+                              (u.esPoints.vandung + (u.esPoints.vandungCao || 0)) * 100
+                            ) / 100,
+                          vandungCao: 0,
+                        },
+                      }
+                    : {}),
+                  spec: {
+                    ...u.spec,
+                    vandungYccd:
+                      u.spec.vandungYccd || u.spec.vandungCaoYccd || '',
+                    vandungCaoYccd: '',
+                  },
+                })),
+              })),
+            }
+          : {}),
+      })
+    );
+    if (toastMessage) {
+      setNotice({ type: 'success', text: toastMessage });
+    }
+  };
+
   const handlePromptChange = (val: string) => {
     setPromptText(val);
     if (!autoDetectPrompt || !val.trim()) return;
-    const hints = extractMatrix7991HintsFromPrompt(val);
+    const hints = extractMatrix7991HintsFromPrompt(val, undefined, targetRatios);
     const profile = getDefaultMatrix7991Profile(hints.subject, hints.examType);
     setSubject(hints.subject);
     setGrade(hints.grade);
@@ -234,6 +306,7 @@ export function Matrix7991Workspace() {
       grade,
       examType,
       promptText,
+      targetRatios,
     });
     template.durationMinutes = durationMinutes;
     template.enabledFormats = enabledFormats;
@@ -241,7 +314,11 @@ export function Matrix7991Workspace() {
     setMatrixDoc(syncMatrix7991QuestionCodes(template));
     setNotice({
       type: 'success',
-      text: `Đã nạp khung mẫu CV 7991 chuẩn cho môn ${subject} lớp ${grade} (${examType}). Bạn có thể chỉnh sửa trực tiếp các ô.`,
+      text: `Đã nạp khung mẫu chuẩn ${subject} lớp ${grade} (${
+        targetRatios.vandungCao > 0
+          ? `4 mức: ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}`
+          : `3 mức CV 7991: ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}`
+      }). Bạn có thể chỉnh sửa trực tiếp các ô.`,
     });
   };
 
@@ -310,6 +387,7 @@ export function Matrix7991Workspace() {
       setExamType(normalized.examType);
       setDurationMinutes(normalized.durationMinutes);
       setEnabledFormats(normalized.enabledFormats);
+      setTargetRatios(normalized.targetRatios);
       setNotice({
         type: 'success',
         text: `Đã tạo xong Khung ma trận & Bản đặc tả CV 7991 (${payload.modelUsed || 'Gemini AI'}). Kiểm tra và chỉnh sửa trực tiếp nếu cần.`,
@@ -464,17 +542,19 @@ export function Matrix7991Workspace() {
         {
           id: `${id}-u-1`,
           unitName: `Đơn vị kiến thức ${nextNum}.1`,
-          mc: { biet: 0, hieu: 0, vandung: 0 },
-          tf: { biet: 0, hieu: 0, vandung: 0 },
-          sa: { biet: 0, hieu: 0, vandung: 0 },
-          es: { biet: 0, hieu: 0, vandung: 0 },
+          mc: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
+          tf: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
+          sa: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
+          es: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
           spec: {
             bietYccd: '',
             hieuYccd: '',
             vandungYccd: '',
+            vandungCaoYccd: '',
             bietQuestionCodes: '',
             hieuQuestionCodes: '',
             vandungQuestionCodes: '',
+            vandungCaoQuestionCodes: '',
             competencyCodes: nl,
           },
         },
@@ -508,17 +588,19 @@ export function Matrix7991Workspace() {
     const newUnit: Matrix7991UnitRow = {
       id: `${ch.id}-u-${Date.now()}`,
       unitName: `Đơn vị kiến thức ${ch.orderNumber}.${ch.units.length + 1}`,
-      mc: { biet: 0, hieu: 0, vandung: 0 },
-      tf: { biet: 0, hieu: 0, vandung: 0 },
-      sa: { biet: 0, hieu: 0, vandung: 0 },
-      es: { biet: 0, hieu: 0, vandung: 0 },
+      mc: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
+      tf: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
+      sa: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
+      es: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
       spec: {
         bietYccd: '',
         hieuYccd: '',
         vandungYccd: '',
+        vandungCaoYccd: '',
         bietQuestionCodes: '',
         hieuQuestionCodes: '',
         vandungQuestionCodes: '',
+        vandungCaoQuestionCodes: '',
         competencyCodes: nl,
       },
     };
@@ -587,7 +669,32 @@ export function Matrix7991Workspace() {
   }, [matrixDoc.enabledFormats]);
 
   const competencyLegend = SUBJECT_COMPETENCY_CODES[matrixDoc.subject] || [];
-  const targetRatioSum = targetRatios.biet + targetRatios.hieu + targetRatios.vandung;
+  const targetRatioSum =
+    targetRatios.biet + targetRatios.hieu + targetRatios.vandung + targetRatios.vandungCao;
+  const includeVdc =
+    isMatrixVandungCaoActive(matrixDoc) || totals.commandsByLevel.vandungCao > 0;
+  const levelColumns = useMemo(() => {
+    const cols: Array<{
+      key: MatrixCognitiveLevelKey;
+      label: string;
+      shortLabel: string;
+      thClass: string;
+    }> = [
+      { key: 'biet', label: 'Biết', shortLabel: 'Biết', thClass: 'bg-blue-50/70' },
+      { key: 'hieu', label: 'Hiểu', shortLabel: 'Hiểu', thClass: 'bg-emerald-50/70' },
+      { key: 'vandung', label: 'Vận dụng', shortLabel: 'VD', thClass: 'bg-amber-50/70' },
+    ];
+    if (includeVdc) {
+      cols.push({
+        key: 'vandungCao',
+        label: 'VD cao',
+        shortLabel: 'VDC',
+        thClass: 'bg-rose-50/70 text-rose-900',
+      });
+    }
+    return cols;
+  }, [includeVdc]);
+  const lvlCnt = levelColumns.length;
 
   return (
     <div className="space-y-6">
@@ -658,6 +765,7 @@ export function Matrix7991Workspace() {
                       setExamType(norm.examType);
                       setDurationMinutes(norm.durationMinutes);
                       setEnabledFormats(norm.enabledFormats);
+                      setTargetRatios(norm.targetRatios);
                       setPromptText(norm.promptText || norm.title);
                       setShowSavedDrawer(false);
                       setNotice({ type: 'success', text: `Đã nạp "${norm.title}".` });
@@ -873,21 +981,57 @@ export function Matrix7991Workspace() {
           </div>
 
           <div className="lg:col-span-5 space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                Tỉ lệ Biết – Hiểu – Vận dụng (%)
+                Tỉ lệ mức độ đánh giá (%)
               </p>
               <span
-                className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
                   targetRatioSum === 100
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-amber-100 text-amber-800'
+                    ? 'border-emerald-200 bg-emerald-100 text-emerald-800'
+                    : 'border-red-300 bg-red-100 text-red-800'
                 }`}
               >
                 Tổng: {targetRatioSum}%
               </span>
             </div>
-            <div className="grid grid-cols-3 gap-2">
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  applyTargetRatios(
+                    { biet: 40, hieu: 30, vandung: 20, vandungCao: 10 },
+                    'Đã chuyển sang cấu trúc 4 mức (40% Biết – 30% Hiểu – 20% Vận dụng – 10% Vận dụng cao).'
+                  )
+                }
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  targetRatios.vandungCao > 0
+                    ? 'border-rose-300 bg-rose-50 text-rose-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                4 mức (40 - 30 - 20 - 10)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyTargetRatios(
+                    { biet: 40, hieu: 30, vandung: 30, vandungCao: 0 },
+                    'Đã thu gọn sang khung 3 mức chuẩn CV 7991 (40% Biết – 30% Hiểu – 30% Vận dụng).'
+                  )
+                }
+                className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  targetRatios.vandungCao === 0
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-800'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                3 mức chuẩn CV 7991 (40 - 30 - 30)
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Biết (%)</label>
                 <input
@@ -896,7 +1040,10 @@ export function Matrix7991Workspace() {
                   max={100}
                   value={targetRatios.biet}
                   onChange={(e) =>
-                    setTargetRatios((p) => ({ ...p, biet: Math.max(0, Number(e.target.value) || 0) }))
+                    applyTargetRatios({
+                      ...targetRatios,
+                      biet: Math.max(0, Number(e.target.value) || 0),
+                    })
                   }
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-bold text-blue-700"
                 />
@@ -909,7 +1056,10 @@ export function Matrix7991Workspace() {
                   max={100}
                   value={targetRatios.hieu}
                   onChange={(e) =>
-                    setTargetRatios((p) => ({ ...p, hieu: Math.max(0, Number(e.target.value) || 0) }))
+                    applyTargetRatios({
+                      ...targetRatios,
+                      hieu: Math.max(0, Number(e.target.value) || 0),
+                    })
                   }
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-bold text-emerald-700"
                 />
@@ -922,15 +1072,36 @@ export function Matrix7991Workspace() {
                   max={100}
                   value={targetRatios.vandung}
                   onChange={(e) =>
-                    setTargetRatios((p) => ({
-                      ...p,
+                    applyTargetRatios({
+                      ...targetRatios,
                       vandung: Math.max(0, Number(e.target.value) || 0),
-                    }))
+                    })
                   }
                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-bold text-amber-700"
                 />
               </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-0.5">Vận dụng cao (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={targetRatios.vandungCao}
+                  onChange={(e) =>
+                    applyTargetRatios({
+                      ...targetRatios,
+                      vandungCao: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-bold text-rose-700"
+                />
+              </div>
             </div>
+            {targetRatioSum !== 100 && (
+              <p className="text-[11px] font-bold text-red-600">
+                Tổng 4 mức hiện tại là {targetRatioSum}% (phải bằng đúng 100%).
+              </p>
+            )}
           </div>
         </div>
 
@@ -1085,6 +1256,7 @@ export function Matrix7991Workspace() {
           </span>
           <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-800">
             Biết: {formatVnNumber(totals.percentByLevel.biet)}% · Hiểu: {formatVnNumber(totals.percentByLevel.hieu)}% · Vận dụng: {formatVnNumber(totals.percentByLevel.vandung)}%
+            {includeVdc ? ` · VD cao: ${formatVnNumber(totals.percentByLevel.vandungCao)}%` : ''}
           </span>
         </div>
       </section>
@@ -1125,12 +1297,16 @@ export function Matrix7991Workspace() {
                   Nội dung / Đơn vị kiến thức
                 </th>
                 <th
-                  colSpan={activeFormats.length * 3}
+                  colSpan={activeFormats.length * lvlCnt}
                   className="border border-slate-300 px-2 py-2 text-center bg-indigo-50 text-indigo-950"
                 >
                   Mức độ đánh giá
                 </th>
-                <th rowSpan={3} className="border border-slate-300 px-2 py-2 w-20 text-center">
+                <th
+                  colSpan={lvlCnt}
+                  rowSpan={2}
+                  className="border border-slate-300 px-2 py-2 text-center bg-slate-100"
+                >
                   Tổng số lệnh hỏi
                 </th>
                 <th rowSpan={3} className="border border-slate-300 px-2 py-2 w-20 text-center">
@@ -1147,7 +1323,7 @@ export function Matrix7991Workspace() {
                 {activeFormats.map((fmt) => (
                   <th
                     key={fmt.key}
-                    colSpan={3}
+                    colSpan={lvlCnt}
                     className="border border-slate-300 px-2 py-1.5 text-center"
                   >
                     {fmt.label}
@@ -1155,17 +1331,24 @@ export function Matrix7991Workspace() {
                 ))}
               </tr>
               <tr className="bg-slate-50 text-slate-700 font-semibold text-[11px]">
-                {activeFormats.flatMap((fmt) => [
-                  <th key={`${fmt.key}-b`} className="border border-slate-300 px-1.5 py-1 text-center w-14 bg-blue-50/70">
-                    Biết
-                  </th>,
-                  <th key={`${fmt.key}-h`} className="border border-slate-300 px-1.5 py-1 text-center w-14 bg-emerald-50/70">
-                    Hiểu
-                  </th>,
-                  <th key={`${fmt.key}-v`} className="border border-slate-300 px-1.5 py-1 text-center w-14 bg-amber-50/70">
-                    Vận dụng
-                  </th>,
-                ])}
+                {activeFormats.flatMap((fmt) =>
+                  levelColumns.map((lv) => (
+                    <th
+                      key={`${fmt.key}-${lv.key}`}
+                      className={`border border-slate-300 px-1.5 py-1 text-center w-14 ${lv.thClass}`}
+                    >
+                      {lv.label}
+                    </th>
+                  ))
+                )}
+                {levelColumns.map((lv) => (
+                  <th
+                    key={`sum-head-${lv.key}`}
+                    className={`border border-slate-300 px-1.5 py-1 text-center w-12 ${lv.thClass}`}
+                  >
+                    {lv.label}
+                  </th>
+                ))}
               </tr>
             </thead>
 
@@ -1250,12 +1433,12 @@ export function Matrix7991Workspace() {
                       </td>
 
                       {activeFormats.flatMap((fmt) =>
-                        (['biet', 'hieu', 'vandung'] as const).map((lvl) => {
-                          const val = u[fmt.key][lvl];
+                        levelColumns.map((lv) => {
+                          const val = u[fmt.key][lv.key];
                           const esPts =
-                            fmt.key === 'es' && uStat ? uStat.esPointsByLevel[lvl] : undefined;
+                            fmt.key === 'es' && uStat ? uStat.esPointsByLevel[lv.key] : undefined;
                           return (
-                            <td key={`${u.id}-${fmt.key}-${lvl}`} className="border border-slate-300 p-1 text-center align-middle">
+                            <td key={`${u.id}-${fmt.key}-${lv.key}`} className="border border-slate-300 p-1 text-center align-middle">
                               <input
                                 type="number"
                                 min={0}
@@ -1270,7 +1453,7 @@ export function Matrix7991Workspace() {
                                       ...prev,
                                       [fmt.key]: {
                                         ...prev[fmt.key],
-                                        [lvl]: nextVal,
+                                        [lv.key]: nextVal,
                                       },
                                     }),
                                     true
@@ -1293,7 +1476,11 @@ export function Matrix7991Workspace() {
                                           biet: uStat?.esPointsByLevel.biet ?? prev.esPoints?.biet ?? 0,
                                           hieu: uStat?.esPointsByLevel.hieu ?? prev.esPoints?.hieu ?? 0,
                                           vandung: uStat?.esPointsByLevel.vandung ?? prev.esPoints?.vandung ?? 0,
-                                          [lvl]: pt,
+                                          vandungCao:
+                                            uStat?.esPointsByLevel.vandungCao ??
+                                            prev.esPoints?.vandungCao ??
+                                            0,
+                                          [lv.key]: pt,
                                         },
                                       }));
                                     }}
@@ -1308,9 +1495,14 @@ export function Matrix7991Workspace() {
                         })
                       )}
 
-                      <td className="border border-slate-300 px-2 py-2 text-center font-bold text-slate-900">
-                        {uStat?.totalCommands || 0}
-                      </td>
+                      {levelColumns.map((lv) => (
+                        <td
+                          key={`u-sum-${u.id}-${lv.key}`}
+                          className="border border-slate-300 px-1.5 py-2 text-center font-bold text-slate-900"
+                        >
+                          {uStat?.byLevelCommands[lv.key] || 0}
+                        </td>
+                      ))}
                       <td className="border border-slate-300 px-2 py-2 text-center font-semibold text-slate-800">
                         {formatVnNumber(uStat?.unitTotalPoints || 0)}
                       </td>
@@ -1345,23 +1537,19 @@ export function Matrix7991Workspace() {
                 </td>
                 {activeFormats.flatMap((fmt) => {
                   const c = totals.commandsByFormatAndLevel[fmt.key];
-                  return [
-                    <td key={`f-cmd-${fmt.key}-b`} className="border border-slate-300 px-1.5 py-2 text-center">
-                      {c.biet}
-                    </td>,
-                    <td key={`f-cmd-${fmt.key}-h`} className="border border-slate-300 px-1.5 py-2 text-center">
-                      {c.hieu}
-                    </td>,
-                    <td key={`f-cmd-${fmt.key}-v`} className="border border-slate-300 px-1.5 py-2 text-center">
-                      {c.vandung}
-                    </td>,
-                  ];
+                  return levelColumns.map((lv) => (
+                    <td key={`f-cmd-${fmt.key}-${lv.key}`} className="border border-slate-300 px-1.5 py-2 text-center">
+                      {c[lv.key]}
+                    </td>
+                  ));
                 })}
-                <td className="border border-slate-300 px-2 py-2 text-center text-indigo-900">
-                  {totals.grandTotalCommands}
-                </td>
+                {levelColumns.map((lv) => (
+                  <td key={`f-lvl-cmd-${lv.key}`} className="border border-slate-300 px-1.5 py-2 text-center text-indigo-900">
+                    {totals.commandsByLevel[lv.key]}
+                  </td>
+                ))}
                 <td colSpan={3} className="border border-slate-300 px-2 py-2 text-center text-[11px] text-slate-700">
-                  Biết: {totals.commandsByLevel.biet} · Hiểu: {totals.commandsByLevel.hieu} · VD: {totals.commandsByLevel.vandung}
+                  Tổng: {totals.grandTotalCommands} lệnh
                 </td>
               </tr>
 
@@ -1380,12 +1568,12 @@ export function Matrix7991Workspace() {
                       ? `${totals.questionsByFormat.sa} câu`
                       : `${totals.questionsByFormat.es} câu`;
                   return (
-                    <td key={`f-q-${fmt.key}`} colSpan={3} className="border border-slate-300 px-2 py-2 text-center">
+                    <td key={`f-q-${fmt.key}`} colSpan={lvlCnt} className="border border-slate-300 px-2 py-2 text-center">
                       {label}
                     </td>
                   );
                 })}
-                <td className="border border-slate-300 px-2 py-2 text-center">
+                <td colSpan={lvlCnt} className="border border-slate-300 px-2 py-2 text-center">
                   {formatVnNumber(totals.questionsByFormat.grandTotalQuestions)} câu
                 </td>
                 <td colSpan={3} className="border border-slate-300 px-2 py-2" />
@@ -1397,11 +1585,15 @@ export function Matrix7991Workspace() {
                   Tổng số điểm
                 </td>
                 {activeFormats.map((fmt) => (
-                  <td key={`f-pt-${fmt.key}`} colSpan={3} className="border border-slate-300 px-2 py-2 text-center text-indigo-800">
+                  <td key={`f-pt-${fmt.key}`} colSpan={lvlCnt} className="border border-slate-300 px-2 py-2 text-center text-indigo-800">
                     {formatVnNumber(totals.pointsByFormat[fmt.key])}
                   </td>
                 ))}
-                <td className="border border-slate-300 px-2 py-2" />
+                {levelColumns.map((lv) => (
+                  <td key={`f-pt-lvl-${lv.key}`} className="border border-slate-300 px-1.5 py-2 text-center text-indigo-900">
+                    {formatVnNumber(totals.pointsByLevel[lv.key])}
+                  </td>
+                ))}
                 <td className="border border-slate-300 px-2 py-2 text-center text-emerald-700">
                   {formatVnNumber(totals.grandTotalPoints)}
                 </td>
@@ -1416,14 +1608,16 @@ export function Matrix7991Workspace() {
                   Tỉ lệ %
                 </td>
                 {activeFormats.map((fmt) => (
-                  <td key={`f-pct-${fmt.key}`} colSpan={3} className="border border-slate-300 px-2 py-2 text-center">
+                  <td key={`f-pct-${fmt.key}`} colSpan={lvlCnt} className="border border-slate-300 px-2 py-2 text-center">
                     {formatVnNumber(totals.percentByFormat[fmt.key])}%
                   </td>
                 ))}
-                <td colSpan={2} className="border border-slate-300 px-2 py-2 text-center text-[11px]">
-                  B:{formatVnNumber(totals.percentByLevel.biet)}% · H:{formatVnNumber(totals.percentByLevel.hieu)}% · VD:{formatVnNumber(totals.percentByLevel.vandung)}%
-                </td>
-                <td colSpan={2} className="border border-slate-300 px-2 py-2 text-center">
+                {levelColumns.map((lv) => (
+                  <td key={`f-pct-lvl-${lv.key}`} className="border border-slate-300 px-1.5 py-2 text-center">
+                    {formatVnNumber(totals.percentByLevel[lv.key])}%
+                  </td>
+                ))}
+                <td colSpan={3} className="border border-slate-300 px-2 py-2 text-center">
                   {formatVnNumber(totals.grandTotalPercent)}%
                 </td>
               </tr>
@@ -1472,10 +1666,10 @@ export function Matrix7991Workspace() {
                   Nội dung / Đơn vị kiến thức
                 </th>
                 <th rowSpan={3} className="border border-slate-300 px-3 py-2 min-w-[340px] text-left">
-                  Yêu cầu cần đạt (Biết · Hiểu · Vận dụng &amp; Mã câu)
+                  Yêu cầu cần đạt ({includeVdc ? 'Biết · Hiểu · Vận dụng · Vận dụng cao' : 'Biết · Hiểu · Vận dụng'} &amp; Mã câu)
                 </th>
                 <th
-                  colSpan={activeFormats.length * 3}
+                  colSpan={activeFormats.length * lvlCnt}
                   className="border border-slate-300 px-2 py-2 text-center bg-emerald-50 text-emerald-950"
                 >
                   Số câu hỏi ở các mức độ đánh giá
@@ -1485,7 +1679,7 @@ export function Matrix7991Workspace() {
                 {activeFormats.map((fmt) => (
                   <th
                     key={`spec-h-${fmt.key}`}
-                    colSpan={3}
+                    colSpan={lvlCnt}
                     className="border border-slate-300 px-2 py-1.5 text-center"
                   >
                     {fmt.label}
@@ -1493,17 +1687,16 @@ export function Matrix7991Workspace() {
                 ))}
               </tr>
               <tr className="bg-slate-50 text-slate-700 font-semibold text-[11px]">
-                {activeFormats.flatMap((fmt) => [
-                  <th key={`spec-sub-${fmt.key}-b`} className="border border-slate-300 px-1.5 py-1 text-center w-16 bg-blue-50/70">
-                    Biết
-                  </th>,
-                  <th key={`spec-sub-${fmt.key}-h`} className="border border-slate-300 px-1.5 py-1 text-center w-16 bg-emerald-50/70">
-                    Hiểu
-                  </th>,
-                  <th key={`spec-sub-${fmt.key}-v`} className="border border-slate-300 px-1.5 py-1 text-center w-16 bg-amber-50/70">
-                    Vận dụng
-                  </th>,
-                ])}
+                {activeFormats.flatMap((fmt) =>
+                  levelColumns.map((lv) => (
+                    <th
+                      key={`spec-sub-${fmt.key}-${lv.key}`}
+                      className={`border border-slate-300 px-1.5 py-1 text-center w-16 ${lv.thClass}`}
+                    >
+                      {lv.label}
+                    </th>
+                  ))
+                )}
               </tr>
             </thead>
 
@@ -1640,14 +1833,46 @@ export function Matrix7991Workspace() {
                             className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                           />
                         </div>
+
+                        {includeVdc && (
+                          <div>
+                            <div className="flex items-center justify-between gap-2 mb-0.5">
+                              <span className="text-[11px] font-bold text-rose-700">Vận dụng cao:</span>
+                              <input
+                                type="text"
+                                value={u.spec.vandungCaoQuestionCodes}
+                                onChange={(e) =>
+                                  updateUnitField(chIdx, uIdx, (prev) => ({
+                                    ...prev,
+                                    spec: { ...prev.spec, vandungCaoQuestionCodes: e.target.value },
+                                  }))
+                                }
+                                placeholder="VD: TLN4, TL3 (MH)"
+                                className="w-44 rounded border border-rose-200 bg-rose-50/50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800 text-right"
+                              />
+                            </div>
+                            <textarea
+                              rows={2}
+                              value={u.spec.vandungCaoYccd}
+                              onChange={(e) =>
+                                updateUnitField(chIdx, uIdx, (prev) => ({
+                                  ...prev,
+                                  spec: { ...prev.spec, vandungCaoYccd: e.target.value },
+                                }))
+                              }
+                              placeholder="Yêu cầu cần đạt mức Vận dụng cao..."
+                              className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                            />
+                          </div>
+                        )}
                       </td>
 
                       {activeFormats.flatMap((fmt) =>
-                        (['biet', 'hieu', 'vandung'] as const).map((lvl) => {
-                          const cnt = u[fmt.key][lvl];
+                        levelColumns.map((lv) => {
+                          const cnt = u[fmt.key][lv.key];
                           return (
                             <td
-                              key={`spec-cell-${u.id}-${fmt.key}-${lvl}`}
+                              key={`spec-cell-${u.id}-${fmt.key}-${lv.key}`}
                               className="border border-slate-300 px-1.5 py-2 text-center align-middle"
                             >
                               {cnt > 0 ? (
@@ -1682,25 +1907,23 @@ export function Matrix7991Workspace() {
                 </td>
                 {activeFormats.flatMap((fmt) => {
                   const c = totals.commandsByFormatAndLevel[fmt.key];
-                  return [
-                    <td key={`spec-tot-${fmt.key}-b`} className="border border-slate-300 px-1.5 py-2 text-center">
-                      {c.biet}
-                    </td>,
-                    <td key={`spec-tot-${fmt.key}-h`} className="border border-slate-300 px-1.5 py-2 text-center">
-                      {c.hieu}
-                    </td>,
-                    <td key={`spec-tot-${fmt.key}-v`} className="border border-slate-300 px-1.5 py-2 text-center">
-                      {c.vandung}
-                    </td>,
-                  ];
+                  return levelColumns.map((lv) => (
+                    <td
+                      key={`spec-tot-${fmt.key}-${lv.key}`}
+                      className="border border-slate-300 px-1.5 py-2 text-center"
+                    >
+                      {c[lv.key]}
+                    </td>
+                  ));
                 })}
               </tr>
               <tr className="bg-emerald-50/70 font-bold text-emerald-950">
                 <td colSpan={4} className="border border-slate-300 px-3 py-2 text-right">
                   Tỉ lệ % chung đạt được: Biết {formatVnNumber(totals.percentByLevel.biet)}% – Hiểu {formatVnNumber(totals.percentByLevel.hieu)}% – Vận dụng {formatVnNumber(totals.percentByLevel.vandung)}%
+                  {includeVdc ? ` – Vận dụng cao ${formatVnNumber(totals.percentByLevel.vandungCao)}%` : ''}
                 </td>
                 {activeFormats.map((fmt) => (
-                  <td key={`spec-pct-${fmt.key}`} colSpan={3} className="border border-slate-300 px-2 py-2 text-center">
+                  <td key={`spec-pct-${fmt.key}`} colSpan={lvlCnt} className="border border-slate-300 px-2 py-2 text-center">
                     {formatVnNumber(totals.pointsByFormat[fmt.key])}đ ({formatVnNumber(totals.percentByFormat[fmt.key])}%)
                   </td>
                 ))}

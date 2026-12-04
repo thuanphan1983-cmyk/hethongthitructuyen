@@ -15,6 +15,7 @@ import {
   type Matrix7991EnabledFormats,
   type Matrix7991PointsConfig,
   type MatrixExamPeriodType,
+  type MatrixRatioTarget,
 } from './matrix7991';
 import { normalizeExamSubject, type ExamSubject } from './subjects';
 
@@ -25,6 +26,7 @@ const COGNITIVE_COUNT_SCHEMA: Schema = {
     biet: { type: Type.INTEGER },
     hieu: { type: Type.INTEGER },
     vandung: { type: Type.INTEGER },
+    vandungCao: { type: Type.INTEGER },
   },
 };
 
@@ -62,6 +64,7 @@ const MATRIX_7991_SCHEMA: Schema = {
                     biet: { type: Type.NUMBER },
                     hieu: { type: Type.NUMBER },
                     vandung: { type: Type.NUMBER },
+                    vandungCao: { type: Type.NUMBER },
                   },
                 },
                 spec: {
@@ -71,6 +74,7 @@ const MATRIX_7991_SCHEMA: Schema = {
                     bietYccd: { type: Type.STRING },
                     hieuYccd: { type: Type.STRING },
                     vandungYccd: { type: Type.STRING },
+                    vandungCaoYccd: { type: Type.STRING },
                     competencyCodes: { type: Type.STRING },
                   },
                 },
@@ -89,7 +93,7 @@ export interface GenerateMatrix7991Input {
   grade?: number;
   examType?: MatrixExamPeriodType;
   durationMinutes?: number;
-  targetRatios?: { biet: number; hieu: number; vandung: number };
+  targetRatios?: Partial<MatrixRatioTarget>;
   enabledFormats?: Partial<Matrix7991EnabledFormats>;
   pointsConfig?: Partial<Matrix7991PointsConfig>;
   teacherId?: string;
@@ -107,14 +111,23 @@ function balanceMatrixCountsIfNeeded(doc: Matrix7991Document): Matrix7991Documen
     return syncMatrix7991QuestionCodes(doc);
   }
 
+  const includeVdc = doc.targetRatios.vandungCao > 0;
+  const activeLevels = includeVdc
+    ? (['biet', 'hieu', 'vandung', 'vandungCao'] as const)
+    : (['biet', 'hieu', 'vandung'] as const);
+
   const objPoints = totals.pointsByFormat.mc + totals.pointsByFormat.tf + totals.pointsByFormat.sa;
   const targetEssayPoints = Math.max(0, Math.round((10 - objPoints) * 4) / 4);
   if (targetEssayPoints > 0 && Math.abs(totals.pointsByFormat.es - targetEssayPoints) > 0.05) {
-    // Phân bổ targetEssayPoints theo tỷ trọng số lệnh Tự luận ở từng đơn vị kiến thức
-    const essaySlots: Array<{ cIdx: number; uIdx: number; lvl: 'biet' | 'hieu' | 'vandung'; cnt: number }> = [];
+    const essaySlots: Array<{
+      cIdx: number;
+      uIdx: number;
+      lvl: 'biet' | 'hieu' | 'vandung' | 'vandungCao';
+      cnt: number;
+    }> = [];
     doc.chapters.forEach((ch, cIdx) => {
       ch.units.forEach((u, uIdx) => {
-        (['biet', 'hieu', 'vandung'] as const).forEach((lvl) => {
+        activeLevels.forEach((lvl) => {
           if (u.es[lvl] > 0) {
             essaySlots.push({ cIdx, uIdx, lvl, cnt: u.es[lvl] });
           }
@@ -129,7 +142,7 @@ function balanceMatrixCountsIfNeeded(doc: Matrix7991Document): Matrix7991Documen
         ...ch,
         units: ch.units.map((u) => ({
           ...u,
-          esPoints: { biet: 0, hieu: 0, vandung: 0 },
+          esPoints: { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 },
         })),
       }));
 
@@ -184,7 +197,15 @@ export async function generateMatrix7991WithGemini(
       ? Math.round(params.durationMinutes)
       : hints.durationMinutes || profile.defaultDurationMinutes;
 
-  const targetRatios = params.targetRatios || hints.targetRatios;
+  const targetRatios: MatrixRatioTarget = params.targetRatios
+    ? {
+        biet: Number(params.targetRatios.biet) || 40,
+        hieu: Number(params.targetRatios.hieu) || 30,
+        vandung: Number(params.targetRatios.vandung) ?? 20,
+        vandungCao: Number(params.targetRatios.vandungCao) || 0,
+      }
+    : hints.targetRatios;
+  const includeVdc = targetRatios.vandungCao > 0;
 
   const enabledFormats: Matrix7991EnabledFormats = {
     mc:
@@ -277,7 +298,11 @@ export async function generateMatrix7991WithGemini(
 NHIỆM VỤ: Xây dựng đồng thời KHUNG MA TRẬN & BẢN ĐẶC TẢ ĐỀ KIỂM TRA ĐỊNH KÌ cho:
 - Môn học: ${subject} · Khối lớp: ${grade}
 - Kỳ kiểm tra / Loại đề: ${examType} · Thời gian làm bài: ${durationMinutes} phút
-- Tỉ lệ mức độ nhận thức mục tiêu: Biết ${targetRatios.biet}% – Hiểu ${targetRatios.hieu}% – Vận dụng ${targetRatios.vandung}% (THEO CV 7991 CHỈ CÓ ĐÚNG 3 MỨC: Biết, Hiểu, Vận dụng).
+- Tỉ lệ mức độ nhận thức mục tiêu: ${
+    includeVdc
+      ? `Biết ${targetRatios.biet}% – Hiểu ${targetRatios.hieu}% – Vận dụng ${targetRatios.vandung}% – Vận dụng cao ${targetRatios.vandungCao}% (CHIA ĐỦ 4 MỨC: biet, hieu, vandung, vandungCao; các câu Vận dụng cao tập trung vào câu hỏi phân hóa ở cuối phần Trả lời ngắn / Tự luận và ghi rõ YCCĐ vào "vandungCaoYccd").`
+      : `Biết ${targetRatios.biet}% – Hiểu ${targetRatios.hieu}% – Vận dụng ${targetRatios.vandung}% (THEO CV 7991 CHỈ CÓ ĐÚNG 3 MỨC: Biết, Hiểu, Vận dụng -> ĐẶT TẤT CẢ vandungCao = 0 và vandungCaoYccd = "").`
+  }
 - Mã năng lực đặc thù môn ${subject} hợp lệ để điền vào Bản đặc tả: ${nlList}.
 
 RÀNG BUỘC CẤU TRÚC DẠNG THỨC & TỔNG ĐIỂM 10,00:
@@ -287,14 +312,18 @@ ${subjectSpecificGuidance}
 
 QUY TẮC NỘI DUNG BẢN ĐẶC TẢ (CỘT "spec" TRONG MỖI ĐƠN VỊ KIẾN THỨC):
 - Phải bám sát ĐÚNG phạm vi kiến thức lớp ${grade} kỳ "${examType}" (tuyệt đối không đưa kiến thức học kì II vào đề học kì I!).
-- Trường "bietYccd", "hieuYccd", "vandungYccd": viết bằng tiếng Việt chuẩn mực theo động từ đo lường được trong Chương trình GDPT 2018 (nếu một mức có số lượng câu/lệnh > 0 thì BẮT BUỘC phải có Yêu cầu cần đạt cụ thể tương ứng; nếu bằng 0 có thể mô tả ngắn hoặc để trống "").
+- Trường "bietYccd", "hieuYccd", "vandungYccd"${includeVdc ? ', "vandungCaoYccd"' : ''}: viết bằng tiếng Việt chuẩn mực theo động từ đo lường được trong Chương trình GDPT 2018 (nếu một mức có số lượng câu/lệnh > 0 thì BẮT BUỘC phải có Yêu cầu cần đạt cụ thể tương ứng; nếu bằng 0 có thể mô tả ngắn hoặc để trống "").
 - Trường "competencyCodes": liệt kê mã năng lực đặc thù tương ứng (VD: "TD, GQ").
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
 
   const userPrompt = [
     `MÔ TẢ / YÊU CẦU TỪ GIÁO VIÊN:\n${params.promptText.trim() || `Lập khung ma trận và bản đặc tả đề ${examType} môn ${subject} lớp ${grade} (${durationMinutes} phút) theo Công văn 7991/BGDĐT-GDTrH.`}`,
-    `THÔNG SỐ CỐ ĐỊNH BẮT BUỘC:\n- Môn: ${subject}\n- Lớp: ${grade}\n- Kỳ: ${examType}\n- Thời gian: ${durationMinutes} phút\n- Tỉ lệ mục tiêu: Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}%\n- Dạng thức bật: mc=${enabledFormats.mc}, tf=${enabledFormats.tf}, sa=${enabledFormats.sa}, es=${enabledFormats.es}.`,
+    `THÔNG SỐ CỐ ĐỊNH BẮT BUỘC:\n- Môn: ${subject}\n- Lớp: ${grade}\n- Kỳ: ${examType}\n- Thời gian: ${durationMinutes} phút\n- Tỉ lệ mục tiêu: ${
+      includeVdc
+        ? `Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}% - Vận dụng cao ${targetRatios.vandungCao}%`
+        : `Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}%`
+    }\n- Dạng thức bật: mc=${enabledFormats.mc}, tf=${enabledFormats.tf}, sa=${enabledFormats.sa}, es=${enabledFormats.es}.`,
   ].join('\n\n');
 
   const { data: rawData, modelUsed } = await generateStructuredJsonWithFallback<Partial<Matrix7991Document>>({

@@ -94,7 +94,7 @@ export async function POST(request: NextRequest) {
       grade?: number;
       examType?: MatrixExamPeriodType;
       durationMinutes?: number;
-      targetRatios?: { biet: number; hieu: number; vandung: number };
+      targetRatios?: { biet: number; hieu: number; vandung: number; vandungCao?: number };
       enabledFormats?: Partial<Matrix7991EnabledFormats>;
       pointsConfig?: Partial<Matrix7991PointsConfig>;
       matrix?: Partial<Matrix7991Document>;
