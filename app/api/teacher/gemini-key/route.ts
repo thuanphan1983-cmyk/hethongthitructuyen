@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ADMIN_COOKIE_NAME, getAdminSessionFromToken } from '@/lib/adminAuth';
 import {
+  isAuthErrorMessage,
+  isPerDayQuotaErrorMessage,
+  isZeroLimitQuotaErrorMessage,
+} from '@/lib/geminiError';
+import {
   clearDiscoveredModelsCache,
 } from '@/lib/geminiModels';
 import {
@@ -8,6 +13,7 @@ import {
   buildTeacherKeySummaries,
   clearKeyCooldown,
   getKeyIdentifier,
+  markKeyCooldown,
   maskGeminiApiKey,
   normalizeGeminiApiKeysList,
 } from '@/lib/geminiKeyPool';
@@ -15,6 +21,7 @@ import {
   GEMINI_KEY_FORMAT_ERROR,
   classifyGeminiKeyTestError,
   isValidGeminiKeyFormat,
+  probeGeminiKeyHealth,
   verifyGeminiKeyWithFlashLite,
 } from '@/lib/geminiKeyVerify';
 import { isNeonConfigured } from '@/lib/neon';
@@ -145,7 +152,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Xác thực thực tế từng key mới nhập với gemini-2.5-flash-lite trước khi lưu vào CSDL
+    // Xác thực thực tế từng key mới nhập với gemini-2.5-flash / gemini-2.5-flash-lite trước khi lưu vào CSDL
     for (let idx = 0; idx < incomingKeys.length; idx += 1) {
       const candidateKey = incomingKeys[idx];
       try {
@@ -259,6 +266,84 @@ export async function DELETE(request: NextRequest) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Không thể xóa API Key.' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PUT(request: NextRequest) {
+  const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
+  const session = await getAdminSessionFromToken(token);
+  if (!session) {
+    return NextResponse.json(
+      { error: 'Vui lòng đăng nhập Giáo viên để kiểm tra API Key.' },
+      { status: 401 }
+    );
+  }
+
+  try {
+    const body = (await request.json().catch(() => ({}))) as {
+      fallbackKeys?: string[];
+    };
+
+    const dbKeys = isNeonConfigured()
+      ? (await getTeacherGeminiKeysNeon(session.teacherId).catch(() => ({ apiKeys: [] as string[] })))
+          .apiKeys
+      : [];
+
+    const fallbackList = Array.isArray(body.fallbackKeys) ? body.fallbackKeys : [];
+    const targetKeys = normalizeGeminiApiKeysList(
+      dbKeys.length > 0 ? dbKeys : fallbackList,
+      MAX_TEACHER_GEMINI_KEYS
+    );
+
+    if (targetKeys.length === 0) {
+      return NextResponse.json(
+        { error: 'Chưa có API Key nào được lưu trong tài khoản để kiểm tra.' },
+        { status: 400 }
+      );
+    }
+
+    const results = await Promise.all(
+      targetKeys.map(async (key, idx) => {
+        const probe = await probeGeminiKeyHealth(key);
+        if (probe.ok) {
+          clearKeyCooldown(key);
+          clearDiscoveredModelsCache(key);
+        } else if (isAuthErrorMessage(probe.rawMessage, { status: probe.httpStatus })) {
+          markKeyCooldown(key, 'auth', Date.now(), probe.rawMessage);
+        } else if (
+          !isZeroLimitQuotaErrorMessage(probe.rawMessage) &&
+          isPerDayQuotaErrorMessage(probe.rawMessage)
+        ) {
+          markKeyCooldown(key, 'per_day', Date.now(), probe.rawMessage);
+        } else {
+          // Xóa khóa cooldown cũ bị kẹt sai nếu lỗi thực tế là limit: 0 / RPM / overload / 404
+          clearKeyCooldown(key);
+        }
+
+        return {
+          index: idx,
+          id: getKeyIdentifier(key),
+          maskedKey: maskGeminiApiKey(key) || '••••••',
+          ...probe,
+        };
+      })
+    );
+
+    const okCount = results.filter((r) => r.ok).length;
+    const keys = buildTeacherKeySummaries(targetKeys);
+
+    return NextResponse.json({
+      success: true,
+      totalCount: results.length,
+      okCount,
+      results,
+      keys,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Không thể kiểm tra danh sách API Key.' },
       { status: 500 }
     );
   }

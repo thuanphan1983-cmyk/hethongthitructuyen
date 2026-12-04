@@ -13,6 +13,7 @@ export interface CooldownKeyEntry {
   expiresAt: number;
   markedAt: number;
   statusLabel: string;
+  lastErrorDetail?: string;
 }
 
 const globalForKeyPool = globalThis as unknown as {
@@ -158,7 +159,8 @@ export function getActiveCooldownEntry(
 export function markKeyCooldown(
   apiKey: string,
   reason: KeyCooldownReason,
-  now = Date.now()
+  now = Date.now(),
+  lastErrorDetail?: string
 ): CooldownKeyEntry {
   const trimmed = (apiKey || '').trim();
   const ttlMs =
@@ -182,6 +184,7 @@ export function markKeyCooldown(
     markedAt: now,
     expiresAt: now + ttlMs,
     statusLabel,
+    ...(lastErrorDetail ? { lastErrorDetail } : {}),
   };
   if (trimmed) {
     cooldownKeys.set(trimmed, entry);
@@ -284,22 +287,27 @@ export function buildTeacherKeySummaries(
       status,
       statusLabel,
       cooldownRemainingSec,
+      ...(cd?.lastErrorDetail ? { lastErrorDetail: cd.lastErrorDetail } : {}),
     };
   });
 }
 
 export function buildAllKeysExhaustedMessage(
   keyCount: number,
-  perMinuteOnly = false
+  perMinuteOnly = false,
+  googleDetail?: string
 ): string {
   const count = Math.max(1, keyCount);
-  if (perMinuteOnly) {
-    return count > 1
-      ? `Tất cả ${count} Google Gemini API Key của bạn đều đang tạm chạm giới hạn lượt/phút (RPM). Hệ thống sẽ tự động mở lại sau khoảng 60 giây hoặc bạn có thể thêm API Key dự phòng mới trong mục Cài đặt API Key.`
-      : 'Google Gemini API Key của bạn đang tạm chạm giới hạn lượt/phút (RPM). Vui lòng đợi khoảng 60 giây hoặc thêm API Key dự phòng trong mục Cài đặt API Key để chia tải.';
-  }
-
-  return count > 1
+  const base = perMinuteOnly
+    ? count > 1
+      ? `Tất cả ${count} Google Gemini API Key của bạn đều đang tạm chạm giới hạn lượt/phút (RPM). Hệ thống sẽ tự động mở lại sau khoảng 10 giây hoặc bạn có thể thêm API Key dự phòng mới trong mục Cài đặt API Key.`
+      : 'Google Gemini API Key của bạn đang tạm chạm giới hạn lượt/phút (RPM). Vui lòng đợi khoảng 10 giây hoặc thêm API Key dự phòng trong mục Cài đặt API Key để chia tải.'
+    : count > 1
     ? `Tất cả ${count} Google Gemini API Key cá nhân của bạn đều đã dùng hết hạn mức miễn phí trong ngày của Google (sẽ tự động làm mới vào ngày mai). Bạn có thể mở mục Cài đặt API Key để thêm một API Key mới và tiếp tục ngay.`
     : 'API Key cá nhân của bạn đã dùng hết hạn mức miễn phí trong ngày của Google (sẽ tự động làm mới vào ngày mai). Bạn có thể dán tạm một Google Gemini API Key khác trong mục Cài đặt API Key để tiếp tục ngay.';
+
+  if (googleDetail && googleDetail.trim() && !base.includes(googleDetail.trim())) {
+    return `${base}\nLỗi gốc từ Google: ${googleDetail.trim()}`;
+  }
+  return base;
 }

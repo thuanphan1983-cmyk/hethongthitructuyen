@@ -7,6 +7,13 @@ export interface FormattedGeminiError {
   code: string;
 }
 
+export interface GoogleErrorDetail {
+  httpStatus: number;
+  googleStatus: string;
+  rawMessage: string;
+  displayText: string;
+}
+
 export function extractGeminiRawErrorText(error: unknown): string {
   if (!error) return '';
   if (typeof error === 'string') return error;
@@ -57,11 +64,115 @@ export function getHttpStatusFromError(error: unknown): number {
   return NaN;
 }
 
+export function isZeroLimitQuotaErrorMessage(raw: string): boolean {
+  if (!raw) return false;
+  return (
+    /\blimit\s*:\s*0\b/i.test(raw) ||
+    /quota_limit_value["'\s:=]+0\b/i.test(raw) ||
+    /"quotaValue"\s*:\s*"?0"?\b/i.test(raw)
+  );
+}
+
 export function isPerDayQuotaErrorMessage(raw: string): boolean {
   if (!raw) return false;
+  if (isZeroLimitQuotaErrorMessage(raw)) return false;
   return /perday|per_day|per\s*day|generaterequestsperday|requests_per_day|daily.*(?:quota|limit)/i.test(
     raw
   );
+}
+
+export function extractGoogleErrorDetail(error: unknown): GoogleErrorDetail {
+  const raw = extractGeminiRawErrorText(error);
+  let httpStatus = getHttpStatusFromError(error);
+  let googleStatus = '';
+  let cleanMessage = '';
+
+  const jsonMatch = raw.match(/\{[\s\S]*"error"[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        error?: {
+          code?: number;
+          status?: string;
+          message?: string;
+          details?: Array<{ reason?: string; metadata?: Record<string, string> }>;
+        };
+      };
+      if (parsed?.error) {
+        if (!Number.isFinite(httpStatus) && Number.isFinite(Number(parsed.error.code))) {
+          httpStatus = Number(parsed.error.code);
+        }
+        if (typeof parsed.error.status === 'string' && parsed.error.status.trim()) {
+          googleStatus = parsed.error.status.trim();
+        }
+        if (typeof parsed.error.message === 'string' && parsed.error.message.trim()) {
+          cleanMessage = parsed.error.message.trim();
+        }
+        const reason = parsed.error.details?.[0]?.reason;
+        if (reason && !googleStatus.includes(reason)) {
+          googleStatus = googleStatus ? `${googleStatus}/${reason}` : reason;
+        }
+      }
+    } catch {
+      // Fallback sang regex bên dưới nếu JSON bị cắt ngắn
+    }
+  }
+
+  if (!cleanMessage && raw) {
+    const msgField = raw.match(/"message"\s*:\s*"([^"]{4,600})"/);
+    if (msgField?.[1]) {
+      cleanMessage = msgField[1].replace(/\\"/g, '"').replace(/\\n/g, ' ').trim();
+    }
+  }
+  if (!googleStatus && raw) {
+    const statusField = raw.match(/"status"\s*:\s*"([A-Z0-9_]+)"/);
+    if (statusField?.[1]) {
+      googleStatus = statusField[1].trim();
+    }
+  }
+
+  if (!cleanMessage) {
+    cleanMessage = raw
+      .replace(/\{[\s\S]*\}$/g, '')
+      .replace(/^\[?GoogleGenerativeAI Error\]?:\s*/i, '')
+      .replace(/^ApiError:\s*/i, '')
+      .replace(/got status:\s*\d+(?:\s+[A-Za-z ]+)?\.?\s*/gi, '')
+      .trim();
+    if (!cleanMessage) {
+      cleanMessage = raw
+        .replace(/[\{\}"]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+  }
+
+  // Làm sạch URL host nhưng giữ nguyên tên metric, limit: 0, tên model...
+  cleanMessage = cleanMessage
+    .replace(/https?:\/\/generativelanguage\.googleapis\.com\/[^\s,)]*/gi, '')
+    .replace(/generativelanguage\.googleapis\.com\//gi, '')
+    .replace(/got status:\s*/gi, 'status ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (cleanMessage.length > 420) {
+    cleanMessage = `${cleanMessage.slice(0, 417)}...`;
+  }
+
+  const statusLabel = Number.isFinite(httpStatus)
+    ? `HTTP ${httpStatus}${googleStatus ? ` (${googleStatus})` : ''}`
+    : googleStatus;
+
+  const displayText =
+    statusLabel && cleanMessage
+      ? `${statusLabel}: ${cleanMessage}`
+      : cleanMessage || statusLabel || '';
+
+  return {
+    httpStatus,
+    googleStatus,
+    rawMessage: cleanMessage,
+    displayText,
+  };
 }
 
 export function isPerMinuteQuotaErrorMessage(raw: string): boolean {
@@ -137,12 +248,16 @@ export function isModelNotFoundOrDeprecatedError(msg: string, errorObj?: unknown
 
 export function isDailyQuotaExhaustedError(error: unknown): boolean {
   if (error && typeof error === 'object' && 'code' in error) {
-    if ((error as { code?: unknown }).code === 'GEMINI_DAILY_QUOTA_EXHAUSTED') {
+    const codeVal = (error as { code?: unknown }).code;
+    if (codeVal === 'GEMINI_DAILY_QUOTA_EXHAUSTED') {
       return true;
+    }
+    if (typeof codeVal === 'string' && codeVal.startsWith('GEMINI_')) {
+      return false;
     }
   }
   const raw = extractGeminiRawErrorText(error);
-  if (!raw) return false;
+  if (!raw || isZeroLimitQuotaErrorMessage(raw)) return false;
   if (
     raw.includes('hết hạn mức miễn phí trong ngày của Google') ||
     isPerDayQuotaErrorMessage(raw)
@@ -186,69 +301,97 @@ export function formatUserFriendlyGeminiError(
     };
   }
 
+  // Giữ nguyên thông báo đã gắn mã HTTP / nguyên văn Google từ backend, tránh che mờ ở frontend
   if (
-    errorCode &&
-    errorCode.startsWith('GEMINI_') &&
     raw &&
-    !containsRawTechnicalJson(raw)
+    !containsRawTechnicalJson(raw) &&
+    (/\bHTTP\s+\d{3}\b|Lỗi gốc từ Google:|Đã thử \d+ Key/i.test(raw) ||
+      (errorCode && errorCode.startsWith('GEMINI_')))
   ) {
     return {
       status: Number.isFinite(status) ? status : 500,
-      code: errorCode,
+      code: errorCode || 'GEMINI_ERROR',
       message: raw,
     };
   }
 
+  const detail = extractGoogleErrorDetail(error);
+  const effectiveStatus = Number.isFinite(detail.httpStatus)
+    ? detail.httpStatus
+    : Number.isFinite(status)
+    ? status
+    : NaN;
+
+  const appendGoogleOrigin = (summary: string): string => {
+    if (!detail.displayText) return summary;
+    if (summary.includes(detail.displayText)) return summary;
+    return `${summary} (Lỗi gốc từ Google: ${detail.displayText})`;
+  };
+
   if (isAuthErrorMessage(raw, error)) {
     return {
-      status: 401,
+      status: effectiveStatus === 403 ? 403 : 401,
       code: 'GEMINI_AUTH_ERROR',
-      message:
-        'Google Gemini API Key không hợp lệ, chưa bật Gemini API hoặc đã bị thu hồi. Vui lòng kiểm tra lại mã Key (AIzaSy... hoặc AQ....) trong mục Cài đặt API Key.',
+      message: appendGoogleOrigin(
+        'Google Gemini API Key không hợp lệ, chưa bật Gemini API hoặc bị từ chối quyền truy cập.'
+      ),
+    };
+  }
+
+  if (isZeroLimitQuotaErrorMessage(raw)) {
+    return {
+      status: Number.isFinite(effectiveStatus) ? effectiveStatus : 429,
+      code: 'GEMINI_MODEL_QUOTA_ZERO',
+      message: appendGoogleOrigin(
+        'Google báo Key/Project này chưa được cấp hạn mức cho model đang gọi (limit: 0).'
+      ),
     };
   }
 
   if (
     options?.allDailyExhausted ||
     errorCode === 'GEMINI_DAILY_QUOTA_EXHAUSTED' ||
-    isPerDayQuotaErrorMessage(raw) ||
+    (isPerDayQuotaErrorMessage(raw) && !errorCode) ||
     raw.includes('hết hạn mức miễn phí trong ngày của Google')
   ) {
     return {
       status: 429,
       code: 'GEMINI_DAILY_QUOTA_EXHAUSTED',
-      message: GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
+      message: appendGoogleOrigin(GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE),
     };
   }
 
-  if (isTimeoutErrorMessage(raw) || status === 504) {
+  if (isTimeoutErrorMessage(raw) || effectiveStatus === 504) {
     return {
       status: 504,
       code: 'GEMINI_TIMEOUT',
-      message:
-        'Yêu cầu xử lý tới Google Gemini vượt quá thời gian chờ. Vui lòng thử lại hoặc chia nhỏ dữ liệu.',
+      message: appendGoogleOrigin(
+        'Yêu cầu xử lý tới Google Gemini vượt quá thời gian chờ. Vui lòng thử lại hoặc chia nhỏ dữ liệu.'
+      ),
     };
   }
 
   if (
-    status === 429 ||
+    effectiveStatus === 429 ||
     isPerMinuteQuotaErrorMessage(raw) ||
     /resource_exhausted|rate limit|too many requests|quota/i.test(raw)
   ) {
     return {
       status: 429,
       code: 'GEMINI_RATE_LIMIT',
-      message:
-        'Google Gemini API đang tạm chạm giới hạn số lượt gọi trong phút. Hệ thống sẽ tự động thử lại sau vài giây.',
+      message: appendGoogleOrigin(
+        'Google Gemini API báo lỗi giới hạn lượt gọi / quota (HTTP 429).'
+      ),
     };
   }
 
-  if (status === 503 || /503|unavailable|overloaded|high demand/i.test(raw)) {
+  if (effectiveStatus === 503 || /503|unavailable|overloaded|high demand/i.test(raw)) {
     return {
       status: 503,
       code: 'GEMINI_OVERLOADED',
-      message:
-        'Máy chủ Google Gemini đang tạm quá tải. Hệ thống sẽ tự động thử lại hoặc chuyển sang model dự phòng.',
+      message: appendGoogleOrigin(
+        'Máy chủ Google Gemini đang tạm quá tải hoặc bảo trì (HTTP 503).'
+      ),
     };
   }
 
@@ -256,41 +399,39 @@ export function formatUserFriendlyGeminiError(
     return {
       status: 404,
       code: 'GEMINI_MODEL_NOT_FOUND',
-      message:
-        'Model Gemini tạm thời không khả dụng trên tài khoản này. Vui lòng thử lại sau ít giây.',
+      message: appendGoogleOrigin(
+        'Model Gemini yêu cầu không tìm thấy hoặc không hỗ trợ trên API Key này.'
+      ),
     };
   }
 
-  if (status === 400 || /\b400\b|invalid_argument|invalid argument/i.test(raw)) {
-    if (raw && !containsRawTechnicalJson(raw) && !/failed|error/i.test(raw.slice(0, 12))) {
-      return {
-        status: 400,
-        code: 'GEMINI_BAD_REQUEST',
-        message: raw,
-      };
-    }
+  if (effectiveStatus === 400 || /\b400\b|invalid_argument|invalid argument/i.test(raw)) {
     return {
       status: 400,
       code: 'GEMINI_BAD_REQUEST',
-      message:
-        'Dữ liệu gửi lên Google Gemini chưa hợp lệ hoặc dung lượng ảnh/tệp quá lớn. Vui lòng kiểm tra lại.',
+      message: appendGoogleOrigin(
+        'Yêu cầu gửi lên Google Gemini không hợp lệ (HTTP 400).'
+      ),
     };
   }
 
-  if (containsRawTechnicalJson(raw) || !raw) {
+  if (detail.displayText) {
+    const baseMsg = options?.fallbackMessage
+      ? `${options.fallbackMessage} (${detail.displayText})`
+      : detail.displayText;
     return {
-      status: Number.isFinite(status) ? status : 500,
+      status: Number.isFinite(effectiveStatus) ? effectiveStatus : 500,
       code: errorCode || 'GEMINI_ERROR',
-      message:
-        options?.fallbackMessage ||
-        'Hệ thống AI tạm thời gặp sự cố kết nối tới Google Gemini. Vui lòng thử lại sau ít giây.',
+      message: baseMsg,
     };
   }
 
   return {
-    status: Number.isFinite(status) ? status : 500,
+    status: Number.isFinite(effectiveStatus) ? effectiveStatus : 500,
     code: errorCode || 'GEMINI_ERROR',
-    message: raw,
+    message:
+      options?.fallbackMessage ||
+      'Hệ thống AI tạm thời gặp sự cố kết nối tới Google Gemini. Vui lòng thử lại sau ít giây.',
   };
 }
 

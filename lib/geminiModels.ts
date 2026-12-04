@@ -193,27 +193,30 @@ export function mergeDiscoveredWithConfiguredChain<
     return Array.from(configuredChain);
   }
 
-  const byModelName = new Map<string, GeminiModelCandidateLike>();
-  for (const item of configuredChain) {
-    const obj: GeminiModelCandidateLike =
-      typeof item === 'string' ? { model: item } : item;
-    if (!byModelName.has(obj.model)) {
-      byModelName.set(obj.model, obj);
-    }
-  }
-
+  const discoveredSet = new Set(discoveredModels);
   const merged: Array<string | GeminiModelCandidateLike> = [];
   const added = new Set<string>();
 
+  // 1. Ưu tiên tuyệt đối đúng thứ tự chuỗi model ổn định đã cấu hình (ví dụ gemini-2.5-flash -> gemini-2.5-flash-lite)
+  for (const item of configuredChain) {
+    const modelName = typeof item === 'string' ? item : item.model;
+    if (!modelName || added.has(modelName)) continue;
+    if (discoveredSet.has(modelName)) {
+      added.add(modelName);
+      merged.push(item);
+    }
+  }
+
+  // 2. Bổ sung tối đa 2 model ổn định dự phòng từ danh sách Google trả về (tránh chèn preview/3.x lên trước)
+  let extraCount = 0;
   for (const modelName of discoveredModels) {
     if (added.has(modelName)) continue;
+    const isUnstablePreview = /-(?:preview|exp|experimental)|^gemini-3\./i.test(modelName);
+    if (isUnstablePreview && merged.length > 0) continue;
     added.add(modelName);
-    const matchedConfig = byModelName.get(modelName);
-    if (matchedConfig) {
-      merged.push(matchedConfig);
-    } else {
-      merged.push(modelName);
-    }
+    merged.push(modelName);
+    extraCount += 1;
+    if (extraCount >= 2 && merged.length >= 2) break;
   }
 
   return merged.length > 0 ? merged : Array.from(configuredChain);

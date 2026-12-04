@@ -213,6 +213,7 @@ export interface TeacherGeminiKeySummary {
   status: TeacherGeminiKeyStatus;
   statusLabel: string;
   cooldownRemainingSec: number;
+  lastErrorDetail?: string;
 }
 
 export interface TeacherRecord {

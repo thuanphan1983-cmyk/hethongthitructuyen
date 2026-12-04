@@ -28,6 +28,19 @@ import type { TeacherGeminiKeySummary, TeacherSession } from '@/lib/types';
 
 const MAX_KEYS = 5;
 
+interface KeyProbeResult {
+  index: number;
+  id: string;
+  maskedKey: string;
+  ok: boolean;
+  modelTested: string;
+  httpStatus: number;
+  googleStatus: string;
+  rawMessage: string;
+  summary: string;
+  latencyMs: number;
+}
+
 interface GeminiKeyModalProps {
   isOpen: boolean;
   reason?: string | null;
@@ -45,6 +58,8 @@ export function GeminiKeyModal({
 }: GeminiKeyModalProps) {
   const [savedKeys, setSavedKeys] = useState<TeacherGeminiKeySummary[]>([]);
   const [loadingKeys, setLoadingKeys] = useState(false);
+  const [probingKeys, setProbingKeys] = useState(false);
+  const [probeResults, setProbeResults] = useState<Record<string, KeyProbeResult>>({});
   const [keyInputs, setKeyInputs] = useState<string[]>(['']);
   const [visibleRows, setVisibleRows] = useState<Record<number, boolean>>({});
   const [saving, setSaving] = useState(false);
@@ -74,6 +89,7 @@ export function GeminiKeyModal({
     if (!isOpen) return;
     setKeyInputs(['']);
     setVisibleRows({});
+    setProbeResults({});
     setError(null);
     setSuccessMsg(null);
     void fetchSavedKeysStatus();
@@ -166,7 +182,7 @@ export function GeminiKeyModal({
       setKeyInputs(['']);
       setVisibleRows({});
       setSuccessMsg(
-        `Đã kiểm tra thành công ${cleanedList.length} key mới với gemini-2.5-flash-lite và lưu vào hồ sơ (Tổng: ${
+        `Đã kiểm tra thành công ${cleanedList.length} key mới với gemini-2.5-flash và lưu vào hồ sơ (Tổng: ${
           data.keysCount ?? cleanedList.length
         }/${MAX_KEYS} key luân phiên).`
       );
@@ -176,6 +192,62 @@ export function GeminiKeyModal({
       );
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestAllSavedKeys = async () => {
+    if (savedKeys.length === 0) return;
+    setProbingKeys(true);
+    setError(null);
+    setSuccessMsg(null);
+    try {
+      const localFallbackKeys = getSavedGeminiKeys(teacherSession.teacherId);
+      const res = await fetch('/api/teacher/gemini-key', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fallbackKeys: localFallbackKeys }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        success?: boolean;
+        totalCount?: number;
+        okCount?: number;
+        results?: KeyProbeResult[];
+        keys?: TeacherGeminiKeySummary[];
+        error?: string;
+      };
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || `Không thể kiểm tra API Key (HTTP ${res.status}).`);
+      }
+
+      const nextMap: Record<string, KeyProbeResult> = {};
+      (data.results || []).forEach((item) => {
+        nextMap[item.id] = item;
+      });
+      setProbeResults(nextMap);
+      if (Array.isArray(data.keys)) {
+        setSavedKeys(data.keys);
+      }
+      await onUpdated();
+
+      const total = data.totalCount ?? savedKeys.length;
+      const okCount = data.okCount ?? 0;
+      if (okCount === total) {
+        setSuccessMsg(
+          `Kiểm tra thực tế ${total} Key (maxOutputTokens: 16): Toàn bộ ${okCount}/${total} Key hoạt động OK.`
+        );
+      } else if (okCount > 0) {
+        setSuccessMsg(
+          `Kiểm tra ${total} Key: ${okCount}/${total} Key hoạt động OK — xem chi tiết mã lỗi từng Key ngay bên dưới.`
+        );
+      } else {
+        setError(
+          `Cả ${total} Key đều trả về lỗi khi test trực tiếp với Google (xem nguyên văn HTTP status & thông báo gốc ngay dưới mỗi Key).`
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Lỗi kiểm tra từng API Key.');
+    } finally {
+      setProbingKeys(false);
     }
   };
 
@@ -280,10 +352,30 @@ export function GeminiKeyModal({
                 {loadingKeys && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />}
               </div>
               <div className="flex items-center gap-2">
+                {savedKeys.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleTestAllSavedKeys()}
+                    disabled={probingKeys || loadingKeys || saving || Boolean(removingId)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                    title="Gửi 1 lời gọi nhẹ (maxOutputTokens: 16) kiểm tra trực tiếp từng API Key với Google Gemini"
+                  >
+                    {probingKeys ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="h-3 w-3" />
+                    )}
+                    <span>
+                      {probingKeys
+                        ? `Đang test ${savedKeys.length} Key...`
+                        : `Kiểm tra ${savedKeys.length} Key`}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void fetchSavedKeysStatus()}
-                  disabled={loadingKeys}
+                  disabled={loadingKeys || probingKeys}
                   className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3 w-3 ${loadingKeys ? 'animate-spin' : ''}`} />
@@ -292,7 +384,7 @@ export function GeminiKeyModal({
                 {savedKeys.length > 1 && (
                   <button
                     type="button"
-                    disabled={Boolean(removingId) || saving}
+                    disabled={Boolean(removingId) || saving || probingKeys}
                     onClick={handleClearAllKeys}
                     className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
                   >
@@ -308,49 +400,85 @@ export function GeminiKeyModal({
                 {savedKeys.map((entry, idx) => {
                   const isActive = entry.status === 'active';
                   const isDayCooldown = entry.status === 'cooldown_day' || entry.status === 'auth';
+                  const probe = probeResults[entry.id];
+                  const detailNote = probe ? '' : entry.lastErrorDetail || '';
                   return (
                     <div
                       key={entry.id}
-                      className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs shadow-2xs"
+                      className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs shadow-2xs space-y-1.5"
                     >
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 font-bold text-[11px] text-slate-700">
-                          {idx + 1}
-                        </span>
-                        <span className="rounded bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-900 border border-slate-200">
-                          {entry.maskedKey}
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
-                            isActive
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : isDayCooldown
-                              ? 'bg-rose-50 text-rose-700 border-rose-200'
-                              : 'bg-amber-50 text-amber-800 border-amber-200'
-                          }`}
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-100 font-bold text-[11px] text-slate-700">
+                            {idx + 1}
+                          </span>
+                          <span className="rounded bg-slate-100 px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-900 border border-slate-200">
+                            {entry.maskedKey}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold border ${
+                              probe
+                                ? probe.ok
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                                : isActive
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : isDayCooldown
+                                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {probe ? (
+                              probe.ok ? (
+                                <CheckCircle2 className="h-3 w-3" />
+                              ) : (
+                                <AlertCircle className="h-3 w-3" />
+                              )
+                            ) : isActive ? (
+                              <CheckCircle2 className="h-3 w-3" />
+                            ) : (
+                              <Clock className="h-3 w-3" />
+                            )}
+                            <span>
+                              {probe
+                                ? probe.ok
+                                  ? `OK · ${probe.modelTested} (${probe.httpStatus} · ${probe.latencyMs}ms)`
+                                  : `Lỗi HTTP ${probe.httpStatus}${probe.googleStatus ? ` (${probe.googleStatus})` : ''}`
+                                : entry.statusLabel}
+                            </span>
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={Boolean(removingId) || saving || probingKeys}
+                          onClick={() => handleDeleteSingleKey(entry)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
                         >
-                          {isActive ? (
-                            <CheckCircle2 className="h-3 w-3" />
+                          {removingId === entry.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
                           ) : (
-                            <Clock className="h-3 w-3" />
+                            <Trash2 className="h-3 w-3" />
                           )}
-                          <span>{entry.statusLabel}</span>
-                        </span>
+                          <span>Xóa</span>
+                        </button>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={Boolean(removingId) || saving}
-                        onClick={() => handleDeleteSingleKey(entry)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50"
-                      >
-                        {removingId === entry.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3 w-3" />
-                        )}
-                        <span>Xóa</span>
-                      </button>
+                      {probe && !probe.ok && (
+                        <div className="rounded-lg border border-rose-200 bg-rose-50/80 px-2.5 py-1.5 font-mono text-[11px] text-rose-900 break-words leading-relaxed">
+                          {probe.rawMessage}
+                        </div>
+                      )}
+                      {probe && probe.ok && probe.googleStatus === 'OK_BACKUP' && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 font-mono text-[11px] text-amber-900 break-words leading-relaxed">
+                          {probe.summary}
+                        </div>
+                      )}
+                      {!probe && detailNote && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-700 break-words leading-relaxed">
+                          Lỗi gần nhất: {detailNote}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -468,7 +596,7 @@ export function GeminiKeyModal({
           {error && (
             <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-800">
               <AlertCircle className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
-              <span>{error}</span>
+              <span className="whitespace-pre-line break-words">{error}</span>
             </div>
           )}
 

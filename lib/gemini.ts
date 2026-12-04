@@ -8,7 +8,9 @@ import {
 } from '@google/genai';
 import {
   GEMINI_DAILY_QUOTA_EXHAUSTED_MESSAGE,
+  type GoogleErrorDetail,
   extractGeminiRawErrorText,
+  extractGoogleErrorDetail,
   formatUserFriendlyGeminiError,
   getHttpStatusFromError,
   isAuthErrorMessage,
@@ -17,6 +19,7 @@ import {
   isPerMinuteQuotaErrorMessage,
   isRateLimitOrOverloadMessage,
   isTimeoutErrorMessage,
+  isZeroLimitQuotaErrorMessage,
 } from './geminiError';
 import {
   MAX_TEACHER_GEMINI_KEYS,
@@ -25,6 +28,7 @@ import {
   clearTransientRateLimitCooldowns,
   cooldownKeys,
   markKeyCooldown,
+  maskGeminiApiKey,
   normalizeGeminiApiKeysList,
   selectOrderedKeysRoundRobin,
 } from './geminiKeyPool';
@@ -82,15 +86,20 @@ export interface GeminiModelAttempt {
 
 export type GeminiModelCandidate = string | GeminiModelAttempt;
 
-// Chuỗi Model thực tế hạn mức cao nhất của Google AI Studio Free Tier
+// Chuỗi Model ổn định mặc định: ưu tiên gemini-2.5-flash, dự phòng gemini-2.5-flash-lite
 export const GEMINI_FREE_MODEL_CHAIN = [
-  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ] as const;
 
 export const GEMINI_MATRIX_MODEL_CHAIN = [
-  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
+
+export const GEMINI_STANDARD_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
+  { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
+  { model: 'gemini-2.5-flash-lite' },
 ] as const;
 
 export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
@@ -100,8 +109,8 @@ export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
-  'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -113,6 +122,7 @@ export {
   clearKeyCooldown,
   cooldownKeys,
   extractGeminiRawErrorText,
+  extractGoogleErrorDetail,
   formatUserFriendlyGeminiError,
   getAvailableGeminiModels,
   isAuthErrorMessage,
@@ -120,6 +130,7 @@ export {
   isPerDayQuotaErrorMessage,
   isPerMinuteQuotaErrorMessage,
   isRateLimitOrOverloadMessage,
+  isZeroLimitQuotaErrorMessage,
 };
 
 export class GeminiApiError extends Error {
@@ -231,6 +242,316 @@ export async function resolveTeacherApiKeyPool(params: {
   };
 }
 
+type GeminiAttemptFailureKind =
+  | 'auth'
+  | 'zero_limit'
+  | 'per_day'
+  | 'rate_limit'
+  | 'overload'
+  | 'timeout'
+  | 'not_found'
+  | 'other';
+
+interface GeminiAttemptTrace {
+  key: string;
+  keyMask: string;
+  model: string;
+  kind: GeminiAttemptFailureKind;
+  detail: GoogleErrorDetail;
+  rawError: unknown;
+}
+
+function classifyGeminiAttemptFailure(error: unknown): {
+  kind: GeminiAttemptFailureKind;
+  detail: GoogleErrorDetail;
+  rawMsg: string;
+} {
+  const rawMsg = extractGeminiRawErrorText(error);
+  const detail = extractGoogleErrorDetail(error);
+  const status = Number.isFinite(detail.httpStatus)
+    ? detail.httpStatus
+    : getHttpStatusFromError(error);
+
+  if (isAuthErrorMessage(rawMsg, error)) {
+    return { kind: 'auth', detail, rawMsg };
+  }
+  if (isZeroLimitQuotaErrorMessage(rawMsg)) {
+    return { kind: 'zero_limit', detail, rawMsg };
+  }
+  if (isPerDayQuotaErrorMessage(rawMsg)) {
+    return { kind: 'per_day', detail, rawMsg };
+  }
+  if (isModelNotFoundOrDeprecatedError(rawMsg, error)) {
+    return { kind: 'not_found', detail, rawMsg };
+  }
+  if (status === 503 || /\b503\b|unavailable|overloaded|high demand/i.test(rawMsg)) {
+    return { kind: 'overload', detail, rawMsg };
+  }
+  if (isRateLimitOrOverloadMessage(rawMsg) || status === 429) {
+    return { kind: 'rate_limit', detail, rawMsg };
+  }
+  if (isTimeoutErrorMessage(rawMsg)) {
+    return { kind: 'timeout', detail, rawMsg };
+  }
+  return { kind: 'other', detail, rawMsg };
+}
+
+async function discoverModelsAcrossKeys(
+  orderedKeys: string[],
+  baseChain: readonly GeminiModelCandidate[],
+  taskMode: GeminiTaskMode,
+  skipAutoDiscovery?: boolean
+): Promise<{
+  models: GeminiModelCandidate[];
+  discoveredByKey: Map<string, string[]>;
+}> {
+  const discoveredByKey = new Map<string, string[]>();
+  let models: GeminiModelCandidate[] = Array.from(baseChain);
+
+  if (skipAutoDiscovery) {
+    return { models, discoveredByKey };
+  }
+
+  const realKeys = orderedKeys.filter((k) => k !== DIRECT_AI_CLIENT_SENTINEL);
+  if (realKeys.length === 0) {
+    return { models, discoveredByKey };
+  }
+
+  const discoveredLists = await Promise.all(
+    realKeys.map((k) => getAvailableGeminiModels(k, taskMode).catch(() => [] as string[]))
+  );
+  const unionDiscovered: string[] = [];
+  realKeys.forEach((k, idx) => {
+    const list = discoveredLists[idx] || [];
+    if (list.length > 0) {
+      discoveredByKey.set(k, list);
+      list.forEach((m) => {
+        if (!unionDiscovered.includes(m)) unionDiscovered.push(m);
+      });
+    }
+  });
+  if (unionDiscovered.length > 0) {
+    models = mergeDiscoveredWithConfiguredChain(
+      unionDiscovered,
+      baseChain
+    ) as GeminiModelCandidate[];
+  }
+
+  return { models, discoveredByKey };
+}
+
+function recordFailedAttemptCooldownAndTrace(params: {
+  attemptTrace: GeminiAttemptTrace[];
+  authFailedKeys: Set<string>;
+  keyModelSkipSet: Set<string>;
+  currentKey: string;
+  keyIndex: number;
+  model: string;
+  error: unknown;
+}): { kind: GeminiAttemptFailureKind; detail: GoogleErrorDetail; rawMsg: string } {
+  const { kind, detail, rawMsg } = classifyGeminiAttemptFailure(params.error);
+  const isRealKey = params.currentKey !== DIRECT_AI_CLIENT_SENTINEL;
+  const keyMask = isRealKey
+    ? maskGeminiApiKey(params.currentKey) || `Key#${params.keyIndex + 1}`
+    : 'ClientAI';
+
+  params.attemptTrace.push({
+    key: params.currentKey,
+    keyMask,
+    model: params.model,
+    kind,
+    detail,
+    rawError: params.error,
+  });
+
+  if (!isRealKey) {
+    return { kind, detail, rawMsg };
+  }
+
+  if (kind === 'auth') {
+    params.authFailedKeys.add(params.currentKey);
+    markKeyCooldown(params.currentKey, 'auth', Date.now(), detail.displayText);
+  } else if (kind === 'zero_limit' || kind === 'not_found') {
+    // Model không cấp hạn mức (limit: 0) hoặc 404 -> KHÔNG khóa cả Key sang PerDay
+    params.keyModelSkipSet.add(`${params.currentKey}::${params.model}`);
+  } else if (kind === 'per_day') {
+    markKeyCooldown(params.currentKey, 'per_day', Date.now(), detail.displayText);
+  } else if (kind === 'overload') {
+    markKeyCooldown(params.currentKey, 'overload', Date.now(), detail.displayText);
+  } else if (kind === 'rate_limit') {
+    markKeyCooldown(params.currentKey, 'per_minute', Date.now(), detail.displayText);
+  }
+
+  return { kind, detail, rawMsg };
+}
+
+function reconcileFalsePerDayCooldowns(
+  orderedActiveKeys: string[],
+  attemptTrace: GeminiAttemptTrace[]
+): void {
+  for (const key of orderedActiveKeys) {
+    if (key === DIRECT_AI_CLIENT_SENTINEL) continue;
+    const traces = attemptTrace.filter((t) => t.key === key);
+    if (traces.length === 0) continue;
+
+    const currentEntry = cooldownKeys.get(key);
+    if (currentEntry?.reason !== 'per_day') continue;
+
+    // Nếu trên model khác cùng lượt gọi, key này không bị PerDay thực (VD: chỉ limit: 0, 503, RPM hoặc 404) -> hạ cấp cooldown
+    const nonPerDay = traces.find((t) => t.kind !== 'per_day');
+    if (nonPerDay) {
+      if (nonPerDay.kind === 'rate_limit') {
+        markKeyCooldown(key, 'per_minute', Date.now(), nonPerDay.detail.displayText);
+      } else if (nonPerDay.kind === 'overload') {
+        markKeyCooldown(key, 'overload', Date.now(), nonPerDay.detail.displayText);
+      } else if (nonPerDay.kind === 'auth') {
+        markKeyCooldown(key, 'auth', Date.now(), nonPerDay.detail.displayText);
+      } else {
+        clearKeyCooldown(key);
+      }
+    }
+  }
+}
+
+function formatAttemptTraceSummary(
+  attemptTrace: GeminiAttemptTrace[],
+  orderedActiveKeys: string[]
+): string {
+  const keyNumberByKey = new Map<string, number>();
+  orderedActiveKeys.forEach((k, idx) => keyNumberByKey.set(k, idx + 1));
+
+  const latestPerPair = new Map<string, GeminiAttemptTrace>();
+  for (const trace of attemptTrace) {
+    latestPerPair.set(`${trace.key}::${trace.model}`, trace);
+  }
+
+  const lines: string[] = [];
+  for (const trace of Array.from(latestPerPair.values()).slice(0, 8)) {
+    const keyNum = keyNumberByKey.get(trace.key) || 1;
+    const detailText = trace.detail.displayText || extractGeminiRawErrorText(trace.rawError) || 'Lỗi không xác định';
+    lines.push(`Key #${keyNum} (${trace.keyMask}) [${trace.model}]: ${detailText}`);
+  }
+  return lines.join(' | ');
+}
+
+function buildMultiKeyFailureError(params: {
+  attemptTrace: GeminiAttemptTrace[];
+  authFailedKeys: Set<string>;
+  orderedActiveKeys: string[];
+  allKeys: string[];
+  lastError: unknown;
+  fallbackMessage?: string;
+}): GeminiApiError {
+  const { attemptTrace, authFailedKeys, orderedActiveKeys, allKeys, lastError } = params;
+  if (lastError instanceof GeminiApiError) {
+    const formatted = formatUserFriendlyGeminiError(lastError, {
+      fallbackMessage: params.fallbackMessage,
+    });
+    return new GeminiApiError(formatted.message, formatted.status, formatted.code);
+  }
+
+  const realKeyCount =
+    allKeys.filter((k) => k !== DIRECT_AI_CLIENT_SENTINEL).length || 1;
+  const traceSummary = formatAttemptTraceSummary(attemptTrace, orderedActiveKeys);
+
+  if (attemptTrace.length === 0) {
+    const friendly = formatUserFriendlyGeminiError(lastError, {
+      allDailyExhausted: false,
+      fallbackMessage: params.fallbackMessage,
+    });
+    return new GeminiApiError(friendly.message, friendly.status, friendly.code);
+  }
+
+  const lastTrace = attemptTrace[attemptTrace.length - 1];
+
+  if (
+    orderedActiveKeys.length > 0 &&
+    authFailedKeys.size >= orderedActiveKeys.length
+  ) {
+    const status = lastTrace.detail.httpStatus === 403 ? 403 : 401;
+    return new GeminiApiError(
+      `Tất cả ${realKeyCount} API Key đều gặp lỗi xác thực/quyền từ Google. Lỗi gốc từ Google: ${traceSummary}`,
+      status,
+      'GEMINI_AUTH_ERROR'
+    );
+  }
+
+  // CHỈ coi là hết hạn mức ngày khi TẤT CẢ key đang hoạt động ĐỀU gặp lỗi PerDay thực (không phải limit: 0) trên MỌI model đã thử
+  const allKeysTruePerDay =
+    orderedActiveKeys.length > 0 &&
+    orderedActiveKeys.every((key) => {
+      const kt = attemptTrace.filter((t) => t.key === key);
+      return kt.length > 0 && kt.every((t) => t.kind === 'per_day');
+    });
+
+  if (allKeysTruePerDay) {
+    return new GeminiApiError(
+      buildAllKeysExhaustedMessage(realKeyCount, false, traceSummary),
+      429,
+      'GEMINI_DAILY_QUOTA_EXHAUSTED'
+    );
+  }
+
+  const hasZeroLimit = attemptTrace.some((t) => t.kind === 'zero_limit');
+  if (
+    hasZeroLimit &&
+    attemptTrace.every((t) => t.kind === 'zero_limit' || t.kind === 'not_found')
+  ) {
+    return new GeminiApiError(
+      `Google báo model bị giới hạn limit: 0 hoặc chưa mở trên ${
+        realKeyCount > 1 ? `${realKeyCount} Key` : 'Key này'
+      }. Lỗi gốc từ Google: ${traceSummary}`,
+      Number.isFinite(lastTrace.detail.httpStatus) ? lastTrace.detail.httpStatus : 429,
+      'GEMINI_MODEL_QUOTA_ZERO'
+    );
+  }
+
+  if (attemptTrace.every((t) => t.kind === 'overload')) {
+    return new GeminiApiError(
+      `Máy chủ Google Gemini đang quá tải trên ${
+        realKeyCount > 1 ? `cả ${realKeyCount} Key` : 'Key này'
+      }. Lỗi gốc từ Google: ${traceSummary}`,
+      503,
+      'GEMINI_OVERLOADED'
+    );
+  }
+
+  if (attemptTrace.every((t) => t.kind === 'rate_limit' || t.kind === 'overload')) {
+    return new GeminiApiError(
+      buildAllKeysExhaustedMessage(realKeyCount, true, traceSummary),
+      429,
+      'GEMINI_RATE_LIMIT'
+    );
+  }
+
+  const codeByKind: Record<GeminiAttemptFailureKind, string> = {
+    auth: 'GEMINI_AUTH_ERROR',
+    zero_limit: 'GEMINI_MODEL_QUOTA_ZERO',
+    per_day: 'GEMINI_RATE_LIMIT',
+    rate_limit: 'GEMINI_RATE_LIMIT',
+    overload: 'GEMINI_OVERLOADED',
+    timeout: 'GEMINI_TIMEOUT',
+    not_found: 'GEMINI_MODEL_NOT_FOUND',
+    other: 'GEMINI_ERROR',
+  };
+
+  const resolvedStatus = Number.isFinite(lastTrace.detail.httpStatus)
+    ? lastTrace.detail.httpStatus
+    : lastTrace.kind === 'timeout'
+    ? 504
+    : lastTrace.kind === 'not_found'
+    ? 404
+    : lastTrace.kind === 'rate_limit'
+    ? 429
+    : 500;
+
+  return new GeminiApiError(
+    `Đã thử ${realKeyCount} Key nhưng Google trả lỗi (${codeByKind[lastTrace.kind]}). Lỗi gốc từ Google: ${traceSummary}`,
+    resolvedStatus,
+    codeByKind[lastTrace.kind]
+  );
+}
+
 function selectActiveKeysForRequest(
   teacherId: string | undefined,
   allKeys: string[],
@@ -251,13 +572,31 @@ function selectActiveKeysForRequest(
     allKeys
   );
   if (orderedActiveKeys.length === 0) {
+    const detailsText = cooldownEntries
+      .map(
+        (c, idx) =>
+          `Key #${idx + 1} (${maskGeminiApiKey(c.key) || '•••'}): ${
+            c.entry.lastErrorDetail || c.entry.statusLabel
+          }`
+      )
+      .join(' | ');
+    const allAuth =
+      cooldownEntries.length > 0 &&
+      cooldownEntries.every((c) => c.entry.reason === 'auth');
+    if (allAuth) {
+      throw new GeminiApiError(
+        `Tất cả ${allKeys.length} API Key đều đang bị lỗi xác thực/quyền truy cập. Lỗi gốc từ Google: ${detailsText}`,
+        401,
+        'GEMINI_AUTH_ERROR'
+      );
+    }
     const perMinuteOnly =
       cooldownEntries.length > 0 &&
       cooldownEntries.every(
         (c) => c.entry.reason === 'per_minute' || c.entry.reason === 'overload'
       );
     throw new GeminiApiError(
-      buildAllKeysExhaustedMessage(allKeys.length, perMinuteOnly),
+      buildAllKeysExhaustedMessage(allKeys.length, perMinuteOnly, detailsText),
       429,
       perMinuteOnly ? 'GEMINI_RATE_LIMIT' : 'GEMINI_DAILY_QUOTA_EXHAUSTED'
     );
@@ -321,9 +660,10 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   }
 
   let lastError: unknown = null;
-  let sawPerDayQuota = false;
   let stopModelChain = false;
+  const attemptTrace: GeminiAttemptTrace[] = [];
   const authFailedKeys = new Set<string>();
+  const keyModelSkipSet = new Set<string>();
   const baseModels: readonly GeminiModelCandidate[] = params.modelChain?.length
     ? params.modelChain
     : GEMINI_FREE_MODEL_CHAIN;
@@ -333,19 +673,11 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     ? 'deep'
     : 'fast';
 
-  let models: GeminiModelCandidate[] = Array.from(baseModels);
-  if (orderedActiveKeys[0] && orderedActiveKeys[0] !== DIRECT_AI_CLIENT_SENTINEL) {
-    const discovered = await getAvailableGeminiModels(
-      orderedActiveKeys[0],
-      inferredTaskMode
-    ).catch(() => []);
-    if (discovered.length > 0) {
-      models = mergeDiscoveredWithConfiguredChain(
-        discovered,
-        baseModels
-      ) as GeminiModelCandidate[];
-    }
-  }
+  const { models, discoveredByKey } = await discoverModelsAcrossKeys(
+    orderedActiveKeys,
+    baseModels,
+    inferredTaskMode
+  );
 
   const deadlineAt = Date.now() + (params.totalBudgetMs ?? 52_000);
   const perMinuteDelayMs = params.overloadRetryDelayMs ?? 3_500;
@@ -368,8 +700,18 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       : undefined;
     const isLastModel = i === models.length - 1;
 
-    const candidateKeys = orderedActiveKeys.filter((k) => !authFailedKeys.has(k));
-    if (candidateKeys.length === 0) break;
+    const candidateKeys = orderedActiveKeys.filter((k) => {
+      if (authFailedKeys.has(k)) return false;
+      if (keyModelSkipSet.has(`${k}::${model}`)) return false;
+      const keyDiscovered = discoveredByKey.get(k);
+      if (keyDiscovered && keyDiscovered.length > 0 && !keyDiscovered.includes(model)) {
+        return false;
+      }
+      return true;
+    });
+    if (candidateKeys.length === 0) continue;
+
+    let nonFallbackableCount = 0;
 
     for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
       const currentKey = candidateKeys[kIdx];
@@ -398,12 +740,13 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
         overallMs
       );
-      let firstChunkTimer: ReturnType<typeof setTimeout> | null = !isLastModel
-        ? setTimeout(
-            () => controller.abort(new Error(`First chunk timeout on ${model}`)),
-            Math.min(overallMs, firstChunkLimit)
-          )
-        : null;
+      let firstChunkTimer: ReturnType<typeof setTimeout> | null =
+        !isLastModel || !isLastKey
+          ? setTimeout(
+              () => controller.abort(new Error(`First chunk timeout on ${model}`)),
+              Math.min(overallMs, firstChunkLimit)
+            )
+          : null;
 
       const clearTimers = () => {
         clearTimeout(overallTimer);
@@ -520,34 +863,30 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         return { data, modelUsed: usedLabel };
       } catch (error) {
         lastError = error;
-        const errMsg = extractGeminiRawErrorText(error);
-        console.warn(`[Gemini AI] Lỗi model ${model} (Key ${kIdx + 1}/${candidateKeys.length}):`, errMsg.slice(0, 220));
+        const { kind, detail } = recordFailedAttemptCooldownAndTrace({
+          attemptTrace,
+          authFailedKeys,
+          keyModelSkipSet,
+          currentKey,
+          keyIndex: kIdx,
+          model,
+          error,
+        });
+        console.warn(
+          `[Gemini AI] Lỗi model ${model} (Key ${kIdx + 1}/${candidateKeys.length}, kind=${kind}):`,
+          detail.displayText || extractGeminiRawErrorText(error).slice(0, 220)
+        );
 
-        if (isAuthErrorMessage(errMsg, error)) {
-          authFailedKeys.add(currentKey);
-          if (isRealKey) markKeyCooldown(currentKey, 'auth');
-          if (!isLastKey) continue; // Nhảy ngay sang key kế tiếp (< 0.5s)
-          break;
+        if (!shouldFallbackModel(error) && kind !== 'auth') {
+          nonFallbackableCount += 1;
         }
 
-        if (isPerDayQuotaErrorMessage(errMsg)) {
-          sawPerDayQuota = true;
-          if (isRealKey) markKeyCooldown(currentKey, 'per_day');
-          if (!isLastKey) continue; // Nhảy ngay sang key kế tiếp (< 0.5s)
-          break;
+        // Luôn xoay vòng sang key kế tiếp nếu còn key chưa thử trên model hiện tại
+        if (!isLastKey) {
+          continue;
         }
 
-        if (
-          isRateLimitOrOverloadMessage(errMsg) &&
-          !isModelNotFoundOrDeprecatedError(errMsg, error)
-        ) {
-          const is503 =
-            errMsg.includes('503') || /unavailable|overloaded|high demand/i.test(errMsg);
-          if (isRealKey) markKeyCooldown(currentKey, is503 ? 'overload' : 'per_minute');
-          if (!isLastKey) {
-            // Có key dự phòng -> nhảy ngay sang key kế tiếp (< 0.5s), không chờ vô ích
-            continue;
-          }
+        if (kind === 'rate_limit' || kind === 'overload') {
           const msLeft = deadlineAt - Date.now();
           if (
             !isLastModel &&
@@ -560,16 +899,8 @@ export async function generateStructuredJsonWithFallback<T>(params: {
           break;
         }
 
-        const isTransientNetErr =
-          isTimeoutErrorMessage(errMsg) ||
-          /fetch\s*failed|econnreset|etimedout|socket\s*hang\s*up|network/i.test(errMsg);
-        if (isTransientNetErr && !isLastKey) {
-          continue;
-        }
-
-        if (!shouldFallbackModel(error)) {
+        if (nonFallbackableCount >= candidateKeys.length) {
           stopModelChain = true;
-          break;
         }
         break;
       } finally {
@@ -582,34 +913,16 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     }
   }
 
-  if (lastError instanceof GeminiApiError) {
-    throw lastError;
-  }
+  reconcileFalsePerDayCooldowns(orderedActiveKeys, attemptTrace);
 
-  const finalRawMsg = extractGeminiRawErrorText(lastError);
-  if (
-    orderedActiveKeys.length > 0 &&
-    authFailedKeys.size >= orderedActiveKeys.length
-  ) {
-    const authErr = formatUserFriendlyGeminiError(lastError);
-    throw new GeminiApiError(authErr.message, 401, authErr.code);
-  }
-  const allDailyExhausted =
-    sawPerDayQuota &&
-    (isPerDayQuotaErrorMessage(finalRawMsg) || isRateLimitOrOverloadMessage(finalRawMsg));
-  if (allDailyExhausted) {
-    const realCount = allKeys.filter((k) => k !== DIRECT_AI_CLIENT_SENTINEL).length || 1;
-    throw new GeminiApiError(
-      buildAllKeysExhaustedMessage(realCount, false),
-      429,
-      'GEMINI_DAILY_QUOTA_EXHAUSTED'
-    );
-  }
-  const friendly = formatUserFriendlyGeminiError(lastError, {
-    allDailyExhausted: false,
+  throw buildMultiKeyFailureError({
+    attemptTrace,
+    authFailedKeys,
+    orderedActiveKeys,
+    allKeys,
+    lastError,
     fallbackMessage: 'Không thể nhận phản hồi từ Gemini AI. Vui lòng thử lại sau ít giây.',
   });
-  throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
 }
 
 export interface GeminiModelFallbackPayload<TTransformed = GenerateContentResponse> {
@@ -714,46 +1027,22 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
       : 'fast');
 
   // Tự động dò model khả dụng thật trên Google Gemini v1beta/models (cache 10 phút)
-  const discoveredByKey = new Map<string, string[]>();
-  let models: GeminiModelCandidate[] = Array.from(baseChain);
-
-  if (!options?.skipAutoDiscovery) {
-    const realKeysToDiscover = orderedActiveKeys.filter(
-      (k) => k !== DIRECT_AI_CLIENT_SENTINEL
-    );
-    if (realKeysToDiscover.length > 0) {
-      const discoveredLists = await Promise.all(
-        realKeysToDiscover.map((k) =>
-          getAvailableGeminiModels(k, resolvedTaskMode).catch(() => [] as string[])
-        )
-      );
-      const unionDiscovered: string[] = [];
-      realKeysToDiscover.forEach((k, idx) => {
-        const list = discoveredLists[idx] || [];
-        if (list.length > 0) {
-          discoveredByKey.set(k, list);
-          list.forEach((m) => {
-            if (!unionDiscovered.includes(m)) unionDiscovered.push(m);
-          });
-        }
-      });
-      if (unionDiscovered.length > 0) {
-        models = mergeDiscoveredWithConfiguredChain(
-          unionDiscovered,
-          baseChain
-        ) as GeminiModelCandidate[];
-      }
-    }
-  }
+  const { models, discoveredByKey } = await discoverModelsAcrossKeys(
+    orderedActiveKeys,
+    baseChain,
+    resolvedTaskMode,
+    options?.skipAutoDiscovery
+  );
 
   const deadlineAt = Date.now() + (payload.totalBudgetMs ?? 55_000);
   const perMinuteDelayMs = payload.perMinuteDelayMs ?? 3_500;
 
-  let sawPerDay = false;
+  const attemptTrace: GeminiAttemptTrace[] = [];
+  const authFailedKeys = new Set<string>();
+  const keyModelSkipSet = new Set<string>();
   let stopSmartModelChain = false;
   let lastError: unknown = null;
   let retriedSingleKeyPerMinute = false;
-  const authFailedKeys = new Set<string>();
 
   for (let i = 0; i < models.length; i += 1) {
     const candidate = models[i];
@@ -763,6 +1052,7 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
 
     const candidateKeys = orderedActiveKeys.filter((k) => {
       if (authFailedKeys.has(k)) return false;
+      if (keyModelSkipSet.has(`${k}::${model}`)) return false;
       const keyDiscovered = discoveredByKey.get(k);
       if (keyDiscovered && keyDiscovered.length > 0 && !keyDiscovered.includes(model)) {
         return false;
@@ -770,6 +1060,8 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
       return true;
     });
     if (candidateKeys.length === 0) continue;
+
+    let nonFallbackableCount = 0;
 
     for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
       const currentKey = candidateKeys[kIdx];
@@ -866,7 +1158,7 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
               modelUsed: candidateObj?.label || model,
               rawModel: model,
               attemptIndex: i,
-              fallbackFromDailyQuota: sawPerDay,
+              fallbackFromDailyQuota: attemptTrace.some((t) => t.kind === 'per_day'),
               keyIndexUsed: kIdx,
             };
           } finally {
@@ -918,43 +1210,31 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
         return await runSingleAttempt(computeTimeoutMs(remainingMs));
       } catch (err) {
         lastError = err;
-        const rawMsg = extractGeminiRawErrorText(err);
+        const { kind, detail } = recordFailedAttemptCooldownAndTrace({
+          attemptTrace,
+          authFailedKeys,
+          keyModelSkipSet,
+          currentKey,
+          keyIndex: kIdx,
+          model,
+          error: err,
+        });
         console.warn(
-          `[Gemini Smart] Lỗi ${model} (Key ${kIdx + 1}/${candidateKeys.length}):`,
-          rawMsg.slice(0, 240)
+          `[Gemini Smart] Lỗi ${model} (Key ${kIdx + 1}/${candidateKeys.length}, kind=${kind}):`,
+          detail.displayText || extractGeminiRawErrorText(err).slice(0, 240)
         );
 
-        // 1. Lỗi xác thực / 403 -> đưa vào cooldown 1 giờ và nhảy ngay sang key kế tiếp (< 0.5s)
-        if (isAuthErrorMessage(rawMsg, err)) {
-          authFailedKeys.add(currentKey);
-          if (isRealKey) markKeyCooldown(currentKey, 'auth');
-          if (!isLastKey) continue;
-          break;
+        if (!shouldFallbackModel(err) && kind !== 'auth') {
+          nonFallbackableCount += 1;
         }
 
-        // 2. Lỗi 429 "PerDay" -> đưa key vào cooldown 1 giờ và nhảy ngay sang key kế tiếp (hoặc model kế tiếp) trong < 0.5s
-        if (isPerDayQuotaErrorMessage(rawMsg)) {
-          sawPerDay = true;
-          if (isRealKey) markKeyCooldown(currentKey, 'per_day');
-          if (!isLastKey) continue;
-          break;
+        // Luôn xoay sang key kế tiếp nếu vẫn còn key chưa thử trên model hiện tại (< 0.5s)
+        if (!isLastKey) {
+          continue;
         }
 
-        // 3. Lỗi 429 "PerMinute" hoặc 503 overload -> đưa key vào cooldown 60s
-        if (
-          isRateLimitOrOverloadMessage(rawMsg) &&
-          !isModelNotFoundOrDeprecatedError(rawMsg, err)
-        ) {
-          const is503 =
-            rawMsg.includes('503') || /unavailable|overloaded|high demand/i.test(rawMsg);
-          if (isRealKey) markKeyCooldown(currentKey, is503 ? 'overload' : 'per_minute');
-
-          // Nếu còn key hoạt động khác -> nhảy ngay sang key kế tiếp (< 0.5s), không cần chờ 4s!
-          if (!isLastKey) {
-            continue;
-          }
-
-          // Nếu chỉ có 1 key duy nhất trên model đầu -> chờ 4s thử lại 1 lần trước khi hạ model
+        // Nếu chỉ có 1 key duy nhất bị 429 RPM / 503 overload trên model đầu -> chờ ngắn 3.5s thử lại 1 lần trước khi hạ model
+        if (kind === 'rate_limit' || kind === 'overload') {
           const msLeft = deadlineAt - Date.now();
           const allowSameRetry =
             candidateKeys.length === 1 &&
@@ -972,25 +1252,26 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
               return await runSingleAttempt(Math.min(retryBudget, 18_000));
             } catch (retryErr) {
               lastError = retryErr;
-              const retryMsg = extractGeminiRawErrorText(retryErr);
-              console.warn(`[Gemini Smart] Retry ${model} thất bại:`, retryMsg.slice(0, 220));
-              if (isAuthErrorMessage(retryMsg, retryErr)) {
-                authFailedKeys.add(currentKey);
-                if (isRealKey) markKeyCooldown(currentKey, 'auth');
-                break;
-              }
-              if (isPerDayQuotaErrorMessage(retryMsg)) {
-                sawPerDay = true;
-                if (isRealKey) markKeyCooldown(currentKey, 'per_day');
-              }
+              const retryOutcome = recordFailedAttemptCooldownAndTrace({
+                attemptTrace,
+                authFailedKeys,
+                keyModelSkipSet,
+                currentKey,
+                keyIndex: kIdx,
+                model,
+                error: retryErr,
+              });
+              console.warn(
+                `[Gemini Smart] Retry ${model} thất bại (${retryOutcome.kind}):`,
+                retryOutcome.detail.displayText.slice(0, 220)
+              );
             }
           }
           break;
         }
 
-        if (!shouldFallbackModel(err)) {
+        if (nonFallbackableCount >= candidateKeys.length) {
           stopSmartModelChain = true;
-          break;
         }
         break;
       }
@@ -1001,45 +1282,15 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     }
   }
 
-  if (lastError instanceof GeminiApiError) {
-    const friendly = formatUserFriendlyGeminiError(lastError, {
-      allDailyExhausted: sawPerDay && lastError.status === 429,
-    });
-    throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
-  }
+  reconcileFalsePerDayCooldowns(orderedActiveKeys, attemptTrace);
 
-  if (
-    orderedActiveKeys.length > 0 &&
-    authFailedKeys.size >= orderedActiveKeys.length
-  ) {
-    const authErr = formatUserFriendlyGeminiError(lastError);
-    throw new GeminiApiError(authErr.message, 401, authErr.code);
-  }
-
-  const finalRawMsg = extractGeminiRawErrorText(lastError);
-  const allDailyExhausted =
-    sawPerDay &&
-    (isPerDayQuotaErrorMessage(finalRawMsg) || isRateLimitOrOverloadMessage(finalRawMsg));
-  const realKeyCount = allKeys.filter((k) => k !== DIRECT_AI_CLIENT_SENTINEL).length || 1;
-
-  if (allDailyExhausted) {
-    throw new GeminiApiError(
-      buildAllKeysExhaustedMessage(realKeyCount, false),
-      429,
-      'GEMINI_DAILY_QUOTA_EXHAUSTED'
-    );
-  }
-
-  if (isRateLimitOrOverloadMessage(finalRawMsg) && realKeyCount > 1) {
-    throw new GeminiApiError(
-      buildAllKeysExhaustedMessage(realKeyCount, true),
-      429,
-      'GEMINI_RATE_LIMIT'
-    );
-  }
-
-  const friendly = formatUserFriendlyGeminiError(lastError, { allDailyExhausted: false });
-  throw new GeminiApiError(friendly.message, friendly.status, friendly.code);
+  throw buildMultiKeyFailureError({
+    attemptTrace,
+    authFailedKeys,
+    orderedActiveKeys,
+    allKeys,
+    lastError,
+  });
 }
 
 /**
@@ -2640,7 +2891,9 @@ export function detectSmartDifficultyRouting(
     return {
       useDeepReasoning: true,
       reasons,
-      modelChain: GEMINI_DEEP_REASONING_CHAIN,
+      modelChain: input.forceDeepReasoning
+        ? GEMINI_DEEP_REASONING_CHAIN
+        : GEMINI_STANDARD_REASONING_CHAIN,
       firstChunkTimeoutMs: 20_000,
       totalBudgetMs: 55_000,
     };
@@ -5224,7 +5477,6 @@ function getAuditModelChain(
   const isStem = subjectUsesPythonCodeExecution(subject);
   if (isStem && expectedLevel === 'VDC') {
     return [
-      { model: 'gemini-2.5-pro', thinkingBudget: 4096 },
       { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
       'gemini-2.5-flash-lite',
     ];
@@ -5977,7 +6229,7 @@ ${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
 
   const draftChain: readonly GeminiModelCandidate[] =
     expectedLevel === 'VDC' && subjectUsesPythonCodeExecution(resolvedSubject)
-      ? GEMINI_DEEP_REASONING_CHAIN
+      ? GEMINI_STANDARD_REASONING_CHAIN
       : GEMINI_MATRIX_MODEL_CHAIN;
 
   const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
@@ -6296,7 +6548,7 @@ ${getSectionJsonTemplate(params.part, false, false, resolvedSubject)}`;
   const hasVdc = slots.some((s) => s.cognitiveLevel === 'VDC');
   const draftChain: readonly GeminiModelCandidate[] =
     hasVdc && subjectUsesPythonCodeExecution(resolvedSubject) && slots.length <= 3
-      ? GEMINI_DEEP_REASONING_CHAIN
+      ? GEMINI_STANDARD_REASONING_CHAIN
       : GEMINI_MATRIX_MODEL_CHAIN;
 
   const { data: rawBatch, modelUsed } = await generateStructuredJsonWithFallback<
@@ -7448,15 +7700,15 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
 
 const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
   {
-    model: 'gemini-2.5-pro',
+    model: 'gemini-2.5-flash',
     useCodeExecution: true,
-    label: 'gemini-2.5-pro (Python)',
+    label: 'gemini-2.5-flash (Python)',
     allowPerMinuteRetry: true,
   },
   {
     model: 'gemini-2.5-flash',
-    useCodeExecution: true,
-    label: 'gemini-2.5-flash (Python)',
+    useCodeExecution: false,
+    label: 'gemini-2.5-flash (Vision)',
   },
   {
     model: 'gemini-2.5-flash-lite',
