@@ -24,12 +24,16 @@ import {
 } from './matrix7991';
 import type { ExamSubject } from './subjects';
 
+export type MatrixDocxPageOrientation = 'portrait' | 'landscape';
+
+export interface GenerateMatrix7991DocxOptions {
+  orientation?: MatrixDocxPageOrientation;
+}
+
 const FONT_NAME = 'Times New Roman';
-const LANDSCAPE_WIDTH_MM = 297;
-const LANDSCAPE_HEIGHT_MM = 210;
-const MARGIN_TB_MM = 14;
-const MARGIN_LR_MM = 15;
-const USABLE_WIDTH_TWIPS = convertMillimetersToTwip(LANDSCAPE_WIDTH_MM - MARGIN_LR_MM * 2); // 267mm
+const A4_SHORT_MM = 210;
+const A4_LONG_MM = 297;
+const MARGIN_TWIPS = 720; // 0.5 inch (~1.27cm) mỗi cạnh cho bảng A4 rộng rãi, gọn chuẩn
 
 const THIN_BORDER = {
   style: BorderStyle.SINGLE,
@@ -65,22 +69,84 @@ interface ActiveFormatColumnSpec {
   headerLabel: string;
 }
 
+interface PageLayoutGeometry {
+  orientation: MatrixDocxPageOrientation;
+  pageWidthTwips: number;
+  pageHeightTwips: number;
+  usableWidthTwips: number;
+  cellMargins: { top: number; bottom: number; left: number; right: number };
+  typo: {
+    headerMain: number; // half-points (16 = 8pt, 17 = 8.5pt)
+    headerSub: number; // 15 = 7.5pt, 16 = 8pt
+    headerLevel: number; // 15 = 7.5pt, 16 = 8pt
+    bodyText: number; // 16 = 8pt, 17 = 8.5pt
+    bodyNumber: number; // 16 = 8pt, 17 = 8.5pt
+    codeSub: number; // 15 = 7.5pt, 16 = 8pt
+    footer: number; // 16 = 8pt, 17 = 8.5pt
+    docTitle: number;
+    docMeta: number;
+    docNote: number;
+  };
+}
+
+function getPageGeometry(orientation: MatrixDocxPageOrientation): PageLayoutGeometry {
+  const isPortrait = orientation === 'portrait';
+  const pageWidthTwips = convertMillimetersToTwip(isPortrait ? A4_SHORT_MM : A4_LONG_MM);
+  const pageHeightTwips = convertMillimetersToTwip(isPortrait ? A4_LONG_MM : A4_SHORT_MM);
+  const usableWidthTwips = pageWidthTwips - MARGIN_TWIPS * 2;
+
+  return {
+    orientation,
+    pageWidthTwips,
+    pageHeightTwips,
+    usableWidthTwips,
+    cellMargins: isPortrait
+      ? { top: 36, bottom: 36, left: 40, right: 40 }
+      : { top: 44, bottom: 44, left: 48, right: 48 },
+    typo: isPortrait
+      ? {
+          headerMain: 16, // 8pt bold
+          headerSub: 15, // 7.5pt bold
+          headerLevel: 15, // 7.5pt bold
+          bodyText: 16, // 8pt
+          bodyNumber: 16, // 8pt
+          codeSub: 15, // 7.5pt
+          footer: 16, // 8pt
+          docTitle: 24, // 12pt
+          docMeta: 19, // 9.5pt
+          docNote: 17, // 8.5pt
+        }
+      : {
+          headerMain: 17, // 8.5pt bold
+          headerSub: 16, // 8pt bold
+          headerLevel: 16, // 8pt bold
+          bodyText: 17, // 8.5pt
+          bodyNumber: 17, // 8.5pt
+          codeSub: 16, // 8pt
+          footer: 17, // 8.5pt
+          docTitle: 26, // 13pt
+          docMeta: 20, // 10pt
+          docNote: 18, // 9pt
+        },
+  };
+}
+
 function getActiveFormatColumns(doc: Matrix7991Document): ActiveFormatColumnSpec[] {
   const list: ActiveFormatColumnSpec[] = [];
   if (doc.enabledFormats.mc) {
-    list.push({ key: 'mc', shortLabel: 'Nhiều lựa chọn', headerLabel: 'TNKQ Nhiều lựa chọn' });
+    list.push({ key: 'mc', shortLabel: 'Nhiều lựa chọn', headerLabel: 'Nhiều lựa chọn' });
   }
   if (doc.enabledFormats.tf) {
-    list.push({ key: 'tf', shortLabel: 'Đúng – Sai', headerLabel: 'TNKQ Đúng – Sai' });
+    list.push({ key: 'tf', shortLabel: 'Đúng – Sai', headerLabel: 'Đúng – Sai' });
   }
   if (doc.enabledFormats.sa) {
-    list.push({ key: 'sa', shortLabel: 'Trả lời ngắn', headerLabel: 'TNKQ Trả lời ngắn' });
+    list.push({ key: 'sa', shortLabel: 'Trả lời ngắn', headerLabel: 'Trả lời ngắn' });
   }
   if (doc.enabledFormats.es) {
     list.push({ key: 'es', shortLabel: 'Tự luận', headerLabel: 'Tự luận' });
   }
   if (list.length === 0) {
-    list.push({ key: 'mc', shortLabel: 'Nhiều lựa chọn', headerLabel: 'TNKQ Nhiều lựa chọn' });
+    list.push({ key: 'mc', shortLabel: 'Nhiều lựa chọn', headerLabel: 'Nhiều lựa chọn' });
   }
   return list;
 }
@@ -92,7 +158,7 @@ function run(
   return new TextRun({
     text,
     font: FONT_NAME,
-    size: opts?.size ?? 20, // 10pt mặc định cho bảng ngang nhiều cột
+    size: opts?.size ?? 17,
     bold: opts?.bold,
     italics: opts?.italics,
     color: opts?.color ?? '000000',
@@ -105,14 +171,15 @@ function cellParagraph(
     alignment?: (typeof AlignmentType)[keyof typeof AlignmentType];
     before?: number;
     after?: number;
+    line?: number;
   }
 ): Paragraph {
   return new Paragraph({
     alignment: opts?.alignment ?? AlignmentType.CENTER,
     spacing: {
-      before: opts?.before ?? 20,
-      after: opts?.after ?? 20,
-      line: 252, // 1.05x line spacing cho gọn trang
+      before: opts?.before ?? 12,
+      after: opts?.after ?? 12,
+      line: opts?.line ?? 240, // 1.0x compact spacing giúp dàn trang dọc sạch sẽ
       lineRule: LineRuleType.AUTO,
     },
     children,
@@ -122,6 +189,7 @@ function cellParagraph(
 function makeCell(params: {
   children: Paragraph[];
   widthTwips: number;
+  margins: { top: number; bottom: number; left: number; right: number };
   columnSpan?: number;
   verticalMerge?: (typeof VerticalMergeType)[keyof typeof VerticalMergeType];
   fill?: string;
@@ -133,7 +201,7 @@ function makeCell(params: {
     ...(params.verticalMerge ? { verticalMerge: params.verticalMerge } : {}),
     verticalAlign: params.verticalAlign ?? 'center',
     borders: CELL_BORDERS,
-    margins: { top: 45, bottom: 45, left: 60, right: 60 },
+    margins: params.margins,
     ...(params.fill ? { shading: { fill: params.fill } } : {}),
     children: params.children,
   });
@@ -147,48 +215,136 @@ function makeMergedWidth(widths: number[], startCol: number, span: number): numb
   return total;
 }
 
-function allocateGridWidths(fixedLeft: number[], dynamicColsCount: number, fixedRight: number[]): number[] {
-  const usedFixed = [...fixedLeft, ...fixedRight].reduce((s, w) => s + w, 0);
-  const remaining = Math.max(2000, USABLE_WIDTH_TWIPS - usedFixed);
-  const perDyn = Math.floor(remaining / Math.max(1, dynamicColsCount));
-  const dyn = Array.from({ length: dynamicColsCount }, () => perDyn);
-  const exactRemainder = remaining - perDyn * dynamicColsCount;
-  if (dyn.length > 0 && exactRemainder !== 0) {
-    dyn[dyn.length - 1] += exactRemainder;
-  }
-  return [...fixedLeft, ...dyn, ...fixedRight];
+/**
+ * Khóa tổng độ rộng tất cả các cột cộng lại khớp 100% đến từng twip với vùng in khả dụng A4.
+ */
+function reconcileExactWidths(widths: number[], usableWidthTwips: number, adjustIdx: number): number[] {
+  const safe = widths.map((w) => Math.max(280, Math.round(w)));
+  const currentSum = safe.reduce((acc, w) => acc + w, 0);
+  const diff = usableWidthTwips - currentSum;
+  const idx = Math.max(0, Math.min(safe.length - 1, adjustIdx));
+  safe[idx] = Math.max(280, safe[idx] + diff);
+  return safe;
 }
 
-function extractCodesForSpecCell(
-  doc: Matrix7991Document
-): Map<string, string> {
-  // Tạo mã câu + mã năng lực chi tiết theo từng [unitId, formatKey, level] phục vụ Bảng 2
+function allocateTable1Widths(
+  geom: PageLayoutGeometry,
+  activeFormatsCount: number
+): number[] {
+  const isPortrait = geom.orientation === 'portrait';
+  const dynCount = activeFormatsCount * 3;
+  const sumLevelCols = 3; // Biết | Hiểu | Vận dụng cho Tổng số lệnh hỏi
+  const narrowColsTotal = dynCount + sumLevelCols;
+
+  const ttWidth = isPortrait ? 330 : 420;
+  const rightWidths = isPortrait ? [560, 580, 540] : [660, 680, 620];
+  const rightSum = rightWidths.reduce((s, w) => s + w, 0);
+
+  let perNarrow: number;
+  if (isPortrait) {
+    if (narrowColsTotal >= 15) perNarrow = 360;
+    else if (narrowColsTotal >= 12) perNarrow = 400;
+    else if (narrowColsTotal >= 9) perNarrow = 440;
+    else perNarrow = 490;
+  } else {
+    if (narrowColsTotal >= 15) perNarrow = 440;
+    else if (narrowColsTotal >= 12) perNarrow = 510;
+    else if (narrowColsTotal >= 9) perNarrow = 580;
+    else perNarrow = 660;
+  }
+
+  const narrowSum = narrowColsTotal * perNarrow;
+  const textBudget = Math.max(1800, geom.usableWidthTwips - ttWidth - narrowSum - rightSum);
+  const chapterWidth = Math.round(textBudget * 0.42);
+  const unitWidth = textBudget - chapterWidth;
+
+  const rawWidths = [
+    ttWidth,
+    chapterWidth,
+    unitWidth,
+    ...Array.from({ length: narrowColsTotal }, () => perNarrow),
+    ...rightWidths,
+  ];
+  return reconcileExactWidths(rawWidths, geom.usableWidthTwips, 2);
+}
+
+function allocateTable2Widths(
+  geom: PageLayoutGeometry,
+  activeFormatsCount: number
+): number[] {
+  const isPortrait = geom.orientation === 'portrait';
+  const dynCount = activeFormatsCount * 3;
+  const ttWidth = isPortrait ? 330 : 420;
+
+  let perDyn: number;
+  if (isPortrait) {
+    if (dynCount >= 12) perDyn = 405;
+    else if (dynCount >= 9) perDyn = 460;
+    else if (dynCount >= 6) perDyn = 530;
+    else perDyn = 620;
+  } else {
+    if (dynCount >= 12) perDyn = 520;
+    else if (dynCount >= 9) perDyn = 610;
+    else if (dynCount >= 6) perDyn = 700;
+    else perDyn = 840;
+  }
+
+  const dynSum = dynCount * perDyn;
+  const textBudget = Math.max(3000, geom.usableWidthTwips - ttWidth - dynSum);
+  const chapterWidth = Math.round(textBudget * 0.19);
+  const unitWidth = Math.round(textBudget * 0.25);
+  const yccdWidth = textBudget - chapterWidth - unitWidth;
+
+  const rawWidths = [
+    ttWidth,
+    chapterWidth,
+    unitWidth,
+    yccdWidth,
+    ...Array.from({ length: dynCount }, () => perDyn),
+  ];
+  return reconcileExactWidths(rawWidths, geom.usableWidthTwips, 3);
+}
+
+interface SpecCellDisplay {
+  countLabel: string;
+  codeLabel: string;
+}
+
+function extractCodesForSpecCell(doc: Matrix7991Document): Map<string, SpecCellDisplay> {
   const nlList = SUBJECT_COMPETENCY_CODES[doc.subject as ExamSubject] || [];
-  const nlB = nlList[0]?.code || 'NL1';
-  const nlH = nlList[1]?.code || nlB;
-  const nlV = nlList[2]?.code || nlH;
+  const defaultB = nlList[0]?.code || 'NL1';
+  const defaultH = nlList[1]?.code || defaultB;
+  const defaultV = nlList[2]?.code || defaultH;
 
   let mcIdx = 1;
   let tfIdx = 0;
   let saIdx = 1;
   let esIdx = 1;
 
-  const map = new Map<string, string>();
-  const setEntry = (unitId: string, fmt: FormatKey, lvl: 'biet' | 'hieu' | 'vandung', label: string) => {
-    map.set(`${unitId}::${fmt}::${lvl}`, label);
+  const map = new Map<string, SpecCellDisplay>();
+  const setEntry = (
+    unitId: string,
+    fmt: FormatKey,
+    lvl: 'biet' | 'hieu' | 'vandung',
+    countLabel: string,
+    codeLabel: string
+  ) => {
+    map.set(`${unitId}::${fmt}::${lvl}`, { countLabel, codeLabel });
   };
 
-  const fmtRange = (prefix: string, count: number, cur: number, nl: string): [string, number] => {
-    if (count <= 0) return ['', cur];
-    const text =
-      count === 1
-        ? `1 (${prefix}${cur} - ${nl})`
-        : `${count} (${prefix}${cur}–${prefix}${cur + count - 1} - ${nl})`;
-    return [text, cur + count];
+  const fmtRange = (
+    prefix: string,
+    count: number,
+    cur: number,
+    nl: string
+  ): [SpecCellDisplay | null, number] => {
+    if (count <= 0) return [null, cur];
+    const codes = count === 1 ? `${prefix}${cur}` : `${prefix}${cur}–${prefix}${cur + count - 1}`;
+    return [{ countLabel: String(count), codeLabel: `(${codes}, ${nl})` }, cur + count];
   };
 
-  const fmtTf = (count: number, nl: string): string => {
-    if (count <= 0) return '';
+  const fmtTf = (count: number, nl: string): SpecCellDisplay | null => {
+    if (count <= 0) return null;
     const letters = ['a', 'b', 'c', 'd'];
     const byQ = new Map<number, string[]>();
     for (let k = 0; k < count; k += 1) {
@@ -202,50 +358,53 @@ function extractCodesForSpecCell(
     const codeText = Array.from(byQ.entries())
       .map(([qNum, ls]) => `ĐS${qNum}${ls.join(',')}`)
       .join('; ');
-    return `${count} ý (${codeText} - ${nl})`;
+    return { countLabel: `${count} ý`, codeLabel: `(${codeText}, ${nl})` };
   };
 
   for (const ch of doc.chapters) {
     for (const u of ch.units) {
-      const nlCustom = u.spec.competencyCodes?.split(',')[0]?.trim();
-      const bNl = nlCustom || nlB;
-      const hNl = nlH;
-      const vNl = nlV;
+      const parsedCodes = (u.spec.competencyCodes || '')
+        .split(/[,;|]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const bNl = parsedCodes[0] || defaultB;
+      const hNl = parsedCodes[1] || parsedCodes[0] || defaultH;
+      const vNl = parsedCodes[2] || parsedCodes[1] || parsedCodes[0] || defaultV;
 
       if (doc.enabledFormats.mc) {
-        let t: string;
-        [t, mcIdx] = fmtRange('TN', u.mc.biet, mcIdx, bNl);
-        if (t) setEntry(u.id, 'mc', 'biet', t);
-        [t, mcIdx] = fmtRange('TN', u.mc.hieu, mcIdx, hNl);
-        if (t) setEntry(u.id, 'mc', 'hieu', t);
-        [t, mcIdx] = fmtRange('TN', u.mc.vandung, mcIdx, vNl);
-        if (t) setEntry(u.id, 'mc', 'vandung', t);
+        let cell: SpecCellDisplay | null;
+        [cell, mcIdx] = fmtRange('TN', u.mc.biet, mcIdx, bNl);
+        if (cell) setEntry(u.id, 'mc', 'biet', cell.countLabel, cell.codeLabel);
+        [cell, mcIdx] = fmtRange('TN', u.mc.hieu, mcIdx, hNl);
+        if (cell) setEntry(u.id, 'mc', 'hieu', cell.countLabel, cell.codeLabel);
+        [cell, mcIdx] = fmtRange('TN', u.mc.vandung, mcIdx, vNl);
+        if (cell) setEntry(u.id, 'mc', 'vandung', cell.countLabel, cell.codeLabel);
       }
       if (doc.enabledFormats.tf) {
-        const tb = fmtTf(u.tf.biet, bNl);
-        if (tb) setEntry(u.id, 'tf', 'biet', tb);
-        const th = fmtTf(u.tf.hieu, hNl);
-        if (th) setEntry(u.id, 'tf', 'hieu', th);
-        const tv = fmtTf(u.tf.vandung, vNl);
-        if (tv) setEntry(u.id, 'tf', 'vandung', tv);
+        const cb = fmtTf(u.tf.biet, bNl);
+        if (cb) setEntry(u.id, 'tf', 'biet', cb.countLabel, cb.codeLabel);
+        const chCell = fmtTf(u.tf.hieu, hNl);
+        if (chCell) setEntry(u.id, 'tf', 'hieu', chCell.countLabel, chCell.codeLabel);
+        const cv = fmtTf(u.tf.vandung, vNl);
+        if (cv) setEntry(u.id, 'tf', 'vandung', cv.countLabel, cv.codeLabel);
       }
       if (doc.enabledFormats.sa) {
-        let t: string;
-        [t, saIdx] = fmtRange('TLN', u.sa.biet, saIdx, bNl);
-        if (t) setEntry(u.id, 'sa', 'biet', t);
-        [t, saIdx] = fmtRange('TLN', u.sa.hieu, saIdx, hNl);
-        if (t) setEntry(u.id, 'sa', 'hieu', t);
-        [t, saIdx] = fmtRange('TLN', u.sa.vandung, saIdx, vNl);
-        if (t) setEntry(u.id, 'sa', 'vandung', t);
+        let cell: SpecCellDisplay | null;
+        [cell, saIdx] = fmtRange('TLN', u.sa.biet, saIdx, bNl);
+        if (cell) setEntry(u.id, 'sa', 'biet', cell.countLabel, cell.codeLabel);
+        [cell, saIdx] = fmtRange('TLN', u.sa.hieu, saIdx, hNl);
+        if (cell) setEntry(u.id, 'sa', 'hieu', cell.countLabel, cell.codeLabel);
+        [cell, saIdx] = fmtRange('TLN', u.sa.vandung, saIdx, vNl);
+        if (cell) setEntry(u.id, 'sa', 'vandung', cell.countLabel, cell.codeLabel);
       }
       if (doc.enabledFormats.es) {
-        let t: string;
-        [t, esIdx] = fmtRange('TL', u.es.biet, esIdx, bNl);
-        if (t) setEntry(u.id, 'es', 'biet', t);
-        [t, esIdx] = fmtRange('TL', u.es.hieu, esIdx, hNl);
-        if (t) setEntry(u.id, 'es', 'hieu', t);
-        [t, esIdx] = fmtRange('TL', u.es.vandung, esIdx, vNl);
-        if (t) setEntry(u.id, 'es', 'vandung', t);
+        let cell: SpecCellDisplay | null;
+        [cell, esIdx] = fmtRange('TL', u.es.biet, esIdx, bNl);
+        if (cell) setEntry(u.id, 'es', 'biet', cell.countLabel, cell.codeLabel);
+        [cell, esIdx] = fmtRange('TL', u.es.hieu, esIdx, hNl);
+        if (cell) setEntry(u.id, 'es', 'hieu', cell.countLabel, cell.codeLabel);
+        [cell, esIdx] = fmtRange('TL', u.es.vandung, esIdx, vNl);
+        if (cell) setEntry(u.id, 'es', 'vandung', cell.countLabel, cell.codeLabel);
       }
     }
   }
@@ -253,20 +412,23 @@ function extractCodesForSpecCell(
   return map;
 }
 
-function buildMatrixTable1(doc: Matrix7991Document): Table {
+function buildMatrixTable1(doc: Matrix7991Document, geom: PageLayoutGeometry): Table {
   const activeFormats = getActiveFormatColumns(doc);
   const totals = computeMatrix7991Totals(doc);
   const dynCount = activeFormats.length * 3;
-  // Cột: [TT, Chủ đề, ĐVKT] + [activeFormats * 3] + [Tổng lệnh, Điểm ĐVKT, Điểm Chương, Tỉ lệ %]
-  const fixedLeft = [520, 2100, 2750];
-  const fixedRight = [860, 860, 860, 820];
-  const widths = allocateGridWidths(fixedLeft, dynCount, fixedRight);
+  const totalStartCol = 3 + dynCount;
+  const ptsUnitCol = totalStartCol + 3;
+  const ptsChapCol = totalStartCol + 4;
+  const pctChapCol = totalStartCol + 5;
+
+  const widths = allocateTable1Widths(geom, activeFormats.length);
+  const { cellMargins, typo } = geom;
   const headerFill = 'E2E8F0';
   const subHeaderFill = 'F1F5F9';
 
   const rows: TableRow[] = [];
 
-  // Hàng tiêu đề 1
+  // Hàng tiêu đề 1 (tblHeader = true)
   rows.push(
     new TableRow({
       tableHeader: true,
@@ -274,104 +436,134 @@ function buildMatrixTable1(doc: Matrix7991Document): Table {
       children: [
         makeCell({
           widthTwips: widths[0],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('TT', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('TT', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
           widthTwips: widths[1],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Chủ đề / Chương', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Chủ đề / Chương', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
           widthTwips: widths[2],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Nội dung / Đơn vị kiến thức', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Nội dung / Đơn vị kiến thức', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
           widthTwips: makeMergedWidth(widths, 3, dynCount),
+          margins: cellMargins,
           columnSpan: dynCount,
           fill: headerFill,
-          children: [cellParagraph([run('Mức độ đánh giá', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Mức độ đánh giá', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
-          widthTwips: widths[3 + dynCount],
+          widthTwips: makeMergedWidth(widths, totalStartCol, 3),
+          margins: cellMargins,
+          columnSpan: 3,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Tổng số lệnh hỏi', { bold: true, size: 18 })])],
+          children: [cellParagraph([run('Tổng số lệnh hỏi', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
-          widthTwips: widths[4 + dynCount],
+          widthTwips: widths[ptsUnitCol],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Điểm ĐVKT', { bold: true, size: 18 })])],
+          children: [
+            cellParagraph([run('Điểm', { bold: true, size: typo.headerSub })], { after: 0 }),
+            cellParagraph([run('đơn vị', { bold: true, size: typo.headerSub })], { before: 0, after: 0 }),
+            cellParagraph([run('kiến thức', { bold: true, size: typo.headerSub })], { before: 0 }),
+          ],
         }),
         makeCell({
-          widthTwips: widths[5 + dynCount],
+          widthTwips: widths[ptsChapCol],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Điểm theo Chương', { bold: true, size: 18 })])],
+          children: [
+            cellParagraph([run('Điểm', { bold: true, size: typo.headerSub })], { after: 0 }),
+            cellParagraph([run('theo', { bold: true, size: typo.headerSub })], { before: 0, after: 0 }),
+            cellParagraph([run('Chương', { bold: true, size: typo.headerSub })], { before: 0 }),
+          ],
         }),
         makeCell({
-          widthTwips: widths[6 + dynCount],
+          widthTwips: widths[pctChapCol],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Tỉ lệ % điểm', { bold: true, size: 18 })])],
+          children: [
+            cellParagraph([run('Tỉ lệ %', { bold: true, size: typo.headerSub })], { after: 0 }),
+            cellParagraph([run('điểm', { bold: true, size: typo.headerSub })], { before: 0 }),
+          ],
         }),
       ],
     })
   );
 
-  // Hàng tiêu đề 2 (Dạng thức)
+  // Hàng tiêu đề 2 (Dạng thức; Tổng số lệnh hỏi tiếp tục verticalMerge)
   rows.push(
     new TableRow({
       tableHeader: true,
       cantSplit: true,
       children: [
-        makeCell({ widthTwips: widths[0], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[1], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[2], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[0], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[1], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[2], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
         ...activeFormats.map((fmt, fIdx) =>
           makeCell({
             widthTwips: makeMergedWidth(widths, 3 + fIdx * 3, 3),
+            margins: cellMargins,
             columnSpan: 3,
             fill: subHeaderFill,
-            children: [cellParagraph([run(fmt.headerLabel, { bold: true, size: 18 })])],
+            children: [cellParagraph([run(fmt.headerLabel, { bold: true, size: typo.headerSub })])],
           })
         ),
-        makeCell({ widthTwips: widths[3 + dynCount], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[4 + dynCount], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[5 + dynCount], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[6 + dynCount], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({
+          widthTwips: makeMergedWidth(widths, totalStartCol, 3),
+          margins: cellMargins,
+          columnSpan: 3,
+          verticalMerge: VerticalMergeType.CONTINUE,
+          fill: headerFill,
+          children: [cellParagraph([])],
+        }),
+        makeCell({ widthTwips: widths[ptsUnitCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[ptsChapCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[pctChapCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
       ],
     })
   );
 
-  // Hàng tiêu đề 3 (Biết | Hiểu | Vận dụng)
+  // Hàng tiêu đề 3 (Biết | Hiểu | Vận dụng cho từng dạng thức VÀ cho Tổng số lệnh hỏi)
   rows.push(
     new TableRow({
       tableHeader: true,
       cantSplit: true,
       children: [
-        makeCell({ widthTwips: widths[0], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[1], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[2], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[0], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[1], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[2], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
         ...activeFormats.flatMap((_, fIdx) => [
-          makeCell({ widthTwips: widths[3 + fIdx * 3], fill: subHeaderFill, children: [cellParagraph([run('Biết', { bold: true, size: 17 })])] }),
-          makeCell({ widthTwips: widths[3 + fIdx * 3 + 1], fill: subHeaderFill, children: [cellParagraph([run('Hiểu', { bold: true, size: 17 })])] }),
-          makeCell({ widthTwips: widths[3 + fIdx * 3 + 2], fill: subHeaderFill, children: [cellParagraph([run('Vận dụng', { bold: true, size: 17 })])] }),
+          makeCell({ widthTwips: widths[3 + fIdx * 3], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Biết', { bold: true, size: typo.headerLevel })])] }),
+          makeCell({ widthTwips: widths[3 + fIdx * 3 + 1], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Hiểu', { bold: true, size: typo.headerLevel })])] }),
+          makeCell({ widthTwips: widths[3 + fIdx * 3 + 2], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Vận dụng', { bold: true, size: typo.headerLevel })])] }),
         ]),
-        makeCell({ widthTwips: widths[3 + dynCount], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[4 + dynCount], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[5 + dynCount], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[6 + dynCount], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[totalStartCol], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Biết', { bold: true, size: typo.headerLevel })])] }),
+        makeCell({ widthTwips: widths[totalStartCol + 1], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Hiểu', { bold: true, size: typo.headerLevel })])] }),
+        makeCell({ widthTwips: widths[totalStartCol + 2], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Vận dụng', { bold: true, size: typo.headerLevel })])] }),
+        makeCell({ widthTwips: widths[ptsUnitCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[ptsChapCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[pctChapCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
       ],
     })
   );
 
-  // Các hàng dữ liệu theo Chương / Đơn vị kiến thức
+  // Các hàng dữ liệu (cantSplit: true để dòng ĐVKT không bị cắt dở dang giữa trang)
   doc.chapters.forEach((ch) => {
     const chStat = totals.chapterStatsById[ch.id] || { chapterTotalPoints: 0, chapterPercent: 0 };
     const hasMulti = ch.units.length > 1;
@@ -391,18 +583,23 @@ function buildMatrixTable1(doc: Matrix7991Document): Table {
         return [
           makeCell({
             widthTwips: widths[base],
-            children: [cellParagraph([run(counts.biet > 0 ? String(counts.biet) : '', { size: 19 })])],
+            margins: cellMargins,
+            children: [cellParagraph([run(counts.biet > 0 ? String(counts.biet) : '', { size: typo.bodyNumber })])],
           }),
           makeCell({
             widthTwips: widths[base + 1],
-            children: [cellParagraph([run(counts.hieu > 0 ? String(counts.hieu) : '', { size: 19 })])],
+            margins: cellMargins,
+            children: [cellParagraph([run(counts.hieu > 0 ? String(counts.hieu) : '', { size: typo.bodyNumber })])],
           }),
           makeCell({
             widthTwips: widths[base + 2],
-            children: [cellParagraph([run(counts.vandung > 0 ? String(counts.vandung) : '', { size: 19 })])],
+            margins: cellMargins,
+            children: [cellParagraph([run(counts.vandung > 0 ? String(counts.vandung) : '', { size: typo.bodyNumber })])],
           }),
         ];
       });
+
+      const byLvl = uStat?.byLevelCommands || { biet: 0, hieu: 0, vandung: 0 };
 
       rows.push(
         new TableRow({
@@ -410,41 +607,60 @@ function buildMatrixTable1(doc: Matrix7991Document): Table {
           children: [
             makeCell({
               widthTwips: widths[0],
+              margins: cellMargins,
               verticalMerge: vMerge,
-              children: isFirst ? [cellParagraph([run(String(ch.orderNumber), { bold: true, size: 19 })])] : [cellParagraph([])],
+              children: isFirst
+                ? [cellParagraph([run(String(ch.orderNumber), { bold: true, size: typo.bodyNumber })])]
+                : [cellParagraph([])],
             }),
             makeCell({
               widthTwips: widths[1],
+              margins: cellMargins,
               verticalMerge: vMerge,
               children: isFirst
-                ? [cellParagraph([run(ch.chapterName, { bold: true, size: 19 })], { alignment: AlignmentType.START })]
+                ? [cellParagraph([run(ch.chapterName, { bold: true, size: typo.bodyText })], { alignment: AlignmentType.START })]
                 : [cellParagraph([])],
             }),
             makeCell({
               widthTwips: widths[2],
-              children: [cellParagraph([run(u.unitName, { size: 19 })], { alignment: AlignmentType.START })],
+              margins: cellMargins,
+              children: [cellParagraph([run(u.unitName, { size: typo.bodyText })], { alignment: AlignmentType.START })],
             }),
             ...formatCountCells,
             makeCell({
-              widthTwips: widths[3 + dynCount],
-              children: [cellParagraph([run(String(uStat?.totalCommands || 0), { bold: true, size: 19 })])],
+              widthTwips: widths[totalStartCol],
+              margins: cellMargins,
+              children: [cellParagraph([run(byLvl.biet > 0 ? String(byLvl.biet) : '', { bold: true, size: typo.bodyNumber })])],
             }),
             makeCell({
-              widthTwips: widths[4 + dynCount],
-              children: [cellParagraph([run(formatVnNumber(uStat?.unitTotalPoints || 0), { size: 19 })])],
+              widthTwips: widths[totalStartCol + 1],
+              margins: cellMargins,
+              children: [cellParagraph([run(byLvl.hieu > 0 ? String(byLvl.hieu) : '', { bold: true, size: typo.bodyNumber })])],
             }),
             makeCell({
-              widthTwips: widths[5 + dynCount],
+              widthTwips: widths[totalStartCol + 2],
+              margins: cellMargins,
+              children: [cellParagraph([run(byLvl.vandung > 0 ? String(byLvl.vandung) : '', { bold: true, size: typo.bodyNumber })])],
+            }),
+            makeCell({
+              widthTwips: widths[ptsUnitCol],
+              margins: cellMargins,
+              children: [cellParagraph([run(formatVnNumber(uStat?.unitTotalPoints || 0), { size: typo.bodyNumber })])],
+            }),
+            makeCell({
+              widthTwips: widths[ptsChapCol],
+              margins: cellMargins,
               verticalMerge: vMerge,
               children: isFirst
-                ? [cellParagraph([run(formatVnNumber(chStat.chapterTotalPoints), { bold: true, size: 19 })])]
+                ? [cellParagraph([run(formatVnNumber(chStat.chapterTotalPoints), { bold: true, size: typo.bodyNumber })])]
                 : [cellParagraph([])],
             }),
             makeCell({
-              widthTwips: widths[6 + dynCount],
+              widthTwips: widths[pctChapCol],
+              margins: cellMargins,
               verticalMerge: vMerge,
               children: isFirst
-                ? [cellParagraph([run(`${formatVnNumber(chStat.chapterPercent)}%`, { bold: true, size: 19 })])]
+                ? [cellParagraph([run(`${formatVnNumber(chStat.chapterPercent)}%`, { bold: true, size: typo.bodyNumber })])]
                 : [cellParagraph([])],
             }),
           ],
@@ -453,174 +669,232 @@ function buildMatrixTable1(doc: Matrix7991Document): Table {
     });
   });
 
-  // Dòng tổng hợp 1: Tổng số lệnh hỏi
+  // 4 DÒNG TỔNG KẾT CHUẨN CV 7991
   const footerFill = 'F8FAFC';
+
+  // Dòng tổng kết 1: Tổng số lệnh hỏi
   rows.push(
     new TableRow({
       cantSplit: true,
       children: [
         makeCell({
           widthTwips: makeMergedWidth(widths, 0, 3),
+          margins: cellMargins,
           columnSpan: 3,
           fill: footerFill,
-          children: [cellParagraph([run('Tổng số lệnh hỏi', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Tổng số lệnh hỏi', { bold: true, size: typo.footer })])],
         }),
         ...activeFormats.flatMap((fmt, fIdx) => {
           const c = totals.commandsByFormatAndLevel[fmt.key];
           const base = 3 + fIdx * 3;
           return [
-            makeCell({ widthTwips: widths[base], fill: footerFill, children: [cellParagraph([run(String(c.biet), { bold: true, size: 19 })])] }),
-            makeCell({ widthTwips: widths[base + 1], fill: footerFill, children: [cellParagraph([run(String(c.hieu), { bold: true, size: 19 })])] }),
-            makeCell({ widthTwips: widths[base + 2], fill: footerFill, children: [cellParagraph([run(String(c.vandung), { bold: true, size: 19 })])] }),
+            makeCell({ widthTwips: widths[base], margins: cellMargins, fill: footerFill, children: [cellParagraph([run(String(c.biet), { bold: true, size: typo.footer })])] }),
+            makeCell({ widthTwips: widths[base + 1], margins: cellMargins, fill: footerFill, children: [cellParagraph([run(String(c.hieu), { bold: true, size: typo.footer })])] }),
+            makeCell({ widthTwips: widths[base + 2], margins: cellMargins, fill: footerFill, children: [cellParagraph([run(String(c.vandung), { bold: true, size: typo.footer })])] }),
           ];
         }),
         makeCell({
-          widthTwips: widths[3 + dynCount],
+          widthTwips: widths[totalStartCol],
+          margins: cellMargins,
           fill: footerFill,
-          children: [cellParagraph([run(String(totals.grandTotalCommands), { bold: true, size: 19 })])],
+          children: [cellParagraph([run(String(totals.commandsByLevel.biet), { bold: true, size: typo.footer })])],
         }),
         makeCell({
-          widthTwips: makeMergedWidth(widths, 4 + dynCount, 3),
+          widthTwips: widths[totalStartCol + 1],
+          margins: cellMargins,
+          fill: footerFill,
+          children: [cellParagraph([run(String(totals.commandsByLevel.hieu), { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: widths[totalStartCol + 2],
+          margins: cellMargins,
+          fill: footerFill,
+          children: [cellParagraph([run(String(totals.commandsByLevel.vandung), { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: makeMergedWidth(widths, ptsUnitCol, 3),
+          margins: cellMargins,
           columnSpan: 3,
           fill: footerFill,
-          children: [
-            cellParagraph([
-              run(
-                `B:${totals.commandsByLevel.biet} · H:${totals.commandsByLevel.hieu} · VD:${totals.commandsByLevel.vandung}`,
-                { bold: true, size: 17 }
-              ),
-            ]),
-          ],
+          children: [cellParagraph([run(`Tổng: ${totals.grandTotalCommands} lệnh`, { bold: true, size: typo.footer })])],
         }),
       ],
     })
   );
 
-  // Dòng tổng hợp 2: Tổng số câu theo dạng thức
+  // Dòng tổng kết 2: Tổng số câu theo dạng thức
   rows.push(
     new TableRow({
       cantSplit: true,
       children: [
         makeCell({
           widthTwips: makeMergedWidth(widths, 0, 3),
+          margins: cellMargins,
           columnSpan: 3,
           fill: footerFill,
-          children: [cellParagraph([run('Tổng số câu theo dạng thức', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Tổng số câu theo dạng thức', { bold: true, size: typo.footer })])],
         }),
         ...activeFormats.map((fmt, fIdx) => {
-          const label =
+          const base = 3 + fIdx * 3;
+          if (fmt.key === 'tf') {
+            return makeCell({
+              widthTwips: makeMergedWidth(widths, base, 3),
+              margins: cellMargins,
+              columnSpan: 3,
+              fill: footerFill,
+              children: [
+                cellParagraph([run(`${formatVnNumber(totals.questionsByFormat.tfQuestions)} câu`, { bold: true, size: typo.footer })], { after: 0 }),
+                cellParagraph([run(`(${totals.questionsByFormat.tfCommands} lệnh)`, { italics: true, size: typo.codeSub })], { before: 0 }),
+              ],
+            });
+          }
+          const cnt =
             fmt.key === 'mc'
-              ? `${totals.questionsByFormat.mc} câu`
-              : fmt.key === 'tf'
-              ? `${formatVnNumber(totals.questionsByFormat.tfQuestions)} câu (${totals.questionsByFormat.tfCommands} lệnh)`
+              ? totals.questionsByFormat.mc
               : fmt.key === 'sa'
-              ? `${totals.questionsByFormat.sa} câu`
-              : `${totals.questionsByFormat.es} câu`;
+              ? totals.questionsByFormat.sa
+              : totals.questionsByFormat.es;
           return makeCell({
-            widthTwips: makeMergedWidth(widths, 3 + fIdx * 3, 3),
+            widthTwips: makeMergedWidth(widths, base, 3),
+            margins: cellMargins,
             columnSpan: 3,
             fill: footerFill,
-            children: [cellParagraph([run(label, { bold: true, size: 18 })])],
+            children: [cellParagraph([run(`${cnt} câu`, { bold: true, size: typo.footer })])],
           });
         }),
         makeCell({
-          widthTwips: widths[3 + dynCount],
-          fill: footerFill,
-          children: [cellParagraph([run(`${formatVnNumber(totals.questionsByFormat.grandTotalQuestions)} câu`, { bold: true, size: 18 })])],
-        }),
-        makeCell({
-          widthTwips: makeMergedWidth(widths, 4 + dynCount, 3),
+          widthTwips: makeMergedWidth(widths, totalStartCol, 3),
+          margins: cellMargins,
           columnSpan: 3,
           fill: footerFill,
-          children: [cellParagraph([run('', { size: 18 })])],
-        }),
-      ],
-    })
-  );
-
-  // Dòng tổng hợp 3: Tổng số điểm
-  rows.push(
-    new TableRow({
-      cantSplit: true,
-      children: [
-        makeCell({
-          widthTwips: makeMergedWidth(widths, 0, 3),
-          columnSpan: 3,
-          fill: footerFill,
-          children: [cellParagraph([run('Tổng số điểm', { bold: true, size: 19 })])],
-        }),
-        ...activeFormats.map((fmt, fIdx) =>
-          makeCell({
-            widthTwips: makeMergedWidth(widths, 3 + fIdx * 3, 3),
-            columnSpan: 3,
-            fill: footerFill,
-            children: [cellParagraph([run(formatVnNumber(totals.pointsByFormat[fmt.key]), { bold: true, size: 19 })])],
-          })
-        ),
-        makeCell({
-          widthTwips: widths[3 + dynCount],
-          fill: footerFill,
-          children: [cellParagraph([run('', { size: 18 })])],
-        }),
-        makeCell({
-          widthTwips: widths[4 + dynCount],
-          fill: footerFill,
-          children: [cellParagraph([run(formatVnNumber(totals.grandTotalPoints), { bold: true, size: 19 })])],
-        }),
-        makeCell({
-          widthTwips: makeMergedWidth(widths, 5 + dynCount, 2),
-          columnSpan: 2,
-          fill: footerFill,
-          children: [cellParagraph([run(formatVnNumber(totals.grandTotalPoints), { bold: true, size: 19 })])],
-        }),
-      ],
-    })
-  );
-
-  // Dòng tổng hợp 4: Tỉ lệ %
-  rows.push(
-    new TableRow({
-      cantSplit: true,
-      children: [
-        makeCell({
-          widthTwips: makeMergedWidth(widths, 0, 3),
-          columnSpan: 3,
-          fill: headerFill,
-          children: [cellParagraph([run('Tỉ lệ % điểm', { bold: true, size: 19 })])],
-        }),
-        ...activeFormats.map((fmt, fIdx) =>
-          makeCell({
-            widthTwips: makeMergedWidth(widths, 3 + fIdx * 3, 3),
-            columnSpan: 3,
-            fill: headerFill,
-            children: [cellParagraph([run(`${formatVnNumber(totals.percentByFormat[fmt.key])}%`, { bold: true, size: 19 })])],
-          })
-        ),
-        makeCell({
-          widthTwips: makeMergedWidth(widths, 3 + dynCount, 2),
-          columnSpan: 2,
-          fill: headerFill,
           children: [
             cellParagraph([
-              run(
-                `B:${formatVnNumber(totals.percentByLevel.biet)}% · H:${formatVnNumber(totals.percentByLevel.hieu)}% · VD:${formatVnNumber(totals.percentByLevel.vandung)}%`,
-                { bold: true, size: 17 }
-              ),
+              run(`${formatVnNumber(totals.questionsByFormat.grandTotalQuestions)} câu`, {
+                bold: true,
+                size: typo.footer,
+              }),
             ]),
           ],
         }),
         makeCell({
-          widthTwips: makeMergedWidth(widths, 5 + dynCount, 2),
+          widthTwips: makeMergedWidth(widths, ptsUnitCol, 3),
+          margins: cellMargins,
+          columnSpan: 3,
+          fill: footerFill,
+          children: [cellParagraph([run('', { size: typo.footer })])],
+        }),
+      ],
+    })
+  );
+
+  // Dòng tổng kết 3: Tổng số điểm
+  rows.push(
+    new TableRow({
+      cantSplit: true,
+      children: [
+        makeCell({
+          widthTwips: makeMergedWidth(widths, 0, 3),
+          margins: cellMargins,
+          columnSpan: 3,
+          fill: footerFill,
+          children: [cellParagraph([run('Tổng số điểm', { bold: true, size: typo.footer })])],
+        }),
+        ...activeFormats.map((fmt, fIdx) =>
+          makeCell({
+            widthTwips: makeMergedWidth(widths, 3 + fIdx * 3, 3),
+            margins: cellMargins,
+            columnSpan: 3,
+            fill: footerFill,
+            children: [cellParagraph([run(formatVnNumber(totals.pointsByFormat[fmt.key]), { bold: true, size: typo.footer })])],
+          })
+        ),
+        makeCell({
+          widthTwips: widths[totalStartCol],
+          margins: cellMargins,
+          fill: footerFill,
+          children: [cellParagraph([run(formatVnNumber(totals.pointsByLevel.biet), { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: widths[totalStartCol + 1],
+          margins: cellMargins,
+          fill: footerFill,
+          children: [cellParagraph([run(formatVnNumber(totals.pointsByLevel.hieu), { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: widths[totalStartCol + 2],
+          margins: cellMargins,
+          fill: footerFill,
+          children: [cellParagraph([run(formatVnNumber(totals.pointsByLevel.vandung), { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: widths[ptsUnitCol],
+          margins: cellMargins,
+          fill: footerFill,
+          children: [cellParagraph([run(formatVnNumber(totals.grandTotalPoints), { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: makeMergedWidth(widths, ptsChapCol, 2),
+          margins: cellMargins,
           columnSpan: 2,
+          fill: footerFill,
+          children: [cellParagraph([run(formatVnNumber(totals.grandTotalPoints), { bold: true, size: typo.footer })])],
+        }),
+      ],
+    })
+  );
+
+  // Dòng tổng kết 4: Tỉ lệ %
+  rows.push(
+    new TableRow({
+      cantSplit: true,
+      children: [
+        makeCell({
+          widthTwips: makeMergedWidth(widths, 0, 3),
+          margins: cellMargins,
+          columnSpan: 3,
           fill: headerFill,
-          children: [cellParagraph([run(`${formatVnNumber(totals.grandTotalPercent)}%`, { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Tỉ lệ %', { bold: true, size: typo.footer })])],
+        }),
+        ...activeFormats.map((fmt, fIdx) =>
+          makeCell({
+            widthTwips: makeMergedWidth(widths, 3 + fIdx * 3, 3),
+            margins: cellMargins,
+            columnSpan: 3,
+            fill: headerFill,
+            children: [cellParagraph([run(`${formatVnNumber(totals.percentByFormat[fmt.key])}%`, { bold: true, size: typo.footer })])],
+          })
+        ),
+        makeCell({
+          widthTwips: widths[totalStartCol],
+          margins: cellMargins,
+          fill: headerFill,
+          children: [cellParagraph([run(`${formatVnNumber(totals.percentByLevel.biet)}%`, { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: widths[totalStartCol + 1],
+          margins: cellMargins,
+          fill: headerFill,
+          children: [cellParagraph([run(`${formatVnNumber(totals.percentByLevel.hieu)}%`, { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: widths[totalStartCol + 2],
+          margins: cellMargins,
+          fill: headerFill,
+          children: [cellParagraph([run(`${formatVnNumber(totals.percentByLevel.vandung)}%`, { bold: true, size: typo.footer })])],
+        }),
+        makeCell({
+          widthTwips: makeMergedWidth(widths, ptsUnitCol, 3),
+          margins: cellMargins,
+          columnSpan: 3,
+          fill: headerFill,
+          children: [cellParagraph([run(`${formatVnNumber(totals.grandTotalPercent)}%`, { bold: true, size: typo.footer })])],
         }),
       ],
     })
   );
 
   return new Table({
-    width: { size: USABLE_WIDTH_TWIPS, type: WidthType.DXA },
+    width: { size: geom.usableWidthTwips, type: WidthType.DXA },
     columnWidths: widths,
     layout: TableLayoutType.FIXED,
     borders: CELL_BORDERS,
@@ -628,20 +902,19 @@ function buildMatrixTable1(doc: Matrix7991Document): Table {
   });
 }
 
-function buildSpecificationTable2(doc: Matrix7991Document): Table {
+function buildSpecificationTable2(doc: Matrix7991Document, geom: PageLayoutGeometry): Table {
   const activeFormats = getActiveFormatColumns(doc);
   const totals = computeMatrix7991Totals(doc);
   const codeMap = extractCodesForSpecCell(doc);
   const dynCount = activeFormats.length * 3;
-  // Cột: [TT, Chủ đề, ĐVKT, Yêu cầu cần đạt] + [activeFormats * 3]
-  const fixedLeft = [480, 1750, 2100, 4450];
-  const widths = allocateGridWidths(fixedLeft, dynCount, []);
+  const widths = allocateTable2Widths(geom, activeFormats.length);
+  const { cellMargins, typo } = geom;
   const headerFill = 'E2E8F0';
   const subHeaderFill = 'F1F5F9';
 
   const rows: TableRow[] = [];
 
-  // Header 0
+  // Header 0 (tblHeader = true)
   rows.push(
     new TableRow({
       tableHeader: true,
@@ -649,33 +922,38 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
       children: [
         makeCell({
           widthTwips: widths[0],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('TT', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('TT', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
           widthTwips: widths[1],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Chủ đề / Chương', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Chủ đề / Chương', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
           widthTwips: widths[2],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Nội dung / Đơn vị kiến thức', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Nội dung / Đơn vị kiến thức', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
           widthTwips: widths[3],
+          margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
           fill: headerFill,
-          children: [cellParagraph([run('Yêu cầu cần đạt (gắn mã câu & năng lực)', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Yêu cầu cần đạt', { bold: true, size: typo.headerMain })])],
         }),
         makeCell({
           widthTwips: makeMergedWidth(widths, 4, dynCount),
+          margins: cellMargins,
           columnSpan: dynCount,
           fill: headerFill,
-          children: [cellParagraph([run('Số câu hỏi ở các mức độ đánh giá', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Số câu hỏi ở các mức độ đánh giá', { bold: true, size: typo.headerMain })])],
         }),
       ],
     })
@@ -687,16 +965,17 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
       tableHeader: true,
       cantSplit: true,
       children: [
-        makeCell({ widthTwips: widths[0], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[1], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[2], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[3], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[0], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[1], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[2], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[3], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
         ...activeFormats.map((fmt, fIdx) =>
           makeCell({
             widthTwips: makeMergedWidth(widths, 4 + fIdx * 3, 3),
+            margins: cellMargins,
             columnSpan: 3,
             fill: subHeaderFill,
-            children: [cellParagraph([run(fmt.headerLabel, { bold: true, size: 18 })])],
+            children: [cellParagraph([run(fmt.headerLabel, { bold: true, size: typo.headerSub })])],
           })
         ),
       ],
@@ -709,19 +988,20 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
       tableHeader: true,
       cantSplit: true,
       children: [
-        makeCell({ widthTwips: widths[0], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[1], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[2], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[3], verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[0], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[1], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[2], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
+        makeCell({ widthTwips: widths[3], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
         ...activeFormats.flatMap((_, fIdx) => [
-          makeCell({ widthTwips: widths[4 + fIdx * 3], fill: subHeaderFill, children: [cellParagraph([run('Biết', { bold: true, size: 17 })])] }),
-          makeCell({ widthTwips: widths[4 + fIdx * 3 + 1], fill: subHeaderFill, children: [cellParagraph([run('Hiểu', { bold: true, size: 17 })])] }),
-          makeCell({ widthTwips: widths[4 + fIdx * 3 + 2], fill: subHeaderFill, children: [cellParagraph([run('Vận dụng', { bold: true, size: 17 })])] }),
+          makeCell({ widthTwips: widths[4 + fIdx * 3], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Biết', { bold: true, size: typo.headerLevel })])] }),
+          makeCell({ widthTwips: widths[4 + fIdx * 3 + 1], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Hiểu', { bold: true, size: typo.headerLevel })])] }),
+          makeCell({ widthTwips: widths[4 + fIdx * 3 + 2], margins: cellMargins, fill: subHeaderFill, children: [cellParagraph([run('Vận dụng', { bold: true, size: typo.headerLevel })])] }),
         ]),
       ],
     })
   );
 
+  // Các hàng nội dung đặc tả (cantSplit: true giữ trọn vẹn mỗi đơn vị kiến thức không bị cắt ngang trang)
   doc.chapters.forEach((ch) => {
     const hasMulti = ch.units.length > 1;
     ch.units.forEach((u, uIdx) => {
@@ -737,13 +1017,13 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
         yccdParagraphs.push(
           cellParagraph(
             [
-              run('Biết: ', { bold: true, size: 18 }),
-              run(u.spec.bietYccd, { size: 18 }),
+              run('Biết — ', { bold: true, size: typo.bodyText }),
+              run(u.spec.bietYccd, { size: typo.bodyText }),
               ...(u.spec.bietQuestionCodes
-                ? [run(` [${u.spec.bietQuestionCodes}]`, { italics: true, size: 17, color: '1D4ED8' })]
+                ? [run(` [${u.spec.bietQuestionCodes}]`, { italics: true, size: typo.codeSub, color: '1D4ED8' })]
                 : []),
             ],
-            { alignment: AlignmentType.START, before: 15, after: 20 }
+            { alignment: AlignmentType.START, before: 12, after: 18 }
           )
         );
       }
@@ -751,13 +1031,13 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
         yccdParagraphs.push(
           cellParagraph(
             [
-              run('Hiểu: ', { bold: true, size: 18 }),
-              run(u.spec.hieuYccd, { size: 18 }),
+              run('Hiểu — ', { bold: true, size: typo.bodyText }),
+              run(u.spec.hieuYccd, { size: typo.bodyText }),
               ...(u.spec.hieuQuestionCodes
-                ? [run(` [${u.spec.hieuQuestionCodes}]`, { italics: true, size: 17, color: '047857' })]
+                ? [run(` [${u.spec.hieuQuestionCodes}]`, { italics: true, size: typo.codeSub, color: '047857' })]
                 : []),
             ],
-            { alignment: AlignmentType.START, before: 15, after: 20 }
+            { alignment: AlignmentType.START, before: 12, after: 18 }
           )
         );
       }
@@ -765,13 +1045,13 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
         yccdParagraphs.push(
           cellParagraph(
             [
-              run('Vận dụng: ', { bold: true, size: 18 }),
-              run(u.spec.vandungYccd, { size: 18 }),
+              run('Vận dụng — ', { bold: true, size: typo.bodyText }),
+              run(u.spec.vandungYccd, { size: typo.bodyText }),
               ...(u.spec.vandungQuestionCodes
-                ? [run(` [${u.spec.vandungQuestionCodes}]`, { italics: true, size: 17, color: 'B45309' })]
+                ? [run(` [${u.spec.vandungQuestionCodes}]`, { italics: true, size: typo.codeSub, color: 'B45309' })]
                 : []),
             ],
-            { alignment: AlignmentType.START, before: 15, after: 20 }
+            { alignment: AlignmentType.START, before: 12, after: 18 }
           )
         );
       }
@@ -779,27 +1059,33 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
         yccdParagraphs.push(
           cellParagraph(
             [
-              run(`Năng lực đặc thù: ${u.spec.competencyCodes}`, {
+              run(`Mã năng lực: ${u.spec.competencyCodes}`, {
                 italics: true,
-                size: 16,
+                size: typo.codeSub,
                 color: '475569',
               }),
             ],
-            { alignment: AlignmentType.START, before: 10, after: 10 }
+            { alignment: AlignmentType.START, before: 8, after: 8 }
           )
         );
       }
       if (yccdParagraphs.length === 0) {
-        yccdParagraphs.push(cellParagraph([run('—', { size: 18 })], { alignment: AlignmentType.START }));
+        yccdParagraphs.push(cellParagraph([run('—', { size: typo.bodyText })], { alignment: AlignmentType.START }));
       }
 
       const specLevelCells = activeFormats.flatMap((fmt, fIdx) => {
         const base = 4 + fIdx * 3;
         return (['biet', 'hieu', 'vandung'] as const).map((lvl, lIdx) => {
-          const text = codeMap.get(`${u.id}::${fmt.key}::${lvl}`) || '';
+          const item = codeMap.get(`${u.id}::${fmt.key}::${lvl}`);
           return makeCell({
             widthTwips: widths[base + lIdx],
-            children: [cellParagraph([run(text, { size: 17 })])],
+            margins: cellMargins,
+            children: item
+              ? [
+                  cellParagraph([run(item.countLabel, { bold: true, size: typo.bodyNumber })], { after: 0 }),
+                  cellParagraph([run(item.codeLabel, { size: typo.codeSub })], { before: 0 }),
+                ]
+              : [cellParagraph([])],
           });
         });
       });
@@ -810,22 +1096,28 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
           children: [
             makeCell({
               widthTwips: widths[0],
+              margins: cellMargins,
               verticalMerge: vMerge,
-              children: isFirst ? [cellParagraph([run(String(ch.orderNumber), { bold: true, size: 19 })])] : [cellParagraph([])],
+              children: isFirst
+                ? [cellParagraph([run(String(ch.orderNumber), { bold: true, size: typo.bodyNumber })])]
+                : [cellParagraph([])],
             }),
             makeCell({
               widthTwips: widths[1],
+              margins: cellMargins,
               verticalMerge: vMerge,
               children: isFirst
-                ? [cellParagraph([run(ch.chapterName, { bold: true, size: 19 })], { alignment: AlignmentType.START })]
+                ? [cellParagraph([run(ch.chapterName, { bold: true, size: typo.bodyText })], { alignment: AlignmentType.START })]
                 : [cellParagraph([])],
             }),
             makeCell({
               widthTwips: widths[2],
-              children: [cellParagraph([run(u.unitName, { size: 19 })], { alignment: AlignmentType.START })],
+              margins: cellMargins,
+              children: [cellParagraph([run(u.unitName, { size: typo.bodyText })], { alignment: AlignmentType.START })],
             }),
             makeCell({
               widthTwips: widths[3],
+              margins: cellMargins,
               children: yccdParagraphs,
             }),
             ...specLevelCells,
@@ -835,7 +1127,7 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
     });
   });
 
-  // Footer tổng hợp
+  // Footer tổng hợp của Bản đặc tả
   const footerFill = 'F8FAFC';
   rows.push(
     new TableRow({
@@ -843,17 +1135,18 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
       children: [
         makeCell({
           widthTwips: makeMergedWidth(widths, 0, 4),
+          margins: cellMargins,
           columnSpan: 4,
           fill: footerFill,
-          children: [cellParagraph([run('Tổng số câu / lệnh hỏi theo mức độ', { bold: true, size: 19 })])],
+          children: [cellParagraph([run('Tổng số câu / lệnh hỏi theo mức độ', { bold: true, size: typo.footer })])],
         }),
         ...activeFormats.flatMap((fmt, fIdx) => {
           const c = totals.commandsByFormatAndLevel[fmt.key];
           const base = 4 + fIdx * 3;
           return [
-            makeCell({ widthTwips: widths[base], fill: footerFill, children: [cellParagraph([run(String(c.biet), { bold: true, size: 18 })])] }),
-            makeCell({ widthTwips: widths[base + 1], fill: footerFill, children: [cellParagraph([run(String(c.hieu), { bold: true, size: 18 })])] }),
-            makeCell({ widthTwips: widths[base + 2], fill: footerFill, children: [cellParagraph([run(String(c.vandung), { bold: true, size: 18 })])] }),
+            makeCell({ widthTwips: widths[base], margins: cellMargins, fill: footerFill, children: [cellParagraph([run(String(c.biet), { bold: true, size: typo.footer })])] }),
+            makeCell({ widthTwips: widths[base + 1], margins: cellMargins, fill: footerFill, children: [cellParagraph([run(String(c.hieu), { bold: true, size: typo.footer })])] }),
+            makeCell({ widthTwips: widths[base + 2], margins: cellMargins, fill: footerFill, children: [cellParagraph([run(String(c.vandung), { bold: true, size: typo.footer })])] }),
           ];
         }),
       ],
@@ -866,13 +1159,14 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
       children: [
         makeCell({
           widthTwips: makeMergedWidth(widths, 0, 4),
+          margins: cellMargins,
           columnSpan: 4,
           fill: headerFill,
           children: [
             cellParagraph([
               run(
                 `Tỉ lệ % chung (Biết ${formatVnNumber(totals.percentByLevel.biet)}% - Hiểu ${formatVnNumber(totals.percentByLevel.hieu)}% - Vận dụng ${formatVnNumber(totals.percentByLevel.vandung)}%)`,
-                { bold: true, size: 18 }
+                { bold: true, size: typo.footer }
               ),
             ]),
           ],
@@ -880,13 +1174,14 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
         ...activeFormats.map((fmt, fIdx) =>
           makeCell({
             widthTwips: makeMergedWidth(widths, 4 + fIdx * 3, 3),
+            margins: cellMargins,
             columnSpan: 3,
             fill: headerFill,
             children: [
               cellParagraph([
                 run(
                   `${formatVnNumber(totals.pointsByFormat[fmt.key])}đ (${formatVnNumber(totals.percentByFormat[fmt.key])}%)`,
-                  { bold: true, size: 18 }
+                  { bold: true, size: typo.footer }
                 ),
               ]),
             ],
@@ -897,7 +1192,7 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
   );
 
   return new Table({
-    width: { size: USABLE_WIDTH_TWIPS, type: WidthType.DXA },
+    width: { size: geom.usableWidthTwips, type: WidthType.DXA },
     columnWidths: widths,
     layout: TableLayoutType.FIXED,
     borders: CELL_BORDERS,
@@ -905,30 +1200,39 @@ function buildSpecificationTable2(doc: Matrix7991Document): Table {
   });
 }
 
-function buildAdminHeaderTable(leftTop: string, leftSub: string): Table {
-  const half = Math.floor(USABLE_WIDTH_TWIPS / 2);
+function buildAdminHeaderTable(
+  leftTop: string,
+  leftSub: string,
+  geom: PageLayoutGeometry
+): Table {
+  const half = Math.floor(geom.usableWidthTwips / 2);
+  const rightW = geom.usableWidthTwips - half;
+  const headerTextSize = geom.orientation === 'portrait' ? 19 : 21;
+  const subTextSize = geom.orientation === 'portrait' ? 18 : 20;
+
   return new Table({
-    width: { size: USABLE_WIDTH_TWIPS, type: WidthType.DXA },
-    columnWidths: [half, USABLE_WIDTH_TWIPS - half],
+    width: { size: geom.usableWidthTwips, type: WidthType.DXA },
+    columnWidths: [half, rightW],
     layout: TableLayoutType.FIXED,
     borders: NO_BORDERS,
     rows: [
       new TableRow({
+        cantSplit: true,
         children: [
           new TableCell({
             width: { size: half, type: WidthType.DXA },
             borders: NO_BORDERS,
             children: [
-              cellParagraph([run(leftTop.toUpperCase(), { bold: true, size: 21 })]),
-              cellParagraph([run(leftSub, { italics: true, size: 20 })]),
+              cellParagraph([run(leftTop.toUpperCase(), { bold: true, size: headerTextSize })]),
+              cellParagraph([run(leftSub, { italics: true, size: subTextSize })]),
             ],
           }),
           new TableCell({
-            width: { size: USABLE_WIDTH_TWIPS - half, type: WidthType.DXA },
+            width: { size: rightW, type: WidthType.DXA },
             borders: NO_BORDERS,
             children: [
-              cellParagraph([run('CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', { bold: true, size: 21 })]),
-              cellParagraph([run('Độc lập - Tự do - Hạnh phúc', { bold: true, size: 20 })]),
+              cellParagraph([run('CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM', { bold: true, size: headerTextSize })]),
+              cellParagraph([run('Độc lập - Tự do - Hạnh phúc', { bold: true, size: subTextSize })]),
             ],
           }),
         ],
@@ -951,8 +1255,12 @@ export function buildSafeMatrixDocxFilename(doc: Matrix7991Document): string {
 }
 
 export async function generateMatrix7991DocxBuffer(
-  rawDoc: Matrix7991Document
+  rawDoc: Matrix7991Document,
+  options?: GenerateMatrix7991DocxOptions
 ): Promise<Buffer> {
+  const orientation: MatrixDocxPageOrientation =
+    options?.orientation === 'portrait' ? 'portrait' : 'landscape';
+  const geom = getPageGeometry(orientation);
   const docModel = syncMatrix7991QuestionCodes(rawDoc);
   const totals = computeMatrix7991Totals(docModel);
   const competencyLegend = (SUBJECT_COMPETENCY_CODES[docModel.subject] || [])
@@ -967,7 +1275,7 @@ export async function generateMatrix7991DocxBuffer(
         document: {
           run: {
             font: FONT_NAME,
-            size: 20,
+            size: geom.typo.bodyText,
           },
         },
       },
@@ -977,81 +1285,100 @@ export async function generateMatrix7991DocxBuffer(
         properties: {
           page: {
             size: {
-              width: convertMillimetersToTwip(LANDSCAPE_WIDTH_MM),
-              height: convertMillimetersToTwip(LANDSCAPE_HEIGHT_MM),
-              orientation: PageOrientation.LANDSCAPE,
+              // docx@9.16.2 tự động hoán đổi width/height khi orientation = LANDSCAPE,
+              // nên luôn truyền chiều ngắn (210mm) x chiều dài (297mm) để ra <w:pgSz w:w="16837" w:h="11905"/> chuẩn A4 ngang.
+              width: convertMillimetersToTwip(A4_SHORT_MM),
+              height: convertMillimetersToTwip(A4_LONG_MM),
+              orientation:
+                orientation === 'portrait'
+                  ? PageOrientation.PORTRAIT
+                  : PageOrientation.LANDSCAPE,
             },
             margin: {
-              top: convertMillimetersToTwip(MARGIN_TB_MM),
-              bottom: convertMillimetersToTwip(MARGIN_TB_MM),
-              left: convertMillimetersToTwip(MARGIN_LR_MM),
-              right: convertMillimetersToTwip(MARGIN_LR_MM),
+              top: MARGIN_TWIPS,
+              bottom: MARGIN_TWIPS,
+              left: MARGIN_TWIPS,
+              right: MARGIN_TWIPS,
             },
           },
         },
         children: [
           buildAdminHeaderTable(
             'HỒ SƠ KIỂM TRA ĐÁNH GIÁ ĐỊNH KÌ',
-            `${docModel.bookSeries || 'GDPT 2018 (SGK thống nhất 2026)'}`
+            `${docModel.bookSeries || 'GDPT 2018 (SGK thống nhất 2026)'}`,
+            geom
           ),
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            spacing: { before: 140, after: 40 },
-            children: [run('KHUNG MA TRẬN ĐỀ KIỂM TRA ĐỊNH KÌ', { bold: true, size: 26 })],
+            spacing: { before: 120, after: 30 },
+            children: [
+              run('1. KHUNG MA TRẬN ĐỀ KIỂM TRA ĐỊNH KÌ', {
+                bold: true,
+                size: geom.typo.docTitle,
+              }),
+            ],
           }),
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            spacing: { before: 20, after: 40 },
+            spacing: { before: 15, after: 30 },
             children: [
               run(
                 `Môn: ${docModel.subject} · Khối lớp: ${docModel.grade} · Kỳ: ${docModel.examType} · Thời gian làm bài: ${docModel.durationMinutes} phút`,
-                { bold: true, size: 21 }
+                { bold: true, size: geom.typo.docMeta }
               ),
             ],
           }),
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            spacing: { before: 0, after: 120 },
+            spacing: { before: 0, after: 90 },
             children: [
               run(
                 `(Chuẩn Công văn số 7991/BGDĐT-GDTrH ngày 17/12/2024 · Tỉ lệ Biết ${formatVnNumber(totals.percentByLevel.biet)}% – Hiểu ${formatVnNumber(totals.percentByLevel.hieu)}% – Vận dụng ${formatVnNumber(totals.percentByLevel.vandung)}%)`,
-                { italics: true, size: 19 }
+                { italics: true, size: geom.typo.docNote }
               ),
             ],
           }),
-          buildMatrixTable1(docModel),
+          buildMatrixTable1(docModel, geom),
           new Paragraph({
-            spacing: { before: 90, after: 40 },
+            spacing: { before: 80, after: 30 },
             children: [
               run(
                 docModel.notes ||
                   'Ghi chú: Câu hỏi Đúng – Sai gồm 4 ý nhỏ (a, b, c, d), mỗi ý là 1 lệnh hỏi. Điểm quy đổi ma trận: 0,25 điểm/lệnh.',
-                { italics: true, size: 18 }
+                { italics: true, size: geom.typo.docNote }
               ),
             ],
           }),
           new Paragraph({
             pageBreakBefore: true,
             alignment: AlignmentType.CENTER,
-            spacing: { before: 40, after: 40 },
-            children: [run('BẢN ĐẶC TẢ ĐỀ KIỂM TRA ĐỊNH KÌ', { bold: true, size: 26 })],
+            spacing: { before: 40, after: 30 },
+            children: [
+              run('2. BẢN ĐẶC TẢ ĐỀ KIỂM TRA ĐỊNH KÌ', {
+                bold: true,
+                size: geom.typo.docTitle,
+              }),
+            ],
           }),
           new Paragraph({
             alignment: AlignmentType.CENTER,
-            spacing: { before: 20, after: 100 },
+            spacing: { before: 15, after: 90 },
             children: [
               run(
                 `Môn: ${docModel.subject} · Khối lớp: ${docModel.grade} · Kỳ: ${docModel.examType} · Tổng điểm: ${formatVnNumber(totals.grandTotalPoints)} điểm`,
-                { bold: true, size: 21 }
+                { bold: true, size: geom.typo.docMeta }
               ),
             ],
           }),
-          buildSpecificationTable2(docModel),
+          buildSpecificationTable2(docModel, geom),
           new Paragraph({
-            spacing: { before: 100, after: 40 },
+            spacing: { before: 80, after: 30 },
             children: [
-              run('Chú thích mã năng lực đặc thù: ', { bold: true, size: 18 }),
-              run(competencyLegend || 'Theo Chương trình GDPT 2018.', { italics: true, size: 18 }),
+              run('Chú thích mã năng lực đặc thù: ', { bold: true, size: geom.typo.docNote }),
+              run(competencyLegend || 'Theo Chương trình GDPT 2018.', {
+                italics: true,
+                size: geom.typo.docNote,
+              }),
             ],
           }),
         ],

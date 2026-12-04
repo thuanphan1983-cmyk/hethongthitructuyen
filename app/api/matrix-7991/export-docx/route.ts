@@ -8,6 +8,7 @@ import { normalizeMatrix7991Document, type Matrix7991Document } from '@/lib/matr
 import {
   buildSafeMatrixDocxFilename,
   generateMatrix7991DocxBuffer,
+  type MatrixDocxPageOrientation,
 } from '@/lib/matrix7991DocxExporter';
 import { isNeonConfigured } from '@/lib/neon';
 import { getExamMatrixByIdNeon, getTeacherByIdNeon } from '@/lib/neonDb';
@@ -37,7 +38,11 @@ export async function POST(request: NextRequest) {
     const body = (await request.json().catch(() => ({}))) as {
       matrix?: Partial<Matrix7991Document>;
       matrixId?: string;
+      orientation?: MatrixDocxPageOrientation;
     };
+
+    const orientation: MatrixDocxPageOrientation =
+      body.orientation === 'portrait' ? 'portrait' : 'landscape';
 
     let matrixDoc: Matrix7991Document | null = body.matrix
       ? normalizeMatrix7991Document(body.matrix)
@@ -54,7 +59,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const docxBuffer = await generateMatrix7991DocxBuffer(matrixDoc);
+    const docxBuffer = await generateMatrix7991DocxBuffer(matrixDoc, { orientation });
     const filename = buildSafeMatrixDocxFilename(matrixDoc);
     const encodedFilename = encodeURIComponent(filename);
 

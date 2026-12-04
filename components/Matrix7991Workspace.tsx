@@ -113,6 +113,7 @@ export function Matrix7991Workspace() {
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exportingDocx, setExportingDocx] = useState(false);
+  const [docxOrientation, setDocxOrientation] = useState<'landscape' | 'portrait'>('landscape');
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const loadLocalMatrices = useCallback((): Matrix7991Document[] => {
@@ -394,7 +395,7 @@ export function Matrix7991Workspace() {
       const res = await fetch('/api/matrix-7991/export-docx', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ matrix: synced }),
+        body: JSON.stringify({ matrix: synced, orientation: docxOrientation }),
       });
       if (!res.ok) {
         const errData = (await res.json().catch(() => ({}))) as { error?: string };
@@ -1012,19 +1013,47 @@ export function Matrix7991Workspace() {
               <span>Lưu Ma trận</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportDocx}
-              disabled={exportingDocx}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-800 hover:bg-blue-100 disabled:opacity-60"
-            >
-              {exportingDocx ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
-              <span>Tải file Word (.docx)</span>
-            </button>
+            <div className="inline-flex items-center rounded-xl border border-blue-300 bg-blue-50/70 p-0.5">
+              <button
+                type="button"
+                onClick={() => setDocxOrientation('landscape')}
+                disabled={exportingDocx}
+                className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition-colors ${
+                  docxOrientation === 'landscape'
+                    ? 'bg-white text-blue-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Xuất Word khổ giấy A4 Ngang (Landscape)"
+              >
+                A4 Ngang
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocxOrientation('portrait')}
+                disabled={exportingDocx}
+                className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition-colors ${
+                  docxOrientation === 'portrait'
+                    ? 'bg-white text-blue-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="Xuất Word khổ giấy A4 Dọc (Portrait)"
+              >
+                A4 Dọc
+              </button>
+              <button
+                type="button"
+                onClick={handleExportDocx}
+                disabled={exportingDocx}
+                className="ml-0.5 inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-60"
+              >
+                {exportingDocx ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span>Tải Word (.docx)</span>
+              </button>
+            </div>
 
             <button
               type="button"
