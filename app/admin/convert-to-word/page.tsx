@@ -1,0 +1,529 @@
+'use client';
+
+import React, { useState } from 'react';
+import Link from 'next/link';
+import {
+  AlertCircle,
+  CheckCircle2,
+  FileCheck2,
+  FilePlus2,
+  FileType2,
+  FolderKanban,
+  Loader2,
+  PenTool,
+  Printer,
+  Send,
+  Sparkles,
+} from 'lucide-react';
+import { Navbar } from '@/components/Navbar';
+import { ExamEditor } from '@/components/ExamEditor';
+import { ExamUploadDropzone } from '@/components/ExamUploadDropzone';
+import { ExportWordButton } from '@/components/ExportWordButton';
+import { useSupabase } from '@/components/SupabaseProvider';
+import { saveExamWithQuestions } from '@/lib/db';
+import {
+  runQueuedExamFilesParse,
+  type ExamFileParseSummary,
+  type QueuedExamFile,
+} from '@/lib/examFileParseClient';
+import { getSavedGeminiKey } from '@/lib/geminiClientKey';
+import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
+import type { RenderedExamPage } from '@/lib/pdfClient';
+import {
+  EXAM_SUBJECTS_LIST,
+  normalizeExamSubject,
+  type ExamSubject,
+} from '@/lib/subjects';
+import type {
+  DocumentSourceHint,
+  ExamParseMode,
+  ParsedExamData,
+} from '@/lib/types';
+
+const SOURCE_TYPE_OPTIONS: Array<{
+  value: DocumentSourceHint;
+  title: string;
+  desc: string;
+  icon: 'auto' | 'printed' | 'handwritten';
+}> = [
+  {
+    value: 'auto',
+    title: 'Tự động nhận diện (Khuyên dùng)',
+    desc: 'Giữ nguyên chữ & ảnh gốc với trang PDF/ảnh in; riêng hình vẽ tay tự dựng lại chuẩn SGK.',
+    icon: 'auto',
+  },
+  {
+    value: 'printed',
+    title: 'PDF / Ảnh in, soạn sẵn',
+    desc: 'Bảo toàn 100% nội dung văn bản, cấu trúc và hình ảnh gốc trong file khi xuất .docx.',
+    icon: 'printed',
+  },
+  {
+    value: 'handwritten',
+    title: 'Ảnh / File viết tay',
+    desc: 'Đọc chữ + công thức viết tay chuẩn OMML/LaTeX và vẽ lại toàn bộ hình thành hình chuẩn SGK.',
+    icon: 'handwritten',
+  },
+];
+
+export default function ConvertToWordPage() {
+  const { db, teacherSession, hasEffectiveGeminiKey, openGeminiKeyModal } = useSupabase();
+
+  const [selectedSubject, setSelectedSubject] = useState<ExamSubject>('Toán học');
+  const [sourceHint, setSourceHint] = useState<DocumentSourceHint>('auto');
+  const [preserveFileOnly, setPreserveFileOnly] = useState<boolean>(true);
+  const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
+  const [queuedFiles, setQueuedFiles] = useState<QueuedExamFile[]>([]);
+
+  const [converting, setConverting] = useState(false);
+  const [statusText, setStatusText] = useState('');
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [summary, setSummary] = useState<ExamFileParseSummary | null>(null);
+
+  const [convertedExam, setConvertedExam] = useState<ParsedExamData | null>(null);
+  const [sourcePages, setSourcePages] = useState<RenderedExamPage[]>([]);
+
+  const [saving, setSaving] = useState(false);
+  const [savedExamId, setSavedExamId] = useState<string | null>(null);
+  const [saveMessage, setSaveMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  const handleConvert = async () => {
+    if (queuedFiles.length === 0) {
+      setErrorText('Vui lòng chọn hoặc kéo thả ít nhất 1 file PDF, ảnh hoặc bài viết tay.');
+      return;
+    }
+
+    const savedKey = getSavedGeminiKey(teacherSession?.teacherId);
+    if (
+      teacherSession?.role === 'teacher' &&
+      !hasEffectiveGeminiKey &&
+      !savedKey
+    ) {
+      openGeminiKeyModal(
+        'Vui lòng nhập và kiểm tra Google Gemini API Key cá nhân (miễn phí) trước khi chuyển PDF / Ảnh sang Word.'
+      );
+      return;
+    }
+
+    setConverting(true);
+    setStatusText('Đang khởi tạo tiến trình chuyển đổi (ưu tiên gemini-2.5-flash)...');
+    setErrorText(null);
+    setSummary(null);
+    setSaveMessage(null);
+    setSavedExamId(null);
+
+    try {
+      const result = await runQueuedExamFilesParse({
+        queuedFiles,
+        subject: selectedSubject,
+        parseMode,
+        documentSourceHint: sourceHint,
+        skipMissingSolve: parseMode === 'extract_with_answers' && preserveFileOnly,
+        savedKey,
+        onStatus: setStatusText,
+        onNeedGeminiKey: (msg) => openGeminiKeyModal(msg),
+      });
+
+      setSourcePages(result.sourcePages);
+      setConvertedExam(result.exam);
+      setSummary(result.summary);
+    } catch (err) {
+      setErrorText(
+        sanitizeFriendlyErrorMessage(
+          err,
+          'Không thể chuyển đổi tài liệu sang Word. Vui lòng thử lại.'
+        )
+      );
+    } finally {
+      setConverting(false);
+      setStatusText('');
+    }
+  };
+
+  const handleSaveToBank = async () => {
+    if (!convertedExam) return;
+    const total =
+      convertedExam.multiple_choice.length +
+      convertedExam.true_false.length +
+      convertedExam.short_answer.length +
+      convertedExam.essay.length;
+    if (total === 0) {
+      setSaveMessage({
+        type: 'error',
+        text: 'Tài liệu chưa có câu hỏi/nội dung nào để lưu vào Kho đề.',
+      });
+      return;
+    }
+
+    setSaving(true);
+    setSaveMessage(null);
+    try {
+      const normalizedExam: ParsedExamData = {
+        ...convertedExam,
+        subject: normalizeExamSubject(
+          convertedExam.subject || selectedSubject,
+          `${convertedExam.title} ${convertedExam.description}`
+        ),
+      };
+      const { examId, questionCount } = await saveExamWithQuestions(db, {
+        editingExamId: savedExamId,
+        examData: normalizedExam,
+        sourceFilename:
+          summary?.processedFiles?.[0] || queuedFiles[0]?.name || 'pdf-image-to-word',
+      });
+      setSavedExamId(examId);
+      setSaveMessage({
+        type: 'success',
+        text: `Đã lưu "${convertedExam.title}" (${questionCount} câu) vào Kho đề thi.`,
+      });
+    } catch (err) {
+      setSaveMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Lỗi khi lưu vào Kho đề thi.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50">
+      <Navbar />
+
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-7 sm:px-6 space-y-6">
+        {/* Header Banner */}
+        <section className="rounded-2xl border border-sky-200 bg-gradient-to-br from-white via-sky-50/60 to-blue-50/70 p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-white px-3 py-1 text-xs font-semibold text-sky-700">
+                <FileType2 className="h-3.5 w-3.5" />
+                <span>Chuyển đổi tài liệu sang Word (.docx) chuẩn Công thức OMML</span>
+              </div>
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
+                Chuyển PDF / Ảnh / Bài viết tay sang Word
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-600 max-w-3xl leading-relaxed">
+                Tải lên một hoặc nhiều tệp <code className="font-mono">.pdf</code>, ảnh đề in (<code className="font-mono">.jpg, .png, .webp</code>) hoặc ảnh chụp bài viết tay để chuyển nhanh sang file Word chuẩn công thức Toán – Lý – Hóa – Sinh.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                href="/admin/exams/create"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <FilePlus2 className="h-3.5 w-3.5 text-indigo-600" />
+                <span>Tạo đề theo Ma trận</span>
+              </Link>
+              <Link
+                href="/admin/exams"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <FolderKanban className="h-3.5 w-3.5 text-blue-600" />
+                <span>Kho đề thi</span>
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-white/90 p-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                <Printer className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="font-bold text-slate-900">File PDF &amp; Ảnh in soạn sẵn</p>
+                <p className="text-slate-600 mt-0.5 leading-relaxed">
+                  Giữ nguyên 100% nguyên văn câu chữ, cấu trúc câu hỏi, phương án và cắt giữ nguyên vẹn hình ảnh gốc có trong file khi xuất sang Word.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-white/90 p-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+                <PenTool className="h-4 w-4" />
+              </div>
+              <div>
+                <p className="font-bold text-slate-900">Ảnh / Bài viết tay</p>
+                <p className="text-slate-600 mt-0.5 leading-relaxed">
+                  Nhận diện chữ viết tay + công thức toán viết tay chuẩn OMML và tự động{' '}
+                  <strong>vẽ lại hình vẽ tay thành hình chuẩn SGK</strong> (không giữ nét run vẽ tay).
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Step 1: Configuration & Upload Zone */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-xs space-y-5">
+          {/* Source Type Selector */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">
+              1. Chọn loại tài liệu tải lên
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              {SOURCE_TYPE_OPTIONS.map((opt) => {
+                const selected = sourceHint === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    disabled={converting}
+                    onClick={() => setSourceHint(opt.value)}
+                    className={`rounded-xl border p-3 text-left transition-all disabled:opacity-60 ${
+                      selected
+                        ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-100'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      {opt.icon === 'auto' ? (
+                        <Sparkles className={`h-4 w-4 ${selected ? 'text-blue-600' : 'text-slate-500'}`} />
+                      ) : opt.icon === 'printed' ? (
+                        <Printer className={`h-4 w-4 ${selected ? 'text-blue-600' : 'text-slate-500'}`} />
+                      ) : (
+                        <PenTool className={`h-4 w-4 ${selected ? 'text-blue-600' : 'text-slate-500'}`} />
+                      )}
+                      <span className={`text-xs font-bold ${selected ? 'text-blue-900' : 'text-slate-800'}`}>
+                        {opt.title}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Subject & Extraction Mode */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="convert-subject"
+                className="block text-xs font-bold uppercase tracking-wide text-slate-600"
+              >
+                2. Môn học của tài liệu
+              </label>
+              <select
+                id="convert-subject"
+                value={selectedSubject}
+                disabled={converting}
+                onChange={(e) => setSelectedSubject(e.target.value as ExamSubject)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 focus:border-blue-500 focus:outline-none disabled:bg-slate-50"
+              >
+                {EXAM_SUBJECTS_LIST.map((subj) => (
+                  <option key={subj} value={subj}>
+                    {subj}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">
+                3. Xử lý đáp án &amp; lời giải khi chuyển sang Word
+              </label>
+              <select
+                value={
+                  parseMode === 'extract_and_solve'
+                    ? 'solve_all'
+                    : preserveFileOnly
+                    ? 'preserve_only'
+                    : 'fill_missing'
+                }
+                disabled={converting}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'solve_all') {
+                    setParseMode('extract_and_solve');
+                    setPreserveFileOnly(false);
+                  } else if (val === 'fill_missing') {
+                    setParseMode('extract_with_answers');
+                    setPreserveFileOnly(false);
+                  } else {
+                    setParseMode('extract_with_answers');
+                    setPreserveFileOnly(true);
+                  }
+                }}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 focus:border-blue-500 focus:outline-none disabled:bg-slate-50"
+              >
+                <option value="preserve_only">
+                  Giữ nguyên văn theo file gốc (khớp đáp án sẵn nếu có · Nhanh nhất)
+                </option>
+                <option value="fill_missing">
+                  Giữ nguyên văn gốc + AI tự giải bổ sung câu thiếu đáp án
+                </option>
+                <option value="solve_all">
+                  Giữ nguyên văn đề + AI giải chi tiết toàn bộ các câu
+                </option>
+              </select>
+            </div>
+          </div>
+
+          {/* Dropzone */}
+          <ExamUploadDropzone
+            files={queuedFiles}
+            onChangeFiles={setQueuedFiles}
+            disabled={converting}
+            headlineText="Nhấn để chọn hoặc kéo thả file PDF, ảnh tài liệu hoặc ảnh viết tay (.pdf, .jpg, .png, .webp, .docx)"
+            subNoteText="PDF & ảnh in sẵn giữ nguyên 100% nội dung và hình gốc; ảnh/bài viết tay được nhận diện công thức OMML và tự động vẽ lại hình chuẩn SGK."
+            itemTypeImageLabel={
+              sourceHint === 'handwritten' ? 'Ảnh bài viết tay' : 'Ảnh trang tài liệu'
+            }
+            onFilesMutated={() => {
+              setErrorText(null);
+            }}
+          />
+
+          {/* Convert Trigger + Progress */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <p className="text-xs text-slate-500">
+              Ưu tiên model <code className="font-mono font-semibold text-slate-700">gemini-2.5-flash</code>{' '}
+              (tự động xoay API Key &amp; dự phòng <code className="font-mono">gemini-2.5-flash-lite</code>).
+            </p>
+
+            <button
+              type="button"
+              disabled={converting || queuedFiles.length === 0}
+              onClick={handleConvert}
+              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 transition-colors"
+            >
+              {converting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Đang chuyển đổi...</span>
+                </>
+              ) : (
+                <>
+                  <FileCheck2 className="h-4 w-4" />
+                  <span>Chuyển đổi sang Word (.docx)</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {converting && statusText && (
+            <div className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900">
+              <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" />
+              <span>{statusText}</span>
+            </div>
+          )}
+
+          {errorText && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800">
+              <AlertCircle className="h-4 w-4 text-red-600 shrink-0 mt-0.5" />
+              <span>{errorText}</span>
+            </div>
+          )}
+        </section>
+
+        {/* Step 2: Conversion Summary + Immediate Word Download + Live Editor */}
+        {convertedExam && (
+          <section className="space-y-4">
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 sm:p-5 shadow-xs space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <h2 className="text-sm sm:text-base font-bold text-emerald-950">
+                      Chuyển đổi hoàn tất: {convertedExam.title}
+                    </h2>
+                    {summary && (
+                      <p className="text-xs text-emerald-900 leading-relaxed">
+                        Đã trích xuất <strong>{summary.totalCount} câu / mục</strong> từ{' '}
+                        <strong>{summary.processedFiles.join(', ')}</strong> (model{' '}
+                        <code className="font-mono font-semibold">{summary.modelUsed}</code>)
+                        {summary.printedOriginalFigureCount > 0 && (
+                          <>
+                            {' '}
+                            · Giữ nguyên <strong>{summary.printedOriginalFigureCount} hình gốc</strong> từ file in
+                          </>
+                        )}
+                        {summary.handwrittenRebuiltCount > 0 && (
+                          <>
+                            {' '}
+                            · Dựng lại{' '}
+                            <strong>{summary.handwrittenRebuiltCount} hình vẽ tay thành hình chuẩn SGK</strong>
+                          </>
+                        )}
+                        .
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <ExportWordButton
+                    exam={convertedExam}
+                    db={db}
+                    size="md"
+                    defaultMode="exam_only"
+                    buttonLabel="Tải Word nội dung gốc (.docx)"
+                    onError={(msg) => setErrorText(msg)}
+                  />
+                  <ExportWordButton
+                    exam={convertedExam}
+                    db={db}
+                    size="md"
+                    defaultMode="full"
+                    buttonLabel="Tải Word kèm Đáp án (.docx)"
+                    onError={(msg) => setErrorText(msg)}
+                  />
+                </div>
+              </div>
+
+              {summary && summary.warnings.length > 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+                  <span className="font-bold">Lưu ý tệp bỏ qua: </span>
+                  {summary.warnings.join(' · ')}
+                </div>
+              )}
+
+              {saveMessage && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+                    saveMessage.type === 'success'
+                      ? 'border-emerald-300 bg-white text-emerald-900'
+                      : 'border-red-200 bg-red-50 text-red-800'
+                  }`}
+                >
+                  <span>{saveMessage.text}</span>
+                  {savedExamId && (
+                    <div className="flex items-center gap-2">
+                      <Link
+                        href="/admin/exams"
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        <FolderKanban className="h-3.5 w-3.5" />
+                        <span>Mở Kho đề thi</span>
+                      </Link>
+                      <Link
+                        href={`/admin/exams/assign?examId=${savedExamId}`}
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>Giao đề ngay</span>
+                      </Link>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <ExamEditor
+              exam={convertedExam}
+              onChange={setConvertedExam}
+              onSave={handleSaveToBank}
+              saving={saving}
+              saveLabel={savedExamId ? 'Cập nhật trong Kho đề' : 'Lưu vào Kho đề thi'}
+              sourcePages={sourcePages}
+              matrixContext={convertedExam.description}
+            />
+          </section>
+        )}
+      </main>
+    </div>
+  );
+}

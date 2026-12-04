@@ -3,6 +3,7 @@ export type QuestionPart = 'multiple_choice' | 'true_false' | 'short_answer' | '
 export type CognitiveLevel = 'NB' | 'TH' | 'VD' | 'VDC';
 
 export type ExamParseMode = 'extract_with_answers' | 'extract_and_solve';
+export type DocumentSourceHint = 'auto' | 'printed' | 'handwritten';
 
 export type AnswerSource = 'file' | 'ai';
 

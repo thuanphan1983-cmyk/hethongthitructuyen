@@ -206,6 +206,8 @@ interface ExportWordButtonProps {
   examRecord?: ExamRecord;
   db?: DatabaseHandle;
   size?: 'sm' | 'md';
+  defaultMode?: DocxExportMode;
+  buttonLabel?: string;
   onError?: (message: string) => void;
 }
 
@@ -254,6 +256,8 @@ export function ExportWordButton({
   examRecord,
   db,
   size = 'sm',
+  defaultMode = 'full',
+  buttonLabel = 'Tải Word (.docx)',
   onError,
 }: ExportWordButtonProps) {
   const [exporting, setExporting] = useState(false);
@@ -357,9 +361,13 @@ export function ExportWordButton({
       >
         <button
           type="button"
-          onClick={() => handleDownloadDocx('full')}
+          onClick={() => handleDownloadDocx(defaultMode)}
           disabled={exporting}
-          title="Tải nhanh file Word (.docx) gồm Đề thi + Bảng đáp án & Hướng dẫn giải chi tiết"
+          title={
+            defaultMode === 'exam_only'
+              ? 'Tải nhanh file Word (.docx) giữ nguyên nội dung/đề thi'
+              : 'Tải nhanh file Word (.docx) gồm Đề thi + Bảng đáp án & Hướng dẫn giải chi tiết'
+          }
           className={`inline-flex items-center gap-1.5 ${buttonHeightPadding} font-semibold hover:bg-sky-100 disabled:opacity-60 transition-colors`}
         >
           {exporting ? (
@@ -367,7 +375,7 @@ export function ExportWordButton({
           ) : (
             <FileDown className="h-3.5 w-3.5 text-sky-700" />
           )}
-          <span>{exporting ? 'Đang tạo Word...' : 'Tải Word (.docx)'}</span>
+          <span>{exporting ? 'Đang tạo Word...' : buttonLabel}</span>
         </button>
 
         <button

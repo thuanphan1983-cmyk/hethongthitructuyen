@@ -75,6 +75,7 @@ import {
 import type {
   AnswerSource,
   CognitiveLevel,
+  DocumentSourceHint,
   EssayQuestionGrade,
   EssayRubricStep,
   EssayStepGrade,
@@ -3143,10 +3144,17 @@ export async function parseExamWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   parseMode?: ExamParseMode;
+  documentSourceHint?: DocumentSourceHint;
+  skipMissingSolve?: boolean;
 }): Promise<ParsedExamData> {
   const parseMode: ExamParseMode =
     params.parseMode === 'extract_and_solve' ? 'extract_and_solve' : 'extract_with_answers';
   const isLiteralFileAnswerMode = parseMode === 'extract_with_answers';
+  const documentSourceHint: DocumentSourceHint =
+    params.documentSourceHint === 'printed' || params.documentSourceHint === 'handwritten'
+      ? params.documentSourceHint
+      : 'auto';
+  const skipMissingSolve = Boolean(params.skipMissingSolve);
 
   const textSnippet = params.parts
     .map((p) => (typeof p.text === 'string' ? p.text : ''))
@@ -3190,8 +3198,15 @@ export async function parseExamWithGemini(params: {
    - TUYỆT ĐỐI KHÔNG tự ý sửa số liệu, KHÔNG thay đổi cách diễn đạt, KHÔNG viết lại đề và KHÔNG cắt bớt dữ kiện của đề gốc.
    - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về [].`;
 
+  const sourceTypeRule =
+    documentSourceHint === 'printed'
+      ? `\n   - NGUỒN ĐÃ XÁC NHẬN LÀ TÀI LIỆU / ĐỀ IN SẴN (PDF/ẢNH IN): BẮT BUỘC đặt \`figure_handwritten = false\` cho MỌI câu hỏi có hình/đồ thị/BBT, giữ nguyên 100% văn bản gốc và vùng ảnh gốc qua \`figure_page\` + \`figure_bbox\` (hoặc \`source_image_ref\`).`
+      : documentSourceHint === 'handwritten'
+      ? `\n   - NGUỒN ĐÃ XÁC NHẬN LÀ BÀI VIẾT TAY / HÌNH VẼ TAY: Đọc thật chuẩn chữ viết tay & công thức viết tay chuyển sang LaTeX ($...$, $$...$$). MỌI hình vẽ/đồ thị/bảng biến thiên/sơ đồ vẽ tay PHẢI đặt \`figure_handwritten = true\` kèm \`figure_page\` + \`figure_bbox\` (hoặc \`source_image_ref\`) để hệ thống dựng lại 100% thành hình chuẩn Sách giáo khoa (tuyệt đối không giữ nét vẽ tay).`
+      : '';
+
   const sharedFigureAndTableRules = `QUY TẮC BẢO TOÀN HÌNH IN GỐC & PHÁT HIỆN HÌNH VẼ TAY (CẤM VẼ SVG/ASCII TRONG LƯỢT NÀY):
-   - NGHIÊM CẤM tự sinh mã <svg>, hình ASCII (---, |, / \\) hay tự kẻ bảng Markdown giả lập bảng biến thiên, đồ thị hoặc hình học trong phản hồi lần này.
+   - NGHIÊM CẤM tự sinh mã <svg>, hình ASCII (---, |, / \\) hay tự kẻ bảng Markdown giả lập bảng biến thiên, đồ thị hoặc hình học trong phản hồi lần này.${sourceTypeRule}
    - PHÂN BIỆT BẮT BUỘC GIỮA ĐỀ IN SẴN VÀ HÌNH VẼ TAY (\`figure_handwritten\`):
      + Nếu là **ĐỀ IN SẴN / PDF IN / ẢNH CHỤP ĐỀ IN** (chữ đánh máy vi tính, đường vẽ sắc nét của Word/GeoGebra/TikZ/phần mềm): đặt \`figure_handwritten = false\` để giữ nguyên **100% ảnh gốc trong tài liệu**.
      + CHỈ KHI hình minh họa là **HÌNH VẼ TAY** (vẽ bằng bút mực/bút chì/stylus/phấn bảng nét run/nguệch ngoạc, dù nằm trên trang viết tay hay vẽ tay chen vào đề in): đặt \`figure_handwritten = true\` VÀ VẪN trả \`figure_page\` + \`figure_bbox\` (hoặc \`source_image_ref\`) khoanh ôm sát phần hình vẽ tay để hệ thống tự động dựng lại thành hình chuẩn Sách giáo khoa (SGK) ngay sau bước này!
@@ -3271,11 +3286,22 @@ Nhiệm vụ của bạn:
       typeof q.scratchpad_calculation === 'string' ? q.scratchpad_calculation.trim() : '';
     const rawVerify =
       typeof q.verification_check === 'string' ? q.verification_check.trim() : '';
-    if (!rawVerify) return q;
-    const combined = [rawScratch, `[Kiểm chứng] ${rawVerify}`].filter(Boolean).join('\n');
+    const combined = [rawScratch, rawVerify ? `[Kiểm chứng] ${rawVerify}` : '']
+      .filter(Boolean)
+      .join('\n');
+    const hasVisualRegion =
+      (Array.isArray(q.figure_bbox) && q.figure_bbox.length === 4) ||
+      Boolean(typeof q.source_image_ref === 'string' && q.source_image_ref.trim());
+    const coercedHandwritten =
+      documentSourceHint === 'printed'
+        ? false
+        : documentSourceHint === 'handwritten' && hasVisualRegion
+        ? true
+        : q.figure_handwritten;
     return {
       ...q,
-      scratchpad_calculation: combined,
+      ...(combined ? { scratchpad_calculation: combined } : {}),
+      ...(coercedHandwritten !== undefined ? { figure_handwritten: coercedHandwritten } : {}),
     };
   };
 
@@ -3411,7 +3437,7 @@ Nhiệm vụ của bạn:
     ...normalized,
     parse_mode: parseMode,
     model_used: modelUsed,
-    skipped_deep_solve: isLiteralFileAnswerMode && missingTasks.length === 0,
+    skipped_deep_solve: skipMissingSolve || (isLiteralFileAnswerMode && missingTasks.length === 0),
     multiple_choice: normalized.multiple_choice.map((q) => ({
       ...q,
       options: q.options.map((o) => ({
@@ -3443,9 +3469,9 @@ Nhiệm vụ của bạn:
     });
   }
 
-  // Bước 2b (Chế độ 1): CHỈ giải bổ sung câu khuyết đáp án khi vẫn còn đủ quỹ thời gian an toàn trước ngưỡng 60s Vercel
+  // Bước 2b (Chế độ 1): CHỈ giải bổ sung câu khuyết đáp án khi không bật skipMissingSolve và còn đủ quỹ thời gian an toàn trước ngưỡng 60s Vercel
   const remainingForSolveMs = routeDeadlineAt - Date.now();
-  if (isLiteralFileAnswerMode && missingTasks.length > 0 && remainingForSolveMs >= 7_000) {
+  if (!skipMissingSolve && isLiteralFileAnswerMode && missingTasks.length > 0 && remainingForSolveMs >= 7_000) {
     if (missingTasks.length === 1 && remainingForSolveMs >= 24_000) {
       const results = await Promise.allSettled(
         missingTasks.map(async (task) => {

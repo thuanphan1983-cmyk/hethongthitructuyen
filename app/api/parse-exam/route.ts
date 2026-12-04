@@ -8,7 +8,7 @@ import {
 } from '@/lib/docxParser';
 import { parseExamWithGemini } from '@/lib/gemini';
 import { buildGeminiErrorPayload } from '@/lib/geminiError';
-import type { ExamParseMode } from '@/lib/types';
+import type { DocumentSourceHint, ExamParseMode } from '@/lib/types';
 
 export const maxDuration = 60;
 export const runtime = 'nodejs';
@@ -123,6 +123,13 @@ export async function POST(request: NextRequest) {
     const parseMode: ExamParseMode =
       rawParseMode === 'extract_and_solve' ? 'extract_and_solve' : 'extract_with_answers';
     const isFileAnswerPriority = parseMode === 'extract_with_answers';
+    const rawDocHint =
+      typeof formData.get('documentSourceHint') === 'string'
+        ? String(formData.get('documentSourceHint')).trim()
+        : 'auto';
+    const documentSourceHint: DocumentSourceHint =
+      rawDocHint === 'printed' || rawDocHint === 'handwritten' ? rawDocHint : 'auto';
+    const skipMissingSolve = formData.get('skipMissingSolve') === 'true';
 
     if (
       manifestItems.length === 0 &&
@@ -406,6 +413,8 @@ export async function POST(request: NextRequest) {
       apiKey: clientApiKey,
       apiKeys: auth.clientApiKeys,
       parseMode,
+      documentSourceHint,
+      skipMissingSolve,
     });
 
     const parsedExam = await attachDocxEmbeddedFigures(

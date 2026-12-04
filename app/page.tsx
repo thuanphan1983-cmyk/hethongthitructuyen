@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   Users,
   FilePlus2,
+  FileType2,
   Send,
   BarChart3,
   Clock,
@@ -642,6 +643,21 @@ export default function HomePage() {
             </Link>
 
             <Link
+              href="/admin/convert-to-word"
+              className="group rounded-xl border border-sky-200 bg-white p-5 shadow-sm hover:border-sky-400 hover:shadow-md transition-all"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-sky-50 text-sky-600 mb-3">
+                <FileType2 className="h-5 w-5" />
+              </div>
+              <h3 className="font-semibold text-slate-900 group-hover:text-sky-700">
+                5. Chuyển PDF / Ảnh sang Word
+              </h3>
+              <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                Giữ nguyên nội dung &amp; hình gốc cho file PDF/ảnh in; riêng bài viết tay tự vẽ lại hình chuẩn SGK và xuất .docx.
+              </p>
+            </Link>
+
+            <Link
               href="/admin/exams/assign"
               className="group rounded-xl border border-slate-200 bg-white p-5 shadow-sm hover:border-blue-300 hover:shadow-md transition-all"
             >
@@ -649,7 +665,7 @@ export default function HomePage() {
                 <Send className="h-5 w-5" />
               </div>
               <h3 className="font-semibold text-slate-900 group-hover:text-emerald-700">
-                5. Giao đề &amp; Phòng thi
+                6. Giao đề &amp; Phòng thi
               </h3>
               <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
                 Giao cho nhiều lớp, cài thời lượng thi, khung giờ mở/đóng đề, đảo câu và đảo đáp án.
@@ -664,7 +680,7 @@ export default function HomePage() {
                 <BarChart3 className="h-5 w-5" />
               </div>
               <h3 className="font-semibold text-slate-900 group-hover:text-amber-700">
-                6. Bảng điểm &amp; Chấm AI
+                7. Bảng điểm &amp; Chấm AI
               </h3>
               <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
                 Xem đối chiếu ảnh viết tay với nhận xét AI, sửa điểm tay và xuất file Excel (.xlsx).
