@@ -28,9 +28,9 @@ if (!globalForModelsCache.__geminiAvailableModelsCache) {
   globalForModelsCache.__geminiAvailableModelsCache = availableModelsCache;
 }
 
-// Tuyệt đối loại bỏ các model cũ/hết hạn/không hỗ trợ generateContent văn bản-ảnh chuẩn
+// Tuyệt đối loại bỏ các model cũ/hết hạn/không hỗ trợ generateContent văn bản-ảnh chuẩn (giữ gemini-3.5-flash-lite theo khuyến nghị Google)
 const DISALLOWED_MODEL_RE =
-  /(?:^gemini-pro$|^gemini-1\.0|gemini-3\.5|gemini-3\.6|vision|embedding|imagen|veo|tts|native-audio|\baudio\b|\blive\b|\baqa\b|robotics|computer-use|deep-research|nano|gemma|bison|gecko)/i;
+  /(?:^gemini-pro$|^gemini-1\.0|gemini-3\.5-flash(?!-lite)|gemini-3\.6|vision|embedding|imagen|veo|tts|native-audio|\baudio\b|\blive\b|\baqa\b|robotics|computer-use|deep-research|nano|gemma|bison|gecko)/i;
 
 function isAllowedGenerativeGeminiModel(name: string): boolean {
   const clean = (name || '').replace(/^models\//, '').trim();
@@ -42,6 +42,8 @@ function isAllowedGenerativeGeminiModel(name: string): boolean {
 function getVersionScore(name: string): number {
   const lower = name.toLowerCase();
   if (lower.startsWith('gemini-2.5')) return 500;
+  if (lower.startsWith('gemini-3.5-flash-lite')) return 485;
+  if (lower.includes('-latest')) return 480;
   if (lower.startsWith('gemini-2.0')) return 400;
   if (lower.startsWith('gemini-1.5')) return 200;
   if (/^gemini-[4-9]/.test(lower) || /^gemini-3\./.test(lower)) return 450;

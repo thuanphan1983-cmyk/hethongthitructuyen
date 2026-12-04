@@ -17,6 +17,9 @@ export { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat };
 const DEFAULT_VERIFY_KEY_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
   'gemini-2.0-flash',
 ] as const;
 
@@ -27,6 +30,7 @@ export interface GeminiKeyProbeOutcome {
   googleStatus: string;
   rawMessage: string;
   summary: string;
+  availableModels?: string[];
   latencyMs: number;
 }
 
@@ -173,29 +177,76 @@ export async function probeGeminiKeyHealth(apiKey: string): Promise<GeminiKeyPro
     };
   }
 
-  // Nếu gemini-2.5-flash lỗi không phải Auth (VD: limit 0 / 429 / 404 / 503), kiểm tra thêm gemini-2.5-flash-lite
-  const backup = await probeSingleModelWithKey(trimmedKey, 'gemini-2.5-flash-lite', 16);
-  if (backup.ok) {
-    return {
-      ok: true,
-      modelTested: 'gemini-2.5-flash-lite',
-      httpStatus: backup.httpStatus,
-      googleStatus: 'OK_BACKUP',
-      rawMessage: `gemini-2.5-flash-lite OK · (gemini-2.5-flash: ${primary.displayText})`,
-      summary: `OK dự phòng gemini-2.5-flash-lite · gemini-2.5-flash báo: ${primary.displayText}`,
-      latencyMs: primary.latencyMs + backup.latencyMs,
-    };
+  // Nếu gemini-2.5-flash lỗi không phải Auth (VD: 404 hết hỗ trợ cho key mới, limit 0, 429...), dò model thực tế đang mở trên Key
+  clearDiscoveredModelsCache(trimmedKey);
+  const discoveredFast = await getAvailableGeminiModels(trimmedKey, 'fast').catch(
+    () => [] as string[]
+  );
+  const suggestedMatch = primary.rawMessage.match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
+  const suggestedModel = suggestedMatch?.[1]?.trim() || '';
+
+  const fallbackPool = Array.from(
+    new Set([
+      ...(discoveredFast.length === 0 || discoveredFast.includes('gemini-2.5-flash-lite')
+        ? ['gemini-2.5-flash-lite']
+        : []),
+      ...(suggestedModel && suggestedModel !== 'gemini-2.5-flash' ? [suggestedModel] : []),
+      ...discoveredFast.filter((m) => m !== 'gemini-2.5-flash'),
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest',
+      'gemini-3.5-flash-lite',
+    ])
+  )
+    .filter((m) => m && m !== 'gemini-2.5-flash')
+    .slice(0, 4);
+
+  const probeTraces = [`[gemini-2.5-flash] ${primary.displayText}`];
+  let totalLatency = primary.latencyMs;
+
+  for (const candidateModel of fallbackPool) {
+    const attempt = await probeSingleModelWithKey(trimmedKey, candidateModel, 16);
+    totalLatency += attempt.latencyMs;
+    if (attempt.ok) {
+      return {
+        ok: true,
+        modelTested: candidateModel,
+        httpStatus: attempt.httpStatus,
+        googleStatus: 'OK_BACKUP',
+        rawMessage: `${candidateModel} OK (${attempt.latencyMs}ms) · gemini-2.5-flash báo: ${primary.displayText}`,
+        summary: `OK · Khả dụng trên ${candidateModel} (${attempt.latencyMs}ms) · Lưu ý: gemini-2.5-flash báo ${primary.displayText}`,
+        ...(discoveredFast.length > 0 ? { availableModels: discoveredFast } : {}),
+        latencyMs: totalLatency,
+      };
+    }
+
+    probeTraces.push(`[${candidateModel}] ${attempt.displayText}`);
+    const attemptErrObj = Object.assign(new Error(attempt.displayText), {
+      status: attempt.httpStatus,
+    });
+    if (isAuthErrorMessage(attempt.displayText, attemptErrObj)) {
+      return {
+        ok: false,
+        modelTested: `gemini-2.5-flash -> ${candidateModel}`,
+        httpStatus: attempt.httpStatus,
+        googleStatus: attempt.googleStatus,
+        rawMessage: probeTraces.join(' | '),
+        summary: probeTraces.join(' | '),
+        ...(discoveredFast.length > 0 ? { availableModels: discoveredFast } : {}),
+        latencyMs: totalLatency,
+      };
+    }
   }
 
-  const combinedMsg = `[gemini-2.5-flash] ${primary.displayText} | [gemini-2.5-flash-lite] ${backup.displayText}`;
+  const combinedMsg = probeTraces.join(' | ');
   return {
     ok: false,
-    modelTested: 'gemini-2.5-flash -> gemini-2.5-flash-lite',
-    httpStatus: primary.httpStatus || backup.httpStatus || 500,
-    googleStatus: primary.googleStatus || backup.googleStatus || 'ERROR',
+    modelTested: ['gemini-2.5-flash', ...fallbackPool].join(' -> '),
+    httpStatus: primary.httpStatus || 500,
+    googleStatus: primary.googleStatus || 'ERROR',
     rawMessage: combinedMsg,
     summary: combinedMsg,
-    latencyMs: primary.latencyMs + backup.latencyMs,
+    ...(discoveredFast.length > 0 ? { availableModels: discoveredFast } : {}),
+    latencyMs: totalLatency,
   };
 }
 
@@ -210,7 +261,9 @@ export async function verifyGeminiKeyWithFlashLite(apiKey: string): Promise<void
   }
 
   clearDiscoveredModelsCache(trimmedKey);
-  const discoveredFast = await getAvailableGeminiModels(trimmedKey, 'fast').catch(() => []);
+  const discoveredFast = await getAvailableGeminiModels(trimmedKey, 'fast').catch(
+    () => [] as string[]
+  );
   const modelChain = (
     mergeDiscoveredWithConfiguredChain(discoveredFast, DEFAULT_VERIFY_KEY_MODEL_CHAIN) as string[]
   ).slice(0, 4);

@@ -337,7 +337,7 @@ export function GeminiKeyModal({
               <Sparkles className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
               <div>
                 <p className="font-bold">Thông báo trạng thái API Key</p>
-                <p className="mt-0.5">{reason}</p>
+                <p className="mt-0.5 whitespace-pre-line break-words">{reason}</p>
               </div>
             </div>
           )}

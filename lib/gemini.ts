@@ -86,31 +86,45 @@ export interface GeminiModelAttempt {
 
 export type GeminiModelCandidate = string | GeminiModelAttempt;
 
-// Chuỗi Model ổn định mặc định: ưu tiên gemini-2.5-flash, dự phòng gemini-2.5-flash-lite
+// Chuỗi Model ổn định mặc định: ưu tiên gemini-2.5-flash, dự phòng gemini-2.5-flash-lite và model mới tương thích key mới
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
 ] as const;
 
 export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
 ] as const;
 
 export const GEMINI_STANDARD_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
   { model: 'gemini-2.5-flash-lite' },
+  { model: 'gemini-flash-latest' },
+  { model: 'gemini-flash-lite-latest' },
+  { model: 'gemini-3.5-flash-lite' },
 ] as const;
 
 export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-pro', thinkingBudget: 8192 },
   { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
   { model: 'gemini-2.5-flash-lite' },
+  { model: 'gemini-flash-latest' },
+  { model: 'gemini-flash-lite-latest' },
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -5479,15 +5493,21 @@ function getAuditModelChain(
     return [
       { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
       'gemini-2.5-flash-lite',
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest',
+      'gemini-3.5-flash-lite',
     ];
   }
   if (isStem && (expectedLevel === 'VD' || part === 'short_answer' || part === 'true_false')) {
     return [
       { model: 'gemini-2.5-flash', thinkingBudget: 2048 },
       'gemini-2.5-flash-lite',
+      'gemini-flash-latest',
+      'gemini-flash-lite-latest',
+      'gemini-3.5-flash-lite',
     ];
   }
-  return ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+  return GEMINI_MATRIX_MODEL_CHAIN;
 }
 
 function applySingleQuestionSpecAndCleanup<T extends { question_number: number; points: number; prompt?: string }>(params: {
@@ -6778,7 +6798,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
           },
         ],
         systemInstruction: verifySystemInstruction,
-        modelChain: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+        modelChain: GEMINI_MATRIX_MODEL_CHAIN,
         temperature: 0.1,
         maxOutputTokens: 12_288,
         firstChunkTimeoutMs: 14_000,
@@ -7720,11 +7740,29 @@ const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
     useCodeExecution: false,
     label: 'gemini-2.5-flash-lite',
   },
+  {
+    model: 'gemini-flash-latest',
+    useCodeExecution: true,
+    label: 'gemini-flash-latest (Python)',
+  },
+  {
+    model: 'gemini-flash-lite-latest',
+    useCodeExecution: false,
+    label: 'gemini-flash-lite-latest',
+  },
+  {
+    model: 'gemini-3.5-flash-lite',
+    useCodeExecution: false,
+    label: 'gemini-3.5-flash-lite',
+  },
 ] as const;
 
 const GEMINI_NON_STEM_ESSAY_GRADING_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
+  'gemini-flash-lite-latest',
+  'gemini-3.5-flash-lite',
 ] as const;
 
 interface RawEssayGradePayload {
