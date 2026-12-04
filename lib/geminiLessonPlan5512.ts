@@ -2,6 +2,7 @@ import { Schema, Type } from '@google/genai';
 import {
   GEMINI_MATRIX_MODEL_CHAIN,
   generateStructuredJsonWithFallback,
+  resolveTeacherApiKeyPool,
 } from './gemini';
 import {
   DEFAULT_BOOK_SERIES_KNTT,
@@ -33,6 +34,7 @@ import {
   type LessonPlanType,
   type PpctLessonItem,
   type TutoringCollectionDocument,
+  type TutoringPeriodPlan,
   type TutoringSessionDocument,
 } from './lessonPlan5512';
 
@@ -1111,6 +1113,47 @@ const TUTORING_PERIOD_SCHEMA: Schema = {
   },
 };
 
+const TUTORING_SINGLE_PERIOD_ONLY_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['period'],
+  properties: {
+    period: TUTORING_PERIOD_SCHEMA,
+  },
+};
+
+const TUTORING_PERIOD1_WITH_META_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: [
+    'curriculumStrand',
+    'targetAudience',
+    'hasDigitalIntegration',
+    'digitalCompetencyTag',
+    'knowledgeObjectives',
+    'competencyObjectives',
+    'qualityObjectives',
+    'objectives',
+    'coreKnowledgeSummary',
+    'commonMistakes',
+    'period',
+  ],
+  properties: {
+    curriculumStrand: { type: Type.STRING },
+    targetAudience: { type: Type.STRING },
+    localContextNote: { type: Type.STRING },
+    inclusiveSupport: { type: Type.STRING },
+    hasDigitalIntegration: { type: Type.BOOLEAN },
+    digitalCompetencyTag: { type: Type.STRING },
+    knowledgeObjectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+    competencyObjectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+    qualityObjectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+    objectives: { type: Type.ARRAY, items: { type: Type.STRING } },
+    coreKnowledgeSummary: { type: Type.ARRAY, items: { type: Type.STRING } },
+    commonMistakes: { type: Type.ARRAY, items: { type: Type.STRING } },
+    sessionAssessmentAndHomework: { type: Type.STRING },
+    period: TUTORING_PERIOD_SCHEMA,
+  },
+};
+
 const TUTORING_SESSIONS_BATCH_SCHEMA: Schema = {
   type: Type.OBJECT,
   required: ['sessions'],
@@ -1418,6 +1461,211 @@ ${nlsPerSessionRules}`;
     );
     return pCount + topCount;
   };
+
+  if (targetNums.length === 1 && periodsPerSession >= 2) {
+    const sNum = targetNums[0];
+    const sOutline =
+      params.sessionOutlines.find((o) => o.sessionNumber === sNum) || params.sessionOutlines[0];
+    const poolRes = await resolveTeacherApiKeyPool({
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+    });
+    const poolKeys = poolRes.keys;
+    const parallelMode = poolKeys.length >= 2;
+    const corePreamble = buildCoreSystemPreamble(ctx);
+    const nlsEnabled =
+      ctx.digitalScope !== 'none' &&
+      (ctx.digitalPeriodNumbers.length === 0 || ctx.digitalPeriodNumbers.includes(sNum)) &&
+      ctx.selectedDigitalActivities.length > 0;
+
+    type Period1MetaPayload = {
+      curriculumStrand?: string;
+      targetAudience?: string;
+      localContextNote?: string;
+      inclusiveSupport?: string;
+      hasDigitalIntegration?: boolean;
+      digitalCompetencyTag?: string;
+      knowledgeObjectives?: string[];
+      competencyObjectives?: string[];
+      qualityObjectives?: string[];
+      objectives?: string[];
+      coreKnowledgeSummary?: string[];
+      commonMistakes?: string[];
+      sessionAssessmentAndHomework?: string;
+      period?: Partial<TutoringPeriodPlan>;
+    };
+
+    const generateOnePeriod = async (
+      pNum: number
+    ): Promise<{ meta?: Period1MetaPayload; period: Partial<TutoringPeriodPlan>; modelUsed: string }> => {
+      const pRole =
+        pNum === 1
+          ? 'theory_basic'
+          : pNum === 2
+          ? 'problem_types_practice'
+          : 'advanced_assessment';
+      const pFocus =
+        pNum === 1
+          ? sOutline?.period1Focus || 'Hệ thống hóa lý thuyết trọng tâm & Dạng bài cơ bản'
+          : pNum === 2
+          ? sOutline?.period2Focus || 'Phân dạng bài tập & Luyện tập chuyên sâu'
+          : sOutline?.period3Focus || 'Bài tập vận dụng – nâng cao / ôn thi & Đánh giá cuối buổi';
+
+      const rotatedKeys =
+        poolKeys.length > 1
+          ? [...poolKeys.slice((pNum - 1) % poolKeys.length), ...poolKeys.slice(0, (pNum - 1) % poolKeys.length)]
+          : poolKeys;
+
+      const periodDirective =
+        pNum === 1
+          ? `CHỈ SOẠN PHẦN THÔNG TIN BUỔI HỌC + TIẾT 1 (45 phút, periodRole: "theory_basic"):
+- Tóm tắt "coreKnowledge" + "commonMistakes" (2–3 lỗi sai hay gặp).
+- "teacherActivity" & "studentActivity" súc tích theo CV 5512.
+- BẮT BUỘC có 2 "examples" + 2–3 "exercises" mức "Cơ bản"/"Củng cố", mỗi bài có "prompt" và "detailedSolution" súc tích.`
+          : pNum === 2
+          ? `CHỈ SOẠN TIẾT 2 (45 phút, periodRole: "problem_types_practice"):
+- Phân thành 2–3 Dạng bài tập cụ thể qua trường "topicGroup" (VD: "Dạng 1: ...") và "topicMethod" trên các phần tử "examples[]" và "exercises[]".
+- BẮT BUỘC có 2 "examples" + 3–4 "exercises" mức "Cơ bản"/"Củng cố", mỗi bài có "prompt" và "detailedSolution" súc tích.
+- "teacherActivity" & "studentActivity" gọn rõ.`
+          : `CHỈ SOẠN TIẾT ${pNum} (45 phút, periodRole: "advanced_assessment"):
+- BẮT BUỘC có 2–3 "exercises" mức "Vận dụng / Ôn thi" (bài toán thực tế/tham số chuẩn GDPT 2018), mỗi bài có "prompt" và "detailedSolution" súc tích.
+- Điền "assessmentAndHomework" cụ thể + 2 bài tự luyện kèm đáp án/hướng dẫn.`;
+
+      const periodPrompt = [
+        `BUỔI ${sNum}/${totalSessions}: "${sOutline?.sessionTitle || ctx.lessonTitle}" (${periodsPerSession} tiết = ${minutesPerSession} phút)`,
+        buildUserContextHeader(ctx, params),
+        `Mạch KNTT: ${sOutline?.curriculumStrand || sOutline?.keyTopics || ctx.lessonTitle}`,
+        `TIẾT ${pNum}/${periodsPerSession} — Trọng tâm: ${pFocus}`,
+        nlsEnabled
+          ? `Năng lực số: ${pNum === 2 ? `Tích hợp nhẹ 1 điểm chạm công cụ số ("hasDigitalIntegration": true, mã TT 02/2025 "5.2.${ctx.lvlCode}a").` : 'Tập trung chuyên môn trực tiếp.'}`
+          : 'Dạy thêm trực tiếp 100% ("hasDigitalIntegration": false, "digitalCompetencyTag": "").',
+        ctx.lessonPlanType === 'inclusive_education'
+          ? `Hỗ trợ HS khuyết tật (${ctx.inclusiveRules}).`
+          : '',
+        periodDirective,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      let bestPeriod: Partial<TutoringPeriodPlan> | null = null;
+      let bestMeta: Period1MetaPayload | undefined;
+      let bestModel = 'gemini-2.5-flash';
+      let lastErr: unknown = null;
+
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          const { data, modelUsed } = await generateStructuredJsonWithFallback<Period1MetaPayload>({
+            teacherId: poolKeys.length > 1 ? undefined : params.teacherId,
+            apiKey: poolKeys.length > 0 ? undefined : params.apiKey,
+            apiKeys: rotatedKeys.length > 0 ? rotatedKeys : params.apiKeys,
+            allowSystemKeyFallback: poolRes.allowSystemKeyFallback || params.allowSystemKeyFallback,
+            bypassRateLimitCooldown: attempt > 1,
+            parts: [{ text: periodPrompt }],
+            systemInstruction: `${corePreamble}\n\nQUY TẮC BẮT BUỘC: Viết nguyên văn đề bài, công thức LaTeX chuẩn SGK và lời giải từng bước; trình bày súc tích để JSON hoàn chỉnh.`,
+            responseSchema:
+              pNum === 1 ? TUTORING_PERIOD1_WITH_META_SCHEMA : TUTORING_SINGLE_PERIOD_ONLY_SCHEMA,
+            modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+            temperature: attempt === 1 ? 0.25 : 0.2,
+            maxOutputTokens: 6144,
+            firstChunkTimeoutMs: 9_000,
+            totalBudgetMs: attempt === 1 ? (parallelMode ? 32_000 : 17_000) : 18_000,
+            overloadRetryDelayMs: 1_500,
+          });
+
+          const rawPeriod = (data?.period || {}) as Partial<TutoringPeriodPlan>;
+          rawPeriod.periodNumber = pNum;
+          rawPeriod.periodRole = rawPeriod.periodRole || pRole;
+          rawPeriod.durationMinutes = rawPeriod.durationMinutes || Math.round(minutesPerSession / periodsPerSession);
+          const itemCount = (rawPeriod.examples?.length || 0) + (rawPeriod.exercises?.length || 0);
+          if (!bestPeriod || itemCount > (bestPeriod.examples?.length || 0) + (bestPeriod.exercises?.length || 0)) {
+            bestPeriod = rawPeriod;
+            bestMeta = pNum === 1 ? data : undefined;
+            bestModel = modelUsed;
+          }
+          if (itemCount >= 2) {
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message : String(err || '');
+          if (attempt === 2 || /MISSING_TEACHER_GEMINI_KEY|GEMINI_AUTH_ERROR|401|403/.test(msg)) {
+            if (!bestPeriod) throw err;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+      }
+
+      if (!bestPeriod && lastErr) throw lastErr;
+      return {
+        meta: bestMeta,
+        period: bestPeriod || { periodNumber: pNum, periodRole: pRole },
+        modelUsed: bestModel,
+      };
+    };
+
+    const periodIndices = Array.from({ length: periodsPerSession }, (_, i) => i + 1);
+    const periodResults = parallelMode
+      ? await Promise.all(periodIndices.map((pNum) => generateOnePeriod(pNum)))
+      : await (async () => {
+          const seq: Array<Awaited<ReturnType<typeof generateOnePeriod>>> = [];
+          for (const pNum of periodIndices) {
+            seq.push(await generateOnePeriod(pNum));
+          }
+          return seq;
+        })();
+
+    const meta1 = periodResults[0]?.meta || {};
+    const assembledSession: Partial<TutoringSessionDocument> = {
+      sessionNumber: sNum,
+      sessionTitle: sOutline?.sessionTitle || ctx.lessonTitle || `Buổi ${sNum}`,
+      curriculumStrand: meta1.curriculumStrand || sOutline?.curriculumStrand || '',
+      periodsPerSession,
+      durationMinutes: minutesPerSession,
+      targetAudience: meta1.targetAudience || sOutline?.targetAudience || '',
+      localContextNote: meta1.localContextNote,
+      inclusiveSupport: meta1.inclusiveSupport,
+      hasDigitalIntegration: Boolean(
+        meta1.hasDigitalIntegration ?? periodResults.some((r) => r.period.hasDigitalIntegration)
+      ),
+      digitalCompetencyTag:
+        meta1.digitalCompetencyTag ||
+        periodResults.find((r) => r.period.digitalCompetencyTag)?.period.digitalCompetencyTag ||
+        '',
+      knowledgeObjectives: meta1.knowledgeObjectives,
+      competencyObjectives: meta1.competencyObjectives,
+      qualityObjectives: meta1.qualityObjectives,
+      objectives: meta1.objectives,
+      coreKnowledgeSummary: meta1.coreKnowledgeSummary,
+      commonMistakes: meta1.commonMistakes,
+      sessionAssessmentAndHomework:
+        meta1.sessionAssessmentAndHomework ||
+        periodResults[periodResults.length - 1]?.period.assessmentAndHomework ||
+        '',
+      periods: periodResults.map((r) => r.period as TutoringPeriodPlan),
+      worksheet: {
+        title: `PHIẾU BÀI TẬP TỰ LUYỆN – BUỔI ${sNum} (${periodsPerSession} TIẾT)`,
+        instructions: 'Học sinh tự trình bày chi tiết từng phần theo Tiết 1 – Tiết 2 – Tiết 3.',
+        questions: [],
+      },
+    };
+
+    const normalizedSingle = normalizeTutoringCollection({
+      ...params.collectionHeader,
+      totalSessions,
+      periodsPerSession,
+      minutesPerSession,
+      sessions: [assembledSession as TutoringSessionDocument],
+      modelUsed: periodResults[0]?.modelUsed || 'gemini-2.5-flash',
+    });
+
+    return {
+      sessions: normalizedSingle.sessions.slice(0, 1),
+      modelUsed: periodResults[0]?.modelUsed || 'gemini-2.5-flash',
+    };
+  }
 
   let bestNormalized: TutoringCollectionDocument | null = null;
   let finalModelUsed = 'gemini-2.5-flash';

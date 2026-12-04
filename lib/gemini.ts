@@ -300,7 +300,12 @@ function classifyGeminiAttemptFailure(error: unknown): {
   if (isModelNotFoundOrDeprecatedError(rawMsg, error)) {
     return { kind: 'not_found', detail, rawMsg };
   }
-  if (status === 503 || /\b503\b|unavailable|overloaded|high demand/i.test(rawMsg)) {
+  if (
+    status === 503 ||
+    /\b503\b|unavailable|overloaded|high demand|incomplete json segment|response body is empty|premature close|terminated|unexpected end/i.test(
+      rawMsg
+    )
+  ) {
     return { kind: 'overload', detail, rawMsg };
   }
   if (isRateLimitOrOverloadMessage(rawMsg) || status === 429) {
@@ -847,7 +852,11 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         !isLastModel && remainingMs > reserveForBackupModels + 4_000
           ? remainingMs - reserveForBackupModels
           : remainingMs;
-      const overallMs = Math.max(usableBudgetForAttempt, 2500);
+      const singleKeyBudgetCap =
+        !isLastKey
+          ? Math.min(18_000, Math.max(8_000, Math.floor(usableBudgetForAttempt * 0.55)))
+          : usableBudgetForAttempt;
+      const overallMs = Math.max(Math.min(usableBudgetForAttempt, singleKeyBudgetCap), 2500);
       const controller = new AbortController();
       let rejectAbort: ((reason?: unknown) => void) | null = null;
       const abortPromise = new Promise<never>((_, reject) => {
