@@ -63,6 +63,10 @@ import {
   stripAccidentalSvgOuterBorderFrame,
 } from './mathSvgRenderer';
 import {
+  normalizeGeometryFigureData,
+  renderGeometryFigureSvg,
+} from './geometryFigureSvg';
+import {
   type ExamSubject,
   getSubjectMetadata,
   normalizeExamSubject,
@@ -1530,7 +1534,12 @@ const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
     type: Type.ARRAY,
     items: { type: Type.INTEGER },
     description:
-      'CHỈ DÙNG cho PDF hoặc Ảnh khi câu hỏi có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị, hình học, biểu đồ): mảng đúng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang 0–1000 của chính trang đó. KHOANH VÙNG ÔM SÁT (TIGHT BOUNDING BOX) BAO TRỌN 100% PHẦN HÌNH VẼ CỦA CHÍNH CÂU ĐÓ: đường biên ngoài cùng của hình, trọn đầu mũi tên và nhãn trục Ox/Oy/O, đầy đủ chữ số trên trục, nhãn đỉnh (S, A, B, C, H, O...), giá trị ±∞ và khung bảng biến thiên (chừa lề thoáng nhẹ quanh nét ngoài để không cắt cụt). TUYỆT ĐỐI KHÔNG bao gồm các dòng văn bản đề bài phía trên/dưới, đáp án A/B/C/D, hay chữ cái chạy dọc sát lề trái/phải của hình (bố cục Wrap Text) và KHÔNG lẹm sang câu bên cạnh. Trả [] nếu không có hình.',
+      'CHỈ DÙNG cho PDF hoặc Ảnh khi câu hỏi có hình minh họa (bảng biến thiên, bảng xét dấu, đồ thị, hình học, biểu đồ — kể cả hình vẽ tay): mảng đúng 4 số nguyên [ymin, xmin, ymax, xmax] theo thang 0–1000 của chính trang đó. KHOANH VÙNG ÔM SÁT (TIGHT BOUNDING BOX) BAO TRỌN 100% PHẦN HÌNH VẼ CỦA CHÍNH CÂU ĐÓ: đường biên ngoài cùng của hình, trọn đầu mũi tên và nhãn trục Ox/Oy/O, đầy đủ chữ số trên trục, nhãn đỉnh (S, A, B, C, H, O...), giá trị ±∞ và khung bảng biến thiên (chừa lề thoáng nhẹ quanh nét ngoài để không cắt cụt). TUYỆT ĐỐI KHÔNG bao gồm các dòng văn bản đề bài phía trên/dưới, đáp án A/B/C/D, hay chữ cái chạy dọc sát lề trái/phải của hình (bố cục Wrap Text) và KHÔNG lẹm sang câu bên cạnh. Trả [] nếu không có hình.',
+  },
+  figure_handwritten: {
+    type: Type.BOOLEAN,
+    description:
+      'Đặt true CHỈ KHI hình minh họa của câu hỏi này là HÌNH VẼ TAY (nét bút mực, bút chì, bút stylus, phấn bảng run/nguệch ngoạc trên giấy viết tay hoặc phác tay vào đề) để hệ thống dựng lại thành hình chuẩn SGK. BẮT BUỘC đặt false nếu hình minh họa là hình in máy tính / đồ thị / bảng vẽ bằng phần mềm (Word, GeoGebra, TikZ...) trong đề in PDF hoặc ảnh đề in.',
   },
 };
 
@@ -1549,6 +1558,7 @@ function buildExamSchema(includeFigures: boolean): Schema {
           'source_image_ref',
           'figure_page',
           'figure_bbox',
+          'figure_handwritten',
           ...after,
         ]
       : [...before, 'shared_passage_id', 'shared_passage_title', 'shared_passage', ...after];
@@ -1859,6 +1869,7 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'source_image_ref',
           'figure_page',
           'figure_bbox',
+          'figure_handwritten',
           'options',
           'answer_source',
           'correct_answer',
@@ -1927,6 +1938,7 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'source_image_ref',
           'figure_page',
           'figure_bbox',
+          'figure_handwritten',
           'statements',
           'answer_source',
           'step_by_step_solution',
@@ -1986,6 +1998,7 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'source_image_ref',
           'figure_page',
           'figure_bbox',
+          'figure_handwritten',
           'answer_source',
           'correct_answer',
           'accepted_variants',
@@ -2040,6 +2053,7 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'source_image_ref',
           'figure_page',
           'figure_bbox',
+          'figure_handwritten',
           'answer_source',
           'solution',
           'rubric',
@@ -2650,6 +2664,9 @@ export function normalizeParsedExam(
       svg_code?: unknown;
       variation_table?: unknown;
       function_graph?: unknown;
+      geometry_figure?: unknown;
+      figure_handwritten?: unknown;
+      figure_original_url?: unknown;
       cognitive_level?: unknown;
       shared_passage_id?: unknown;
       shared_passage_title?: unknown;
@@ -2667,6 +2684,7 @@ export function normalizeParsedExam(
     }
   ) => {
     const figure_url = normalizeOptionalString(q.figure_url);
+    const figure_original_url = normalizeOptionalString(q.figure_original_url);
     const shared_passage_id = normalizeOptionalString(q.shared_passage_id);
     const shared_passage_title = normalizeOptionalString(q.shared_passage_title);
     const rawSharedPassage = normalizeOptionalString(q.shared_passage);
@@ -2678,20 +2696,33 @@ export function normalizeParsedExam(
     const figure_page =
       Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.trunc(parsedPage) : undefined;
     const rawBbox = normalizeBboxArray(q.figure_bbox);
+    const figure_handwritten = Boolean(q.figure_handwritten);
 
-    const variation_table = normalizeVariationTableData(q.variation_table);
-    let function_graph = normalizeFunctionGraphData(q.function_graph);
-    const rawSvg = sanitizeSvgMarkup(q.figure_svg ?? q.svg_code);
+    // Đề in sẵn PDF/ảnh/Word (có rawBbox hoặc source_image_ref và figure_handwritten=false):
+    // giữ nguyên 100% ảnh gốc từ tài liệu, tuyệt đối không ghi đè bằng hình AI.
+    const isPrintedOriginalFigure = !figure_handwritten && Boolean(rawBbox || source_image_ref);
 
-    let figure_svg =
-      (variation_table ? renderVariationTableSvg(variation_table) : '') ||
-      (function_graph ? renderFunctionGraphSvg(function_graph) : '') ||
-      rawSvg ||
-      undefined;
+    let variation_table = isPrintedOriginalFigure
+      ? undefined
+      : normalizeVariationTableData(q.variation_table);
+    let function_graph = isPrintedOriginalFigure
+      ? undefined
+      : normalizeFunctionGraphData(q.function_graph);
+    const geometry_figure = isPrintedOriginalFigure
+      ? undefined
+      : normalizeGeometryFigureData(q.geometry_figure);
+    const rawSvg = isPrintedOriginalFigure ? undefined : sanitizeSvgMarkup(q.figure_svg ?? q.svg_code);
 
-    // Auto-Fallback Parser: nếu câu hỏi nhắc tới "đồ thị" / "hình vẽ" / "đường cong"
-    // mà AI bỏ quên function_graph & svg_code, tự động trích xuất công thức từ đề/đáp án để dựng đồ thị SVG
-    if (!figure_svg && !figure_url && !variation_table && !function_graph) {
+    let figure_svg = isPrintedOriginalFigure
+      ? undefined
+      : (variation_table ? renderVariationTableSvg(variation_table) : '') ||
+        (function_graph ? renderFunctionGraphSvg(function_graph) : '') ||
+        (geometry_figure ? renderGeometryFigureSvg(geometry_figure) : '') ||
+        rawSvg ||
+        undefined;
+
+    // Auto-Fallback Parser: chỉ dựng đồ thị dự phòng từ công thức khi không phải hình in gốc từ file
+    if (!isPrintedOriginalFigure && !figure_svg && !figure_url && !variation_table && !function_graph) {
       const autoFallback = extractAutoFallbackFunctionGraph({
         prompt: cleanedPrompt,
         options: fallbackContext?.options,
@@ -2721,6 +2752,8 @@ export function normalizeParsedExam(
       finalPrompt,
       figureProps: {
         ...(figure_url ? { figure_url } : {}),
+        ...(figure_original_url ? { figure_original_url } : {}),
+        ...(figure_handwritten ? { figure_handwritten: true } : {}),
         ...(figure_svg ? { figure_svg } : {}),
         ...(variation_table ? { variation_table } : {}),
         ...(function_graph ? { function_graph } : {}),
@@ -3144,16 +3177,19 @@ export async function parseExamWithGemini(params: {
    - TUYỆT ĐỐI KHÔNG tự ý sửa số liệu, KHÔNG thay đổi cách diễn đạt, KHÔNG viết lại đề và KHÔNG cắt bớt dữ kiện của đề gốc.
    - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về [].`;
 
-  const sharedFigureAndTableRules = `QUY TẮC BẢO TOÀN HÌNH VẼ & BẢNG SỐ LIỆU GỐC (CẤM VẼ SVG/ASCII):
-   - NGHIÊM CẤM tự sinh mã <svg>, hình ASCII (---, |, / \\) hay tự kẻ bảng Markdown giả lập bảng biến thiên, đồ thị hoặc hình học.
+  const sharedFigureAndTableRules = `QUY TẮC BẢO TOÀN HÌNH IN GỐC & PHÁT HIỆN HÌNH VẼ TAY (CẤM VẼ SVG/ASCII TRONG LƯỢT NÀY):
+   - NGHIÊM CẤM tự sinh mã <svg>, hình ASCII (---, |, / \\) hay tự kẻ bảng Markdown giả lập bảng biến thiên, đồ thị hoặc hình học trong phản hồi lần này.
+   - PHÂN BIỆT BẮT BUỘC GIỮA ĐỀ IN SẴN VÀ HÌNH VẼ TAY (\`figure_handwritten\`):
+     + Nếu là **ĐỀ IN SẴN / PDF IN / ẢNH CHỤP ĐỀ IN** (chữ đánh máy vi tính, đường vẽ sắc nét của Word/GeoGebra/TikZ/phần mềm): đặt \`figure_handwritten = false\` để giữ nguyên **100% ảnh gốc trong tài liệu**.
+     + CHỈ KHI hình minh họa là **HÌNH VẼ TAY** (vẽ bằng bút mực/bút chì/stylus/phấn bảng nét run/nguệch ngoạc, dù nằm trên trang viết tay hay vẽ tay chen vào đề in): đặt \`figure_handwritten = true\` VÀ VẪN trả \`figure_page\` + \`figure_bbox\` (hoặc \`source_image_ref\`) khoanh ôm sát phần hình vẽ tay để hệ thống tự động dựng lại thành hình chuẩn Sách giáo khoa (SGK) ngay sau bước này!
    - Với file Word (.docx):
      + Trong HTML có các thẻ <img src="DOCX_IMG_k" /> ứng với ảnh đính kèm [Hình đính kèm DOCX_IMG_k].
      + Nếu ảnh là CÔNG THỨC TOÁN/HÓA NGẮN INLINE trong dòng chữ (phân số, căn thức, tích phân đơn lẻ...) -> phiên dịch sang LaTeX $...$ ngay trong prompt/options/statements và KHÔNG đưa vào source_image_ref.
-     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, SƠ ĐỒ THÍ NGHIỆM, HÌNH HỌC hoặc BIỂU ĐỒ -> BẮT BUỘC điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi tương ứng (hoặc giữ nguyên <img src="DOCX_IMG_k" /> nếu 4 đáp án A, B, C, D là 4 hình đồ thị riêng).
+     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, SƠ ĐỒ THÍ NGHIỆM, HÌNH HỌC hoặc BIỂU ĐỒ -> BẮT BUỘC điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi tương ứng (và đặt \`figure_handwritten = true\` nếu đó là ảnh chụp hình vẽ tay).
      + Bảng số liệu HTML <table> (kể cả colspan/rowspan): giữ nguyên toàn bộ mọi hàng, mọi cột và công thức ($...$) đưa đúng vào vị trí câu hỏi (Markdown |...| chuẩn nếu đơn giản, hoặc HTML <table> nếu có colspan/rowspan).
    - Với file PDF hoặc Ảnh (theo trang [Trang 1], [Trang 2]...):
-     + Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị: trích xuất đầy đủ thành bảng Markdown chuẩn trong "prompt" (mỗi hàng 1 dòng |...|) VÀ đặt figure_page = 0, figure_bbox = [] (không cắt ảnh bảng để tránh lặp 2 lần).
-     + Nếu câu hỏi có đồ thị, hình học, sơ đồ, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát TRỌN VẸN phần hình vẽ của đúng câu đó (bao gồm trọn vẹn đầu mũi tên, nhãn trục Ox/Oy/O, số trên trục, nhãn đỉnh S,A,B,C... và giá trị ±∞ ngoài BBT; tuyệt đối KHÔNG dính chữ đề bài phía trên/dưới, đáp án hay Wrap Text của câu khác).
+     + Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị: trích xuất đầy đủ thành bảng Markdown chuẩn trong "prompt" (mỗi hàng 1 dòng |...|) VÀ đặt figure_page = 0, figure_bbox = [], figure_handwritten = false (không cắt ảnh bảng để tránh lặp 2 lần).
+     + Nếu câu hỏi có đồ thị, hình học, sơ đồ, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát TRỌN VẸN phần hình vẽ của đúng câu đó (bao gồm trọn vẹn đầu mũi tên, nhãn trục Ox/Oy/O, số trên trục, nhãn đỉnh S,A,B,C... và giá trị ±∞ ngoài BBT; tuyệt đối KHÔNG dính chữ đề bài phía trên/dưới, đáp án hay Wrap Text của câu khác) cùng cờ \`figure_handwritten\` chính xác.
    - TUYỆT ĐỐI KHÔNG chèn thẻ <br>, <br/> vào chuỗi JSON (dùng ký tự xuống dòng thật \\n), và không để sót thẻ <img src="DOCX_IMG_..." /> bên trong "prompt".`;
 
   const persona = getSubjectExpertPersona(resolvedSubject, 'parse');
@@ -3553,7 +3589,473 @@ Nhiệm vụ của bạn:
     }
   }
 
+  // Nếu đề có hình vẽ tay (figure_handwritten === true), dựng lại toàn bộ các hình vẽ tay sang SVG chuẩn SGK
+  finalExam = await reconstructHandwrittenFiguresInExamWithGemini({
+    exam: finalExam,
+    sourceParts: params.parts,
+    subject: resolvedSubject,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+  });
+
   return finalExam;
+}
+
+const HANDWRITTEN_SGK_FIGURE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['figures'],
+  properties: {
+    figures: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        required: ['part', 'index', 'figure_type'],
+        properties: {
+          part: {
+            type: Type.STRING,
+            enum: ['multiple_choice', 'true_false', 'short_answer', 'essay'],
+          },
+          index: { type: Type.INTEGER },
+          figure_type: {
+            type: Type.STRING,
+            enum: ['variation_table', 'function_graph', 'geometry', 'diagram'],
+          },
+          variation_table: {
+            type: Type.OBJECT,
+            properties: {
+              x_values: { type: Type.ARRAY, items: { type: Type.STRING } },
+              y_prime_signs: { type: Type.ARRAY, items: { type: Type.STRING } },
+              y_values: { type: Type.ARRAY, items: { type: Type.STRING } },
+              asymptotes: { type: Type.ARRAY, items: { type: Type.STRING } },
+              y_prime_label: { type: Type.STRING },
+              y_label: { type: Type.STRING },
+            },
+          },
+          function_graph: {
+            type: Type.OBJECT,
+            properties: {
+              expression: { type: Type.STRING },
+              x_min: { type: Type.NUMBER },
+              x_max: { type: Type.NUMBER },
+              y_min: { type: Type.NUMBER },
+              y_max: { type: Type.NUMBER },
+              asymptotes_x: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+              asymptotes_y: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+              oblique_asymptote: { type: Type.STRING },
+              key_points: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['x', 'y'],
+                  properties: {
+                    x: { type: Type.NUMBER },
+                    y: { type: Type.NUMBER },
+                    label: { type: Type.STRING },
+                    dashed_to_axes: { type: Type.BOOLEAN },
+                  },
+                },
+              },
+            },
+          },
+          geometry_figure: {
+            type: Type.OBJECT,
+            properties: {
+              y_down: { type: Type.BOOLEAN },
+              points: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['name', 'x', 'y'],
+                  properties: {
+                    name: { type: Type.STRING },
+                    x: { type: Type.NUMBER },
+                    y: { type: Type.NUMBER },
+                    dot: { type: Type.BOOLEAN },
+                    label_dir: { type: Type.STRING },
+                    hide_label: { type: Type.BOOLEAN },
+                  },
+                },
+              },
+              segments: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['from', 'to'],
+                  properties: {
+                    from: { type: Type.STRING },
+                    to: { type: Type.STRING },
+                    dashed: { type: Type.BOOLEAN },
+                    tick: { type: Type.INTEGER },
+                    arrow: { type: Type.BOOLEAN },
+                  },
+                },
+              },
+              circles: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['center', 'rx'],
+                  properties: {
+                    center: { type: Type.STRING },
+                    rx: { type: Type.NUMBER },
+                    ry: { type: Type.NUMBER },
+                    arc: { type: Type.STRING },
+                    dashed: { type: Type.BOOLEAN },
+                  },
+                },
+              },
+              right_angles: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['vertex', 'from', 'to'],
+                  properties: {
+                    vertex: { type: Type.STRING },
+                    from: { type: Type.STRING },
+                    to: { type: Type.STRING },
+                  },
+                },
+              },
+              angle_arcs: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['vertex', 'from', 'to'],
+                  properties: {
+                    vertex: { type: Type.STRING },
+                    from: { type: Type.STRING },
+                    to: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    arcs: { type: Type.INTEGER },
+                  },
+                },
+              },
+              text_labels: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['text', 'x', 'y'],
+                  properties: {
+                    text: { type: Type.STRING },
+                    x: { type: Type.NUMBER },
+                    y: { type: Type.NUMBER },
+                  },
+                },
+              },
+            },
+          },
+          svg_code: { type: Type.STRING },
+        },
+      },
+    },
+  },
+};
+
+interface HandwrittenFigureRebuildCandidate {
+  part?: unknown;
+  index?: unknown;
+  figure_type?: unknown;
+  variation_table?: unknown;
+  function_graph?: unknown;
+  geometry_figure?: unknown;
+  svg_code?: unknown;
+}
+
+const HANDWRITTEN_SGK_SYSTEM_RULES = `Bạn là chuyên gia dựng hình Sách giáo khoa Toán – Lý – Hóa – Sinh chuẩn mực Bộ GD&ĐT.
+NHIỆM VỤ: Nhận diện chính xác cấu trúc toán học/khoa học của HÌNH VẼ TAY trong ảnh đính kèm và DỰNG LẠI THÀNH HÌNH VẼ CHUẨN SÁCH GIÁO KHOA (SGK).
+NGUYÊN TẮC BẮT BUỘC:
+- TUYỆT ĐỐI KHÔNG giữ dáng nét vẽ tay nguệch ngoạc, nét run hay chữ viết tay. Các đường thẳng phải thẳng tắp, song song/vuông góc chuẩn xác, hình tròn/elip tròn trịa, đồ thị cong mượt, trục thẳng vuông góc có mũi tên nhọn ở đầu dương.
+- Ưu tiên chọn đúng 1 trong 4 dạng biểu diễn theo thứ tự chuẩn xác nhất:
+  1. \`figure_type = "variation_table"\` (Bảng biến thiên / Bảng xét dấu vẽ tay): điền đầy đủ object \`variation_table\` (\`x_values\` tăng dần trái sang phải, \`y_prime_signs\`, \`y_values\`, \`asymptotes\`).
+  2. \`figure_type = "function_graph"\` (Đồ thị hàm số vẽ tay): điền object \`function_graph\` (\`expression\` toán học khớp dạng đường cong và các điểm đi qua như \`x^3 - 3*x + 2\` hoặc \`(2*x-1)/(x+1)\`; \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`; \`asymptotes_x\`, \`asymptotes_y\`, \`oblique_asymptote\`; \`key_points\` có tọa độ \`(x, y)\` nằm đúng trên hàm và \`dashed_to_axes: true\`).
+  3. \`figure_type = "geometry"\` (Hình học phẳng hoặc Hình học không gian vẽ tay — tam giác, tứ giác, hình bình hành, đường tròn, hình chóp S.ABCD/S.ABC, lăng trụ, hình hộp, nón, trụ, cầu, vectơ): điền đầy đủ object \`geometry_figure\`:
+     + Nên đặt \`y_down: true\` với tọa độ \`x, y\` quy ước gọn trên lưới \`0..1000\` (trục y hướng xuống giống ảnh) sao cho các cạnh thẳng đứng / nằm ngang / song song được căn THẲNG CHUẨN TOÁN HỌC (không lấy tọa độ lệch run từ nét vẽ tay!).
+     + Đường cao vuông góc mặt đáy (VD \`SA ⊥ (ABCD)\` hay \`SH ⊥ đáy\` hay trục \`OO'\`) PHẢI có cùng hoành độ \`x\` giữa đỉnh trên và chân đường cao dưới đáy để thẳng đứng 90° tuyệt đối!
+     + Cạnh khuất phía sau và đường cao khuất bên trong khối đa diện BẮT BUỘC đặt \`dashed: true\`; cạnh nhìn thấy đặt \`dashed: false\`.
+     + Hình nón/trụ/cầu dùng \`circles\` (VD elip đáy: \`ry ≈ 0.32 * rx\`, nửa sau \`arc: "upper", dashed: true\`, nửa trước \`arc: "lower", dashed: false\`; mặt cầu: hình tròn \`rx === ry\` + đường xích đạo elip tương ứng).
+     + Đặt đủ tên tất cả các đỉnh/điểm bằng chữ in hoa chuẩn (\`S, A, B, C, D, A', H, O, M, N...\`), đánh dấu \`right_angles\`, \`angle_arcs\`, \`tick\` (đoạn bằng nhau), \`arrow: true\` (vectơ).
+  4. \`figure_type = "diagram"\` (Sơ đồ thí nghiệm, mạch điện, ròng rọc, cơ học, sơ đồ phản ứng Hóa/Sinh vẽ tay hoặc đồ thị định tính không có công thức đại số): điền \`svg_code\` là mã \`<svg viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg">...</svg>\` nền trắng \`#ffffff\`, KHÔNG vẽ khung chữ nhật bao ngoài, nét chính \`#0f172a\` \`stroke-width="1.5"\`, nét đứt \`#334155\` \`stroke-dasharray="5 4"\`, mũi tên \`marker\`, nhãn *Times New Roman Italic* \`14px\` rõ ràng không đè lên nét vẽ (cấm \`<foreignObject>\`, \`<script>\` hay entity HTML như \`&nbsp;\`).`;
+
+function compileHandwrittenSgkFigure(
+  candidate: HandwrittenFigureRebuildCandidate,
+  fallbackContext?: {
+    prompt?: string;
+    options?: Array<{ label: string; text: string }>;
+    correct_answer?: string;
+    explanation?: string;
+    solution?: string;
+  }
+): {
+  figure_svg?: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
+  figure_type?: string;
+} {
+  const variation_table = normalizeVariationTableData(candidate.variation_table);
+  let function_graph = normalizeFunctionGraphData(candidate.function_graph);
+  const geometry_figure = normalizeGeometryFigureData(candidate.geometry_figure);
+  const rawSvg = sanitizeSvgMarkup(candidate.svg_code);
+
+  let figure_svg =
+    (variation_table ? renderVariationTableSvg(variation_table) : '') ||
+    (function_graph ? renderFunctionGraphSvg(function_graph) : '') ||
+    (geometry_figure ? renderGeometryFigureSvg(geometry_figure) : '') ||
+    rawSvg ||
+    undefined;
+
+  if (!figure_svg && fallbackContext?.prompt) {
+    const autoGraph = extractAutoFallbackFunctionGraph({
+      prompt: fallbackContext.prompt,
+      options: fallbackContext.options,
+      correct_answer: fallbackContext.correct_answer,
+      explanation: fallbackContext.explanation,
+      solution: fallbackContext.solution,
+    });
+    if (autoGraph) {
+      function_graph = autoGraph.function_graph;
+      figure_svg = autoGraph.figure_svg;
+    }
+  }
+
+  return {
+    ...(figure_svg ? { figure_svg } : {}),
+    ...(variation_table ? { variation_table } : {}),
+    ...(function_graph ? { function_graph } : {}),
+    figure_type: typeof candidate.figure_type === 'string' ? candidate.figure_type : undefined,
+  };
+}
+
+function selectImagePartsForHandwrittenTargets(
+  sourceParts: Part[],
+  targets: Array<{ figure_page?: number; source_image_ref?: string }>
+): Part[] {
+  const wantedPages = new Set(
+    targets.map((t) => Number(t.figure_page)).filter((n) => Number.isFinite(n) && n >= 1)
+  );
+  const wantedDocxRefs = new Set(
+    targets
+      .map((t) => (t.source_image_ref || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+
+  const matchedParts: Part[] = [];
+  const allInlineParts: Part[] = [];
+
+  for (let i = 0; i < sourceParts.length; i += 1) {
+    const part = sourceParts[i];
+    if (!part || typeof part !== 'object' || !('inlineData' in part)) continue;
+
+    const prevText =
+      i > 0 && typeof sourceParts[i - 1]?.text === 'string' ? String(sourceParts[i - 1].text) : '';
+    const pageMatch = prevText.match(/\[Trang\s+(\d+)\b/i);
+    const docxMatch = prevText.match(/\b(DOCX_IMG_\d+)\b/i);
+    const pNum = pageMatch ? Number(pageMatch[1]) : 0;
+    const docxRef = docxMatch ? docxMatch[1].toUpperCase() : '';
+
+    if (prevText) {
+      const tagOnly = prevText.split('\n')[0].slice(0, 180);
+      allInlineParts.push({ text: tagOnly }, part);
+      if ((pNum > 0 && wantedPages.has(pNum)) || (docxRef && wantedDocxRefs.has(docxRef))) {
+        matchedParts.push({ text: tagOnly }, part);
+      }
+    } else {
+      allInlineParts.push(part);
+    }
+  }
+
+  if (matchedParts.length > 0) return matchedParts;
+  // Tối đa 6 ảnh nếu chưa khớp nhãn trang cụ thể
+  return allInlineParts.slice(0, 12);
+}
+
+export async function reconstructHandwrittenFiguresInExamWithGemini(params: {
+  exam: ParsedExamData;
+  sourceParts: Part[];
+  subject?: string;
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+}): Promise<ParsedExamData> {
+  const partsOrder: ExamMatrixPartKey[] = ['multiple_choice', 'true_false', 'short_answer', 'essay'];
+  const targets: Array<{
+    part: ExamMatrixPartKey;
+    index: number;
+    question_number: number;
+    figure_page?: number;
+    figure_bbox?: number[];
+    source_image_ref?: string;
+    prompt: string;
+  }> = [];
+
+  for (const partKey of partsOrder) {
+    const list = params.exam[partKey] || [];
+    list.forEach((q, index) => {
+      if (q?.figure_handwritten && !q.figure_svg) {
+        targets.push({
+          part: partKey,
+          index,
+          question_number: Number(q.question_number) || index + 1,
+          ...(q.figure_page ? { figure_page: q.figure_page } : {}),
+          ...(q.figure_bbox ? { figure_bbox: q.figure_bbox } : {}),
+          ...(q.source_image_ref ? { source_image_ref: q.source_image_ref } : {}),
+          prompt: (q.prompt || '').slice(0, 600),
+        });
+      }
+    });
+  }
+
+  if (targets.length === 0) return params.exam;
+
+  const imageParts = selectImagePartsForHandwrittenTargets(params.sourceParts, targets);
+  if (imageParts.length === 0) return params.exam;
+
+  const resolvedSubject = normalizeExamSubject(params.subject, params.exam.title);
+  const rebuildPrompt = `Môn học: ${resolvedSubject}.
+Các câu hỏi sau có HÌNH VẼ TAY (\`figure_handwritten = true\`) trong các trang ảnh đính kèm. Hãy quan sát thật kỹ từng vùng \`figure_bbox = [ymin, xmin, ymax, xmax]\` (thang 0..1000) trên trang \`figure_page\` (hoặc mã \`source_image_ref\`), đọc đúng giả thiết trong \`prompt\`, rồi dựng lại TOÀN BỘ thành hình vẽ chuẩn Sách giáo khoa qua \`figures[]\` (đúng \`part\` và \`index\`):
+${JSON.stringify(targets, null, 2)}`;
+
+  try {
+    const { data } = await generateStructuredJsonWithFallback<{
+      figures?: HandwrittenFigureRebuildCandidate[];
+    }>({
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+      parts: [...imageParts, { text: rebuildPrompt }],
+      systemInstruction: HANDWRITTEN_SGK_SYSTEM_RULES,
+      responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
+      modelChain: GEMINI_FREE_MODEL_CHAIN,
+      temperature: 0.1,
+      firstChunkTimeoutMs: 12_000,
+      totalBudgetMs: 28_000,
+    });
+
+    const nextExam: ParsedExamData = {
+      ...params.exam,
+      multiple_choice: [...params.exam.multiple_choice],
+      true_false: [...params.exam.true_false],
+      short_answer: [...params.exam.short_answer],
+      essay: [...params.exam.essay],
+    };
+
+    for (const fig of data?.figures || []) {
+      const partKey = fig?.part as ExamMatrixPartKey;
+      const idx = Number(fig?.index);
+      if (!partsOrder.includes(partKey) || !Number.isInteger(idx) || idx < 0) continue;
+      const existing = nextExam[partKey][idx];
+      if (!existing) continue;
+
+      const fallbackContext = {
+        prompt: existing.prompt,
+        ...('options' in existing ? { options: existing.options } : {}),
+        ...('correct_answer' in existing ? { correct_answer: existing.correct_answer } : {}),
+        ...('explanation' in existing ? { explanation: existing.explanation } : {}),
+        ...('solution' in existing ? { solution: existing.solution } : {}),
+      };
+      const compiled = compileHandwrittenSgkFigure(fig, fallbackContext);
+      if (!compiled.figure_svg) continue;
+
+      nextExam[partKey][idx] = {
+        ...existing,
+        figure_handwritten: true,
+        figure_svg: compiled.figure_svg,
+        ...(compiled.variation_table ? { variation_table: compiled.variation_table } : {}),
+        ...(compiled.function_graph ? { function_graph: compiled.function_graph } : {}),
+      } as ParsedExamData[typeof partKey][number];
+    }
+
+    return nextExam;
+  } catch (err) {
+    console.warn('[reconstructHandwrittenFiguresInExamWithGemini] Lỗi dựng lại hình vẽ tay:', err);
+    return params.exam;
+  }
+}
+
+export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
+  imageUrl?: string;
+  imageBase64?: string;
+  mimeType?: string;
+  prompt?: string;
+  subject?: string;
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+}): Promise<{
+  figure_svg: string;
+  variation_table?: VariationTableData;
+  function_graph?: FunctionGraphData;
+  figure_type?: string;
+  modelUsed: string;
+}> {
+  let base64 = (params.imageBase64 || '').trim();
+  let mimeType = (params.mimeType || '').trim();
+
+  if (!base64 && params.imageUrl) {
+    const trimmedUrl = params.imageUrl.trim();
+    const dataUriMatch = trimmedUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
+    if (dataUriMatch) {
+      mimeType = mimeType || dataUriMatch[1].toLowerCase();
+      base64 = dataUriMatch[2].trim();
+    } else if (/^https?:\/\//i.test(trimmedUrl)) {
+      const resp = await fetch(trimmedUrl, { signal: AbortSignal.timeout(10_000) });
+      if (!resp.ok) {
+        throw new Error(`Không tải được ảnh nguồn để dựng lại hình (HTTP ${resp.status}).`);
+      }
+      mimeType = mimeType || resp.headers.get('content-type') || 'image/png';
+      base64 = Buffer.from(await resp.arrayBuffer()).toString('base64');
+    }
+  }
+
+  if (!base64) {
+    throw new Error('Thiếu dữ liệu ảnh hình vẽ tay cần dựng lại chuẩn SGK.');
+  }
+
+  const resolvedSubject = normalizeExamSubject(params.subject, params.prompt || '');
+  const { data, modelUsed } = await generateStructuredJsonWithFallback<{
+    figures?: HandwrittenFigureRebuildCandidate[];
+  }>({
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+    parts: [
+      {
+        inlineData: {
+          data: base64,
+          mimeType: mimeType || 'image/png',
+        },
+      },
+      {
+        text: `Môn học: ${resolvedSubject}.
+Hãy đọc hình vẽ tay đính kèm${params.prompt ? ` (ngữ cảnh đề bài: ${params.prompt.slice(0, 700)})` : ''} và dựng lại thành đúng 1 hình chuẩn Sách giáo khoa trong \`figures[0]\` với \`part: "multiple_choice", index: 0\`. Không giữ nét vẽ tay nguệch ngoạc.`,
+      },
+    ],
+    systemInstruction: HANDWRITTEN_SGK_SYSTEM_RULES,
+    responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
+    modelChain: GEMINI_FREE_MODEL_CHAIN,
+    temperature: 0.1,
+    firstChunkTimeoutMs: 12_000,
+    totalBudgetMs: 28_000,
+  });
+
+  const first = data?.figures?.[0] || {};
+  const compiled = compileHandwrittenSgkFigure(first, { prompt: params.prompt });
+  if (!compiled.figure_svg) {
+    throw new Error('AI chưa nhận diện được cấu trúc hình học/đồ thị để dựng lại chuẩn SGK từ ảnh này.');
+  }
+
+  return {
+    figure_svg: compiled.figure_svg,
+    ...(compiled.variation_table ? { variation_table: compiled.variation_table } : {}),
+    ...(compiled.function_graph ? { function_graph: compiled.function_graph } : {}),
+    ...(compiled.figure_type ? { figure_type: compiled.figure_type } : {}),
+    modelUsed,
+  };
 }
 
 export type ExamMatrixPartKey = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';

@@ -18,6 +18,7 @@ import {
   getSubjectExpertPersona,
   getSubjectSolutionAndVerificationRules,
   normalizeParsedExam,
+  reconstructHandwrittenFiguresInExamWithGemini,
   safeParseGeminiJson,
   sanitizeParts,
   sanitizeSvgMarkup,
@@ -333,9 +334,9 @@ NHIỆM VỤ:
    - Tìm phần Đáp án / Hướng dẫn giải / Thang điểm ở cuối file cho từng câu:
      + Đặt answer_source = "file", trích xuất đầy đủ lời giải chi tiết có sẵn vào "solution" (hoặc "explanation"/"correct_answer" nếu có phần TN), và trích xuất từng bước chấm vào "rubric" (step, description, points).
      + Nếu file chỉ có câu đề mà thực sự khuyết lời giải cho câu nào -> đặt answer_source = "missing" cho riêng câu đó.
-3. BẢO TOÀN 100% HÌNH VẼ GỐC (CẤM VẼ SVG/ASCII):
-   - Với Word (.docx): gắn mã ảnh minh họa đúng dạng source_image_ref="DOCX_IMG_k" (không đưa ảnh công thức inline vào source_image_ref).
-   - Với PDF / Ảnh chụp: nếu câu hỏi có hình vẽ, sơ đồ, đồ thị, bảng biến thiên hoặc biểu đồ -> trả figure_page (1..N) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát chỉ phần hình vẽ của chính câu đó. Không có hình -> figure_page = 0, figure_bbox = [].
+3. BẢO TOÀN HÌNH IN GỐC & DỰNG LẠI HÌNH VẼ TAY CHUẨN SGK:
+   - Với đề in sẵn (PDF in / ảnh chụp đề in nét máy tính / Word): đặt \`figure_handwritten = false\`, giữ nguyên ảnh gốc qua \`source_image_ref="DOCX_IMG_k"\` hoặc \`figure_page\` + \`figure_bbox\` (không vẽ SVG/ASCII).
+   - Chỉ khi ảnh/trang có HÌNH VẼ TAY (nét bút tay run/sketch): đặt \`figure_handwritten = true\` cùng \`figure_page\` + \`figure_bbox\` (hoặc \`source_image_ref\`) để hệ thống tự dựng lại thành hình chuẩn SGK.
    - Tuyệt đối không dùng <br>, không để sót <img src="DOCX_IMG_..." /> trong prompt.
 4. CHUẨN KÝ HIỆU GIỚI HẠN & TỔNG SGK VIỆT NAM:
 ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`
@@ -349,9 +350,9 @@ NHIỆM VỤ:
    - TUYỆT ĐỐI KHÔNG viết tiền tố "Câu 1:" vào đầu prompt.${chemNote}${sharedPassageNote}
 2. VÌ ĐÂY LÀ ĐỀ TRẮNG CẦN TỐC ĐỘ BÓC TÁCH NHANH:
    - Đặt answer_source = "missing", để solution = "", rubric = [] (hoặc explanation = "", correct_answer = "MISSING" nếu có TN) để chuyển ngay cho mô-đun giải chuyên sâu từng câu một.
-3. BẢO TOÀN 100% HÌNH VẼ GỐC (CẤM VẼ SVG/ASCII):
-   - Với Word (.docx): điền source_image_ref="DOCX_IMG_k" cho hình vẽ / đồ thị / bảng biến thiên.
-   - Với PDF / Nhiều ảnh chụp ([Trang 1], [Trang 2]...): câu có hình vẽ -> trả về chính xác figure_page (đúng số trang chứa hình) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát đúng hình vẽ (không dính đề bài chữ). Không có hình -> figure_page = 0, figure_bbox = [].
+3. BẢO TOÀN HÌNH IN GỐC & DỰNG LẠI HÌNH VẼ TAY CHUẨN SGK:
+   - Với đề in sẵn (PDF in / ảnh đề in / Word): đặt \`figure_handwritten = false\`, điền \`source_image_ref="DOCX_IMG_k"\` hoặc \`figure_page\` + \`figure_bbox = [ymin, xmin, ymax, xmax]\` giữ nguyên ảnh gốc.
+   - Chỉ khi gặp HÌNH VẼ TAY (nét bút tay/sketch): đặt \`figure_handwritten = true\` kèm \`figure_page\` + \`figure_bbox\` để hệ thống tự dựng lại thành hình chuẩn SGK. Không có hình -> figure_page = 0, figure_bbox = [].
 4. CHUẨN KÝ HIỆU GIỚI HẠN & TỔNG SGK VIỆT NAM:
 ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
 
@@ -450,7 +451,7 @@ ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
     };
   });
 
-  return {
+  const resultExam: ParsedExamData = {
     ...normalized,
     parse_mode: params.hasFileAnswers ? 'extract_with_answers' : 'extract_and_solve',
     model_used: modelUsed,
@@ -465,6 +466,16 @@ ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
     })),
     essay: mappedEssay,
   };
+
+  return reconstructHandwrittenFiguresInExamWithGemini({
+    exam: resultExam,
+    sourceParts: params.parts,
+    subject: resolvedSubject,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+  });
 }
 
 function getDefaultHsgTopics(subject: ExamSubject): string[] {

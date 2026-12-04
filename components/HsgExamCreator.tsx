@@ -493,6 +493,8 @@ export function HsgExamCreator({
           points: targetQ.points,
           ...(targetQ.figure_url ? { figure_url: targetQ.figure_url } : {}),
           ...(targetQ.figure_svg ? { figure_svg: targetQ.figure_svg } : {}),
+          ...(targetQ.figure_handwritten ? { figure_handwritten: true } : {}),
+          ...(targetQ.figure_original_url ? { figure_original_url: targetQ.figure_original_url } : {}),
           ...(targetQ.figure_page ? { figure_page: targetQ.figure_page } : {}),
           ...(targetQ.figure_bbox ? { figure_bbox: targetQ.figure_bbox } : {}),
         } as never;

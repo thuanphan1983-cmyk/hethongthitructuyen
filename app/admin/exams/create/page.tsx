@@ -378,6 +378,7 @@ export default function CreateExamPage() {
   const [parseSummary, setParseSummary] = useState<{
     fileCount: number;
     totalCount: number;
+    handwrittenRebuiltCount: number;
     skippedDeepSolve: boolean;
     modelUsed: string;
     mode: ExamParseMode;
@@ -1158,6 +1159,9 @@ export default function CreateExamPage() {
         ...finalExam.essay,
       ];
       const fileCount = allQs.filter((q) => q.answer_source === 'file').length;
+      const handwrittenRebuiltCount = allQs.filter(
+        (q) => Boolean(q.figure_handwritten && q.figure_svg && !q.figure_url)
+      ).length;
       const mergedWarnings = Array.from(
         new Set([
           ...warnings,
@@ -1182,6 +1186,7 @@ export default function CreateExamPage() {
       setParseSummary({
         fileCount,
         totalCount: allQs.length,
+        handwrittenRebuiltCount,
         skippedDeepSolve: chunkPayloads.every((c) =>
           Boolean(c.payload.skippedDeepSolve ?? c.exam.skipped_deep_solve)
         ),
@@ -2480,6 +2485,16 @@ export default function CreateExamPage() {
                         )
                       ) : (
                         <>đã bóc tách nguyên văn và tự giải toàn bộ bằng AI.</>
+                      )}
+                      {parseSummary.handwrittenRebuiltCount > 0 && (
+                        <>
+                          {' '}
+                          Đã dựng lại{' '}
+                          <strong className="text-emerald-800">
+                            {parseSummary.handwrittenRebuiltCount} hình vẽ tay thành hình chuẩn SGK
+                          </strong>{' '}
+                          (kèm ảnh gốc để đối chiếu trên web trước khi xuất <code>.docx</code>).
+                        </>
                       )}
                     </span>
                   </div>

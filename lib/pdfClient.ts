@@ -422,6 +422,9 @@ export async function attachCroppedFiguresFromPages(
     question_number?: number;
     prompt?: string;
     figure_url?: string;
+    figure_svg?: string;
+    figure_handwritten?: boolean;
+    figure_original_url?: string;
     figure_page?: number;
     figure_bbox?: number[];
   };
@@ -429,18 +432,18 @@ export async function attachCroppedFiguresFromPages(
   const hasDuplicateTableOnly = (q: CropTarget) =>
     hasQuestionTable(q.prompt) && !mentionsStandaloneVisualFigure(q.prompt);
 
+  const needsCrop = (q: CropTarget) =>
+    !hasDuplicateTableOnly(q) &&
+    Array.isArray(q.figure_bbox) &&
+    q.figure_bbox.length === 4 &&
+    (q.figure_handwritten ? !q.figure_original_url && !q.figure_url : !q.figure_url);
+
   const targets: CropTarget[] = [
     ...exam.multiple_choice,
     ...exam.true_false,
     ...exam.short_answer,
     ...exam.essay,
-  ].filter(
-    (q) =>
-      !q.figure_url &&
-      !hasDuplicateTableOnly(q) &&
-      Array.isArray(q.figure_bbox) &&
-      q.figure_bbox.length === 4
-  );
+  ].filter(needsCrop);
 
   if (targets.length === 0) return exam;
 
@@ -463,7 +466,7 @@ export async function attachCroppedFiguresFromPages(
   }
 
   const cropOne = async <T extends CropTarget>(q: T, prefix: string): Promise<T> => {
-    if (q.figure_url || hasDuplicateTableOnly(q)) return q;
+    if (!needsCrop(q)) return q;
     const rawNormalized = normalizeFigureBbox(q.figure_bbox, 0);
     if (!rawNormalized) return q;
 
@@ -491,9 +494,12 @@ export async function attachCroppedFiguresFromPages(
     if (!croppedFile) return q;
 
     const url = await uploadOrInlineCroppedFile(croppedFile);
+    // Nếu hình vẽ tay đã được dựng lại sang SVG chuẩn SGK: giữ ảnh gốc trong figure_original_url
+    // để xem trước/đối chiếu trên web, KHÔNG gán figure_url nhằm đảm bảo file Word (.docx) chỉ dùng hình chuẩn SGK.
+    const hasRedrawnSgk = Boolean(q.figure_handwritten && q.figure_svg);
     return {
       ...q,
-      figure_url: url,
+      ...(hasRedrawnSgk ? { figure_original_url: url } : { figure_url: url, ...(q.figure_handwritten ? { figure_original_url: url } : {}) }),
       figure_bbox: refinedBbox,
       figure_page: pageObj.pageNumber,
     };

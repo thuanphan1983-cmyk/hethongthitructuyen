@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ArrowLeftRight, RotateCcw, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { hasNonVariationQuestionTable } from '@/lib/questionContent';
 import {
   classifySvgFigureKind,
@@ -18,6 +18,8 @@ import { FunctionGraphSVG, VariationTableSVG } from '@/components/MathVisualSvg'
 interface QuestionFigureProps {
   figureUrl?: string | null;
   figureSvg?: string | null;
+  figureHandwritten?: boolean;
+  figureOriginalUrl?: string | null;
   variationTable?: VariationTableData | null;
   functionGraph?: FunctionGraphData | null;
   questionPrompt?: string | null;
@@ -180,6 +182,8 @@ export function FigureLightboxModal({
 export function QuestionFigure({
   figureUrl,
   figureSvg,
+  figureHandwritten = false,
+  figureOriginalUrl,
   variationTable,
   functionGraph,
   questionPrompt,
@@ -188,6 +192,8 @@ export function QuestionFigure({
 }: QuestionFigureProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [originalLightboxOpen, setOriginalLightboxOpen] = useState(false);
+  const [showCompareOriginal, setShowCompareOriginal] = useState(false);
 
   const preferStructured = useMemo(() => shouldPreferStructuredSvg(figureSvg), [figureSvg]);
   const safeSvg = useMemo(() => sanitizeClientSvg(figureSvg), [figureSvg]);
@@ -212,55 +218,121 @@ export function QuestionFigure({
     [questionPrompt]
   );
   const normalizedUrl = (figureUrl || '').trim();
+  const normalizedOriginalUrl = (figureOriginalUrl || '').trim();
   const showImage = Boolean(normalizedUrl) && !imgFailed && !promptAlreadyHasTable;
+  const hasRebuiltHandwrittenSgk = Boolean(
+    figureHandwritten && !showImage && (activeSvg || variationTable || functionGraph)
+  );
 
   if (!showImage && !activeSvg && !variationTable && !functionGraph) {
     return null;
   }
 
   return (
-    <>
+    <div className="space-y-1.5">
+      {hasRebuiltHandwrittenSgk && (
+        <div className="flex flex-wrap items-center justify-center gap-2 text-[11px]">
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-700">
+            <Sparkles className="h-3 w-3" />
+            <span>Đã dựng hình chuẩn SGK (từ hình vẽ tay)</span>
+          </span>
+          {normalizedOriginalUrl && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowCompareOriginal((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-0.5 font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <ArrowLeftRight className="h-3 w-3 text-blue-600" />
+              <span>{showCompareOriginal ? 'Ẩn ảnh vẽ tay gốc' : 'Đối chiếu ảnh vẽ tay gốc'}</span>
+            </button>
+          )}
+        </div>
+      )}
+
       <div
-        role="button"
-        tabIndex={0}
-        onClick={(e) => {
-          e.stopPropagation();
-          setLightboxOpen(true);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            setLightboxOpen(true);
-          }
-        }}
-        title="Bấm vào hình để phóng to"
-        className={`${
-          showImage
-            ? 'question-figure-frame transition-shadow hover:border-blue-300 hover:shadow-md'
-            : 'question-figure-frame--clean'
-        } group relative cursor-zoom-in ${className}`}
+        className={
+          hasRebuiltHandwrittenSgk && showCompareOriginal && normalizedOriginalUrl
+            ? 'grid grid-cols-1 sm:grid-cols-2 gap-3 items-start'
+            : ''
+        }
       >
-        {showImage ? (
-          <img
-            src={normalizedUrl}
-            alt={alt}
-            onError={() => setImgFailed(true)}
-            className="question-figure-img rounded"
-          />
-        ) : variationTable && (!safeSvg || preferStructured) ? (
-          <VariationTableSVG data={variationTable} />
-        ) : functionGraph && (!safeSvg || preferStructured) ? (
-          <FunctionGraphSVG data={functionGraph} />
-        ) : safeSvg ? (
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={(e) => {
+            e.stopPropagation();
+            setLightboxOpen(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setLightboxOpen(true);
+            }
+          }}
+          title="Bấm vào hình để phóng to"
+          className={`${
+            showImage
+              ? 'question-figure-frame transition-shadow hover:border-blue-300 hover:shadow-md'
+              : 'question-figure-frame--clean'
+          } group relative cursor-zoom-in ${className}`}
+        >
+          {showImage ? (
+            <img
+              src={normalizedUrl}
+              alt={alt}
+              onError={() => setImgFailed(true)}
+              className="question-figure-img rounded"
+            />
+          ) : variationTable && (!safeSvg || preferStructured) ? (
+            <VariationTableSVG data={variationTable} />
+          ) : functionGraph && (!safeSvg || preferStructured) ? (
+            <FunctionGraphSVG data={functionGraph} />
+          ) : safeSvg ? (
+            <div
+              className={`question-figure-svg question-figure-svg--${svgKind} w-full overflow-x-auto`}
+              dangerouslySetInnerHTML={{ __html: safeSvg }}
+            />
+          ) : null}
+          <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+            <ZoomIn className="h-3 w-3" />
+            <span>Phóng to</span>
+          </span>
+        </div>
+
+        {hasRebuiltHandwrittenSgk && showCompareOriginal && normalizedOriginalUrl && (
           <div
-            className={`question-figure-svg question-figure-svg--${svgKind} w-full overflow-x-auto`}
-            dangerouslySetInnerHTML={{ __html: safeSvg }}
-          />
-        ) : null}
-        <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
-          <ZoomIn className="h-3 w-3" />
-          <span>Phóng to</span>
-        </span>
+            role="button"
+            tabIndex={0}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOriginalLightboxOpen(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setOriginalLightboxOpen(true);
+              }
+            }}
+            title="Ảnh vẽ tay gốc cắt từ file (bấm để phóng to đối chiếu)"
+            className="question-figure-frame group relative cursor-zoom-in border-dashed border-amber-300 bg-amber-50/30"
+          >
+            <div className="mb-1 text-center text-[10px] font-semibold uppercase tracking-wide text-amber-800">
+              Ảnh vẽ tay gốc (không đưa vào Word)
+            </div>
+            <img
+              src={normalizedOriginalUrl}
+              alt={`${alt} (ảnh vẽ tay gốc)`}
+              className="question-figure-img rounded"
+            />
+            <span className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex items-center gap-1 rounded bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">
+              <ZoomIn className="h-3 w-3" />
+              <span>Phóng to</span>
+            </span>
+          </div>
+        )}
       </div>
 
       {lightboxOpen && (
@@ -271,6 +343,14 @@ export function QuestionFigure({
           onClose={() => setLightboxOpen(false)}
         />
       )}
-    </>
+
+      {originalLightboxOpen && normalizedOriginalUrl && (
+        <FigureLightboxModal
+          imageUrl={normalizedOriginalUrl}
+          alt={`${alt} — Ảnh vẽ tay gốc`}
+          onClose={() => setOriginalLightboxOpen(false)}
+        />
+      )}
+    </div>
   );
 }

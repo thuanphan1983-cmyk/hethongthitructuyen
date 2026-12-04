@@ -66,6 +66,68 @@ export interface FunctionGraphData {
   key_points?: FunctionGraphKeyPoint[];
 }
 
+/**
+ * Mô hình hình vẽ hình học (phẳng / không gian) dựng lại chuẩn SGK từ hình vẽ tay.
+ * Tọa độ (x, y) là tọa độ phẳng của bản vẽ (x sang phải, y hướng lên); hình không gian dùng phép chiếu song song.
+ */
+export type GeometryLabelDir = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
+
+export interface GeometryFigurePoint {
+  name: string;
+  x: number;
+  y: number;
+  dot?: boolean;
+  label_dir?: GeometryLabelDir;
+  hide_label?: boolean;
+}
+
+export interface GeometryFigureSegment {
+  from: string;
+  to: string;
+  dashed?: boolean;
+  tick?: number;
+  arrow?: boolean;
+}
+
+export interface GeometryFigureCircle {
+  center: string;
+  rx: number;
+  ry?: number;
+  arc?: 'full' | 'upper' | 'lower' | 'left' | 'right';
+  dashed?: boolean;
+}
+
+export interface GeometryFigureRightAngle {
+  vertex: string;
+  from: string;
+  to: string;
+}
+
+export interface GeometryFigureAngleArc {
+  vertex: string;
+  from: string;
+  to: string;
+  label?: string;
+  arcs?: number;
+}
+
+export interface GeometryFigureTextLabel {
+  text: string;
+  x: number;
+  y: number;
+}
+
+export interface GeometryFigureData {
+  /** true nếu tọa độ y đo từ trên xuống dưới như tọa độ ảnh (y lớn hơn = thấp hơn trên hình). Mặc định false (y hướng lên). */
+  y_down?: boolean;
+  points: GeometryFigurePoint[];
+  segments: GeometryFigureSegment[];
+  circles?: GeometryFigureCircle[];
+  right_angles?: GeometryFigureRightAngle[];
+  angle_arcs?: GeometryFigureAngleArc[];
+  text_labels?: GeometryFigureTextLabel[];
+}
+
 export interface MultipleChoiceOption {
   label: 'A' | 'B' | 'C' | 'D';
   text: string;
@@ -99,6 +161,10 @@ export interface MultipleChoiceQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  /** Hình vẽ tay đã được AI nhận diện (true = đã/đang dựng lại thành hình chuẩn SGK; ảnh gốc giữ ở figure_original_url). */
+  figure_handwritten?: boolean;
+  /** Ảnh cắt từ nét vẽ tay gốc (chỉ để đối chiếu / chuyển sang dùng ảnh gốc khi xem trước). */
+  figure_original_url?: string;
   options: MultipleChoiceOption[];
   scratchpad_calculation?: string;
   correct_answer: 'A' | 'B' | 'C' | 'D';
@@ -126,6 +192,10 @@ export interface TrueFalseQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  /** Hình vẽ tay đã được AI nhận diện (true = đã/đang dựng lại thành hình chuẩn SGK; ảnh gốc giữ ở figure_original_url). */
+  figure_handwritten?: boolean;
+  /** Ảnh cắt từ nét vẽ tay gốc (chỉ để đối chiếu / chuyển sang dùng ảnh gốc khi xem trước). */
+  figure_original_url?: string;
   scratchpad_calculation?: string;
   statements: TrueFalseStatement[];
   explanation: string;
@@ -152,6 +222,10 @@ export interface ShortAnswerQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  /** Hình vẽ tay đã được AI nhận diện (true = đã/đang dựng lại thành hình chuẩn SGK; ảnh gốc giữ ở figure_original_url). */
+  figure_handwritten?: boolean;
+  /** Ảnh cắt từ nét vẽ tay gốc (chỉ để đối chiếu / chuyển sang dùng ảnh gốc khi xem trước). */
+  figure_original_url?: string;
   scratchpad_calculation?: string;
   correct_answer: string;
   accepted_variants: string[];
@@ -179,6 +253,10 @@ export interface EssayQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  /** Hình vẽ tay đã được AI nhận diện (true = đã/đang dựng lại thành hình chuẩn SGK; ảnh gốc giữ ở figure_original_url). */
+  figure_handwritten?: boolean;
+  /** Ảnh cắt từ nét vẽ tay gốc (chỉ để đối chiếu / chuyển sang dùng ảnh gốc khi xem trước). */
+  figure_original_url?: string;
   scratchpad_calculation?: string;
   solution: string;
   rubric: EssayRubricStep[];

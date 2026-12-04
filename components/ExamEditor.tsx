@@ -17,6 +17,8 @@ import {
   ShieldCheck,
   ShieldAlert,
   SlidersHorizontal,
+  Wand2,
+  ArrowLeftRight,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { serializeQuestionForAi } from '@/lib/examMapper';
@@ -251,6 +253,7 @@ export function ExamEditor({
   const [previewOnly, setPreviewOnly] = useState(false);
   const [regeneratingKey, setRegeneratingKey] = useState<string | null>(null);
   const [deepSolvingKey, setDeepSolvingKey] = useState<string | null>(null);
+  const [redrawingFigureKey, setRedrawingFigureKey] = useState<string | null>(null);
   const [regenerateTarget, setRegenerateTarget] = useState<{
     part: ExamPartKey;
     index: number;
@@ -296,6 +299,88 @@ export function ExamEditor({
     onChange({ ...exam, essay: next });
   };
 
+  const patchExamQuestion = (
+    part: ExamPartKey,
+    index: number,
+    patch: Record<string, unknown>
+  ) => {
+    if (part === 'multiple_choice') {
+      updateMc(index, patch as Partial<MultipleChoiceQuestionInput>);
+    } else if (part === 'true_false') {
+      updateTf(index, patch as Partial<TrueFalseQuestionInput>);
+    } else if (part === 'short_answer') {
+      updateSa(index, patch as Partial<ShortAnswerQuestionInput>);
+    } else {
+      updateEssay(index, patch as Partial<EssayQuestionInput>);
+    }
+  };
+
+  const handleRedrawFigureSgk = async (part: ExamPartKey, index: number) => {
+    const key = `${part}-${index}`;
+    const targetQ = exam[part][index];
+    const sourceRaster = (targetQ?.figure_url || targetQ?.figure_original_url || '').trim();
+    if (!targetQ || !sourceRaster || redrawingFigureKey || isBatchGenerating) return;
+
+    setRedrawingFigureKey(key);
+    setRegenerateNotice(null);
+
+    try {
+      const savedKey = getSavedGeminiKey(teacherSession?.teacherId).trim();
+      const response = await fetch('/api/exams/redraw-figure', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+        },
+        body: JSON.stringify({
+          imageUrl: sourceRaster,
+          prompt: targetQ.prompt,
+          subject:
+            exam.subject ||
+            normalizeExamSubject(undefined, `${exam.title} ${exam.description}`),
+          ...(savedKey ? { geminiApiKey: savedKey } : {}),
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        figure_svg?: string;
+        variation_table?: VariationTableData;
+        function_graph?: FunctionGraphData;
+        modelUsed?: string;
+        error?: string;
+        code?: string;
+      };
+      if (!response.ok || !data.figure_svg) {
+        if (response.status === 400 && data.code === 'MISSING_TEACHER_GEMINI_KEY') {
+          openGeminiKeyModal(data.error);
+        }
+        throw new Error(data.error || 'Không thể dựng lại hình vẽ chuẩn SGK.');
+      }
+
+      patchExamQuestion(part, index, {
+        figure_handwritten: true,
+        figure_svg: data.figure_svg,
+        figure_original_url: sourceRaster,
+        figure_url: undefined,
+        ...(data.variation_table ? { variation_table: data.variation_table } : {}),
+        ...(data.function_graph ? { function_graph: data.function_graph } : {}),
+      });
+      setRegenerateNotice({
+        type: 'success',
+        text: `Đã dựng lại hình vẽ chuẩn SGK (${data.modelUsed || 'gemini-2.5-flash'}) cho ${partLabelMap[part]} — Câu ${index + 1}. Bạn có thể đối chiếu ảnh gốc hoặc bấm Tải Word (.docx) ngay.`,
+      });
+    } catch (err) {
+      setRegenerateNotice({
+        type: 'error',
+        text: sanitizeFriendlyErrorMessage(
+          err,
+          'Không thể dựng lại hình chuẩn SGK. Vui lòng thử lại.'
+        ),
+      });
+    } finally {
+      setRedrawingFigureKey(null);
+    }
+  };
+
   const renderQuestionFigureWithRecrop = (
     part: ExamPartKey,
     index: number,
@@ -303,6 +388,8 @@ export function ExamEditor({
       prompt?: string;
       figure_url?: string;
       figure_svg?: string;
+      figure_handwritten?: boolean;
+      figure_original_url?: string;
       variation_table?: VariationTableData;
       function_graph?: FunctionGraphData;
     },
@@ -317,18 +404,24 @@ export function ExamEditor({
       return null;
     }
 
+    const key = `${part}-${index}`;
+    const isRedrawing = redrawingFigureKey === key;
+    const hasOriginalRaster = Boolean((q.figure_url || q.figure_original_url || '').trim());
+
     return (
       <>
         <QuestionFigure
           figureUrl={q.figure_url}
           figureSvg={q.figure_svg}
+          figureHandwritten={q.figure_handwritten}
+          figureOriginalUrl={q.figure_original_url}
           variationTable={q.variation_table}
           functionGraph={q.function_graph}
           questionPrompt={q.prompt}
           alt={alt}
         />
-        {(q.figure_url || q.figure_svg) && (
-          <div className="flex justify-center">
+        {(q.figure_url || q.figure_svg || q.figure_original_url) && (
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
             <button
               type="button"
               onClick={() => setCropTarget({ part, index })}
@@ -337,6 +430,57 @@ export function ExamEditor({
               <Crop className="h-3.5 w-3.5" />
               <span>Cắt lại ảnh</span>
             </button>
+
+            {hasOriginalRaster && (
+              <button
+                type="button"
+                disabled={isRedrawing || isBatchGenerating}
+                onClick={() => void handleRedrawFigureSgk(part, index)}
+                title="Nhận diện nét vẽ tay và dựng lại thành hình chuẩn SGK"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/90 px-3 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60 transition-colors"
+              >
+                {isRedrawing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wand2 className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isRedrawing ? 'Đang dựng hình SGK...' : 'Dựng lại chuẩn SGK (AI)'}
+                </span>
+              </button>
+            )}
+
+            {q.figure_svg && !q.figure_url && q.figure_original_url && (
+              <button
+                type="button"
+                onClick={() =>
+                  patchExamQuestion(part, index, {
+                    figure_url: q.figure_original_url,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition-colors"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <span>Chuyển về ảnh gốc</span>
+              </button>
+            )}
+
+            {q.figure_svg && q.figure_url && (
+              <button
+                type="button"
+                onClick={() =>
+                  patchExamQuestion(part, index, {
+                    figure_url: undefined,
+                    figure_original_url: q.figure_original_url || q.figure_url,
+                    figure_handwritten: true,
+                  })
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <span>Dùng hình SGK đã dựng</span>
+              </button>
+            )}
           </div>
         )}
       </>
@@ -557,6 +701,8 @@ export function ExamEditor({
         },
         ...(targetQ.figure_url ? { figure_url: targetQ.figure_url } : {}),
         ...(targetQ.figure_svg ? { figure_svg: targetQ.figure_svg } : {}),
+        ...(targetQ.figure_handwritten ? { figure_handwritten: true } : {}),
+        ...(targetQ.figure_original_url ? { figure_original_url: targetQ.figure_original_url } : {}),
         ...(targetQ.figure_page ? { figure_page: targetQ.figure_page } : {}),
         ...(targetQ.figure_bbox ? { figure_bbox: targetQ.figure_bbox } : {}),
       };
@@ -1104,7 +1250,11 @@ export function ExamEditor({
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
+                  figureHandwritten={q.figure_handwritten}
+                  figureOriginalUrl={q.figure_original_url}
+                  redrawing={redrawingFigureKey === `multiple_choice-${idx}`}
                   onOpenManualCrop={() => setCropTarget({ part: 'multiple_choice', index: idx })}
+                  onRedrawSgk={() => void handleRedrawFigureSgk('multiple_choice', idx)}
                   onChange={(patch) => updateMc(idx, patch)}
                 />
               </div>
@@ -1301,7 +1451,11 @@ export function ExamEditor({
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
+                  figureHandwritten={q.figure_handwritten}
+                  figureOriginalUrl={q.figure_original_url}
+                  redrawing={redrawingFigureKey === `true_false-${idx}`}
                   onOpenManualCrop={() => setCropTarget({ part: 'true_false', index: idx })}
+                  onRedrawSgk={() => void handleRedrawFigureSgk('true_false', idx)}
                   onChange={(patch) => updateTf(idx, patch)}
                 />
               </div>
@@ -1483,7 +1637,11 @@ export function ExamEditor({
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
+                  figureHandwritten={q.figure_handwritten}
+                  figureOriginalUrl={q.figure_original_url}
+                  redrawing={redrawingFigureKey === `short_answer-${idx}`}
                   onOpenManualCrop={() => setCropTarget({ part: 'short_answer', index: idx })}
+                  onRedrawSgk={() => void handleRedrawFigureSgk('short_answer', idx)}
                   onChange={(patch) => updateSa(idx, patch)}
                 />
               </div>
@@ -1638,7 +1796,11 @@ export function ExamEditor({
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
+                  figureHandwritten={q.figure_handwritten}
+                  figureOriginalUrl={q.figure_original_url}
+                  redrawing={redrawingFigureKey === `essay-${idx}`}
                   onOpenManualCrop={() => setCropTarget({ part: 'essay', index: idx })}
+                  onRedrawSgk={() => void handleRedrawFigureSgk('essay', idx)}
                   onChange={(patch) => updateEssay(idx, patch)}
                 />
 
@@ -1774,19 +1936,16 @@ export function ExamEditor({
         sourcePages={sourcePages}
         initialPageNumber={activeCropQuestion?.figure_page}
         initialBbox={activeCropQuestion?.figure_bbox}
-        currentFigureUrl={activeCropQuestion?.figure_url}
+        currentFigureUrl={activeCropQuestion?.figure_url || activeCropQuestion?.figure_original_url}
         onClose={() => setCropTarget(null)}
         onApply={(patch) => {
           if (!cropTarget) return;
-          if (cropTarget.part === 'multiple_choice') {
-            updateMc(cropTarget.index, patch);
-          } else if (cropTarget.part === 'true_false') {
-            updateTf(cropTarget.index, patch);
-          } else if (cropTarget.part === 'short_answer') {
-            updateSa(cropTarget.index, patch);
-          } else {
-            updateEssay(cropTarget.index, patch);
-          }
+          patchExamQuestion(cropTarget.part, cropTarget.index, {
+            ...patch,
+            ...(activeCropQuestion?.figure_handwritten
+              ? { figure_original_url: patch.figure_url }
+              : {}),
+          });
         }}
       />
     </div>

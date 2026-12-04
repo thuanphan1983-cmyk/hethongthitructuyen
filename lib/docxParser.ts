@@ -339,6 +339,9 @@ export async function attachDocxEmbeddedFigures(
       solution?: string;
       source_image_ref?: string;
       figure_url?: string;
+      figure_svg?: string;
+      figure_handwritten?: boolean;
+      figure_original_url?: string;
       options?: Array<{ label: 'A' | 'B' | 'C' | 'D'; text: string }>;
       statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string; is_true: boolean }>;
     }
@@ -353,6 +356,7 @@ export async function attachDocxEmbeddedFigures(
             : undefined;
         const resolvedUrl =
           q.figure_url || (await getUrlForRef(q.source_image_ref || inlineDocxRef));
+        const hasRedrawnSgk = Boolean(q.figure_handwritten && q.figure_svg);
         const nextPrompt = normalizeQuestionContent(q.prompt, {
           stripAllImages: true,
         });
@@ -392,7 +396,11 @@ export async function attachDocxEmbeddedFigures(
             : {}),
           ...(nextOptions ? { options: nextOptions } : {}),
           ...(nextStatements ? { statements: nextStatements } : {}),
-          ...(resolvedUrl ? { figure_url: resolvedUrl } : {}),
+          ...(resolvedUrl
+            ? hasRedrawnSgk
+              ? { figure_original_url: resolvedUrl }
+              : { figure_url: resolvedUrl }
+            : {}),
         };
       })
     );

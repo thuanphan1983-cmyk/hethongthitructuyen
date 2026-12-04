@@ -1,27 +1,43 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Code2, Crop, ImagePlus, Loader2, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, Code2, Crop, ImagePlus, Loader2, Trash2, Wand2 } from 'lucide-react';
 import { QuestionFigure } from './QuestionFigure';
 
 interface FigureEditorControlProps {
   figureUrl?: string;
   figureSvg?: string;
+  figureHandwritten?: boolean;
+  figureOriginalUrl?: string;
+  redrawing?: boolean;
   onOpenManualCrop?: () => void;
-  onChange: (patch: { figure_url?: string; figure_svg?: string }) => void;
+  onRedrawSgk?: () => void;
+  onChange: (patch: {
+    figure_url?: string;
+    figure_svg?: string;
+    figure_handwritten?: boolean;
+    figure_original_url?: string;
+  }) => void;
 }
 
 export function FigureEditorControl({
   figureUrl,
   figureSvg,
+  figureHandwritten,
+  figureOriginalUrl,
+  redrawing = false,
   onOpenManualCrop,
+  onRedrawSgk,
   onChange,
 }: FigureEditorControlProps) {
   const [svgOpen, setSvgOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const hasFigure = Boolean((figureUrl || '').trim() || (figureSvg || '').trim());
+  const hasRaster = Boolean((figureUrl || '').trim());
+  const hasSvg = Boolean((figureSvg || '').trim());
+  const hasOriginal = Boolean((figureOriginalUrl || '').trim());
+  const hasFigure = hasRaster || hasSvg;
 
   const uploadImageFile = async (file: File) => {
     setUploading(true);
@@ -70,9 +86,13 @@ export function FigureEditorControl({
         <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-600">
           <span>Hình vẽ minh họa:</span>
           {figureUrl ? (
-            <span className="rounded bg-blue-50 px-2 py-0.5 text-blue-700">Ảnh đề gốc</span>
+            <span className="rounded bg-blue-50 px-2 py-0.5 text-blue-700">
+              {figureHandwritten ? 'Ảnh vẽ tay gốc' : 'Ảnh đề gốc'}
+            </span>
           ) : figureSvg ? (
-            <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-700">SVG chuẩn</span>
+            <span className="rounded bg-emerald-50 px-2 py-0.5 text-emerald-700">
+              {figureHandwritten ? 'Hình dựng chuẩn SGK (từ nét vẽ tay)' : 'SVG chuẩn'}
+            </span>
           ) : (
             <span className="text-slate-400 font-normal">
               Chưa có (có thể tải ảnh hoặc nhấn Ctrl+V dán ảnh cắt)
@@ -81,6 +101,51 @@ export function FigureEditorControl({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {onRedrawSgk && (hasRaster || hasOriginal) && (
+            <button
+              type="button"
+              disabled={redrawing}
+              onClick={onRedrawSgk}
+              title="Dựng lại hình vẽ tay thành hình chuẩn Sách giáo khoa bằng AI"
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
+            >
+              {redrawing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-700" />
+              ) : (
+                <Wand2 className="h-3.5 w-3.5 text-emerald-700" />
+              )}
+              <span>{redrawing ? 'Đang dựng hình SGK...' : 'Dựng lại chuẩn SGK (AI)'}</span>
+            </button>
+          )}
+
+          {hasSvg && !hasRaster && hasOriginal && (
+            <button
+              type="button"
+              onClick={() => onChange({ figure_url: figureOriginalUrl })}
+              className="inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100"
+            >
+              <ArrowLeftRight className="h-3 w-3" />
+              <span>Dùng ảnh gốc</span>
+            </button>
+          )}
+
+          {hasSvg && hasRaster && (
+            <button
+              type="button"
+              onClick={() =>
+                onChange({
+                  figure_url: undefined,
+                  figure_original_url: figureOriginalUrl || figureUrl,
+                  figure_handwritten: true,
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+            >
+              <ArrowLeftRight className="h-3 w-3" />
+              <span>Dùng hình SGK</span>
+            </button>
+          )}
+
           {onOpenManualCrop && (
             <button
               type="button"
@@ -132,7 +197,14 @@ export function FigureEditorControl({
           {hasFigure && (
             <button
               type="button"
-              onClick={() => onChange({ figure_url: undefined, figure_svg: undefined })}
+              onClick={() =>
+                onChange({
+                  figure_url: undefined,
+                  figure_svg: undefined,
+                  figure_original_url: undefined,
+                  figure_handwritten: false,
+                })
+              }
               className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-semibold text-red-700 hover:bg-red-100"
             >
               <Trash2 className="h-3 w-3" />
@@ -149,6 +221,8 @@ export function FigureEditorControl({
           <QuestionFigure
             figureUrl={figureUrl}
             figureSvg={figureSvg}
+            figureHandwritten={figureHandwritten}
+            figureOriginalUrl={figureOriginalUrl}
             alt="Xem trước hình minh họa"
             className="max-h-[190px] w-full flex justify-center"
           />
