@@ -3927,10 +3927,11 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
       ],
       "section_instruction": "Chi tiết chủ đề & mức độ từng câu theo đúng level_slots (ghi rõ câu nào cần vẽ đồ thị/BBT/hình học, bảng số liệu, hoặc dùng chung shared_passage)"
     }
+    // ... Liệt kê ĐẦY ĐỦ tất cả các phần có trong đề ("multiple_choice", "true_false", "short_answer", "essay") để TỔNG ĐIỂM TOÀN ĐỀ ĐẠT CHÍNH XÁC 10,00 ĐIỂM!
   ]
 }
 QUY TẮC:
-- Trường "part" chỉ nhận 1 trong 4 giá trị: "multiple_choice", "true_false", "short_answer", "essay".
+- Trường "part" chỉ nhận 1 trong 4 giá trị: "multiple_choice", "true_false", "short_answer", "essay". Với đề định kì 10 điểm chuẩn 4 phần (Toán/KHTN/Địa/Tin định kì), BẮT BUỘC trả ĐỦ các phần bật trong mảng "sections" sao cho tổng điểm các phần = 10,00đ (không chỉ trả riêng multiple_choice nếu giáo viên không yêu cầu).
 - Trường "level_slots" BẮT BUỘC có độ dài bằng ĐÚNG "count", chỉ dùng 4 mã "NB" (Nhận biết), "TH" (Thông hiểu), "VD" (Vận dụng), "VDC" (Vận dụng cao).
 - QUY TẮC PHÂN BỔ MỨC ĐỘ MẶC ĐỊNH CHO ĐỀ ĐỊNH KÌ (trừ môn Ngữ văn hoặc khi giáo viên dán ma trận tự chọn có yêu cầu khác):
   + "multiple_choice" (Phần I): 100% câu hỏi CHỈ gồm "NB" và "TH" (tuyệt đối KHÔNG đặt "VD"/"VDC" vào Phần I; với 12 câu = 8 NB + 4 TH).
@@ -4003,14 +4004,21 @@ QUY TẮC:
           : defaults[partKey];
 
       let levelSlots = normalizeSectionLevelSlots(found?.level_slots, count, partKey);
+      let normalizedMcToStandard = false;
       if (!hasCustomOverrideInPrompt && count > 0) {
-        if (partKey === 'multiple_choice' && levelSlots.some((lv) => lv === 'VD' || lv === 'VDC')) {
-          levelSlots = normalizeSectionLevelSlots(undefined, count, 'multiple_choice');
+        if (partKey === 'multiple_choice') {
+          const hasInvalidMc = levelSlots.some((lv) => lv === 'VD' || lv === 'VDC');
+          const nbCount = levelSlots.filter((lv) => lv === 'NB').length;
+          if (hasInvalidMc || (count === 12 && nbCount !== 8)) {
+            levelSlots = normalizeSectionLevelSlots(undefined, count, 'multiple_choice');
+            normalizedMcToStandard = true;
+          }
         } else if (partKey === 'true_false') {
           levelSlots = Array<CognitiveLevel>(count).fill('VD');
         } else if (
           (partKey === 'short_answer' || partKey === 'essay') &&
-          levelSlots.some((lv) => lv === 'NB' || lv === 'TH')
+          (levelSlots.some((lv) => lv === 'NB' || lv === 'TH') ||
+            (count >= 2 && !disableVdcInPrompt && !levelSlots.includes('VDC')))
         ) {
           levelSlots = normalizeSectionLevelSlots(undefined, count, partKey);
         }
@@ -4035,11 +4043,12 @@ QUY TẮC:
             const rawLv = Array.isArray(ua?.levels) ? ua.levels[j] : undefined;
             const candidateCog = normalizeCognitiveLevel(rawLv) || levelSlots[qNum - 1] || 'TH';
             const cog: CognitiveLevel =
-              !hasCustomOverrideInPrompt &&
-              ((partKey === 'multiple_choice' && (candidateCog === 'VD' || candidateCog === 'VDC')) ||
-                (partKey === 'true_false' && candidateCog !== 'VD') ||
-                ((partKey === 'short_answer' || partKey === 'essay') &&
-                  (candidateCog === 'NB' || candidateCog === 'TH')))
+              normalizedMcToStandard ||
+              (!hasCustomOverrideInPrompt &&
+                ((partKey === 'multiple_choice' && (candidateCog === 'VD' || candidateCog === 'VDC')) ||
+                  (partKey === 'true_false' && candidateCog !== 'VD') ||
+                  ((partKey === 'short_answer' || partKey === 'essay') &&
+                    (candidateCog === 'NB' || candidateCog === 'TH'))))
                 ? levelSlots[qNum - 1]
                 : disableVdcInPrompt && candidateCog === 'VDC'
                 ? 'VD'
@@ -4074,6 +4083,15 @@ QUY TẮC:
                 : {}),
             });
           }
+          if (
+            !hasCustomOverrideInPrompt &&
+            !disableVdcInPrompt &&
+            (partKey === 'short_answer' || partKey === 'essay') &&
+            count >= 2 &&
+            !expanded.some((s) => s.cognitiveLevel === 'VDC')
+          ) {
+            expanded[expanded.length - 1].cognitiveLevel = 'VDC';
+          }
           derivedSlots = expanded.slice(0, count);
         }
       }
@@ -4096,6 +4114,40 @@ QUY TẮC:
       };
     })
     .filter((s) => s.count > 0);
+
+  const userExplicitlyOmittedParts =
+    /chỉ\s*(gồm\s*|tạo\s*)?(đúng\s*)?(1|một)\s*phần|không\s*(tạo|dùng|có)\s*phần|15\s*phút|100%\s*(trắc nghiệm|tự luận)/i.test(
+      inputSnippet
+    );
+  const totalPlannedPoints = normalizedSections.reduce(
+    (sum, s) => sum + s.count * s.points_per_question,
+    0
+  );
+  if (
+    !userExplicitlyOmittedParts &&
+    resolvedSubject !== 'Ngữ văn' &&
+    normalizedSections.length === 1 &&
+    totalPlannedPoints <= 5.5
+  ) {
+    const fallbackSections = getDefaultMatrixFallbackSections(
+      resolvedSubject,
+      normalizeSectionLevelSlots
+    );
+    const existingParts = new Set(normalizedSections.map((s) => s.part));
+    for (const fb of fallbackSections) {
+      if (!existingParts.has(fb.part)) {
+        normalizedSections.push(
+          fb.part === 'true_false'
+            ? {
+                ...fb,
+                section_instruction:
+                  'Bắt buộc mỗi câu Đúng – Sai gồm: ý a) Nhận biết; ý b) và ý c) Thông hiểu; ý d) Vận dụng.',
+              }
+            : fb
+        );
+      }
+    }
+  }
 
   if (normalizedSections.length === 0) {
     normalizedSections.push(
