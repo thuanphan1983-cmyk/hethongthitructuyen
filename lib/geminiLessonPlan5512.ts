@@ -1422,12 +1422,14 @@ ${nlsPerSessionRules}`;
   let bestNormalized: TutoringCollectionDocument | null = null;
   let finalModelUsed = 'gemini-2.5-flash';
   let lastAttemptErr: unknown = null;
+  const batchStartedAt = Date.now();
 
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const attemptPrompt =
       attempt === 1
         ? userPrompt
         : `${userPrompt}\n\n[LƯU Ý BẮT BUỘC]: Ở lần sinh trước dữ liệu bị thiếu bài tập hoặc bị cắt ngang. Hãy viết đầy đủ TẤT CẢ các trường trong "periods" (Tiết 1, Tiết 2, Tiết 3) kèm tối thiểu 8 ví dụ & bài tập có "prompt" và "detailedSolution" hoàn chỉnh, ngắn gọn súc tích nhưng trọn vẹn JSON.`;
+    const remainingLambdaMs = Math.max(14_000, 52_000 - (Date.now() - batchStartedAt));
 
     try {
       const { data, modelUsed } = await generateStructuredJsonWithFallback<{
@@ -1444,9 +1446,9 @@ ${nlsPerSessionRules}`;
         modelChain: GEMINI_MATRIX_MODEL_CHAIN,
         temperature: attempt === 1 ? 0.25 : 0.2,
         maxOutputTokens: 16384,
-        firstChunkTimeoutMs: 12_000,
-        totalBudgetMs: attempt === 1 ? 32_000 : 24_000,
-        overloadRetryDelayMs: 2_000,
+        firstChunkTimeoutMs: 10_000,
+        totalBudgetMs: attempt === 1 ? 36_000 : Math.min(28_000, remainingLambdaMs),
+        overloadRetryDelayMs: 1_500,
       });
 
       finalModelUsed = modelUsed;

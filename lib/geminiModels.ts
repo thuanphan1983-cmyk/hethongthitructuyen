@@ -28,9 +28,9 @@ if (!globalForModelsCache.__geminiAvailableModelsCache) {
   globalForModelsCache.__geminiAvailableModelsCache = availableModelsCache;
 }
 
-// Tuyệt đối loại bỏ các model cũ/hết hạn/không ổn định (bao gồm toàn bộ họ gemini-3.5 gây timeout)
+// Tuyệt đối loại bỏ các model cũ/hết hạn/chuyên ảnh/âm thanh/đa phương thức limit=0 (bao gồm gemini-3.5, -image, omni)
 const DISALLOWED_MODEL_RE =
-  /(?:^gemini-pro$|^gemini-1\.0|gemini-3\.5|gemini-3\.6|vision|embedding|imagen|veo|tts|native-audio|\baudio\b|\blive\b|\baqa\b|robotics|computer-use|deep-research|nano|gemma|bison|gecko)/i;
+  /(?:^gemini-pro$|^gemini-1\.0|gemini-3\.5|gemini-3\.6|vision|image|omni|learnlm|embedding|imagen|veo|tts|native-audio|\baudio\b|\blive\b|\baqa\b|robotics|computer-use|deep-research|nano|gemma|bison|gecko)/i;
 
 export function isAllowedGenerativeGeminiModel(name: string): boolean {
   const clean = (name || '').replace(/^models\//, '').trim();

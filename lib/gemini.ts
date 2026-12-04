@@ -617,20 +617,33 @@ function buildMultiKeyFailureError(params: {
     other: 'GEMINI_ERROR',
   };
 
-  const resolvedStatus = Number.isFinite(lastTrace.detail.httpStatus)
-    ? lastTrace.detail.httpStatus
-    : lastTrace.kind === 'timeout'
+  // Nếu chỉ là lỗi zero_limit/not_found ở model dự phòng cuối sau khi model chính đã gặp overload/rate_limit/timeout, ưu tiên giữ đúng loại lỗi tạm thời để UI/client tự retry thay vì báo lầm GEMINI_MODEL_QUOTA_ZERO
+  const preferredTransientTrace =
+    lastTrace.kind === 'zero_limit' || lastTrace.kind === 'not_found'
+      ? [...attemptTrace]
+          .reverse()
+          .find(
+            (t) => t.kind === 'overload' || t.kind === 'rate_limit' || t.kind === 'timeout'
+          )
+      : undefined;
+  const effectiveTrace = preferredTransientTrace || lastTrace;
+
+  const resolvedStatus = Number.isFinite(effectiveTrace.detail.httpStatus)
+    ? effectiveTrace.detail.httpStatus
+    : effectiveTrace.kind === 'timeout'
     ? 504
-    : lastTrace.kind === 'not_found'
+    : effectiveTrace.kind === 'overload'
+    ? 503
+    : effectiveTrace.kind === 'not_found'
     ? 404
-    : lastTrace.kind === 'rate_limit'
+    : effectiveTrace.kind === 'rate_limit'
     ? 429
     : 500;
 
   return new GeminiApiError(
-    `Đã thử ${realKeyCount} Key nhưng Google trả lỗi (${codeByKind[lastTrace.kind]}). Lỗi gốc từ Google: ${traceSummary}`,
+    `Đã thử ${realKeyCount} Key nhưng Google trả lỗi (${codeByKind[effectiveTrace.kind]}). Lỗi gốc từ Google: ${traceSummary}`,
     resolvedStatus,
-    codeByKind[lastTrace.kind]
+    codeByKind[effectiveTrace.kind]
   );
 }
 
@@ -839,6 +852,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       const abortPromise = new Promise<never>((_, reject) => {
         rejectAbort = reject;
       });
+      abortPromise.catch(() => {});
       const onAbort = () => {
         const reason =
           controller.signal.reason instanceof Error
@@ -938,11 +952,14 @@ export async function generateStructuredJsonWithFallback<T>(params: {
                 typeof aiClient.models.generateContent === 'function'
               ) {
                 try {
-                  const unaryResp = await aiClient.models.generateContent({
-                    model,
-                    contents: [{ role: 'user', parts: cleanParts }],
-                    config: requestConfig,
-                  });
+                  const unaryResp = await Promise.race([
+                    aiClient.models.generateContent({
+                      model,
+                      contents: [{ role: 'user', parts: cleanParts }],
+                      config: requestConfig,
+                    }),
+                    abortPromise,
+                  ]);
                   rawText = unaryResp.text || '';
                   recovered = Boolean(rawText);
                 } catch {
@@ -964,11 +981,14 @@ export async function generateStructuredJsonWithFallback<T>(params: {
             }
           }
         } else {
-          const response = await aiClient.models.generateContent({
-            model,
-            contents: [{ role: 'user', parts: cleanParts }],
-            config: requestConfig,
-          });
+          const response = await Promise.race([
+            aiClient.models.generateContent({
+              model,
+              contents: [{ role: 'user', parts: cleanParts }],
+              config: requestConfig,
+            }),
+            abortPromise,
+          ]);
           rawText = response.text || '';
         }
 

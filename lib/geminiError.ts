@@ -107,6 +107,27 @@ export function extractGoogleErrorDetail(error: unknown): GoogleErrorDetail {
         }
         if (typeof parsed.error.message === 'string' && parsed.error.message.trim()) {
           cleanMessage = parsed.error.message.trim();
+          // Google SDK đôi khi bọc JSON lỗi lồng nhau bên trong `parsed.error.message`
+          if (/^\s*\{[\s\S]*"error"[\s\S]*\}\s*$/.test(cleanMessage)) {
+            try {
+              const innerParsed = JSON.parse(cleanMessage) as {
+                error?: { code?: number; status?: string; message?: string };
+              };
+              if (innerParsed?.error) {
+                if (Number.isFinite(Number(innerParsed.error.code))) {
+                  httpStatus = Number(innerParsed.error.code);
+                }
+                if (typeof innerParsed.error.status === 'string' && innerParsed.error.status.trim()) {
+                  googleStatus = innerParsed.error.status.trim();
+                }
+                if (typeof innerParsed.error.message === 'string' && innerParsed.error.message.trim()) {
+                  cleanMessage = innerParsed.error.message.trim();
+                }
+              }
+            } catch {
+              // Giữ cleanMessage nếu inner JSON không parse được
+            }
+          }
         }
         const reason = parsed.error.details?.[0]?.reason;
         if (reason && !googleStatus.includes(reason)) {
