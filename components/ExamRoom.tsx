@@ -53,6 +53,8 @@ import {
 } from '@/lib/db';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
+import { groupQuestionsBySharedPassage } from '@/lib/questionContent';
+import { MAX_ESSAY_IMAGES_PER_QUESTION, normalizeExamSubject } from '@/lib/subjects';
 import type {
   ClassRecord,
   EssayQuestionGrade,
@@ -630,10 +632,11 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         ? `${activeAssignment.id}_${activeStudent.id}${attemptSuffix}`
         : 'default';
 
-    const maybeShuffle = (list: ExamQuestionRecord[], salt: string) =>
-      activeAssignment?.shuffle_questions
-        ? seededShuffle(list, `${seedBase}_${salt}`)
-        : list;
+    const maybeShuffle = (list: ExamQuestionRecord[], salt: string) => {
+      if (!activeAssignment?.shuffle_questions) return list;
+      const groups = groupQuestionsBySharedPassage(list, (q) => q.content || {});
+      return seededShuffle(groups, `${seedBase}_${salt}`).flatMap((g) => g.items);
+    };
 
     return {
       mc: maybeShuffle(mc, 'mc'),
@@ -1203,12 +1206,24 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     files: FileList | null
   ) => {
     if (!files || files.length === 0) return;
+    const existingCount = (essayImageQueue[questionId] || []).length;
+    const remainSlots = Math.max(0, MAX_ESSAY_IMAGES_PER_QUESTION - existingCount);
+    if (remainSlots <= 0) {
+      setSubmitError(
+        `Mỗi câu tự luận chỉ được tải lên tối đa ${MAX_ESSAY_IMAGES_PER_QUESTION} ảnh bài làm.`
+      );
+      return;
+    }
+
+    const pickedFiles = Array.from(files).slice(0, remainSlots);
+    const ignoredCount = files.length - pickedFiles.length;
+
     setCompressingId(questionId);
     setSubmitError(null);
 
     try {
       const results: QueuedEssayImage[] = [];
-      for (const file of Array.from(files)) {
+      for (const file of pickedFiles) {
         const compressed = await compressHandwritingImage(file);
         results.push({
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -1220,8 +1235,16 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       }
       setEssayImageQueue((prev) => ({
         ...prev,
-        [questionId]: [...(prev[questionId] || []), ...results],
+        [questionId]: [...(prev[questionId] || []), ...results].slice(
+          0,
+          MAX_ESSAY_IMAGES_PER_QUESTION
+        ),
       }));
+      if (ignoredCount > 0) {
+        setSubmitError(
+          `Đã nhận ${pickedFiles.length} ảnh. Mỗi câu tự luận chỉ giữ tối đa ${MAX_ESSAY_IMAGES_PER_QUESTION} ảnh.`
+        );
+      }
     } catch (err) {
       setSubmitError(
         err instanceof Error ? err.message : 'Lỗi nén ảnh bài làm tự luận.'
@@ -1253,7 +1276,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       if (typeof payloadBody.geminiApiKey === 'string' && payloadBody.geminiApiKey.trim()) {
         headers['x-gemini-api-key'] = payloadBody.geminiApiKey.trim();
       }
-      const response = await fetch('/api/grade-essay', {
+      const response = await fetch('/api/submissions/grade-essay', {
         method: 'POST',
         headers,
         body: JSON.stringify(payloadBody),
@@ -1341,6 +1364,10 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               continue;
             }
 
+            const resolvedSubject = normalizeExamSubject(
+              exam?.subject,
+              `${exam?.title || ''} ${exam?.description || ''}`
+            );
             const res = await postGradeEssayRequest<{
               grading?: EssayQuestionGrade;
               error?: string;
@@ -1352,6 +1379,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               rubric,
               maxScore,
               imageUrls: imgs,
+              subject: resolvedSubject,
+              examTitle: exam?.title || '',
+              examDescription: exam?.description || '',
               ...(geminiApiKey ? { geminiApiKey } : {}),
             });
             if (res.grading) {
@@ -1392,7 +1422,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         );
       }
     },
-    [db, dbProvider, orderedParts.es, questions, postGradeEssayRequest]
+    [db, dbProvider, exam, orderedParts.es, questions, postGradeEssayRequest]
   );
 
   const handleSubmitExam = useCallback(
@@ -3236,70 +3266,105 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn ({orderedParts.mc.length} câu)
             </div>
 
-            {orderedParts.mc.map((q, idx) => {
-              const displayOptions = getDisplayOptions(q);
-              const selectedOriginal = mcAnswers[q.id];
+            {(() => {
+              const indexedMc = orderedParts.mc.map((q, idx) => ({ q, idx }));
+              const mcGroups = groupQuestionsBySharedPassage(indexedMc, (it) => it.q.content || {});
+              const mcBannerMap = new Map<
+                number,
+                { title?: string; text: string; firstNum: number; lastNum: number }
+              >();
+              mcGroups.forEach((g) => {
+                if (g.passageText && g.items.length > 0) {
+                  mcBannerMap.set(g.items[0].idx, {
+                    title: g.passageTitle,
+                    text: g.passageText,
+                    firstNum: g.items[0].idx + 1,
+                    lastNum: g.items[g.items.length - 1].idx + 1,
+                  });
+                }
+              });
 
-              return (
-                <div
-                  key={q.id}
-                  id={`q-${q.id}`}
-                  className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
-                >
-                  {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
-                    className: 'text-sm sm:text-base text-slate-900',
-                    stripVariationTables: Boolean(
-                      q.content?.variation_table || q.content?.figure_svg || q.content?.figure_url
-                    ),
-                  })}
+              return orderedParts.mc.map((q, idx) => {
+                const displayOptions = getDisplayOptions(q);
+                const selectedOriginal = mcAnswers[q.id];
+                const banner = mcBannerMap.get(idx);
 
-                  <QuestionFigure
-                    figureUrl={q.content?.figure_url}
-                    figureSvg={q.content?.figure_svg}
-                    variationTable={q.content?.variation_table}
-                    functionGraph={q.content?.function_graph}
-                    questionPrompt={q.content?.prompt}
-                    alt={`Hình minh họa Câu ${idx + 1} Phần I`}
-                  />
+                return (
+                  <React.Fragment key={q.id}>
+                    {banner && (
+                      <div className="rounded-xl border-l-4 border-blue-600 border border-slate-200 bg-slate-50/90 p-4 sm:p-5 space-y-2 shadow-2xs">
+                        <p className="text-xs font-bold uppercase tracking-wide text-blue-800">
+                          {banner.title ||
+                            (banner.firstNum < banner.lastNum
+                              ? `Ngữ liệu đọc hiểu (dùng cho Câu ${banner.firstNum} – Câu ${banner.lastNum})`
+                              : `Ngữ liệu đọc hiểu (Câu ${banner.firstNum})`)}
+                        </p>
+                        <MathRenderer
+                          content={banner.text}
+                          className="text-sm sm:text-base leading-relaxed text-slate-900"
+                        />
+                      </div>
+                    )}
+                    <div
+                      id={`q-${q.id}`}
+                      className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                    >
+                      {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
+                        className: 'text-sm sm:text-base text-slate-900',
+                        stripVariationTables: Boolean(
+                          q.content?.variation_table || q.content?.figure_svg || q.content?.figure_url
+                        ),
+                      })}
 
-                  <div className={getOptionsGridClass(displayOptions)}>
-                    {displayOptions.map((opt) => {
-                      const isChosen = selectedOriginal === opt.originalLabel;
-                      return (
-                        <button
-                          key={opt.displayLabel}
-                          type="button"
-                          onClick={() =>
-                            setMcAnswers((prev) => ({
-                              ...prev,
-                              [q.id]: opt.originalLabel,
-                            }))
-                          }
-                          className={`flex items-start gap-2.5 rounded-xl border p-3 text-left text-sm transition-all ${
-                            isChosen
-                              ? 'border-blue-600 bg-blue-50 text-blue-950 ring-2 ring-blue-500/20'
-                              : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50'
-                          }`}
-                        >
-                          <span
-                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                              isChosen
-                                ? 'bg-blue-600 text-white'
-                                : 'bg-slate-100 text-slate-700'
-                            }`}
-                          >
-                            {opt.displayLabel}
-                          </span>
-                          <div className="flex-1 pt-0.5">
-                            <MathRenderer content={opt.text} inline />
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+                      <QuestionFigure
+                        figureUrl={q.content?.figure_url}
+                        figureSvg={q.content?.figure_svg}
+                        variationTable={q.content?.variation_table}
+                        functionGraph={q.content?.function_graph}
+                        questionPrompt={q.content?.prompt}
+                        alt={`Hình minh họa Câu ${idx + 1} Phần I`}
+                      />
+
+                      <div className={getOptionsGridClass(displayOptions)}>
+                        {displayOptions.map((opt) => {
+                          const isChosen = selectedOriginal === opt.originalLabel;
+                          return (
+                            <button
+                              key={opt.displayLabel}
+                              type="button"
+                              onClick={() =>
+                                setMcAnswers((prev) => ({
+                                  ...prev,
+                                  [q.id]: opt.originalLabel,
+                                }))
+                              }
+                              className={`flex items-start gap-2.5 rounded-xl border p-3 text-left text-sm transition-all ${
+                                isChosen
+                                  ? 'border-blue-600 bg-blue-50 text-blue-950 ring-2 ring-blue-500/20'
+                                  : 'border-slate-200 bg-white hover:border-blue-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              <span
+                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                                  isChosen
+                                    ? 'bg-blue-600 text-white'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {opt.displayLabel}
+                              </span>
+                              <div className="flex-1 pt-0.5">
+                                <MathRenderer content={opt.text} inline />
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </React.Fragment>
+                );
+              });
+            })()}
           </section>
         )}
 
@@ -3310,86 +3375,121 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               PHẦN II. Câu trắc nghiệm đúng sai ({orderedParts.tf.length} câu)
             </div>
 
-            {orderedParts.tf.map((q, idx) => {
-              const currentMap = tfAnswers[q.id] || {};
-              const statements = q.content?.statements || [];
+            {(() => {
+              const indexedTf = orderedParts.tf.map((q, idx) => ({ q, idx }));
+              const tfGroups = groupQuestionsBySharedPassage(indexedTf, (it) => it.q.content || {});
+              const tfBannerMap = new Map<
+                number,
+                { title?: string; text: string; firstNum: number; lastNum: number }
+              >();
+              tfGroups.forEach((g) => {
+                if (g.passageText && g.items.length > 0) {
+                  tfBannerMap.set(g.items[0].idx, {
+                    title: g.passageTitle,
+                    text: g.passageText,
+                    firstNum: g.items[0].idx + 1,
+                    lastNum: g.items[g.items.length - 1].idx + 1,
+                  });
+                }
+              });
 
-              return (
-                <div
-                  key={q.id}
-                  id={`q-${q.id}`}
-                  className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
-                >
-                  {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
-                    className: 'text-sm sm:text-base text-slate-900',
-                    stripVariationTables: Boolean(
-                      q.content?.variation_table || q.content?.figure_svg || q.content?.figure_url
-                    ),
-                  })}
+              return orderedParts.tf.map((q, idx) => {
+                const currentMap = tfAnswers[q.id] || {};
+                const statements = q.content?.statements || [];
+                const banner = tfBannerMap.get(idx);
 
-                  <QuestionFigure
-                    figureUrl={q.content?.figure_url}
-                    figureSvg={q.content?.figure_svg}
-                    variationTable={q.content?.variation_table}
-                    functionGraph={q.content?.function_graph}
-                    questionPrompt={q.content?.prompt}
-                    alt={`Hình minh họa Câu ${idx + 1} Phần II`}
-                  />
+                return (
+                  <React.Fragment key={q.id}>
+                    {banner && (
+                      <div className="rounded-xl border-l-4 border-amber-600 border border-slate-200 bg-amber-50/50 p-4 sm:p-5 space-y-2 shadow-2xs">
+                        <p className="text-xs font-bold uppercase tracking-wide text-amber-800">
+                          {banner.title ||
+                            (banner.firstNum < banner.lastNum
+                              ? `Tư liệu / Ngữ cảnh chung (dùng cho Câu ${banner.firstNum} – Câu ${banner.lastNum})`
+                              : `Tư liệu / Ngữ cảnh chung (Câu ${banner.firstNum})`)}
+                        </p>
+                        <MathRenderer
+                          content={banner.text}
+                          className="text-sm sm:text-base leading-relaxed text-slate-900"
+                        />
+                      </div>
+                    )}
+                    <div
+                      id={`q-${q.id}`}
+                      className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                    >
+                      {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
+                        className: 'text-sm sm:text-base text-slate-900',
+                        stripVariationTables: Boolean(
+                          q.content?.variation_table || q.content?.figure_svg || q.content?.figure_url
+                        ),
+                      })}
 
-                  <div className="space-y-2.5">
-                    {statements.map((st) => {
-                      const val = currentMap[st.label];
-                      return (
-                        <div
-                          key={st.label}
-                          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm"
-                        >
-                          <div className="flex items-start gap-2 flex-1 min-w-[220px]">
-                            <span className="font-bold text-slate-800">{st.label})</span>
-                            <MathRenderer content={st.text} inline />
-                          </div>
+                      <QuestionFigure
+                        figureUrl={q.content?.figure_url}
+                        figureSvg={q.content?.figure_svg}
+                        variationTable={q.content?.variation_table}
+                        functionGraph={q.content?.function_graph}
+                        questionPrompt={q.content?.prompt}
+                        alt={`Hình minh họa Câu ${idx + 1} Phần II`}
+                      />
 
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTfAnswers((prev) => ({
-                                  ...prev,
-                                  [q.id]: { ...(prev[q.id] || {}), [st.label]: true },
-                                }))
-                              }
-                              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
-                                val === true
-                                  ? 'bg-emerald-600 text-white shadow-sm'
-                                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                              }`}
+                      <div className="space-y-2.5">
+                        {statements.map((st) => {
+                          const val = currentMap[st.label];
+                          return (
+                            <div
+                              key={st.label}
+                              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 text-sm"
                             >
-                              Đúng
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTfAnswers((prev) => ({
-                                  ...prev,
-                                  [q.id]: { ...(prev[q.id] || {}), [st.label]: false },
-                                }))
-                              }
-                              className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
-                                val === false
-                                  ? 'bg-rose-600 text-white shadow-sm'
-                                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                              }`}
-                            >
-                              Sai
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+                              <div className="flex items-start gap-2 flex-1 min-w-[220px]">
+                                <span className="font-bold text-slate-800">{st.label})</span>
+                                <MathRenderer content={st.text} inline />
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTfAnswers((prev) => ({
+                                      ...prev,
+                                      [q.id]: { ...(prev[q.id] || {}), [st.label]: true },
+                                    }))
+                                  }
+                                  className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                                    val === true
+                                      ? 'bg-emerald-600 text-white shadow-sm'
+                                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  Đúng
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTfAnswers((prev) => ({
+                                      ...prev,
+                                      [q.id]: { ...(prev[q.id] || {}), [st.label]: false },
+                                    }))
+                                  }
+                                  className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                                    val === false
+                                      ? 'bg-rose-600 text-white shadow-sm'
+                                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  Sai
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </React.Fragment>
+                );
+              });
+            })()}
           </section>
         )}
 
@@ -3400,44 +3500,81 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               PHẦN III. Câu trắc nghiệm trả lời ngắn ({orderedParts.sa.length} câu)
             </div>
 
-            {orderedParts.sa.map((q, idx) => (
-              <div
-                key={q.id}
-                id={`q-${q.id}`}
-                className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
-              >
-                {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
-                  className: 'text-sm sm:text-base text-slate-900',
-                  stripVariationTables: Boolean(
-                    q.content?.variation_table || q.content?.figure_svg || q.content?.figure_url
-                  ),
-                })}
+            {(() => {
+              const indexedSa = orderedParts.sa.map((q, idx) => ({ q, idx }));
+              const saGroups = groupQuestionsBySharedPassage(indexedSa, (it) => it.q.content || {});
+              const saBannerMap = new Map<
+                number,
+                { title?: string; text: string; firstNum: number; lastNum: number }
+              >();
+              saGroups.forEach((g) => {
+                if (g.passageText && g.items.length > 0) {
+                  saBannerMap.set(g.items[0].idx, {
+                    title: g.passageTitle,
+                    text: g.passageText,
+                    firstNum: g.items[0].idx + 1,
+                    lastNum: g.items[g.items.length - 1].idx + 1,
+                  });
+                }
+              });
 
-                <QuestionFigure
-                  figureUrl={q.content?.figure_url}
-                  figureSvg={q.content?.figure_svg}
-                  variationTable={q.content?.variation_table}
-                  functionGraph={q.content?.function_graph}
-                  questionPrompt={q.content?.prompt}
-                  alt={`Hình minh họa Câu ${idx + 1} Phần III`}
-                />
+              return orderedParts.sa.map((q, idx) => {
+                const banner = saBannerMap.get(idx);
+                return (
+                  <React.Fragment key={q.id}>
+                    {banner && (
+                      <div className="rounded-xl border-l-4 border-teal-600 border border-slate-200 bg-teal-50/50 p-4 sm:p-5 space-y-2 shadow-2xs">
+                        <p className="text-xs font-bold uppercase tracking-wide text-teal-800">
+                          {banner.title ||
+                            (banner.firstNum < banner.lastNum
+                              ? `Ngữ liệu / Số liệu chung (dùng cho Câu ${banner.firstNum} – Câu ${banner.lastNum})`
+                              : `Ngữ liệu / Số liệu chung (Câu ${banner.firstNum})`)}
+                        </p>
+                        <MathRenderer
+                          content={banner.text}
+                          className="text-sm sm:text-base leading-relaxed text-slate-900"
+                        />
+                      </div>
+                    )}
+                    <div
+                      id={`q-${q.id}`}
+                      className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+                    >
+                      {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
+                        className: 'text-sm sm:text-base text-slate-900',
+                        stripVariationTables: Boolean(
+                          q.content?.variation_table || q.content?.figure_svg || q.content?.figure_url
+                        ),
+                      })}
 
-                <div className="max-w-xs">
-                  <label className="block text-xs font-semibold text-slate-600 mb-1">
-                    Nhập đáp án của bạn (chỉ điền số/giá trị):
-                  </label>
-                  <input
-                    type="text"
-                    value={shortAnswers[q.id] || ''}
-                    onChange={(e) =>
-                      setShortAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
-                    }
-                    placeholder="VD: 12.5 hoặc -4"
-                    className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono font-semibold focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                  />
-                </div>
-              </div>
-            ))}
+                      <QuestionFigure
+                        figureUrl={q.content?.figure_url}
+                        figureSvg={q.content?.figure_svg}
+                        variationTable={q.content?.variation_table}
+                        functionGraph={q.content?.function_graph}
+                        questionPrompt={q.content?.prompt}
+                        alt={`Hình minh họa Câu ${idx + 1} Phần III`}
+                      />
+
+                      <div className="max-w-xs">
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Nhập đáp án của bạn (chỉ điền số/giá trị):
+                        </label>
+                        <input
+                          type="text"
+                          value={shortAnswers[q.id] || ''}
+                          onChange={(e) =>
+                            setShortAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                          }
+                          placeholder="VD: 12.5 hoặc -4"
+                          className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm font-mono font-semibold focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
+                        />
+                      </div>
+                    </div>
+                  </React.Fragment>
+                );
+              });
+            })()}
           </section>
         )}
 
@@ -3448,123 +3585,171 @@ export function ExamRoom({ examId }: ExamRoomProps) {
               PHẦN IV. Tự luận - Chụp &amp; Tải ảnh bài làm viết tay ({orderedParts.es.length} câu)
             </div>
 
-            {orderedParts.es.map((q, idx) => {
-              const queuedImages = essayImageQueue[q.id] || [];
+            {(() => {
+              const indexedEs = orderedParts.es.map((q, idx) => ({ q, idx }));
+              const esGroups = groupQuestionsBySharedPassage(indexedEs, (it) => it.q.content || {});
+              const esBannerMap = new Map<
+                number,
+                { title?: string; text: string; firstNum: number; lastNum: number }
+              >();
+              esGroups.forEach((g) => {
+                if (g.passageText && g.items.length > 0) {
+                  esBannerMap.set(g.items[0].idx, {
+                    title: g.passageTitle,
+                    text: g.passageText,
+                    firstNum: g.items[0].idx + 1,
+                    lastNum: g.items[g.items.length - 1].idx + 1,
+                  });
+                }
+              });
 
-              return (
-                <div
-                  key={q.id}
-                  id={`q-${q.id}`}
-                  className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
-                      className: 'text-sm sm:text-base text-slate-900',
-                      stripVariationTables: Boolean(
-                        q.content?.variation_table || q.content?.figure_svg || q.content?.figure_url
-                      ),
-                    })}
-                    <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
-                      {q.points} đ
-                    </span>
-                  </div>
+              return orderedParts.es.map((q, idx) => {
+                const queuedImages = essayImageQueue[q.id] || [];
+                const canAddMore = queuedImages.length < MAX_ESSAY_IMAGES_PER_QUESTION;
+                const banner = esBannerMap.get(idx);
 
-                  <QuestionFigure
-                    figureUrl={q.content?.figure_url}
-                    figureSvg={q.content?.figure_svg}
-                    variationTable={q.content?.variation_table}
-                    functionGraph={q.content?.function_graph}
-                    questionPrompt={q.content?.prompt}
-                    alt={`Hình minh họa Câu ${idx + 1} Phần IV`}
-                  />
-
-                  <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 space-y-3">
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label
-                        onPointerDown={pauseAntiCheatForFilePicker}
-                        onClick={pauseAntiCheatForFilePicker}
-                        className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-xs font-semibold text-white cursor-pointer hover:bg-blue-700 transition-colors"
-                      >
-                        <ImagePlus className="h-4 w-4" />
-                        <span>Tải ảnh bài làm viết tay</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          multiple
-                          onChange={(e) => {
-                            resumeAntiCheatAfterFilePicker(1500);
-                            handleEssayFilesSelected(q.id, e.target.files);
-                            e.target.value = '';
-                          }}
-                          className="hidden"
+                return (
+                  <React.Fragment key={q.id}>
+                    {banner && (
+                      <div className="rounded-xl border-l-4 border-rose-600 border border-slate-200 bg-rose-50/50 p-4 sm:p-5 space-y-2 shadow-2xs">
+                        <p className="text-xs font-bold uppercase tracking-wide text-rose-800">
+                          {banner.title ||
+                            (banner.firstNum < banner.lastNum
+                              ? `Ngữ liệu đọc hiểu (dùng cho Câu ${banner.firstNum} – Câu ${banner.lastNum})`
+                              : `Ngữ liệu đọc hiểu (Câu ${banner.firstNum})`)}
+                        </p>
+                        <MathRenderer
+                          content={banner.text}
+                          className="text-sm sm:text-base leading-relaxed text-slate-900"
                         />
-                      </label>
-
-                      <label
-                        onPointerDown={pauseAntiCheatForFilePicker}
-                        onClick={pauseAntiCheatForFilePicker}
-                        className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 py-2.5 text-xs font-semibold text-blue-700 cursor-pointer hover:bg-blue-50 transition-colors"
-                      >
-                        <Camera className="h-4 w-4" />
-                        <span>Chụp ảnh bằng Camera</span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          capture="environment"
-                          onChange={(e) => {
-                            resumeAntiCheatAfterFilePicker(1500);
-                            handleEssayFilesSelected(q.id, e.target.files);
-                            e.target.value = '';
-                          }}
-                          className="hidden"
-                        />
-                      </label>
-
-                      {compressingId === q.id && (
-                        <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          Đang nén ảnh cho rõ nét và nhẹ...
-                        </span>
-                      )}
-                    </div>
-
-                    <p className="text-xs text-slate-500">
-                      Hỗ trợ chọn nhiều trang giấy. Ảnh được tự động nén gọn phía trình duyệt trước khi gửi lên hệ thống chấm AI.
-                    </p>
-
-                    {queuedImages.length > 0 && (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-                        {queuedImages.map((img, imgIdx) => (
-                          <div
-                            key={img.id}
-                            className="relative group rounded-xl border border-slate-200 bg-white overflow-hidden shadow-sm"
-                          >
-                            <img
-                              src={img.previewUrl}
-                              alt={`Trang ${imgIdx + 1}`}
-                              className="h-36 w-full object-cover"
-                            />
-                            <div className="p-2 text-[10px] text-slate-600 flex items-center justify-between bg-slate-50">
-                              <span>
-                                Trang {imgIdx + 1} ({formatFileSize(img.compressedSize)})
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveQueuedImage(q.id, img.id)}
-                                className="text-red-500 hover:text-red-700"
-                                title="Xóa ảnh này"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
                       </div>
                     )}
-                  </div>
-                </div>
-              );
-            })}
+                    <div
+                      id={`q-${q.id}`}
+                      className="scroll-mt-24 rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        {renderQuestionContent(`**Câu ${idx + 1}:** ${q.content?.prompt || ''}`, {
+                          className: 'text-sm sm:text-base text-slate-900',
+                          stripVariationTables: Boolean(
+                            q.content?.variation_table || q.content?.figure_svg || q.content?.figure_url
+                          ),
+                        })}
+                        <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                          {q.points} đ
+                        </span>
+                      </div>
+
+                      <QuestionFigure
+                        figureUrl={q.content?.figure_url}
+                        figureSvg={q.content?.figure_svg}
+                        variationTable={q.content?.variation_table}
+                        functionGraph={q.content?.function_graph}
+                        questionPrompt={q.content?.prompt}
+                        alt={`Hình minh họa Câu ${idx + 1} Phần IV`}
+                      />
+
+                      <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 space-y-3">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label
+                            onPointerDown={pauseAntiCheatForFilePicker}
+                            onClick={pauseAntiCheatForFilePicker}
+                            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition-colors ${
+                              canAddMore
+                                ? 'bg-blue-600 cursor-pointer hover:bg-blue-700'
+                                : 'bg-slate-400 cursor-not-allowed'
+                            }`}
+                          >
+                            <ImagePlus className="h-4 w-4" />
+                            <span>
+                              Tải ảnh bài làm viết tay ({queuedImages.length}/{MAX_ESSAY_IMAGES_PER_QUESTION})
+                            </span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              multiple
+                              disabled={!canAddMore}
+                              onChange={(e) => {
+                                resumeAntiCheatAfterFilePicker(1500);
+                                handleEssayFilesSelected(q.id, e.target.files);
+                                e.target.value = '';
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+
+                          <label
+                            onPointerDown={pauseAntiCheatForFilePicker}
+                            onClick={pauseAntiCheatForFilePicker}
+                            className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold transition-colors ${
+                              canAddMore
+                                ? 'border-blue-200 bg-white text-blue-700 cursor-pointer hover:bg-blue-50'
+                                : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+                            }`}
+                          >
+                            <Camera className="h-4 w-4" />
+                            <span>Chụp ảnh bằng Camera</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              capture="environment"
+                              disabled={!canAddMore}
+                              onChange={(e) => {
+                                resumeAntiCheatAfterFilePicker(1500);
+                                handleEssayFilesSelected(q.id, e.target.files);
+                                e.target.value = '';
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+
+                          {compressingId === q.id && (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700">
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              Đang nén ảnh cho rõ nét và nhẹ...
+                            </span>
+                          )}
+                        </div>
+
+                        <p className="text-xs text-slate-500">
+                          Hỗ trợ tải tối đa {MAX_ESSAY_IMAGES_PER_QUESTION} ảnh/câu (phù hợp bài làm nhiều trang như Ngữ văn, Tiếng Anh, Toán...). Ảnh được tự động nén gọn phía trình duyệt.
+                        </p>
+
+                        {queuedImages.length > 0 && (
+                          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2">
+                            {queuedImages.map((img, imgIdx) => (
+                              <div
+                                key={img.id}
+                                className="relative group rounded-xl border border-slate-200 bg-white overflow-hidden shadow-sm"
+                              >
+                                <img
+                                  src={img.previewUrl}
+                                  alt={`Trang ${imgIdx + 1}`}
+                                  className="h-36 w-full object-cover"
+                                />
+                                <div className="p-2 text-[10px] text-slate-600 flex items-center justify-between bg-slate-50">
+                                  <span>
+                                    Trang {imgIdx + 1} ({formatFileSize(img.compressedSize)})
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveQueuedImage(q.id, img.id)}
+                                    className="text-red-500 hover:text-red-700"
+                                    title="Xóa ảnh này"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </React.Fragment>
+                );
+              });
+            })()}
           </section>
         )}
 

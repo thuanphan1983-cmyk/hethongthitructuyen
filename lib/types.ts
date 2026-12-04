@@ -79,6 +79,9 @@ export interface MultipleChoiceQuestionInput {
   figure_url?: string;
   variation_table?: VariationTableData;
   function_graph?: FunctionGraphData;
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
@@ -99,6 +102,9 @@ export interface TrueFalseQuestionInput {
   figure_url?: string;
   variation_table?: VariationTableData;
   function_graph?: FunctionGraphData;
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
@@ -118,6 +124,9 @@ export interface ShortAnswerQuestionInput {
   figure_url?: string;
   variation_table?: VariationTableData;
   function_graph?: FunctionGraphData;
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
@@ -138,6 +147,9 @@ export interface EssayQuestionInput {
   figure_url?: string;
   variation_table?: VariationTableData;
   function_graph?: FunctionGraphData;
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
@@ -150,6 +162,7 @@ export interface EssayQuestionInput {
 export interface ParsedExamData {
   title: string;
   description: string;
+  subject?: string;
   multiple_choice: MultipleChoiceQuestionInput[];
   true_false: TrueFalseQuestionInput[];
   short_answer: ShortAnswerQuestionInput[];
@@ -255,6 +268,7 @@ export interface ExamRecord {
   id: string;
   title: string;
   description: string | null;
+  subject?: string | null;
   total_points: number;
   source_filename: string | null;
   teacher_id?: string;
@@ -270,6 +284,9 @@ export interface ExamQuestionContent {
   figure_url?: string;
   variation_table?: VariationTableData;
   function_graph?: FunctionGraphData;
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
   options?: MultipleChoiceOption[];
   statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string }>;
 }

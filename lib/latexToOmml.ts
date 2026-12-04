@@ -1,4 +1,5 @@
 import katex from 'katex';
+import 'katex/contrib/mhchem';
 import { mml2omml } from 'mathml2omml';
 import {
   ImportedXmlComponent,
@@ -37,9 +38,264 @@ const DOUBLE_STRUCK_MAP: Record<string, string> = {
   Z: 'ℤ',
 };
 
+function findBalancedClosingBrace(str: string, openIdx: number): number {
+  if (str[openIdx] !== '{') return -1;
+  let depth = 0;
+  for (let i = openIdx; i < str.length; i += 1) {
+    if (str[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (str[i] === '{') depth += 1;
+    else if (str[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+function findBalancedClosingBracket(str: string, openIdx: number): number {
+  if (str[openIdx] !== '[') return -1;
+  let depth = 0;
+  for (let i = openIdx; i < str.length; i += 1) {
+    if (str[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (str[i] === '[') depth += 1;
+    else if (str[i] === ']') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+function convertChemSpeciesToLatex(species: string): string {
+  const trimmed = species.trim();
+  if (!trimmed) return '';
+  if (trimmed === '+' || trimmed === '-' || trimmed === '=') return ` ${trimmed} `;
+  if (/^(?:\\downarrow|v|\(v\))$/i.test(trimmed)) return '\\downarrow';
+  if (/^(?:\\uparrow|\^\^?)$/i.test(trimmed)) return '\\uparrow';
+
+  // Giữ nguyên cụm \text{...} hoặc lệnh LaTeX thuần
+  if (trimmed.startsWith('\\') && !trimmed.startsWith('\\ce{')) {
+    return trimmed;
+  }
+
+  let s = trimmed;
+  let prefix = '';
+
+  // Hệ số cân bằng ở đầu (VD: 2H2O, 1/2O2, nC2H4)
+  const coeffMatch = s.match(/^(\d+(?:\/\d+)?|[a-z](?=[A-Z(]))\s*(.*)$/);
+  if (coeffMatch && coeffMatch[2]) {
+    prefix = `${coeffMatch[1]}\\,`;
+    s = coeffMatch[2];
+  }
+
+  // Biến đổi công thức hóa học thành LaTeX chuẩn không phụ thuộc <mpadded>/<mphantom>
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+
+    // Trạng thái (aq), (s), (l), (g)
+    const stateMatch = s.slice(i).match(/^\((aq|s|l|g)\)/);
+    if (stateMatch) {
+      out += `\\text{(${stateMatch[1]})}`;
+      i += stateMatch[0].length;
+      continue;
+    }
+
+    // Lệnh LaTeX bên trong công thức (VD: \text{...})
+    if (ch === '\\') {
+      const cmdMatch = s.slice(i).match(/^\\[a-zA-Z]+/);
+      if (cmdMatch) {
+        let end = i + cmdMatch[0].length;
+        if (s[end] === '{') {
+          const closeBrace = findBalancedClosingBrace(s, end);
+          if (closeBrace > 0) end = closeBrace;
+        }
+        out += s.slice(i, end);
+        i = end;
+        continue;
+      }
+    }
+
+    // Dấu mũ / chỉ số dưới đã có sẵn ngoặc hoặc không có ngoặc (VD: ^{2-}, ^2+, _{92})
+    if (ch === '^' || ch === '_') {
+      if (s[i + 1] === '{') {
+        const closeBrace = findBalancedClosingBrace(s, i + 1);
+        if (closeBrace > 0) {
+          out += s.slice(i, closeBrace);
+          i = closeBrace;
+          continue;
+        }
+      }
+      const bareSupSub = s.slice(i).match(/^([_^])(\d*[+-]?)/);
+      if (bareSupSub && bareSupSub[2]) {
+        out += `${bareSupSub[1]}{${bareSupSub[2]}}`;
+        i += bareSupSub[0].length;
+        continue;
+      }
+    }
+
+    // Nhóm nguyên tố chữ cái (Fe, Cl, H, O...) + chỉ số tự động ngay sau (2, 3, x, n)
+    if (/[A-Za-z]/.test(ch)) {
+      const elemMatch = s.slice(i).match(/^([A-Z][a-z]*|[a-z]+)(\d*)/);
+      if (elemMatch) {
+        const letters = elemMatch[1];
+        const digits = elemMatch[2];
+        out += `\\mathrm{${letters}}`;
+        if (digits) {
+          out += digits.length > 1 ? `_{${digits}}` : `_${digits}`;
+        }
+        i += elemMatch[0].length;
+        continue;
+      }
+    }
+
+    // Chỉ số ngay sau dấu ngoặc đóng ) (VD: (SO4)3)
+    if (ch === ')') {
+      const parenSub = s.slice(i).match(/^\)(?:(\d+)|([nx]))?/);
+      if (parenSub) {
+        out += ')';
+        if (parenSub[1]) {
+          out += parenSub[1].length > 1 ? `_{${parenSub[1]}}` : `_${parenSub[1]}`;
+        } else if (parenSub[2]) {
+          out += `_${parenSub[2]}`;
+        }
+        i += parenSub[0].length;
+        continue;
+      }
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return `${prefix}${out}`;
+}
+
+function formatArrowConditionForWord(cond: string): string {
+  const c = cond.trim();
+  if (!c) return '';
+  if (/\\[a-zA-Z]+|[\^_]/.test(c)) {
+    return c;
+  }
+  return `\\text{${c}}`;
+}
+
+function convertSingleCeBodyToStandardLatex(rawBody: string): string {
+  let out = '';
+  let i = 0;
+
+  const consumeBracketArg = (): string | null => {
+    if (rawBody[i] !== '[') return null;
+    const endIdx = findBalancedClosingBracket(rawBody, i);
+    if (endIdx < 0) return null;
+    const inner = rawBody.slice(i + 1, endIdx - 1);
+    i = endIdx;
+    return inner;
+  };
+
+  let tokenStart = 0;
+  const flushSegment = (endPos: number) => {
+    const seg = rawBody.slice(tokenStart, endPos).trim();
+    if (!seg) return;
+    const parts = seg.split(/\s+/);
+    out += parts.map((p) => convertChemSpeciesToLatex(p)).join(' ');
+  };
+
+  while (i < rawBody.length) {
+    // Tránh bắt nhầm -> bên trong {...} của condition nếu chưa tới arrow chính
+    if (rawBody[i] === '{') {
+      const endBrace = findBalancedClosingBrace(rawBody, i);
+      if (endBrace > 0) {
+        i = endBrace;
+        continue;
+      }
+    }
+
+    const rest = rawBody.slice(i);
+    if (rest.startsWith('<=>') || rest.startsWith('<->')) {
+      flushSegment(i);
+      out += ' ';
+      i += 3;
+      const top = consumeBracketArg();
+      const bot = consumeBracketArg();
+      if (top && bot) {
+        out += `\\overset{${formatArrowConditionForWord(top)}}{\\underset{${formatArrowConditionForWord(bot)}}{\\rightleftharpoons}}`;
+      } else if (top) {
+        out += `\\overset{${formatArrowConditionForWord(top)}}{\\rightleftharpoons}`;
+      } else {
+        out += '\\rightleftharpoons';
+      }
+      out += ' ';
+      tokenStart = i;
+      continue;
+    }
+
+    if (rest.startsWith('->')) {
+      flushSegment(i);
+      out += ' ';
+      i += 2;
+      const top = consumeBracketArg();
+      const bot = consumeBracketArg();
+      if (top && bot) {
+        out += `\\xrightarrow[${formatArrowConditionForWord(bot)}]{${formatArrowConditionForWord(top)}}`;
+      } else if (top) {
+        out += `\\xrightarrow{${formatArrowConditionForWord(top)}}`;
+      } else {
+        out += '\\rightarrow';
+      }
+      out += ' ';
+      tokenStart = i;
+      continue;
+    }
+
+    if (rest.startsWith('<-')) {
+      flushSegment(i);
+      out += ' \\leftarrow ';
+      i += 2;
+      tokenStart = i;
+      continue;
+    }
+
+    i += 1;
+  }
+
+  flushSegment(rawBody.length);
+  return out.replace(/\s{2,}/g, ' ').trim();
+}
+
+function expandChemMacrosForWord(latex: string): string {
+  let working = latex;
+  let searchIdx = 0;
+
+  while (true) {
+    const idx = working.indexOf('\\ce{', searchIdx);
+    if (idx < 0) break;
+    const braceIdx = idx + 3;
+    const closeIdx = findBalancedClosingBrace(working, braceIdx);
+    if (closeIdx < 0) break;
+    const body = working.slice(braceIdx + 1, closeIdx - 1);
+    const converted = convertSingleCeBodyToStandardLatex(body);
+    working = working.slice(0, idx) + converted + working.slice(closeIdx);
+    searchIdx = idx + converted.length;
+  }
+
+  working = working.replace(/\\pu\{([^{}]+)\}/g, (_m, body: string) => {
+    return body.replace(/\s+([a-zA-Z]+(?:[\^_][^{\s]+)?)/g, '\\,\\mathrm{$1}');
+  });
+
+  return working;
+}
+
 function normalizeLatexForWord(rawLatex: string): string {
   return formatLatexExpressionForVN(
-    rawLatex
+    expandChemMacrosForWord(rawLatex)
       .trim()
       .replace(/\\degree\b/g, '^\\circ')
       .replace(/\\dx\b/g, '\\,dx')
@@ -57,6 +313,9 @@ function cleanKatexMathMl(rawHtml: string): string | null {
     .replace(/<annotation-xml\b[\s\S]*?<\/annotation-xml>/gi, '')
     .replace(/<annotation\b[\s\S]*?<\/annotation>/gi, '')
     .replace(/<\/?semantics\b[^>]*>/gi, '')
+    .replace(/<mphantom\b[^>]*>[\s\S]*?<\/mphantom>/gi, '')
+    .replace(/<\/?mpadded\b[^>]*>/gi, '')
+    .replace(/<\/?span\b[^>]*>/gi, '')
     .replace(/[\u2061\u200B]/g, '');
 
   // Chuyển <mi mathvariant="double-struck">R</mi> sang ký tự Unicode ℝ, ℕ, ℤ, ℚ, ℂ...

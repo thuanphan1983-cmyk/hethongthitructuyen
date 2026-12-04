@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS exams (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     title text NOT NULL,
     description text,
+    subject text,
     total_points numeric DEFAULT 10,
     source_filename text,
     teacher_id text NOT NULL DEFAULT 'admin_thuan',

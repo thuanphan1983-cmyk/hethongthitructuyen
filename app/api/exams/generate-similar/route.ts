@@ -24,6 +24,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = (await request.json().catch(() => ({}))) as {
       part?: ExamMatrixPartKey;
+      subject?: string;
       variationMode?: SimilarVariationMode;
       variantIndex?: number;
       totalVariants?: number;
@@ -75,10 +76,11 @@ export async function POST(request: NextRequest) {
 
     const result = await generateSimilarExamSectionWithGemini({
       part: body.part,
+      subject: typeof body.subject === 'string' ? body.subject.trim() : undefined,
       variationMode,
       variantIndex: Math.max(1, Math.min(20, Math.round(Number(body.variantIndex) || 1))),
       totalVariants: Math.max(1, Math.min(20, Math.round(Number(body.totalVariants) || 1))),
-      examTitle: (typeof body.examTitle === 'string' ? body.examTitle.trim() : '') || 'Đề kiểm tra Toán tương tự',
+      examTitle: (typeof body.examTitle === 'string' ? body.examTitle.trim() : '') || 'Đề kiểm tra tương tự',
       sourceTitle: (typeof body.sourceTitle === 'string' ? body.sourceTitle.trim() : '') || 'Đề gốc',
       examDescription: typeof body.examDescription === 'string' ? body.examDescription.trim() : '',
       startQuestionNumber: Math.max(1, Math.round(Number(body.startQuestionNumber) || 1)),

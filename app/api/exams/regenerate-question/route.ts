@@ -16,6 +16,7 @@ export async function POST(request: NextRequest) {
   try {
     const body = (await request.json().catch(() => ({}))) as {
       part?: QuestionPart;
+      subject?: string;
       mode?: SingleQuestionRegenerateMode;
       customInstruction?: string;
       questionNumber?: number;
@@ -87,6 +88,7 @@ export async function POST(request: NextRequest) {
 
     const result = await regenerateSingleQuestionWithGemini({
       part: body.part,
+      subject: typeof body.subject === 'string' ? body.subject.trim() : undefined,
       mode,
       questionNumber,
       totalInSection:
@@ -96,7 +98,7 @@ export async function POST(request: NextRequest) {
       points,
       examTitle:
         (typeof body.examTitle === 'string' ? body.examTitle.trim() : '') ||
-        'Đề kiểm tra môn Toán',
+        'Đề kiểm tra',
       examDescription:
         typeof body.examDescription === 'string' ? body.examDescription.trim() : '',
       currentQuestion: sanitizedCurrent,

@@ -33,6 +33,12 @@ import {
   type RegenerateOptionMode,
 } from './RegenerateQuestionModal';
 import { ExportWordButton } from './ExportWordButton';
+import { groupQuestionsBySharedPassage } from '@/lib/questionContent';
+import {
+  EXAM_SUBJECTS_LIST,
+  normalizeExamSubject,
+  subjectUsesPythonCodeExecution,
+} from '@/lib/subjects';
 import type { RenderedExamPage } from '@/lib/pdfClient';
 import type {
   AnswerSource,
@@ -305,6 +311,7 @@ export function ExamEditor({
         '/api/exams/regenerate-question',
         {
           part,
+          subject: exam.subject || normalizeExamSubject(undefined, `${exam.title} ${exam.description}`),
           mode: options.mode,
           customInstruction: options.customInstruction,
           questionNumber: index + 1,
@@ -367,6 +374,7 @@ export function ExamEditor({
         '/api/exams/solve-hsg-question',
         {
           part,
+          subject: exam.subject || normalizeExamSubject(undefined, `${exam.title} ${exam.description}`),
           questionNumber: index + 1,
           points: targetQ.points,
           examTitle: exam.title,
@@ -403,9 +411,15 @@ export function ExamEditor({
           ? ` — Đáp số chốt: ${(solvedQ as ShortAnswerQuestionInput).correct_answer}`
           : '';
 
+      const examUsesPython = subjectUsesPythonCodeExecution(
+        exam.subject,
+        `${exam.title} ${exam.description}`
+      );
       setRegenerateNotice({
         type: 'success',
-        text: `Đã giải lại chuyên sâu bằng Python & Gemini (${modelUsed || 'gemini-2.5-pro (Python)'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`,
+        text: examUsesPython
+          ? `Đã giải lại chuyên sâu bằng Python & Gemini (${modelUsed || 'gemini-2.5-pro (Python)'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`
+          : `Đã giải lại chuyên sâu (${modelUsed || 'gemini-2.5-pro'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`,
       });
     } catch (err) {
       setRegenerateNotice({
@@ -666,8 +680,8 @@ export function ExamEditor({
 
       {/* Exam Metadata */}
       <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+          <div className="md:col-span-5">
             <label className="block text-xs font-semibold text-slate-600 mb-1">
               Tên đề thi
             </label>
@@ -678,7 +692,23 @@ export function ExamEditor({
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
             />
           </div>
-          <div>
+          <div className="md:col-span-3">
+            <label className="block text-xs font-semibold text-slate-600 mb-1">
+              Môn học
+            </label>
+            <select
+              value={normalizeExamSubject(exam.subject, `${exam.title} ${exam.description}`)}
+              onChange={(e) => onChange({ ...exam, subject: e.target.value })}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:border-blue-500 focus:outline-none"
+            >
+              {EXAM_SUBJECTS_LIST.map((subj) => (
+                <option key={subj} value={subj}>
+                  {subj}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-4">
             <label className="block text-xs font-semibold text-slate-600 mb-1">
               Mô tả / Ghi chú đề thi
             </label>
@@ -686,7 +716,7 @@ export function ExamEditor({
               type="text"
               value={exam.description}
               onChange={(e) => onChange({ ...exam, description: e.target.value })}
-              placeholder="VD: Kiểm tra giữa kỳ I - Toán 12..."
+              placeholder="VD: Kiểm tra giữa kỳ I - GDPT 2018..."
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-800 focus:border-blue-500 focus:outline-none"
             />
           </div>
@@ -711,11 +741,36 @@ export function ExamEditor({
           )}
         </div>
 
-        {exam.multiple_choice.map((q, idx) => (
-          <div
-            key={`mc-${idx}`}
-            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
-          >
+        {(() => {
+          const indexedMc = exam.multiple_choice.map((q, idx) => ({ q, idx }));
+          const groups = groupQuestionsBySharedPassage(indexedMc, (item) => item.q);
+          const passageMap = new Map<number, { title?: string; text: string; firstNum: number; lastNum: number }>();
+          groups.forEach((g) => {
+            if (g.passageText && g.items.length > 0) {
+              passageMap.set(g.items[0].idx, {
+                title: g.passageTitle,
+                text: g.passageText,
+                firstNum: g.items[0].idx + 1,
+                lastNum: g.items[g.items.length - 1].idx + 1,
+              });
+            }
+          });
+          return exam.multiple_choice.map((q, idx) => {
+            const sharedBanner = passageMap.get(idx);
+            return (
+              <React.Fragment key={`mc-${idx}`}>
+                {sharedBanner && (
+                  <div className="rounded-xl border-l-4 border-blue-600 border border-slate-200 bg-slate-50/90 p-4 space-y-2 shadow-2xs">
+                    <p className="text-xs font-bold uppercase tracking-wide text-blue-800">
+                      {sharedBanner.title ||
+                        (sharedBanner.firstNum < sharedBanner.lastNum
+                          ? `Ngữ liệu đọc hiểu (dùng cho Câu ${sharedBanner.firstNum} – Câu ${sharedBanner.lastNum})`
+                          : `Ngữ liệu đọc hiểu (Câu ${sharedBanner.firstNum})`)}
+                    </p>
+                    <MathRenderer content={sharedBanner.text} className="text-sm leading-relaxed text-slate-900" />
+                  </div>
+                )}
+                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">
                 {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
@@ -875,8 +930,11 @@ export function ExamEditor({
                 />
               </div>
             )}
-          </div>
-        ))}
+                </div>
+              </React.Fragment>
+            );
+          });
+        })()}
       </section>
 
       {/* PHẦN II: TRẮC NGHIỆM ĐÚNG/SAI */}
@@ -1237,11 +1295,36 @@ export function ExamEditor({
           )}
         </div>
 
-        {exam.essay.map((q, idx) => (
-          <div
-            key={`essay-${idx}`}
-            className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
-          >
+        {(() => {
+          const indexedEssay = exam.essay.map((q, idx) => ({ q, idx }));
+          const groups = groupQuestionsBySharedPassage(indexedEssay, (item) => item.q);
+          const passageMap = new Map<number, { title?: string; text: string; firstNum: number; lastNum: number }>();
+          groups.forEach((g) => {
+            if (g.passageText && g.items.length > 0) {
+              passageMap.set(g.items[0].idx, {
+                title: g.passageTitle,
+                text: g.passageText,
+                firstNum: g.items[0].idx + 1,
+                lastNum: g.items[g.items.length - 1].idx + 1,
+              });
+            }
+          });
+          return exam.essay.map((q, idx) => {
+            const sharedBanner = passageMap.get(idx);
+            return (
+              <React.Fragment key={`essay-${idx}`}>
+                {sharedBanner && (
+                  <div className="rounded-xl border-l-4 border-rose-600 border border-slate-200 bg-rose-50/40 p-4 space-y-2 shadow-2xs">
+                    <p className="text-xs font-bold uppercase tracking-wide text-rose-800">
+                      {sharedBanner.title ||
+                        (sharedBanner.firstNum < sharedBanner.lastNum
+                          ? `Ngữ liệu chung (dùng cho Câu ${sharedBanner.firstNum} – Câu ${sharedBanner.lastNum})`
+                          : `Ngữ liệu chung (Câu ${sharedBanner.firstNum})`)}
+                    </p>
+                    <MathRenderer content={sharedBanner.text} className="text-sm leading-relaxed text-slate-900" />
+                  </div>
+                )}
+                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">
                 {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
@@ -1439,8 +1522,11 @@ export function ExamEditor({
                 </div>
               </div>
             )}
-          </div>
-        ))}
+                </div>
+              </React.Fragment>
+            );
+          });
+        })()}
       </section>
 
       <RegenerateQuestionModal

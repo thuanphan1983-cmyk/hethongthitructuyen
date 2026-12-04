@@ -192,6 +192,7 @@ export async function POST(request: NextRequest) {
     let mode = '';
     let promptText = '';
     let customTitle = '';
+    let subject = '';
     let bodyApiKey = '';
     let matrixFile: File | null = null;
     let matrixPages: File[] = [];
@@ -226,6 +227,10 @@ export async function POST(request: NextRequest) {
         typeof formData.get('title') === 'string'
           ? String(formData.get('title')).trim()
           : '';
+      subject =
+        typeof formData.get('subject') === 'string'
+          ? String(formData.get('subject')).trim()
+          : '';
       bodyApiKey =
         typeof formData.get('geminiApiKey') === 'string'
           ? String(formData.get('geminiApiKey')).trim()
@@ -242,6 +247,7 @@ export async function POST(request: NextRequest) {
         mode?: string;
         promptText?: string;
         title?: string;
+        subject?: string;
         geminiApiKey?: string;
         part?: ExamMatrixPartKey;
         count?: number;
@@ -272,6 +278,7 @@ export async function POST(request: NextRequest) {
       mode = typeof body.mode === 'string' ? body.mode.trim() : '';
       promptText = typeof body.promptText === 'string' ? body.promptText.trim() : '';
       customTitle = typeof body.title === 'string' ? body.title.trim() : '';
+      subject = typeof body.subject === 'string' ? body.subject.trim() : '';
       bodyApiKey = typeof body.geminiApiKey === 'string' ? body.geminiApiKey.trim() : '';
 
       if (body.part && VALID_PART_KEYS.has(body.part)) {
@@ -354,9 +361,10 @@ export async function POST(request: NextRequest) {
 
       const result = await regenerateSingleQuestionFromMatrixWithGemini({
         part: sectionPart,
+        subject: subject || undefined,
         questionNumber,
         points: singlePoints,
-        examTitle: examTitle || customTitle || 'Đề kiểm tra Toán',
+        examTitle: examTitle || customTitle || `Đề kiểm tra${subject ? ` ${subject}` : ''}`,
         examDescription,
         currentQuestionPrompt,
         matrixContext: matrixContext || matrixSummary || promptText,
@@ -388,7 +396,8 @@ export async function POST(request: NextRequest) {
         : [];
       const result = await generateExamBundleFromMatrixWithGemini({
         sections: bundleSections,
-        examTitle: examTitle || customTitle || 'Đề kiểm tra Toán',
+        subject: subject || undefined,
+        examTitle: examTitle || customTitle || `Đề kiểm tra${subject ? ` ${subject}` : ''}`,
         examDescription,
         matrixSummary,
         promptText,
@@ -414,11 +423,12 @@ export async function POST(request: NextRequest) {
         : [];
       const result = await generateExamSectionFromMatrixWithGemini({
         part: sectionPart,
+        subject: subject || undefined,
         count: sectionCount,
         startQuestionNumber,
         totalInSection,
         pointsPerQuestion,
-        examTitle: examTitle || customTitle || 'Đề kiểm tra Toán',
+        examTitle: examTitle || customTitle || `Đề kiểm tra${subject ? ` ${subject}` : ''}`,
         examDescription,
         matrixSummary,
         sectionInstruction,
@@ -463,7 +473,8 @@ export async function POST(request: NextRequest) {
       const planParts: Part[] = [
         {
           text: [
-            'Phân tích cấu trúc ma trận đề thi từ yêu cầu dưới đây để chia thành danh sách các phần cần biên soạn.',
+            `Phân tích cấu trúc ma trận đề thi${subject ? ` môn ${subject}` : ''} từ yêu cầu dưới đây để chia thành danh sách các phần cần biên soạn.`,
+            subject ? `MÔN HỌC BẮT BUỘC: ${subject}` : '',
             promptText ? `YÊU CẦU TỪ GIÁO VIÊN:\n${promptText}` : '',
             customTitle ? `TIÊU ĐỀ ĐỀ XUẤT: ${customTitle}` : '',
           ]
@@ -476,6 +487,7 @@ export async function POST(request: NextRequest) {
       const { plan, modelUsed } = await planExamMatrixWithGemini({
         parts: planParts,
         fallbackTitle,
+        subject: subject || undefined,
         teacherId: auth.session.teacherId,
         apiKey: auth.clientApiKey,
         apiKeys: auth.clientApiKeys,
@@ -492,8 +504,8 @@ export async function POST(request: NextRequest) {
 
     // ==================== FALLBACK LEGACY SINGLE-SHOT ====================
     const introLines = [
-      'Hãy biên soạn MỘT ĐỀ THI HOÀN CHỈNH MỚI 100% theo chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT dựa trên yêu cầu & ma trận dưới đây.',
-      'Tính nháp chính xác trước khi chốt đáp án, viết explanation súc tích (2-4 dòng), xuất LaTeX $...$ / $$...$$ chuẩn KaTeX, bảng số liệu dạng Markdown |...| và lập Rubric chi tiết cho câu tự luận.',
+      `Hãy biên soạn MỘT ĐỀ THI HOÀN CHỈNH MỚI 100%${subject ? ` môn ${subject}` : ''} theo chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT dựa trên yêu cầu & ma trận dưới đây.`,
+      'Tính nháp chính xác trước khi chốt đáp án, viết giải thích chuẩn mực, xuất LaTeX $...$ / $$...$$ (và $\\ce{...}$ cho Hóa học), bảng số liệu dạng Markdown |...| và lập Rubric chi tiết cho câu tự luận.',
     ];
     if (promptText) {
       introLines.push(`--- YÊU CẦU / MÔ TẢ / MA TRẬN TỪ GIÁO VIÊN ---\n${promptText}`);
@@ -502,6 +514,7 @@ export async function POST(request: NextRequest) {
     const { exam, modelUsed } = await generateExamFromMatrixWithGemini({
       parts: [{ text: introLines.join('\n\n') }, ...fileParts],
       fallbackTitle,
+      subject: subject || undefined,
       teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
       apiKeys: auth.clientApiKeys,

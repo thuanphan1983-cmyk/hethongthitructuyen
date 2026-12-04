@@ -14,6 +14,7 @@ import {
   getAdminPassword,
 } from './adminAuth';
 import { hashTeacherPassword } from './passwordHash';
+import { normalizeExamSubject } from './subjects';
 import {
   MAX_TEACHER_GEMINI_KEYS,
   maskGeminiApiKey,
@@ -130,12 +131,19 @@ function mapStudentRow(row: Record<string, unknown>): StudentRecord {
 }
 
 function mapExamRow(row: Record<string, unknown>): ExamRecord {
+  const title = String(row.title);
+  const description = row.description ? String(row.description) : null;
+  const sourceFilename = row.source_filename ? String(row.source_filename) : null;
   return {
     id: String(row.id),
-    title: String(row.title),
-    description: row.description ? String(row.description) : null,
+    title,
+    description,
+    subject: normalizeExamSubject(
+      row.subject ? String(row.subject) : undefined,
+      `${title} ${description || ''} ${sourceFilename || ''}`
+    ),
     total_points: Number(row.total_points ?? 10),
-    source_filename: row.source_filename ? String(row.source_filename) : null,
+    source_filename: sourceFilename,
     ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
     created_at: toIso(row.created_at),
     ...(row.question_count !== undefined && row.question_count !== null
@@ -340,6 +348,7 @@ export async function ensureTeacherIsolationSchemaNeon(
       await sql.query(
         `ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
       );
+      await sql.query(`ALTER TABLE exams ADD COLUMN IF NOT EXISTS subject text`);
       await sql.query(
         `ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
       );
@@ -1467,13 +1476,17 @@ export async function saveExamWithQuestionsNeon(
     ) / 100;
 
   let targetExamId = editingExamId;
-  const title = examData.title.trim() || 'Đề kiểm tra môn Toán';
+  const subject = normalizeExamSubject(
+    examData.subject,
+    `${examData.title || ''} ${examData.description || ''}`
+  );
+  const title = examData.title.trim() || `Đề kiểm tra môn ${subject}`;
   const description = examData.description.trim() || null;
 
   if (targetExamId) {
     const updatedExamRows = await sql.query(
-      `UPDATE exams SET title = $1, description = $2, total_points = $3 WHERE id = $4::uuid AND teacher_id = $5 RETURNING id`,
-      [title, description, totalPoints, targetExamId, teacherId]
+      `UPDATE exams SET title = $1, description = $2, subject = $3, total_points = $4 WHERE id = $5::uuid AND teacher_id = $6 RETURNING id`,
+      [title, description, subject, totalPoints, targetExamId, teacherId]
     );
     if (updatedExamRows.length === 0) {
       throw new Error('Không tìm thấy đề thi hoặc bạn không có quyền chỉnh sửa đề này.');
@@ -1481,8 +1494,8 @@ export async function saveExamWithQuestionsNeon(
     await sql.query(`DELETE FROM exam_questions WHERE exam_id = $1::uuid`, [targetExamId]);
   } else {
     const rows = await sql.query(
-      `INSERT INTO exams (title, description, total_points, source_filename, teacher_id) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-      [title, description, totalPoints, sourceFilename, teacherId]
+      `INSERT INTO exams (title, description, subject, total_points, source_filename, teacher_id) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+      [title, description, subject, totalPoints, sourceFilename, teacherId]
     );
     if (!rows[0]) {
       throw new Error('Không thể lưu thông tin đề thi vào Neon Postgres.');
@@ -1506,12 +1519,18 @@ export async function saveExamWithQuestionsNeon(
     cognitive_level?: 'NB' | 'TH' | 'VD' | 'VDC';
     variation_table?: ExamQuestionRecord['content']['variation_table'];
     function_graph?: ExamQuestionRecord['content']['function_graph'];
+    shared_passage_id?: string;
+    shared_passage_title?: string;
+    shared_passage?: string;
   }) => ({
     ...(q.figure_svg ? { figure_svg: q.figure_svg } : {}),
     ...(q.figure_url ? { figure_url: q.figure_url } : {}),
     ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
     ...(q.variation_table ? { variation_table: q.variation_table } : {}),
     ...(q.function_graph ? { function_graph: q.function_graph } : {}),
+    ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
+    ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+    ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
   });
 
   examData.multiple_choice.forEach((q, idx) => {
@@ -2753,7 +2772,10 @@ export async function getSubmissionWithDetailsNeon(
     SELECT
       s.*,
       NOW() AS server_now,
-      row_to_json(ea.*) AS exam_assignments,
+      CASE
+        WHEN ea.id IS NOT NULL THEN row_to_json(ea.*)::jsonb || jsonb_build_object('exams', row_to_json(ex.*))
+        ELSE NULL
+      END AS exam_assignments,
       (
         SELECT json_build_object(
           'id', st.id,
@@ -2771,6 +2793,7 @@ export async function getSubmissionWithDetailsNeon(
       ) AS students
     FROM submissions s
     LEFT JOIN exam_assignments ea ON ea.id = s.assignment_id
+    LEFT JOIN exams ex ON ex.id = ea.exam_id
     WHERE s.id = $1::uuid
     LIMIT 1
     `,

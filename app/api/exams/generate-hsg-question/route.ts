@@ -22,6 +22,7 @@ export async function POST(request: NextRequest) {
     const body = (await request.json().catch(() => ({}))) as {
       mode?: 'plan' | 'generate';
       title?: string;
+      subject?: string;
       examTitle?: string;
       level?: HsgExamLevel;
       totalPoints?: number;
@@ -48,9 +49,12 @@ export async function POST(request: NextRequest) {
       body.level && VALID_LEVELS.has(body.level) ? body.level : 'HSG Cấp Tỉnh';
     const totalPoints: 20 | 10 = Number(body.totalPoints) === 10 ? 10 : 20;
 
+    const subject = typeof body.subject === 'string' ? body.subject.trim() : undefined;
+
     if (body.mode === 'plan') {
       const result = await planHsgExamWithGemini({
         title: body.title,
+        subject,
         level,
         totalPoints,
         questionCount: Number(body.questionCount) || 5,
@@ -79,7 +83,8 @@ export async function POST(request: NextRequest) {
       examTitle:
         (typeof body.examTitle === 'string' ? body.examTitle.trim() : '') ||
         (typeof body.title === 'string' ? body.title.trim() : '') ||
-        `Đề luyện thi ${level} môn Toán`,
+        `Đề luyện thi ${level}${subject ? ` môn ${subject}` : ''}`,
+      subject,
       level,
       totalPoints,
       questionNumber,

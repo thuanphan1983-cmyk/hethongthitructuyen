@@ -41,6 +41,12 @@ import {
   renderPdfToPages,
   type RenderedExamPage,
 } from '@/lib/pdfClient';
+import {
+  getSubjectMetadata,
+  normalizeExamSubject,
+  subjectUsesPythonCodeExecution,
+  type ExamSubject,
+} from '@/lib/subjects';
 import type {
   HsgExamLevel,
   HsgExamPlan,
@@ -55,36 +61,6 @@ const HSG_LEVEL_OPTIONS: readonly HsgExamLevel[] = [
   'HSG Cấp Trường/Huyện',
   'HSG Cấp Tỉnh',
   'Ôn thi Chuyên',
-];
-
-const HSG_TOPIC_PRESETS = [
-  {
-    label: 'HSG Cấp Tỉnh (Toán 12 · 5 câu · 20đ)',
-    level: 'HSG Cấp Tỉnh' as HsgExamLevel,
-    totalPoints: 20 as const,
-    questionCount: 5,
-    title: 'Đề luyện thi Học sinh giỏi Toán 12 Cấp Tỉnh',
-    prompt:
-      'Đề HSG Cấp Tỉnh gồm 5 câu Tự luận (20 điểm): Câu 1 Hàm số & cực trị chứa tham số; Câu 2 Phương trình - Hệ phương trình hoặc Bất đẳng thức; Câu 3 Dãy số - Giới hạn - Phương trình hàm; Câu 4 Hình học không gian hoặc Hình học phẳng giải tích; Câu 5 Tổ hợp - Xác suất hoặc Số học nâng cao.',
-  },
-  {
-    label: 'HSG Cấp Trường / Huyện (5 câu · 20đ)',
-    level: 'HSG Cấp Trường/Huyện' as HsgExamLevel,
-    totalPoints: 20 as const,
-    questionCount: 5,
-    title: 'Đề chọn Học sinh giỏi Toán Cấp Trường',
-    prompt:
-      'Đề HSG Cấp Trường/Huyện gồm 5 câu Tự luận phân hóa tốt (20 điểm): Hàm số - Biện luận nghiệm, Phương trình lượng giác / Mũ - Logarit, Bất đẳng thức / GTNN-GTLN, Hình học tổng hợp không gian, Bài toán đếm - Xác suất vận dụng cao.',
-  },
-  {
-    label: 'Ôn thi Chuyên Toán (5 câu · 10đ)',
-    level: 'Ôn thi Chuyên' as HsgExamLevel,
-    totalPoints: 10 as const,
-    questionCount: 5,
-    title: 'Đề luyện thi Chuyên Toán',
-    prompt:
-      'Đề Ôn thi Chuyên Toán thang 10 điểm gồm 5 câu Tự luận: Biến đổi đại số - Căn thức / Đa thức, Phương trình - Hệ phương trình & Bất đẳng thức, Số học chia hết & Nghiệm nguyên, Hình học phẳng đường tròn (vẽ hình minh họa SVG), Tổ hợp suy luận.',
-  },
 ];
 
 interface StagedHsgPhoto {
@@ -122,6 +98,7 @@ interface HsgGenerateCheckpointState {
 type HsgCheckpointState = HsgSolveCheckpointState | HsgGenerateCheckpointState;
 
 interface HsgExamCreatorProps {
+  subject?: ExamSubject;
   clientGeminiKey: string;
   onExamStart: () => void;
   onExamUpdate: (exam: ParsedExamData, sourcePages?: RenderedExamPage[], sourceFileName?: string | null) => void;
@@ -244,11 +221,15 @@ async function stagedPhotosToRenderedPages(
 }
 
 export function HsgExamCreator({
+  subject = 'Toán học',
   clientGeminiKey,
   onExamStart,
   onExamUpdate,
 }: HsgExamCreatorProps) {
   const { teacherSession, hasEffectiveGeminiKey, openGeminiKeyModal } = useSupabase();
+  const effectiveSubject = normalizeExamSubject(subject);
+  const subjectMeta = getSubjectMetadata(effectiveSubject);
+  const usesPython = subjectUsesPythonCodeExecution(effectiveSubject);
 
   const [hsgMode, setHsgMode] = useState<'upload' | 'generate'>('upload');
 
@@ -446,7 +427,9 @@ export function HsgExamCreator({
         if (!targetQ) continue;
 
         setStatusMsg(
-          `Đang dùng Python & Gemini Pro giải chuyên sâu Câu ${i + 1}/${queue.length}...`
+          usesPython
+            ? `Đang dùng Python & Gemini Pro giải chuyên sâu Câu ${i + 1}/${queue.length}...`
+            : `Đang dùng Gemini Pro giải chuyên sâu môn ${effectiveSubject} Câu ${i + 1}/${queue.length}...`
         );
         setProgress({
           current: i + 1,
@@ -463,6 +446,7 @@ export function HsgExamCreator({
           },
           body: JSON.stringify({
             part: job.part,
+            subject: effectiveSubject,
             questionNumber: job.num,
             points: targetQ.points,
             examTitle: currentExam.title,
@@ -570,7 +554,9 @@ export function HsgExamCreator({
       setSummaryMsg(
         cancelRef.current
           ? `Đã tạm dừng ở ${completedLabels.length}/${queue.length} câu.`
-          : `Đã bóc tách & giải chuyên sâu bằng Python thành công ${completedLabels.length}/${queue.length} câu (${lastModel}).`
+          : usesPython
+          ? `Đã bóc tách & giải chuyên sâu bằng Python thành công ${completedLabels.length}/${queue.length} câu (${lastModel}).`
+          : `Đã bóc tách & giải chuyên sâu môn ${effectiveSubject} thành công ${completedLabels.length}/${queue.length} câu (${lastModel}).`
       );
     } catch (err) {
       const errMsg = sanitizeFriendlyErrorMessage(err, 'Lỗi xử lý đề thi Học sinh giỏi.');
@@ -656,6 +642,7 @@ export function HsgExamCreator({
 
       const formData = new FormData();
       formData.append('fileName', displayFileName);
+      formData.append('subject', effectiveSubject);
       formData.append('hasFileAnswers', hasFileAnswers ? 'true' : 'false');
       if (renderedPages.length > 0) {
         renderedPages.forEach((p) => formData.append('pages', p.uploadFile));
@@ -692,7 +679,10 @@ export function HsgExamCreator({
         );
       }
 
-      let currentExam = parseJson.exam;
+      let currentExam: ParsedExamData = {
+        ...parseJson.exam,
+        subject: parseJson.exam.subject || effectiveSubject,
+      };
       if (renderedPages.length > 0) {
         currentExam = await attachCroppedFiguresFromPages(
           currentExam,
@@ -790,7 +780,9 @@ export function HsgExamCreator({
 
         const slot = plan.slots[i];
         setStatusMsg(
-          `Đang dùng Python & Gemini Pro biên soạn Câu ${i + 1}/${plan.slots.length}: ${slot.topic} (${slot.points} đ)...`
+          usesPython
+            ? `Đang dùng Python & Gemini Pro biên soạn Câu ${i + 1}/${plan.slots.length}: ${slot.topic} (${slot.points} đ)...`
+            : `Đang dùng Gemini Pro biên soạn môn ${effectiveSubject} Câu ${i + 1}/${plan.slots.length}: ${slot.topic} (${slot.points} đ)...`
         );
         setProgress({
           current: i + 1,
@@ -807,6 +799,7 @@ export function HsgExamCreator({
           },
           body: JSON.stringify({
             mode: 'generate',
+            subject: effectiveSubject,
             examTitle: plan.title,
             level: initialState.hsgLevel,
             totalPoints: initialState.totalPoints,
@@ -973,6 +966,7 @@ export function HsgExamCreator({
         },
         body: JSON.stringify({
           mode: 'plan',
+          subject: effectiveSubject,
           title: hsgTitle.trim(),
           level: hsgLevel,
           totalPoints,
@@ -1003,6 +997,7 @@ export function HsgExamCreator({
       const initialExam: ParsedExamData = {
         title: plan.title,
         description: plan.description,
+        subject: effectiveSubject,
         multiple_choice: [],
         true_false: [],
         short_answer: [],
@@ -1232,7 +1227,9 @@ export function HsgExamCreator({
                     <span>
                       {hasFileAnswers
                         ? `Bóc tách ${stagedPhotos.length} ảnh & ghép đáp án`
-                        : `Bóc tách ${stagedPhotos.length} ảnh & giải Python từng câu`}
+                        : usesPython
+                        ? `Bóc tách ${stagedPhotos.length} ảnh & giải Python từng câu`
+                        : `Bóc tách ${stagedPhotos.length} ảnh & giải chi tiết từng câu`}
                     </span>
                   </button>
                 </div>
@@ -1334,9 +1331,11 @@ export function HsgExamCreator({
       {hsgMode === 'generate' && (
         <div className="space-y-4">
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-500">Mẫu chuyên đề HSG nhanh:</p>
+            <p className="text-xs font-semibold text-slate-500">
+              Mẫu chuyên đề HSG nhanh ({subjectMeta.label}):
+            </p>
             <div className="flex flex-wrap gap-2">
-              {HSG_TOPIC_PRESETS.map((preset) => (
+              {subjectMeta.hsgPresets.map((preset) => (
                 <button
                   key={preset.label}
                   type="button"

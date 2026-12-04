@@ -55,6 +55,12 @@ import {
 } from '@/lib/db';
 import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
 import { SAMPLE_MATH_12_EXAM } from '@/lib/sampleData';
+import {
+  EXAM_SUBJECTS_LIST,
+  getSubjectMetadata,
+  normalizeExamSubject,
+  type ExamSubject,
+} from '@/lib/subjects';
 import type { CognitiveLevel, ExamParseMode, ExamRecord, ParsedExamData, QuestionPart } from '@/lib/types';
 
 type MatrixChunkItemSpec = {
@@ -75,6 +81,7 @@ type MatrixChunkWave = {
 };
 
 interface MatrixCheckpointState {
+  subject?: ExamSubject;
   examTitle: string;
   examDescription: string;
   matrixSummary: string;
@@ -100,35 +107,12 @@ const MATRIX_PART_DISPLAY: Record<QuestionPart, string> = {
 const EMPTY_EXAM: ParsedExamData = {
   title: 'Đề kiểm tra môn Toán',
   description: 'Cấu trúc 4 phần theo định hướng Bộ GD&ĐT',
+  subject: 'Toán học',
   multiple_choice: [],
   true_false: [],
   short_answer: [],
   essay: [],
 };
-
-const MATRIX_PRESET_PROMPTS = [
-  {
-    id: 'k10-ck1',
-    badge: 'Toán 10 • Cuối kỳ 1',
-    label: 'Cuối kỳ 1 Toán 10 (KNTT - 4 phần BGD)',
-    prompt:
-      'Đề kiểm tra cuối kỳ 1 Toán 10 (Chương trình Kết nối tri thức) theo cấu trúc chuẩn mới của Bộ GD&ĐT (4 phần: 12 câu TNKQ + 2 câu Đúng/Sai + 4 câu Trả lời ngắn + 3 Tự luận). Thời gian 90 phút, thang điểm 10 (tỷ lệ 40% Nhận biết - 30% Thông hiểu - 20% Vận dụng - 10% Vận dụng cao).',
-  },
-  {
-    id: 'k11-gk1',
-    badge: 'Toán 11 • Giữa kỳ 1',
-    label: 'Giữa kỳ 1 Toán 11 (Lượng giác & Dãy số) - 45 phút',
-    prompt:
-      'Đề kiểm tra giữa kỳ 1 Toán 11 (Lượng giác & Dãy số) - 45 phút, bám sát sách Kết nối tri thức với cuộc sống (Hàm số lượng giác, Phương trình lượng giác, Dãy số - Cấp số cộng - Cấp số nhân), cấu trúc 4 phần chuẩn BGD (8 câu TNKQ + 2 câu Đúng/Sai + 2 câu Trả lời ngắn + 2 Tự luận), tổng 10 điểm.',
-  },
-  {
-    id: 'k12-thpt',
-    badge: 'Toán 12 • THPT',
-    label: 'Ôn thi Tốt nghiệp THPT Toán 12 (Chuẩn BGD)',
-    prompt:
-      'Đề ôn thi Tốt nghiệp THPT môn Toán 12 theo cấu trúc mới BGD (Chương trình Kết nối tri thức): gồm 12 câu Trắc nghiệm nhiều lựa chọn (3.0 điểm) + 4 câu Đúng/Sai (4.0 điểm) + 6 câu Trả lời ngắn (3.0 điểm), tổng 10 điểm, thời gian 90 phút, phân hóa đầy đủ Nhận biết – Thông hiểu – Vận dụng – Vận dụng cao.',
-  },
-] as const;
 
 export default function CreateExamPage() {
   const {
@@ -139,6 +123,9 @@ export default function CreateExamPage() {
     hasEffectiveGeminiKey,
     openGeminiKeyModal,
   } = useSupabase();
+
+  const [selectedSubject, setSelectedSubject] = useState<ExamSubject>('Toán học');
+  const currentSubjectMeta = getSubjectMetadata(selectedSubject);
 
   const [examTrack, setExamTrack] = useState<'standard2018' | 'hsg'>('standard2018');
   const [createMode, setCreateMode] = useState<'upload' | 'matrix'>('upload');
@@ -223,11 +210,34 @@ export default function CreateExamPage() {
     ) {
       setMatrixCheckpoint(saved);
       setExamData(saved.accumulatedExam);
+      if (saved.subject) setSelectedSubject(normalizeExamSubject(saved.subject));
       if (saved.promptText) setMatrixPrompt(saved.promptText);
       if (saved.examTitle) setMatrixTitle(saved.examTitle);
       setCreateMode('matrix');
     }
   }, []);
+
+  const handleSelectSubject = (nextSubject: ExamSubject) => {
+    const prevMeta = getSubjectMetadata(selectedSubject);
+    const nextMeta = getSubjectMetadata(nextSubject);
+    setSelectedSubject(nextSubject);
+
+    const prevPresetPrompts = new Set(prevMeta.matrixPresets.map((p) => p.prompt));
+    if (!matrixPrompt.trim() || prevPresetPrompts.has(matrixPrompt)) {
+      const firstPreset = nextMeta.matrixPresets[0];
+      if (firstPreset) {
+        setMatrixPrompt(firstPreset.prompt);
+      }
+    }
+    const prevPresetTitles = new Set([
+      prevMeta.defaultTitle,
+      ...prevMeta.matrixPresets.map((p) => p.titleSuggestion),
+    ]);
+    if (matrixTitle.trim() && prevPresetTitles.has(matrixTitle.trim())) {
+      setMatrixTitle(nextMeta.matrixPresets[0]?.titleSuggestion || nextMeta.defaultTitle);
+    }
+    setMatrixError(null);
+  };
 
   const handleSaveClientGeminiKey = (e: React.FormEvent) => {
     e.preventDefault();
@@ -292,6 +302,7 @@ export default function CreateExamPage() {
         const formData = new FormData();
         formData.append('fileName', rawFile.name);
         formData.append('parseMode', parseMode);
+        formData.append('subject', selectedSubject);
         if (renderedPages.length > 0) {
           renderedPages.forEach((p) => {
             formData.append('pages', p.uploadFile);
@@ -359,7 +370,10 @@ export default function CreateExamPage() {
         );
       }
 
-      let finalExam = payload.exam;
+      let finalExam: ParsedExamData = {
+        ...payload.exam,
+        subject: payload.exam.subject || selectedSubject,
+      };
       setSourcePages(renderedPages);
       if (renderedPages.length > 0) {
         finalExam = await attachCroppedFiguresFromPages(
@@ -488,6 +502,7 @@ export default function CreateExamPage() {
                 },
                 body: JSON.stringify({
                   mode: 'section_bundle',
+                  subject: initialState.subject || currentExam.subject || selectedSubject,
                   examTitle: currentExam.title,
                   examDescription: currentExam.description,
                   matrixSummary: initialState.matrixSummary,
@@ -540,6 +555,7 @@ export default function CreateExamPage() {
                 },
                 body: JSON.stringify({
                   mode: 'section',
+                  subject: initialState.subject || currentExam.subject || selectedSubject,
                   part: job.part,
                   count: job.count,
                   startQuestionNumber: job.startNumber,
@@ -701,6 +717,7 @@ export default function CreateExamPage() {
       }>(() => {
         const formData = new FormData();
         formData.append('mode', 'plan');
+        formData.append('subject', selectedSubject);
         if (trimmedPrompt) formData.append('promptText', trimmedPrompt);
         if (matrixTitle.trim()) formData.append('title', matrixTitle.trim());
         if (matrixPages.length > 0) {
@@ -817,6 +834,7 @@ export default function CreateExamPage() {
       const initialExam: ParsedExamData = {
         title: matrixTitle.trim() || plan.title,
         description: plan.description,
+        subject: selectedSubject,
         multiple_choice: [],
         true_false: [],
         short_answer: [],
@@ -825,6 +843,7 @@ export default function CreateExamPage() {
 
       await runMatrixWaves(
         {
+          subject: selectedSubject,
           examTitle: initialExam.title,
           examDescription: initialExam.description,
           matrixSummary: plan.matrix_summary,
@@ -874,6 +893,7 @@ export default function CreateExamPage() {
 
       setEditingExamId(examRecord.id);
       setSourcePages([]);
+      setSelectedSubject(normalizeExamSubject(loaded.subject));
       setExamData(loaded);
       window.scrollTo({ top: 320, behavior: 'smooth' });
     } catch (err) {
@@ -905,9 +925,13 @@ export default function CreateExamPage() {
     setSaveMessage(null);
 
     try {
+      const normalizedExamToSave: ParsedExamData = {
+        ...examData,
+        subject: normalizeExamSubject(examData.subject || selectedSubject, `${examData.title} ${examData.description}`),
+      };
       const { examId, questionCount } = await saveExamWithQuestions(db, {
         editingExamId,
-        examData,
+        examData: normalizedExamToSave,
         sourceFilename:
           selectedFile?.name ||
           matrixFile?.name ||
@@ -982,7 +1006,12 @@ export default function CreateExamPage() {
             <button
               type="button"
               onClick={() => {
-                setExamData({ ...EMPTY_EXAM });
+                setExamData({
+                  ...EMPTY_EXAM,
+                  title: currentSubjectMeta.defaultTitle,
+                  description: currentSubjectMeta.defaultDescription,
+                  subject: selectedSubject,
+                });
                 setSourcePages([]);
                 setEditingExamId(null);
                 setSavedExamId(null);
@@ -1033,6 +1062,53 @@ export default function CreateExamPage() {
           </div>
         )}
 
+        {/* Bộ chọn Môn học (GDPT 2018 - 10 môn phổ thông) */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <label className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                Chọn Môn học (Chương trình GDPT 2018)
+              </label>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Hệ thống tự động điều chỉnh cấu trúc phần thi, ký hiệu chuyên ngành, Xuất Word và Tiêu chí chấm tự luận theo đúng môn học.
+              </p>
+            </div>
+            <span
+              className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-bold ${currentSubjectMeta.badgeClassName}`}
+            >
+              Đang chọn: {currentSubjectMeta.label}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {EXAM_SUBJECTS_LIST.map((subj) => {
+              const active = subj === selectedSubject;
+              return (
+                <button
+                  key={subj}
+                  type="button"
+                  disabled={parsing || generatingMatrix}
+                  onClick={() => handleSelectSubject(subj)}
+                  className={`rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all disabled:opacity-60 ${
+                    active
+                      ? 'border-blue-600 bg-blue-600 text-white shadow-sm'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-blue-300 hover:bg-blue-50/60'
+                  }`}
+                >
+                  {subj}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-3.5 py-2.5 text-xs text-blue-950 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Gợi ý cấu trúc chuẩn BGD ({currentSubjectMeta.label}):</strong>{' '}
+              {currentSubjectMeta.defaultStructureSummary}
+            </span>
+          </div>
+        </section>
+
         {/* Thanh chuyển mục chính: Đề kiểm tra định kỳ chuẩn 2018 vs Đề Học sinh giỏi (HSG) */}
         <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-xs">
           <button
@@ -1064,6 +1140,7 @@ export default function CreateExamPage() {
         {/* MỤC RIÊNG: ĐỀ HỌC SINH GIỎI (HSG) */}
         {examTrack === 'hsg' && (
           <HsgExamCreator
+            subject={selectedSubject}
             clientGeminiKey={clientGeminiKey}
             onExamStart={() => {
               setSavedExamId(null);
@@ -1290,27 +1367,32 @@ export default function CreateExamPage() {
               <div>
                 <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
                   <Wand2 className="h-5 w-5 text-indigo-600" />
-                  <span>Biên soạn đề thi mới bằng AI theo Mô tả / Ma trận chuẩn BGD</span>
+                  <span>
+                    Biên soạn đề thi {currentSubjectMeta.label} bằng AI theo Mô tả / Ma trận chuẩn BGD
+                  </span>
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
-                  Bám sát chương trình GDPT 2018 (Kết nối tri thức), tự giải nháp kiểm chứng 100% đáp án &amp; xuất chuẩn công thức KaTeX.
+                  Bám sát chương trình GDPT 2018 ({currentSubjectMeta.label}), hỗ trợ ngữ liệu chung Đọc hiểu, công thức chuyên ngành &amp; xuất chuẩn Word `.docx`.
                 </p>
               </div>
             </div>
 
-            {/* Preset Prompts */}
+            {/* Preset Prompts theo Môn học */}
             <div className="space-y-2">
               <p className="text-xs font-semibold text-slate-700">
-                Gợi ý nhanh (bấm để nạp mẫu cấu trúc chuẩn trong 1 giây):
+                Mẫu cấu trúc chuẩn BGD môn {currentSubjectMeta.label} (bấm để nạp trong 1 giây):
               </p>
               <div className="flex flex-wrap gap-2">
-                {MATRIX_PRESET_PROMPTS.map((preset) => (
+                {currentSubjectMeta.matrixPresets.map((preset) => (
                   <button
                     key={preset.id}
                     type="button"
                     disabled={generatingMatrix}
                     onClick={() => {
                       setMatrixPrompt(preset.prompt);
+                      if (!matrixTitle.trim()) {
+                        setMatrixTitle(preset.titleSuggestion);
+                      }
                       setMatrixError(null);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-left text-xs font-medium text-indigo-900 hover:bg-indigo-100 transition-colors disabled:opacity-60"
@@ -1332,7 +1414,7 @@ export default function CreateExamPage() {
                 value={matrixTitle}
                 onChange={(e) => setMatrixTitle(e.target.value)}
                 disabled={generatingMatrix}
-                placeholder="VD: Đề kiểm tra cuối kỳ 1 Toán 10 - KNTT"
+                placeholder={`VD: ${currentSubjectMeta.matrixPresets[0]?.titleSuggestion || currentSubjectMeta.defaultTitle}`}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none disabled:bg-slate-50"
               />
             </div>
@@ -1347,9 +1429,7 @@ export default function CreateExamPage() {
                 value={matrixPrompt}
                 onChange={(e) => setMatrixPrompt(e.target.value)}
                 disabled={generatingMatrix}
-                placeholder={
-                  'Ví dụ:\n- Môn & lớp: Toán 11 (Kết nối tri thức), phạm vi Chương Hàm số lượng giác & Dãy số.\n- Cấu trúc 4 phần: 12 câu TNKQ (3đ) + 2 câu Đúng/Sai (2đ) + 4 câu Trả lời ngắn (2đ) + 2 câu Tự luận (3đ).\n- Tỷ lệ mức độ: 40% Nhận biết, 30% Thông hiểu, 20% Vận dụng, 10% Vận dụng cao.\nHoặc dán trực tiếp bảng Ma trận kiến thức từ Word / Excel vào đây...'
-                }
+                placeholder={currentSubjectMeta.placeholderPrompt}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-3 text-sm text-slate-900 leading-relaxed focus:border-indigo-500 focus:outline-none disabled:bg-slate-50"
               />
             </div>

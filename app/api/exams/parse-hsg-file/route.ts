@@ -44,6 +44,8 @@ export async function POST(request: NextRequest) {
       .getAll('pages')
       .filter((entry): entry is File => entry instanceof File && entry.size > 0);
     const customTitle = formData.get('title');
+    const subject =
+      typeof formData.get('subject') === 'string' ? String(formData.get('subject')).trim() : '';
     const rawOriginalName =
       typeof formData.get('fileName') === 'string'
         ? String(formData.get('fileName')).trim()
@@ -149,6 +151,7 @@ export async function POST(request: NextRequest) {
     const rawParsedExam = await parseHsgExamFromFileWithGemini({
       parts,
       fallbackTitle: titleHint,
+      subject: subject || undefined,
       hasFileAnswers,
       teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,

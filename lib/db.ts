@@ -5,6 +5,7 @@ import {
   normalizeOpenClassName,
   normalizeOpenStudentNameKey,
 } from './scoring';
+import { normalizeExamSubject } from './subjects';
 import type {
   AutoScoreBreakdown,
   ClassCenterData,
@@ -706,12 +707,18 @@ export async function saveExamWithQuestions(
       cognitive_level?: 'NB' | 'TH' | 'VD' | 'VDC';
       variation_table?: ExamQuestionRecord['content']['variation_table'];
       function_graph?: ExamQuestionRecord['content']['function_graph'];
+      shared_passage_id?: string;
+      shared_passage_title?: string;
+      shared_passage?: string;
     }) => ({
       ...(q.figure_svg ? { figure_svg: q.figure_svg } : {}),
       ...(q.figure_url ? { figure_url: q.figure_url } : {}),
       ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
       ...(q.variation_table ? { variation_table: q.variation_table } : {}),
       ...(q.function_graph ? { function_graph: q.function_graph } : {}),
+      ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
+      ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+      ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
     });
 
     examData.multiple_choice.forEach((q, idx) => {
@@ -802,6 +809,13 @@ export async function saveExamWithQuestions(
     return list;
   };
 
+  const resolvedSubject = normalizeExamSubject(
+    examData.subject,
+    `${examData.title || ''} ${examData.description || ''}`
+  );
+  const resolvedTitle = examData.title.trim() || `Đề kiểm tra môn ${resolvedSubject}`;
+  const resolvedDescription = examData.description.trim() || null;
+
   if (!supabase) {
     const db = readLocalDb();
     let targetExamId = editingExamId;
@@ -811,8 +825,9 @@ export async function saveExamWithQuestions(
       if (idx >= 0) {
         db.exams[idx] = {
           ...db.exams[idx],
-          title: examData.title.trim() || 'Đề kiểm tra môn Toán',
-          description: examData.description.trim() || null,
+          title: resolvedTitle,
+          description: resolvedDescription,
+          subject: resolvedSubject,
           total_points: totalPoints,
         };
       }
@@ -823,8 +838,9 @@ export async function saveExamWithQuestions(
       targetExamId = makeUuid();
       db.exams.unshift({
         id: targetExamId,
-        title: examData.title.trim() || 'Đề kiểm tra môn Toán',
-        description: examData.description.trim() || null,
+        title: resolvedTitle,
+        description: resolvedDescription,
+        subject: resolvedSubject,
         total_points: totalPoints,
         source_filename: sourceFilename,
         created_at: new Date().toISOString(),
@@ -840,30 +856,60 @@ export async function saveExamWithQuestions(
   let targetExamId = editingExamId;
   const tid = getActiveTeacherId();
   if (targetExamId) {
-    const { error: updateErr } = await supabase
+    let { error: updateErr } = await supabase
       .from('exams')
       .update({
-        title: examData.title.trim() || 'Đề kiểm tra môn Toán',
-        description: examData.description.trim() || null,
+        title: resolvedTitle,
+        description: resolvedDescription,
+        subject: resolvedSubject,
         total_points: totalPoints,
       })
       .eq('id', targetExamId)
       .eq('teacher_id', tid);
+    if (updateErr && /subject/i.test(updateErr.message || '')) {
+      const retry = await supabase
+        .from('exams')
+        .update({
+          title: resolvedTitle,
+          description: resolvedDescription,
+          total_points: totalPoints,
+        })
+        .eq('id', targetExamId)
+        .eq('teacher_id', tid);
+      updateErr = retry.error;
+    }
     if (updateErr) throw new Error(updateErr.message);
 
     await supabase.from('exam_questions').delete().eq('exam_id', targetExamId);
   } else {
-    const { data: insertedExam, error: examErr } = await supabase
+    let { data: insertedExam, error: examErr } = await supabase
       .from('exams')
       .insert({
-        title: examData.title.trim() || 'Đề kiểm tra môn Toán',
-        description: examData.description.trim() || null,
+        title: resolvedTitle,
+        description: resolvedDescription,
+        subject: resolvedSubject,
         total_points: totalPoints,
         source_filename: sourceFilename,
         teacher_id: tid,
       })
       .select('*')
       .single();
+
+    if (examErr && /subject/i.test(examErr.message || '')) {
+      const retry = await supabase
+        .from('exams')
+        .insert({
+          title: resolvedTitle,
+          description: resolvedDescription,
+          total_points: totalPoints,
+          source_filename: sourceFilename,
+          teacher_id: tid,
+        })
+        .select('*')
+        .single();
+      insertedExam = retry.data;
+      examErr = retry.error;
+    }
 
     if (examErr || !insertedExam) {
       throw new Error(examErr?.message || 'Không thể lưu thông tin đề thi.');

@@ -19,6 +19,7 @@ import {
 import { convertLatexToWordMathComponent } from './latexToOmml';
 import {
   getOptionColumnCount,
+  groupQuestionsBySharedPassage,
   hasQuestionTable,
   isVariationTableModel,
   mentionsStandaloneVisualFigure,
@@ -31,6 +32,10 @@ import {
   classifySvgFigureKind,
   type SvgFigureKind,
 } from './mathSvgRenderer';
+import {
+  getDocxSectionHeadingForSubject,
+  normalizeExamSubject,
+} from './subjects';
 import type { ParsedExamData } from './types';
 
 export type DocxExportMode = 'full' | 'exam_only' | 'answers_only';
@@ -436,17 +441,21 @@ function collectQuestionImageSources(
 
   if (mode !== 'answers_only') {
     for (const q of exam.multiple_choice) {
+      addInlineImages(q.shared_passage);
       inspectQuestionFigure(q);
       q.options?.forEach((opt) => addInlineImages(opt.text));
     }
     for (const q of exam.true_false) {
+      addInlineImages(q.shared_passage);
       inspectQuestionFigure(q);
       q.statements?.forEach((st) => addInlineImages(st.text));
     }
     for (const q of exam.short_answer) {
+      addInlineImages(q.shared_passage);
       inspectQuestionFigure(q);
     }
     for (const q of exam.essay) {
+      addInlineImages(q.shared_passage);
       inspectQuestionFigure(q);
     }
   }
@@ -479,7 +488,9 @@ function buildProseRuns(
   baseStyle?: { bold?: boolean; italics?: boolean; size?: number; color?: string }
 ): ParagraphChild[] {
   const unescaped = text.replace(/\\\$/g, '$');
-  const segmentParts = unescaped.split(/(<img\b[^>]*\/?>|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi);
+  const segmentParts = unescaped.split(
+    /(<img\b[^>]*\/?>|<u>[\s\S]*?<\/u>|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi
+  );
   const runs: ParagraphChild[] = [];
 
   for (const part of segmentParts) {
@@ -492,6 +503,16 @@ function buildProseRuns(
       if (loaded) {
         runs.push(buildImageRun(loaded, 180));
       }
+      continue;
+    }
+
+    if (/^<u>[\s\S]*<\/u>$/i.test(part)) {
+      runs.push(
+        makeTextRun(part.slice(3, -4), {
+          ...baseStyle,
+          underline: true,
+        })
+      );
       continue;
     }
 
@@ -845,6 +866,71 @@ function buildQuestionContentElements(
   }
 
   return elements;
+}
+
+function buildSharedPassageBoxElements(
+  passageTitle: string | undefined,
+  passageText: string | undefined,
+  firstQuestionNum: number,
+  lastQuestionNum: number,
+  imageCache: Map<string, LoadedDocxImage | null>
+): Array<Paragraph | Table> {
+  if (!passageText || !passageText.trim()) return [];
+  const headerText =
+    (passageTitle || '').trim() ||
+    (firstQuestionNum < lastQuestionNum
+      ? `Ngữ liệu đọc hiểu (dùng cho Câu ${firstQuestionNum} đến Câu ${lastQuestionNum}):`
+      : `Ngữ liệu đọc hiểu (Câu ${firstQuestionNum}):`);
+
+  const innerParagraphs: Paragraph[] = [
+    new Paragraph({
+      ...defaultParagraphProps({ before: 30, after: 40, keepNext: true }),
+      children: [makeTextRun(headerText, { bold: true, italics: true, color: '1E3A8A' })],
+    }),
+    ...buildRichParagraphs(passageText, imageCache, {
+      stripImages: false,
+      before: 25,
+      after: 35,
+    }),
+  ];
+
+  const boxBorder = {
+    style: BorderStyle.SINGLE,
+    size: 6,
+    color: 'CBD5E1',
+  } as const;
+
+  const boxTable = new Table({
+    width: { size: USABLE_WIDTH_TWIPS, type: WidthType.DXA },
+    columnWidths: [USABLE_WIDTH_TWIPS],
+    layout: TableLayoutType.FIXED,
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            width: { size: USABLE_WIDTH_TWIPS, type: WidthType.DXA },
+            shading: { fill: 'F8FAFC' },
+            borders: {
+              top: boxBorder,
+              bottom: boxBorder,
+              right: boxBorder,
+              left: { style: BorderStyle.SINGLE, size: 18, color: '2563EB' },
+            },
+            margins: { top: 80, bottom: 80, left: 140, right: 120 },
+            children: innerParagraphs,
+          }),
+        ],
+      }),
+    ],
+  });
+
+  return [
+    boxTable,
+    new Paragraph({
+      ...defaultParagraphProps({ before: 10, after: 40 }),
+      children: [makeTextRun('')],
+    }),
+  ];
 }
 
 function buildMultipleChoiceOptionsElements(
@@ -1368,6 +1454,11 @@ export async function generateExamDocxBuffer(
     })
   );
 
+  const resolvedSubject = normalizeExamSubject(
+    exam.subject,
+    `${exam.title || ''} ${exam.description || ''}`
+  );
+
   if (mode !== 'answers_only') {
     // Khung thông tin thí sinh nhỏ gọn đầu đề thi
     docChildren.push(
@@ -1382,83 +1473,155 @@ export async function generateExamDocxBuffer(
     // PHẦN I: TRẮC NGHIỆM NHIỀU LỰA CHỌN
     if (exam.multiple_choice.length > 0) {
       docChildren.push(
-        buildSectionHeading('PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn.')
+        buildSectionHeading(
+          getDocxSectionHeadingForSubject({
+            subject: resolvedSubject,
+            part: 'multiple_choice',
+          })
+        )
       );
-      exam.multiple_choice.forEach((q, idx) => {
-        const num = q.question_number || idx + 1;
-        docChildren.push(
-          ...buildQuestionContentElements(
-            num,
-            q.prompt,
-            q.figure_url,
-            q.figure_svg,
-            imageCache,
-            {
-              variation_table: q.variation_table,
-              function_graph: q.function_graph,
-            }
-          )
-        );
-        docChildren.push(...buildMultipleChoiceOptionsElements(q.options || [], imageCache));
-      });
+      const indexedMc = exam.multiple_choice.map((q, idx) => ({
+        q,
+        num: q.question_number || idx + 1,
+      }));
+      const mcGroups = groupQuestionsBySharedPassage(indexedMc, (item) => item.q);
+      for (const grp of mcGroups) {
+        if (grp.passageText) {
+          const firstNum = grp.items[0]?.num ?? 1;
+          const lastNum = grp.items[grp.items.length - 1]?.num ?? firstNum;
+          docChildren.push(
+            ...buildSharedPassageBoxElements(
+              grp.passageTitle,
+              grp.passageText,
+              firstNum,
+              lastNum,
+              imageCache
+            )
+          );
+        }
+        for (const { q, num } of grp.items) {
+          docChildren.push(
+            ...buildQuestionContentElements(
+              num,
+              q.prompt,
+              q.figure_url,
+              q.figure_svg,
+              imageCache,
+              {
+                variation_table: q.variation_table,
+                function_graph: q.function_graph,
+              }
+            )
+          );
+          docChildren.push(...buildMultipleChoiceOptionsElements(q.options || [], imageCache));
+        }
+      }
     }
 
     // PHẦN II: ĐÚNG / SAI
     if (exam.true_false.length > 0) {
       docChildren.push(
-        buildSectionHeading('PHẦN II. Câu trắc nghiệm đúng sai.')
+        buildSectionHeading(
+          getDocxSectionHeadingForSubject({
+            subject: resolvedSubject,
+            part: 'true_false',
+          })
+        )
       );
-      exam.true_false.forEach((q, idx) => {
-        const num = q.question_number || idx + 1;
-        docChildren.push(
-          ...buildQuestionContentElements(
-            num,
-            q.prompt,
-            q.figure_url,
-            q.figure_svg,
-            imageCache,
-            {
-              variation_table: q.variation_table,
-              function_graph: q.function_graph,
-            }
-          )
-        );
-        (q.statements || []).forEach((st) => {
-          const cleanStatement = stripLeadingOptionLabel(st.text || '', st.label);
+      const indexedTf = exam.true_false.map((q, idx) => ({
+        q,
+        num: q.question_number || idx + 1,
+      }));
+      const tfGroups = groupQuestionsBySharedPassage(indexedTf, (item) => item.q);
+      for (const grp of tfGroups) {
+        if (grp.passageText) {
+          const firstNum = grp.items[0]?.num ?? 1;
+          const lastNum = grp.items[grp.items.length - 1]?.num ?? firstNum;
           docChildren.push(
-            ...buildRichParagraphs(cleanStatement, imageCache, {
-              prefixRuns: [makeTextRun(`${st.label}) `, { bold: true })],
-              stripImages: false,
-              indentLeftMm: 6,
-              before: 20,
-              after: 30,
-            })
+            ...buildSharedPassageBoxElements(
+              grp.passageTitle,
+              grp.passageText,
+              firstNum,
+              lastNum,
+              imageCache
+            )
           );
-        });
-      });
+        }
+        for (const { q, num } of grp.items) {
+          docChildren.push(
+            ...buildQuestionContentElements(
+              num,
+              q.prompt,
+              q.figure_url,
+              q.figure_svg,
+              imageCache,
+              {
+                variation_table: q.variation_table,
+                function_graph: q.function_graph,
+              }
+            )
+          );
+          (q.statements || []).forEach((st) => {
+            const cleanStatement = stripLeadingOptionLabel(st.text || '', st.label);
+            docChildren.push(
+              ...buildRichParagraphs(cleanStatement, imageCache, {
+                prefixRuns: [makeTextRun(`${st.label}) `, { bold: true })],
+                stripImages: false,
+                indentLeftMm: 6,
+                before: 20,
+                after: 30,
+              })
+            );
+          });
+        }
+      }
     }
 
     // PHẦN III: TRẢ LỜI NGẮN (Tuyệt đối không chèn dòng chờ điền Đáp số: ..........)
     if (exam.short_answer.length > 0) {
       docChildren.push(
-        buildSectionHeading('PHẦN III. Câu trắc nghiệm trả lời ngắn.')
+        buildSectionHeading(
+          getDocxSectionHeadingForSubject({
+            subject: resolvedSubject,
+            part: 'short_answer',
+          })
+        )
       );
-      exam.short_answer.forEach((q, idx) => {
-        const num = q.question_number || idx + 1;
-        docChildren.push(
-          ...buildQuestionContentElements(
-            num,
-            q.prompt,
-            q.figure_url,
-            q.figure_svg,
-            imageCache,
-            {
-              variation_table: q.variation_table,
-              function_graph: q.function_graph,
-            }
-          )
-        );
-      });
+      const indexedSa = exam.short_answer.map((q, idx) => ({
+        q,
+        num: q.question_number || idx + 1,
+      }));
+      const saGroups = groupQuestionsBySharedPassage(indexedSa, (item) => item.q);
+      for (const grp of saGroups) {
+        if (grp.passageText) {
+          const firstNum = grp.items[0]?.num ?? 1;
+          const lastNum = grp.items[grp.items.length - 1]?.num ?? firstNum;
+          docChildren.push(
+            ...buildSharedPassageBoxElements(
+              grp.passageTitle,
+              grp.passageText,
+              firstNum,
+              lastNum,
+              imageCache
+            )
+          );
+        }
+        for (const { q, num } of grp.items) {
+          docChildren.push(
+            ...buildQuestionContentElements(
+              num,
+              q.prompt,
+              q.figure_url,
+              q.figure_svg,
+              imageCache,
+              {
+                variation_table: q.variation_table,
+                function_graph: q.function_graph,
+              }
+            )
+          );
+        }
+      }
     }
 
     // PHẦN IV: TỰ LUẬN
@@ -1468,27 +1631,52 @@ export async function generateExamDocxBuffer(
         exam.true_false.length === 0 &&
         exam.short_answer.length === 0;
       docChildren.push(
-        buildSectionHeading(isPureEssay ? 'ĐỀ BÀI CHI TIẾT' : 'PHẦN IV. Tự luận.')
+        buildSectionHeading(
+          getDocxSectionHeadingForSubject({
+            subject: resolvedSubject,
+            part: 'essay',
+            isPureEssay,
+          })
+        )
       );
-      exam.essay.forEach((q, idx) => {
-        const num = q.question_number || idx + 1;
-        const promptWithPoints = `${stripLeadingQuestionLabel(q.prompt || '')}${
-          q.points ? ` *(${q.points} điểm)*` : ''
-        }`;
-        docChildren.push(
-          ...buildQuestionContentElements(
-            num,
-            promptWithPoints,
-            q.figure_url,
-            q.figure_svg,
-            imageCache,
-            {
-              variation_table: q.variation_table,
-              function_graph: q.function_graph,
-            }
-          )
-        );
-      });
+      const indexedEssay = exam.essay.map((q, idx) => ({
+        q,
+        num: q.question_number || idx + 1,
+      }));
+      const esGroups = groupQuestionsBySharedPassage(indexedEssay, (item) => item.q);
+      for (const grp of esGroups) {
+        if (grp.passageText) {
+          const firstNum = grp.items[0]?.num ?? 1;
+          const lastNum = grp.items[grp.items.length - 1]?.num ?? firstNum;
+          docChildren.push(
+            ...buildSharedPassageBoxElements(
+              grp.passageTitle,
+              grp.passageText,
+              firstNum,
+              lastNum,
+              imageCache
+            )
+          );
+        }
+        for (const { q, num } of grp.items) {
+          const promptWithPoints = `${stripLeadingQuestionLabel(q.prompt || '')}${
+            q.points ? ` *(${q.points} điểm)*` : ''
+          }`;
+          docChildren.push(
+            ...buildQuestionContentElements(
+              num,
+              promptWithPoints,
+              q.figure_url,
+              q.figure_svg,
+              imageCache,
+              {
+                variation_table: q.variation_table,
+                function_graph: q.function_graph,
+              }
+            )
+          );
+        }
+      }
     }
   }
 

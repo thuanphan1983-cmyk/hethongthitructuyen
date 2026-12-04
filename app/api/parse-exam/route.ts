@@ -45,6 +45,9 @@ export async function POST(request: NextRequest) {
       .getAll('pages')
       .filter((entry): entry is File => entry instanceof File && entry.size > 0);
     const customTitle = formData.get('title');
+    const subject =
+      typeof formData.get('subject') === 'string' ? String(formData.get('subject')).trim() : '';
+    const subjectLabel = subject || 'THPT';
     const rawOriginalName =
       typeof formData.get('fileName') === 'string'
         ? String(formData.get('fileName')).trim()
@@ -79,8 +82,8 @@ export async function POST(request: NextRequest) {
     if (pageFiles.length > 0) {
       parts.push({
         text: isFileAnswerPriority
-          ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét toàn bộ bảng đáp án cuối đề (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, Tự luận), hướng dẫn giải sẵn hoặc đáp án đánh dấu trực tiếp để khớp thẳng vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG tự giải lại câu đã có đáp án; chỉ đặt answer_source="missing" nếu câu hoàn toàn không có đáp án trong file). Bảng số liệu trích thành bảng Markdown chuẩn (|...| xuống dòng từng hàng) trong prompt với figure_page=0, figure_bbox=[]. CHỈ trả figure_page và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát khi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên. CẤM vẽ SVG/ASCII.`
-          : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Đọc toàn bộ ${pageFiles.length} trang đề thi Toán "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bảo toàn 100% nguyên văn câu hỏi, số liệu và công thức LaTeX ($...$, $$...$$); tự giải chi tiết từng bước và kiểm chứng đáp án cho toàn bộ các câu (lập Rubric cho Tự luận). Nếu câu hỏi chỉ có BẢNG SỐ LIỆU, trích xuất đầy đủ thành bảng Markdown chuẩn trong prompt và đặt figure_page = 0, figure_bbox = []. CHỈ trả về figure_page và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát khi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art.`,
+          ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc toàn bộ ${pageFiles.length} trang đề thi ${subjectLabel} "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét toàn bộ bảng đáp án cuối đề (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, Tự luận), hướng dẫn giải sẵn hoặc đáp án đánh dấu trực tiếp để khớp thẳng vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG tự giải lại câu đã có đáp án; chỉ đặt answer_source="missing" nếu câu hoàn toàn không có đáp án trong file). Bảng số liệu trích thành bảng Markdown chuẩn (|...| xuống dòng từng hàng) trong prompt với figure_page=0, figure_bbox=[]. CHỈ trả figure_page và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát khi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên. CẤM vẽ SVG/ASCII.`
+          : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Đọc toàn bộ ${pageFiles.length} trang đề thi ${subjectLabel} "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bảo toàn 100% nguyên văn câu hỏi, số liệu và công thức LaTeX ($...$, $$...$$); tự giải chi tiết từng bước và kiểm chứng đáp án cho toàn bộ các câu (lập Rubric cho Tự luận). Nếu câu hỏi chỉ có BẢNG SỐ LIỆU, trích xuất đầy đủ thành bảng Markdown chuẩn trong prompt và đặt figure_page = 0, figure_bbox = []. CHỈ trả về figure_page và figure_bbox=[ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát khi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII art.`,
       });
 
       for (let i = 0; i < pageFiles.length; i += 1) {
@@ -108,12 +111,12 @@ export async function POST(request: NextRequest) {
         fileName,
         leadInstructions: [
           isFileAnswerPriority
-            ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Phân tích đề thi Toán từ tài liệu Word (.docx) "${fileName}" và bảo toàn 100% nguyên văn câu hỏi, phương án, công thức LaTeX ($...$, $$...$$).`
-            : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Phân tích đề thi Toán từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc và tự giải chi tiết toàn bộ đáp án.`,
+            ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}" và bảo toàn 100% nguyên văn câu hỏi, phương án, công thức LaTeX ($...$, $$...$$).`
+            : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc và tự giải chi tiết toàn bộ đáp án.`,
           isFileAnswerPriority
             ? `Lưu ý 1 (Ưu tiên tuyệt đối đáp án sẵn trong file — KHÔNG tự giải lại): Quét kỹ cuối đề xem có Bảng đáp án (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, biểu điểm Tự luận) / Hướng dẫn giải chi tiết không, đồng thời kiểm tra dấu gạch chân <u>, in đậm <strong> và mục dấu hiệu màu/tô nền bên dưới. Khớp đúng question_number với từng câu hỏi, gán answer_source="file" (nếu file chỉ có bảng đáp án ngắn gọn thì để step_by_step_solution="" để tăng tốc tối đa). Chỉ gán answer_source="missing" nếu câu hoàn toàn không có đáp án trong file.`
             : `Lưu ý 1 (Tự giải & kiểm chứng): Giải chi tiết từng bước toàn bộ câu hỏi và lập Rubric tự luận (nếu đề có đánh dấu đáp án sẵn vẫn tham chiếu để đảm bảo khớp).`,
-          `Lưu ý 2 (Bảo toàn 100% ảnh gốc từ XML/media Word): Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức toán ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
+          `Lưu ý 2 (Bảo toàn 100% ảnh gốc từ XML/media Word): Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học, sơ đồ hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
         ],
       });
       docxImageMap = extracted.docxImageMap;
@@ -128,7 +131,7 @@ export async function POST(request: NextRequest) {
         parts.push({
           text: isFileAnswerPriority
             ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc toàn bộ các trang file PDF "${fileName}", bảo toàn 100% nguyên văn câu hỏi & bảng số liệu (Markdown |...| với figure_page=0, figure_bbox=[]), quét bảng đáp án / hướng dẫn giải cuối file để khớp thẳng answer_source="file" mà KHÔNG tự giải lại (chỉ gán "missing" cho câu khuyết đáp án). Chỉ trả figure_page và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên; cấm SVG/ASCII.`
-            : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Hãy đọc toàn bộ các trang của file PDF đề thi Toán "${fileName}", bảo toàn nguyên văn từng câu hỏi theo 4 phần, tự giải đáp án và lập Rubric cho phần tự luận. Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị, trích xuất thành bảng Markdown chuẩn (mỗi hàng 1 dòng |...|) trong prompt và ĐẶT figure_page=0, figure_bbox=[] (không cắt ảnh bảng). TUYỆT ĐỐI không tự vẽ lại SVG hay ASCII art; chỉ trả về figure_page và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khoanh vùng ôm sát khi câu hỏi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên.`,
+            : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Hãy đọc toàn bộ các trang của file PDF đề thi ${subjectLabel} "${fileName}", bảo toàn nguyên văn từng câu hỏi theo 4 phần, tự giải đáp án và lập Rubric cho phần tự luận. Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị, trích xuất thành bảng Markdown chuẩn (mỗi hàng 1 dòng |...|) trong prompt và ĐẶT figure_page=0, figure_bbox=[] (không cắt ảnh bảng). TUYỆT ĐỐI không tự vẽ lại SVG hay ASCII art; chỉ trả về figure_page và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khoanh vùng ôm sát khi câu hỏi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên.`,
         });
         parts.push({
           inlineData: {
@@ -140,8 +143,8 @@ export async function POST(request: NextRequest) {
         const mimeType = ALLOWED_IMAGE_MIME[ext] || file.type || 'image/jpeg';
         parts.push({
           text: isFileAnswerPriority
-            ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc đề thi Toán từ hình ảnh "${fileName}" (Trang 1), bảo toàn 100% nguyên văn câu hỏi, lấy đúng đáp án có sẵn trong ảnh nếu có (answer_source="file") mà không tự giải lại (chỉ gán "missing" nếu không có đáp án). Bảng số liệu trích sang Markdown với figure_page=0, figure_bbox=[]. Chỉ trả figure_page=1 và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên; cấm SVG/ASCII.`
-            : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Hãy đọc nội dung đề thi Toán từ hình ảnh "${fileName}" (Trang 1), bảo toàn nguyên văn các câu hỏi theo 4 phần, tự giải đáp án đúng và lập Rubric cho phần tự luận. Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị, trích xuất thành bảng Markdown chuẩn (mỗi hàng 1 dòng |...|) trong prompt và ĐẶT figure_page=0, figure_bbox=[] (không cắt ảnh bảng). TUYỆT ĐỐI không vẽ SVG/ASCII; chỉ trả về figure_page=1 và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khoanh vùng ôm sát khi câu hỏi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên.`,
+            ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc đề thi ${subjectLabel} từ hình ảnh "${fileName}" (Trang 1), bảo toàn 100% nguyên văn câu hỏi, lấy đúng đáp án có sẵn trong ảnh nếu có (answer_source="file") mà không tự giải lại (chỉ gán "missing" nếu không có đáp án). Bảng số liệu trích sang Markdown với figure_page=0, figure_bbox=[]. Chỉ trả figure_page=1 và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên; cấm SVG/ASCII.`
+            : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Hãy đọc nội dung đề thi ${subjectLabel} từ hình ảnh "${fileName}" (Trang 1), bảo toàn nguyên văn các câu hỏi theo 4 phần, tự giải đáp án đúng và lập Rubric cho phần tự luận. Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị, trích xuất thành bảng Markdown chuẩn (mỗi hàng 1 dòng |...|) trong prompt và ĐẶT figure_page=0, figure_bbox=[] (không cắt ảnh bảng). TUYỆT ĐỐI không vẽ SVG/ASCII; chỉ trả về figure_page=1 và figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) khoanh vùng ôm sát khi câu hỏi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên.`,
         });
         parts.push({
           inlineData: {
@@ -163,6 +166,7 @@ export async function POST(request: NextRequest) {
     const rawParsedExam = await parseExamWithGemini({
       parts,
       fallbackTitle: titleHint,
+      subject: subject || undefined,
       teacherId: auth.session.teacherId,
       apiKey: clientApiKey,
       apiKeys: auth.clientApiKeys,

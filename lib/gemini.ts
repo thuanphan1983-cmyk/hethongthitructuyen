@@ -50,11 +50,18 @@ import {
   sanitizeVariationTableData,
   stripAccidentalSvgOuterBorderFrame,
 } from './mathSvgRenderer';
+import {
+  type ExamSubject,
+  getSubjectMetadata,
+  normalizeExamSubject,
+  subjectUsesPythonCodeExecution,
+} from './subjects';
 import type {
   AnswerSource,
   CognitiveLevel,
   EssayQuestionGrade,
   EssayRubricStep,
+  EssayStepGrade,
   ExamParseMode,
   FunctionGraphData,
   ParsedExamData,
@@ -1031,7 +1038,26 @@ export function getGeminiClient(overrideApiKey?: string): GoogleGenAI {
   return new GoogleGenAI({ apiKey });
 }
 
+const SHARED_PASSAGE_SCHEMA_FIELDS: Record<string, Schema> = {
+  shared_passage_id: {
+    type: Type.STRING,
+    description:
+      'Mã nhóm ngữ liệu nếu nhiều câu hỏi dùng chung 1 bài đọc hiểu / đoạn thơ / tư liệu (VD: "reading-1", "doc-hieu-1"). Để rỗng "" nếu câu hỏi đứng độc lập.',
+  },
+  shared_passage_title: {
+    type: Type.STRING,
+    description:
+      'Tiêu đề hướng dẫn của đoạn ngữ liệu chung (VD: "Read the following passage and mark the letter A, B, C, or D..."). Để rỗng "" nếu câu độc lập.',
+  },
+  shared_passage: {
+    type: Type.STRING,
+    description:
+      'Toàn văn đoạn đọc hiểu / bài thơ / tư liệu chung. CHỈ cần điền ở câu đầu tiên của nhóm (hoặc giữ giống nhau trong cùng shared_passage_id), KHÔNG lặp lại đoạn văn này trong prompt từng câu hỏi con.',
+  },
+};
+
 const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
+  ...SHARED_PASSAGE_SCHEMA_FIELDS,
   source_image_ref: {
     type: Type.STRING,
     description:
@@ -1052,11 +1078,22 @@ const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
 
 function buildExamSchema(includeFigures: boolean): Schema {
   const withFigures = <T extends Record<string, Schema>>(props: T) =>
-    includeFigures ? { ...props, ...FIGURE_SCHEMA_FIELDS } : props;
+    includeFigures
+      ? { ...props, ...FIGURE_SCHEMA_FIELDS }
+      : { ...props, ...SHARED_PASSAGE_SCHEMA_FIELDS };
   const orderWithFigures = (before: string[], after: string[]) =>
     includeFigures
-      ? [...before, 'source_image_ref', 'figure_page', 'figure_bbox', ...after]
-      : [...before, ...after];
+      ? [
+          ...before,
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          ...after,
+        ]
+      : [...before, 'shared_passage_id', 'shared_passage_title', 'shared_passage', ...after];
 
   return {
     type: Type.OBJECT,
@@ -1076,6 +1113,11 @@ function buildExamSchema(includeFigures: boolean): Schema {
       description: {
         type: Type.STRING,
         description: 'Mô tả ngắn gọn về đề thi (môn học, khối lớp, bộ sách, thời gian làm bài).',
+      },
+      subject: {
+        type: Type.STRING,
+        description:
+          'Môn học chuẩn GDPT 2018 (VD: Toán học, Vật lý, Hóa học, Sinh học, Tin học, Ngữ văn, Tiếng Anh, Lịch sử, Địa lý, GDKT & PL).',
       },
       multiple_choice: {
         type: Type.ARRAY,
@@ -1330,6 +1372,11 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
       type: Type.STRING,
       description: 'Mô tả ngắn gọn về đề thi (môn học, khối lớp, thời gian làm bài).',
     },
+    subject: {
+      type: Type.STRING,
+      description:
+        'Môn học chuẩn GDPT 2018 (VD: Toán học, Vật lý, Hóa học, Sinh học, Tin học, Ngữ văn, Tiếng Anh, Lịch sử, Địa lý, GDKT & PL).',
+    },
     multiple_choice: {
       type: Type.ARRAY,
       description: 'Phần I: Danh sách câu hỏi trắc nghiệm 4 lựa chọn A, B, C, D.',
@@ -1348,6 +1395,9 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'question_number',
           'points',
           'prompt',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
           'source_image_ref',
           'figure_page',
           'figure_bbox',
@@ -1413,6 +1463,9 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'question_number',
           'points',
           'prompt',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
           'source_image_ref',
           'figure_page',
           'figure_bbox',
@@ -1469,6 +1522,9 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'question_number',
           'points',
           'prompt',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
           'source_image_ref',
           'figure_page',
           'figure_bbox',
@@ -1520,6 +1576,9 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'question_number',
           'points',
           'prompt',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
           'source_image_ref',
           'figure_page',
           'figure_bbox',
@@ -2101,7 +2160,15 @@ export function normalizeFunctionGraphData(raw: unknown): FunctionGraphData | un
   return renderFunctionGraphSvg(data) ? data : undefined;
 }
 
-export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string): ParsedExamData {
+export function normalizeParsedExam(
+  raw: ParsedExamData,
+  fallbackTitle?: string,
+  explicitSubject?: string
+): ParsedExamData {
+  const resolvedSubject = normalizeExamSubject(
+    explicitSubject || raw?.subject,
+    `${raw?.title || ''} ${raw?.description || ''} ${fallbackTitle || ''}`
+  );
   const cleanPromptPrefix = (text: string) =>
     transposeVerticalStatsMarkdownInText(
       normalizeQuestionContent(text || '')
@@ -2118,6 +2185,9 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
       variation_table?: unknown;
       function_graph?: unknown;
       cognitive_level?: unknown;
+      shared_passage_id?: unknown;
+      shared_passage_title?: unknown;
+      shared_passage?: unknown;
       source_image_ref?: unknown;
       figure_page?: unknown;
       figure_bbox?: unknown;
@@ -2131,6 +2201,12 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
     }
   ) => {
     const figure_url = normalizeOptionalString(q.figure_url);
+    const shared_passage_id = normalizeOptionalString(q.shared_passage_id);
+    const shared_passage_title = normalizeOptionalString(q.shared_passage_title);
+    const rawSharedPassage = normalizeOptionalString(q.shared_passage);
+    const shared_passage = rawSharedPassage
+      ? normalizeQuestionContent(rawSharedPassage).trim()
+      : undefined;
     const source_image_ref = normalizeOptionalString(q.source_image_ref);
     const parsedPage = Number(q.figure_page);
     const figure_page =
@@ -2183,6 +2259,9 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
         ...(variation_table ? { variation_table } : {}),
         ...(function_graph ? { function_graph } : {}),
         ...(cognitive_level ? { cognitive_level } : {}),
+        ...(shared_passage_id ? { shared_passage_id } : {}),
+        ...(shared_passage_title ? { shared_passage_title } : {}),
+        ...(shared_passage ? { shared_passage } : {}),
         ...(source_image_ref ? { source_image_ref } : {}),
         ...(figure_page && figure_bbox ? { figure_page } : {}),
         ...(figure_bbox ? { figure_bbox } : {}),
@@ -2361,8 +2440,9 @@ export function normalizeParsedExam(raw: ParsedExamData, fallbackTitle?: string)
   });
 
   return {
-    title: (raw.title || fallbackTitle || 'Đề kiểm tra môn Toán').trim(),
+    title: (raw.title || fallbackTitle || `Đề kiểm tra môn ${resolvedSubject}`).trim(),
     description: (raw.description || '').trim(),
+    subject: resolvedSubject,
     multiple_choice,
     true_false,
     short_answer,
@@ -2399,6 +2479,7 @@ const HIGH_DIFFICULTY_TOPIC_RE =
   /(?:vận\s*dụng\s*cao|\bvdc\b|học\s*sinh\s*giỏi|\bhsg\b|bất\s*đẳng\s*thức|giá\s*trị\s*lớn\s*nhất|giá\s*trị\s*nhỏ\s*nhất|\bgtln\b|\bgtnn\b|tìm\s*(?:tất\s*cả\s*)?(?:các\s*)?(?:giá\s*trị\s*(?:nguyên\s*)?(?:của\s*)?)?tham\s*số|\btham\s*số\s*[a-z]\b|cực\s*trị.*(?:không\s*gian|hình|tham\s*số)|khoảng\s*cách\s*giữa\s*hai\s*đường\s*thẳng\s*chéo\s*nhau|thể\s*tích.*(?:lớn\s*nhất|nhỏ\s*nhất|tham\s*số)|nghiệm\s*nguyên|phương\s*trình\s*hàm|dãy\s*số\s*truy\s*hồi|(?:tổ\s*hợp|xác\s*suất).*(?:khó|chia\s*hết|ít\s*nhất|không\s*quá|vận\s*dụng))/i;
 
 export interface DifficultyRoutingInput {
+  subject?: string;
   examTitle?: string;
   examDescription?: string;
   promptText?: string;
@@ -2422,9 +2503,9 @@ export interface DifficultyRoutingDecision {
 }
 
 /**
- * Phân luồng độ khó thông minh:
- * - Đề HSG / Chuyên / Olympic hoặc câu lẻ / nhóm nhỏ <= 2 câu mức VDC -> chuỗi suy luận sâu.
- * - Các đợt sinh cuốn chiếu 3–12 câu của đề kiểm tra chuẩn -> chuỗi nhanh Flash/Flash-Lite (4–6 giây/đợt), tránh quá thời gian và tràn token.
+ * Phân luồng độ khó thông minh theo môn học & vị trí ma trận:
+ * - Đề HSG / Chuyên / Olympic (mọi môn) hoặc nhóm nhỏ <= 2 câu VDC khối KHTN -> chuỗi suy luận sâu.
+ * - Các đợt sinh cuốn chiếu đề chuẩn hoặc môn Ngữ văn / Tiếng Anh / Lịch sử / Địa lý / GDKT&PL -> chuỗi nhanh Flash/Flash-Lite.
  */
 export function detectSmartDifficultyRouting(
   input: DifficultyRoutingInput
@@ -2434,6 +2515,12 @@ export function detectSmartDifficultyRouting(
   if (input.forceDeepReasoning) {
     reasons.push('force_deep_reasoning');
   }
+
+  const resolvedSubject = normalizeExamSubject(
+    input.subject,
+    `${input.examTitle || ''} ${input.examDescription || ''} ${input.promptText || ''} ${input.extraText || ''}`
+  );
+  const isStemSubject = subjectUsesPythonCodeExecution(resolvedSubject);
 
   const examContextText = [
     input.examTitle || '',
@@ -2458,7 +2545,7 @@ export function detectSmartDifficultyRouting(
   const isSingleQuestion = count === 1;
   const isSmallBatch = count <= 2;
 
-  if (isSmallBatch && Array.isArray(input.levelSlots) && input.levelSlots.includes('VDC')) {
+  if (isStemSubject && isSmallBatch && Array.isArray(input.levelSlots) && input.levelSlots.includes('VDC')) {
     reasons.push('small_batch_vdc');
   }
 
@@ -2469,11 +2556,11 @@ export function detectSmartDifficultyRouting(
     .join(' ')
     .trim();
 
-  if (isSmallBatch && topicCheckText && HIGH_DIFFICULTY_TOPIC_RE.test(topicCheckText)) {
+  if (isStemSubject && isSmallBatch && topicCheckText && HIGH_DIFFICULTY_TOPIC_RE.test(topicCheckText)) {
     reasons.push('complex_math_topic');
   }
 
-  if (input.part && isSmallBatch) {
+  if (isStemSubject && input.part && isSmallBatch) {
     if (totalInSection) {
       if (input.part === 'multiple_choice') {
         if (
@@ -2536,6 +2623,7 @@ export function detectSmartDifficultyRouting(
 export async function parseExamWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
+  subject?: string;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
@@ -2552,6 +2640,11 @@ export async function parseExamWithGemini(params: {
     .join('\n')
     .slice(0, 6000);
 
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.fallbackTitle || ''} ${textSnippet.slice(0, 1200)}`
+  );
+
   const routing = isLiteralFileAnswerMode
     ? {
         useDeepReasoning: false,
@@ -2561,15 +2654,25 @@ export async function parseExamWithGemini(params: {
         totalBudgetMs: 42_000,
       }
     : detectSmartDifficultyRouting({
+        subject: resolvedSubject,
         examTitle: params.fallbackTitle || '',
         extraText: textSnippet,
         standardModelChain: GEMINI_FREE_MODEL_CHAIN,
       });
 
+  const subjectSpecificParseNote =
+    resolvedSubject === 'Hóa học'
+      ? `\n   - ĐẶC THÙ HÓA HỌC: Chuyển các công thức hóa học, ion, phương trình phản ứng sang dạng LaTeX \`\\\\ce{...}\` trong \`$...$\` hoặc \`$$...$$\` (VD: \`$\\\\ce{H2SO4}$\`, \`$$\\\\ce{2Na + Cl2 -> 2NaCl}$$\`), giữ nguyên tên chất/dữ kiện đề gốc.`
+      : resolvedSubject === 'Tiếng Anh'
+      ? `\n   - ĐẶC THÙ TIẾNG ANH: Giữ nguyên thẻ gạch chân \`<u>...</u>\` ở các từ câu Phát âm (VD \`th<u>i</u>nk\`). Với bài Cloze Test / Reading Comprehension nhiều câu chung 1 đoạn văn, đặt đoạn văn chung vào \`shared_passage\` (cùng \`shared_passage_id\` & \`shared_passage_title\`), KHÔNG chép lặp đoạn văn vào từng câu hỏi con.`
+      : resolvedSubject === 'Ngữ văn'
+      ? `\n   - ĐẶC THÙ NGỮ VĂN: Đưa đề đọc hiểu & viết vào mảng \`essay\` (trừ khi file có trắc nghiệm). Đặt toàn bộ ngữ liệu Đọc hiểu chung vào \`shared_passage\` (cùng \`shared_passage_id\`, \`shared_passage_title\`), KHÔNG chép lặp đoạn văn bản/bài thơ vào từng câu hỏi 1, 2, 3, 4...`
+      : `\n   - NGỮ LIỆU CHUNG (\`shared_passage\`): Nếu nhiều câu liên tiếp dùng chung 1 đoạn tư liệu / thí nghiệm / đoạn đọc, gom vào \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\` để tránh lặp lại ở mỗi câu.`;
+
   const sharedLiteralRules = `QUY TẮC BẢO TOÀN NGUYÊN VĂN ĐỀ GỐC (BẮT BUỘC TUYỆT ĐỐI 100%):
-   - Trích xuất chính xác từng chữ, từng ký hiệu, từng công thức Toán (chuyển sang chuẩn LaTeX $...$ nội tuyến hoặc $$...$$ riêng dòng; escape mọi backslash JSON như "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge").
+   - Trích xuất chính xác từng chữ, từng ký hiệu, từng công thức (chuyển công thức Toán/Lý/Hóa sang chuẩn LaTeX $...$ nội tuyến hoặc $$...$$ riêng dòng; escape mọi backslash JSON như "\\\\frac{a}{b}", "\\\\sqrt{x}", "\\\\ce{H2SO4}", "\\\\text{...}", "\\\\in \\\\mathbb{R}", "\\\\sin x", "\\\\le", "\\\\ge").
    - Mọi ký hiệu giới hạn trong câu hỏi và lời giải BẮT BUỘC viết dưới dạng \`\\\\lim\\\\limits_{x \\\\to ...}\` (ví dụ: \`\\\\lim\\\\limits_{x \\\\to -3} f(x)\`, \`\\\\lim\\\\limits_{n \\\\to +\\\\infty} u_n\`), tuyệt đối KHÔNG viết \`\\\\lim_{...}\`; tổng xích-ma viết \`\\\\sum\\\\limits_{...}^{...}\`.
-   - Giữ nguyên toàn bộ 4 phương án A, B, C, D, 4 ý Đúng/Sai a, b, c, d và mọi bảng số liệu từ file gốc.
+   - Giữ nguyên toàn bộ 4 phương án A, B, C, D, 4 ý Đúng/Sai a, b, c, d và mọi bảng số liệu từ file gốc.${subjectSpecificParseNote}
    - TUYỆT ĐỐI KHÔNG tự ý sửa số liệu, KHÔNG thay đổi cách diễn đạt, KHÔNG viết lại đề và KHÔNG cắt bớt dữ kiện của đề gốc.
    - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về [].`;
 
@@ -2577,35 +2680,36 @@ export async function parseExamWithGemini(params: {
    - NGHIÊM CẤM tự sinh mã <svg>, hình ASCII (---, |, / \\) hay tự kẻ bảng Markdown giả lập bảng biến thiên, đồ thị hoặc hình học.
    - Với file Word (.docx):
      + Trong HTML có các thẻ <img src="DOCX_IMG_k" /> ứng với ảnh đính kèm [Hình đính kèm DOCX_IMG_k].
-     + Nếu ảnh là CÔNG THỨC TOÁN NGẮN INLINE trong dòng chữ (phân số, căn thức, tích phân đơn lẻ...) -> phiên dịch sang LaTeX $...$ ngay trong prompt/options/statements và KHÔNG đưa vào source_image_ref.
-     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, HÌNH HỌC hoặc BIỂU ĐỒ -> BẮT BUỘC điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi tương ứng (hoặc giữ nguyên <img src="DOCX_IMG_k" /> nếu 4 đáp án A, B, C, D là 4 hình đồ thị riêng).
+     + Nếu ảnh là CÔNG THỨC TOÁN/HÓA NGẮN INLINE trong dòng chữ (phân số, căn thức, tích phân đơn lẻ...) -> phiên dịch sang LaTeX $...$ ngay trong prompt/options/statements và KHÔNG đưa vào source_image_ref.
+     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, SƠ ĐỒ THÍ NGHIỆM, HÌNH HỌC hoặc BIỂU ĐỒ -> BẮT BUỘC điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi tương ứng (hoặc giữ nguyên <img src="DOCX_IMG_k" /> nếu 4 đáp án A, B, C, D là 4 hình đồ thị riêng).
      + Bảng số liệu HTML <table> (kể cả colspan/rowspan): giữ nguyên toàn bộ mọi hàng, mọi cột và công thức ($...$) đưa đúng vào vị trí câu hỏi (Markdown |...| chuẩn nếu đơn giản, hoặc HTML <table> nếu có colspan/rowspan).
    - Với file PDF hoặc Ảnh (theo trang [Trang 1], [Trang 2]...):
      + Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị: trích xuất đầy đủ thành bảng Markdown chuẩn trong "prompt" (mỗi hàng 1 dòng |...|) VÀ đặt figure_page = 0, figure_bbox = [] (không cắt ảnh bảng để tránh lặp 2 lần).
-     + Nếu câu hỏi có đồ thị, hình học, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát chỉ phần hình vẽ/trục/nhãn đỉnh của đúng câu đó (không dính chữ đề bài hay Wrap Text bên cạnh).
+     + Nếu câu hỏi có đồ thị, hình học, sơ đồ, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát chỉ phần hình vẽ/trục/nhãn đỉnh của đúng câu đó (không dính chữ đề bài hay Wrap Text bên cạnh).
    - TUYỆT ĐỐI KHÔNG chèn thẻ <br>, <br/> vào chuỗi JSON (dùng ký tự xuống dòng thật \\n), và không để sót thẻ <img src="DOCX_IMG_..." /> bên trong "prompt".`;
 
+  const persona = getSubjectExpertPersona(resolvedSubject, 'parse');
   const systemInstruction = isLiteralFileAnswerMode
-    ? `Bạn là chuyên gia bóc tách và số hóa đề thi Toán THPT Việt Nam với độ chính xác nguyên văn 100%.
+    ? `Bạn là ${persona}.
 CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 1 (ƯU TIÊN) — BÓC TÁCH NGUYÊN VĂN & LẤY ĐÁP ÁN CÓ SẴN TRONG FILE (KHÔNG TỰ GIẢI LẠI).
 
 Nhiệm vụ trọng tâm:
 1. ${sharedLiteralRules}
 2. ÁNH XẠ CHÍNH XÁC ĐÁP ÁN & LỜI GIẢI TỪ FILE GỐC (TUYỆT ĐỐI KHÔNG TỰ GIẢI LẠI):
-   - Quét toàn bộ phần cuối tài liệu (Bảng đáp án trắc nghiệm 1.A 2.B..., Bảng đáp án Đúng/Sai 1a-Đ 1b-S..., Đáp án Trả lời ngắn, Hướng dẫn giải chi tiết, Biểu điểm Tự luận) VÀ các dấu hiệu đánh dấu sẵn ngay trên đề Word/PDF (gạch chân <u>, in đậm <strong>, tô chữ màu đỏ/xanh, tô nền vàng highlight).
+   - Quét toàn bộ phần cuối tài liệu (Bảng đáp án trắc nghiệm 1.A 2.B..., Bảng đáp án Đúng/Sai 1a-Đ 1b-S..., Đáp án Trả lời ngắn, Hướng dẫn giải chi tiết, Biểu điểm Tự luận) VÀ các dấu hiệu đánh dấu sẵn ngay trên đề Word/PDF (gạch chân <u>, in đậm <strong>, tô chữ màu đỏ/xanh, tô nền vàng highlight; riêng câu Phát âm Tiếng Anh cần phân biệt chữ cái gạch chân đề bài vs cả câu đáp án gạch chân).
    - Khớp chính xác từng question_number với câu hỏi tương ứng ở phía trên:
      + Nếu tìm thấy đáp án trong file: đặt answer_source = "file", điền đúng đáp án đó vào correct_answer / statements[].is_true / rubric. Tuyệt đối KHÔNG tự ý sửa đổi đáp án gốc!
      + Trường step_by_step_solution (hoặc essay.solution): nếu file gốc có sẵn lời giải chi tiết thì trích xuất giữ nguyên lời giải đó (chuyển công thức sang LaTeX); nếu file chỉ có bảng đáp án ngắn gọn (1.A 2.B...) mà không có bài giải chi tiết thì ĐỂ CHUỖI RỖNG "" — tuyệt đối KHÔNG tự viết thêm nháp hay tự giải lại dài dòng để đạt tốc độ cao nhất.
      + CHỈ đặt answer_source = "missing" (và để correct_answer = "MISSING" với trắc nghiệm, "" với trả lời ngắn, solution = "" với tự luận) khi câu hỏi đó thực sự KHÔNG có đáp án nào trong toàn bộ file.
 3. ${sharedFigureAndTableRules}`
-    : `Bạn là chuyên gia giáo dục môn Toán cấp THPT tại Việt Nam (chuẩn chương trình Bộ GD&ĐT).
+    : `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
 CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 — BÓC TÁCH NGUYÊN VĂN ĐỀ GỐC & TỰ GIẢI TOÀN BỘ ĐÁP ÁN.
 
 Nhiệm vụ của bạn:
 1. ${sharedLiteralRules}
 2. TỰ GIẢI CHI TIẾT & KIỂM CHỨNG ĐÁP ÁN TOÀN BỘ CÂU HỎI:
    - Nếu trong đề tình cờ có đáp án gốc đánh dấu sẵn vẫn tham chiếu để đảm bảo khớp, đồng thời giải chi tiết từng bước rõ ràng cho mọi câu hỏi:
-   - ${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+   - ${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
 3. ${sharedFigureAndTableRules}`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
@@ -2782,7 +2886,7 @@ Nhiệm vụ của bạn:
       : [],
   };
 
-  const normalized = normalizeParsedExam(prepped, params.fallbackTitle);
+  const normalized = normalizeParsedExam(prepped, params.fallbackTitle, resolvedSubject);
   let finalExam: ParsedExamData = {
     ...normalized,
     parse_mode: parseMode,
@@ -2814,12 +2918,16 @@ Nhiệm vụ của bạn:
           if (!sourceQ) return null;
           const solvedRes = await solveSingleQuestionProWithGemini({
             part: task.part,
+            subject: resolvedSubject,
             questionNumber: task.questionNumber,
             points: Number(sourceQ.points) || 0.25,
             examTitle: finalExam.title,
             examDescription: finalExam.description,
             question: sourceQ as unknown as SimilarSourceQuestionInput,
+            teacherId: params.teacherId,
             apiKey: params.apiKey,
+            apiKeys: params.apiKeys,
+            allowSystemKeyFallback: params.allowSystemKeyFallback,
           });
           return { task, solvedQ: solvedRes.question };
         })
@@ -2914,7 +3022,7 @@ Nhiệm vụ của bạn:
               text: `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (trả JSON { "solved": [...] }):\n${JSON.stringify(missingPayload)}`,
             },
           ],
-          systemInstruction: `Bạn là giáo viên Toán THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
+          systemInstruction: `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
           modelChain: GEMINI_FREE_MODEL_CHAIN,
           temperature: 0.1,
           firstChunkTimeoutMs: 14_000,
@@ -3085,7 +3193,272 @@ export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHU�
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
 - \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu. Mẫu hàm đa thức: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. Mẫu hàm phân thức có tiệm cận đứng \`x = 1\`: nếu \`y'\` mang dấu \`+\` thì \`{ "x_values": ["-\\\\infty", "1", "+\\\\infty"], "y_prime_signs": ["+", "||", "+"], "y_values": ["4", "+\\\\infty||-\\\\infty", "4"], "asymptotes": ["1"] }\` (nếu \`y'\` mang dấu \`-\` thì \`y_values\` tại \`||\` PHẢI là \`"-\\\\infty||+\\\\infty"\`). Kiểm tra chéo: khoảng dấu \`+\` giá trị trái < phải; khoảng dấu \`-\` giá trị trái > phải. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
 - \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\`.
-- \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 320 240\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền trắng không vẽ khung viền ngoài, thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle r=\\"2\\">\`, \`<text font-family=\\"Times New Roman, serif\\" font-style=\\"italic\\" font-size=\\"14\\">\` cách đỉnh \`12px\` ra ngoài hình (nét thấy \`1.5px\` \`#0f172a\`, nét khuất \`stroke-dasharray=\\"4,3\\"\` \`#475569\`, góc vuông \`8x8\`, không \`<foreignObject>\`).`;
+- \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 320 240\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền trắng không vẽ khung viền ngoài, thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle r=\\"2\\">\`, \`<text font-family=\\"Times New Roman, serif\\" font-style=\\"italic\\" font-size=\\"14\\">\` cách đỉnh \`12px\` ra ngoài hình (nét thấy \`1.5px\` \`#0f172a\`, nét khuất \`stroke-dasharray=\\"4,3\\"\` \`#475569\`, góc vuông \`8x8\`, không \`<foreignObject>\`).
+- \`"shared_passage_id"\`, \`"shared_passage_title"\`, \`"shared_passage"\`: BẮT BUỘC dùng khi nhiều câu liên tiếp chia sẻ chung 1 đoạn đọc hiểu / bài thơ / đoạn điền khuyết / tư liệu / thí nghiệm (VD Ngữ văn Đọc hiểu, Tiếng Anh Reading/Cloze). Các câu dùng chung PHẢI mang cùng \`shared_passage_id\` (VD \`"reading-1"\`), chỉ cần điền nguyên văn đoạn ngữ liệu vào \`shared_passage\` ở câu đầu nhóm (hoặc giống hệt nhau trong cùng nhóm) và KHÔNG lặp lại cả đoạn văn dài vào \`question_text\` từng câu con; câu hỏi độc lập để \`null\`.`;
+
+export function getSubjectExpertPersona(
+  subject: ExamSubject,
+  role: 'exam' | 'matrix' | 'parse' | 'similar' | 'solve' | 'hsg' = 'exam'
+): string {
+  const roleMap: Record<typeof role, string> = {
+    exam: `chuyên gia biên soạn đề thi môn ${subject} THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và chuẩn cấu trúc Bộ GD&ĐT`,
+    matrix: `chuyên gia lập ma trận đề thi môn ${subject} THPT Việt Nam theo chương trình GDPT 2018 và cấu trúc Bộ GD&ĐT`,
+    parse: `chuyên gia số hóa và bóc tách đề thi môn ${subject} THPT Việt Nam với độ chính xác nguyên văn 100%`,
+    similar: `chuyên gia biên soạn mã đề thi tương tự môn ${subject} chuẩn Bộ GD&ĐT Việt Nam`,
+    solve: `giáo sư chuyên gia giải đề môn ${subject} THPT & Học sinh giỏi Việt Nam`,
+    hsg: `Trưởng ban ra đề & chấm thi Học sinh giỏi môn ${subject} THPT Việt Nam`,
+  };
+  return roleMap[role];
+}
+
+export function getSubjectDomainQualityRules(subject: ExamSubject): string {
+  switch (subject) {
+    case 'Toán học':
+      return STRICT_MATH_QUALITY_RULES;
+
+    case 'Vật lý':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN VẬT LÝ (GDPT 2018 - CHUẨN BGD):
+1. ĐƠN VỊ SI & CÔNG THỨC VẬT LÝ CHÍNH XÁC:
+   - Sử dụng thống nhất hệ đơn vị SI chuẩn (m/s, kg, J, Pa, K, $^\circ\\text{C}$, T, $\\text{Wb}$, MeV, $\\Omega$, A, V) và hằng số vật lý chuẩn trong SGK GDPT 2018 (Vật lý nhiệt, Khí lý tưởng, Từ trường, Vật lý hạt nhân, Dao động & Sóng).
+   - Mọi biểu thức, đại lượng vật lý và đơn vị phức hợp bọc bằng LaTeX \`$...$\` hoặc \`$$...$$\` (escape 2 backslash trong JSON).
+2. THÍ NGHIỆM, ĐỒ THỊ & BẢNG SỐ LIỆU:
+   - Câu Đúng/Sai nên gắn với mô hình thí nghiệm thực hành, dụng cụ đo, đồ thị biến thiên hoặc bảng số liệu đo đạc thực nghiệm.
+   - Bảng số liệu dùng BẢNG NGANG Markdown \`| Đại lượng | ... |\`. Nếu dùng đồ thị \`function_graph\` hoặc sơ đồ mạch/thí nghiệm \`svg_code\`, phải khớp 100% số liệu bài toán; không nhắc "như hình dưới đây" khi chưa có hình.
+3. TRẢ LỜI NGẮN & TÍNH DUY NHẤT:
+   - Ghi rõ quy tắc làm tròn cuối câu Trả lời ngắn (VD: làm tròn đến hàng phần mười); \`correct_answer\` chỉ ghi con số duy nhất không kèm đơn vị.
+   - Với Trắc nghiệm 4 phương án: chỉ có duy nhất 1 đáp án đúng, 3 phương án nhiễu hợp lý về bản chất vật lý.`;
+
+    case 'Hóa học':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN HÓA HỌC (GDPT 2018 - DANH PHÁP IUPAC & \\ce{...}):
+1. DANH PHÁP IUPAC MỚI THEO CHƯƠNG TRÌNH GDPT 2018:
+   - BẮT BUỘC dùng tên gọi hóa học tiếng Việt chuẩn IUPAC mới (VD: sodium, potassium, calcium, magnesium, iron, copper, aluminum, hydrochloric acid, sulfuric acid, nitric acid, acetic acid, ester, amine, glucose, ethanol, ethyl acetate...), KHÔNG dùng tên cũ lỗi thời (natri, kali, sắt, axit axetic, este...).
+2. KÝ HIỆU HÓA HỌC CHUẨN \\ce{...} (BẮT BUỘC):
+   - Bọc TẤT CẢ công thức phân tử, ion, đồng vị, trạng thái và phương trình phản ứng bằng \`\\ce{...}\` đặt trong \`$...$\` hoặc \`$$...$$\` (nhớ escape 2 backslash trong JSON: \`"$\\\\ce{H2SO4}$"\`, \`"$\\\\ce{Fe^3+}$"\`, \`"$$\\\\ce{CH3COOH + C2H5OH <=>[$\\\\text{H}_2\\\\text{SO}_4\\\\text{ đặc}, t^\\\\circ$] CH3COOC2H5 + H2O}$$" \`).
+3. CÂN BẰNG PHẢN ỨNG & TÍNH TOÁN HÓA HỌC CHÍNH XÁC 100%:
+   - Mọi phương trình hóa học phải cân bằng đúng hệ số, rõ điều kiện nhiệt độ/xúc tác/môi trường.
+   - Các bài toán mol, bảo toàn khối lượng, bảo toàn electron, bảo toàn điện tích, hiệu suất, pH, chuẩn độ phải tính chính xác tuyệt đối và ghi rõ quy tắc làm tròn nếu là Trả lời ngắn.`;
+
+    case 'Sinh học':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN SINH HỌC (GDPT 2018 - CHUẨN BGD):
+1. THUẬT NGỮ & CƠ CHẾ DI TRUYỀN - SINH THÁI CHUẨN:
+   - Dùng đúng thuật ngữ sinh học GDPT 2018 (DNA, mRNA, tRNA, rRNA, nucleotit, triplet, codon, anticodon, operon Lac, Hardy-Weinberg, ổ sinh thái, diễn thế sinh thái).
+   - Mọi công thức, tỷ lệ kiểu gen, tần số alen $p, q$, phần trăm hoán vị gen bọc trong \`$...$\`.
+2. THÍ NGHIỆM, PHẢ HỆ & BẢNG SỐ LIỆU:
+   - Phần Đúng/Sai ưu tiên gắn thí nghiệm sinh học, bảng số liệu quần thể/sinh thái (dùng bảng Markdown ngang) hoặc sơ đồ phả hệ rõ ràng bằng \`svg_code\` (hoặc mô tả đầy đủ từng thế hệ I, II, III).
+   - Tính toán xác suất di truyền, số nucleotit, cân bằng di truyền chính xác tuyệt đối; câu Trả lời ngắn ghi rõ quy tắc làm tròn.`;
+
+    case 'Tin học':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN TIN HỌC (GDPT 2018 - PYTHON, SQL, HTML/CSS, MẠNG & AI):
+1. NỘI DUNG BÁM SÁT GDPT 2018:
+   - Phủ chuẩn các chủ đề: Trí tuệ nhân tạo (AI), Kết nối mạng & giao thức, Đạo đức pháp luật trong môi trường số, Tạo trang web (HTML/CSS), Cơ sở dữ liệu quan hệ & SQL, Lập trình Python & Thuật toán.
+2. ĐỊNH DẠNG ĐOẠN MÃ NGUỒN SẠCH ĐẸP:
+   - Mọi đoạn mã Python, SQL, HTML/CSS phải bọc trong code block Markdown (\`\`\`python ... \`\`\`, \`\`\`sql ... \`\`\`, \`\`\`html ... \`\`\`) thụt lề chuẩn, chạy đúng logic. KHÔNG thả thẻ HTML thô như \`<img>\`, \`<br>\` ra ngoài code block gây hỏng hiển thị web.
+3. TRUY VẾT OUTPUT & TRUY VẤN CHÍNH XÁC 100%:
+   - Với câu đọc hiểu code Python/HTML/SQL (TNKQ, Đúng/Sai, Trả lời ngắn): tự chạy tay/kiểm tra từng vòng lặp, giá trị biến, phép nối bảng JOIN/WHERE trong \`step_by_step_solution\` để đảm bảo kết quả đúng tuyệt đối.`;
+
+    case 'Ngữ văn':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN NGỮ VĂN (GDPT 2018 - CẤU TRÚC TỰ LUẬN MỚI BGD):
+1. CẤU TRÚC ĐỀ THI CHUẨN NGỮ VĂN (100% TỰ LUẬN TRỪ KHI MA TRẬN YÊU CẦU KHÁC):
+   - Gồm 2 phần chính đưa vào mảng \`essay\`:
+     + **Phần I. Đọc hiểu (thường 4,0 điểm, 4–5 câu):** Chọn hoặc biên soạn 01 văn bản ngữ liệu ngoài SGK hay, chuẩn mực, giàu giá trị nhân văn (văn bản văn học, thơ, nghị luận hoặc văn bản thông tin, có nguồn tác giả hợp lệ).
+     + **Phần II. Viết (thường 6,0 điểm):** Gồm câu Viết đoạn văn Nghị luận xã hội (~200 chữ, 2,0 điểm) và/hoặc câu Viết bài văn Nghị luận văn học (~600 chữ, 4,0 điểm), đúng điểm số phân bổ từng câu theo ma trận.
+2. NHÓM NGỮ LIỆU ĐỌC HIỂU BẰNG \`shared_passage\` (BẮT BUỘC):
+   - Đưa TOÀN BỘ ngữ liệu Đọc hiểu vào \`shared_passage\` với cùng \`shared_passage_id: "doc-hieu-1"\` và \`shared_passage_title: "I. ĐỌC HIỂU"\` cho nhóm câu Đọc hiểu (chỉ điền đầy đủ ở câu đầu nhóm, không lặp lại ngữ liệu dài vào \`question_text\` của các câu 1, 2, 3, 4, 5).
+   - Câu hỏi Đọc hiểu đi từ Nhận biết (thể thơ, ngôi kể, phương thức biểu đạt, chi tiết) -> Thông hiểu (tác dụng biện pháp tu từ, ý nghĩa hình ảnh/câu văn) -> Vận dụng (thông điệp, bài học rút ra).
+3. HƯỚNG DẪN CHẤM (\`solution\` & \`rubric\`) CHI TIẾT BẬC 0.25Đ - 0.5Đ:
+   - Mục \`solution\` viết rõ gợi ý trả lời mạch lạc (hoặc dàn ý mẫu + đoạn văn/bài văn gợi ý chuẩn mực cho phần Viết).
+   - Mục \`rubric\` PHẢI tách rõ từng tiêu chí chấm điểm nhỏ đến \`0.25\` hoặc \`0.5\` điểm (Hình thức & dung lượng, Xác định đúng vấn đề nghị luận, Mở bài, từng Luận điểm Thân bài kèm dẫn chứng/lập luận, Kết bài, Chính tả/Diễn đạt, Sáng tạo) sao cho tổng điểm các bước trong \`rubric\` BẰNG CHÍNH XÁC \`points\` của câu đó.`;
+
+    case 'Tiếng Anh':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN TIẾNG ANH (GDPT 2018 - CẤU TRÚC BGD):
+1. CHUẨN DẠNG BÀI TIẾNG ANH GDPT 2018:
+   - Bao phủ đúng các dạng bài theo yêu cầu: Phonetics (dùng thẻ \`<u>...</u>\` gạch chân phần phát âm, VD \`th<u>i</u>nk\`, \`<u>ch</u>emistry\`), Word Stress, Lexico-Grammar, Notice/Leaflet Cloze Test, Utterance/Letter/Paragraph Arrangement (đánh dấu a, b, c, d, e xuống dòng rõ ràng), Passage Cloze Test, Reading Comprehension, và Writing (\`essay\`, nếu ma trận có).
+   - Sử dụng tiếng Anh tự nhiên, chính xác chuẩn B2–C1 học thuật, chỉ có DUY NHẤT 1 phương án đúng.
+2. BẮT BUỘC DÙNG \`shared_passage\` CHO BÀI ĐIỀN TỪ (CLOZE) & ĐỌC HIỂU (READING):
+   - Tất cả câu hỏi con thuộc cùng một bài Cloze Test hay Reading Comprehension PHẢI gán chung \`shared_passage_id\` (VD \`"cloze-1"\`, \`"reading-1"\`), \`shared_passage_title\` (VD \`"Read the following passage and mark the letter A, B, C, or D on your answer sheet to indicate the correct answer to each of the following questions."\`), và \`shared_passage\` chứa TOÀN BỘ đoạn văn bản tiếng Anh (đánh dấu chỗ trống \`(1) _____\`, \`(2) _____\` nếu là Cloze).
+   - Trong \`question_text\` của từng câu hỏi con CHỈ ghi câu hỏi ngắn hoặc \`Question 1 (blank 1):\` — TUYỆT ĐỐI KHÔNG chép lặp lại cả đoạn đọc hiểu vào trong mỗi câu!
+3. GIẢI THÍCH & RUBRIC WRITING:
+   - \`explanation\` giải thích rõ bằng tiếng Việt: cung cấp phiên âm IPA (với câu Phát âm/Trọng âm), nghĩa từ vựng/cấu trúc ngữ pháp và trích dẫn câu chứng cứ trong đoạn đọc hiểu.
+   - Nếu có câu Tự luận Writing (\`essay\`): \`rubric\` chấm theo đúng 4 tiêu chí chuẩn (*Task Achievement, Coherence & Cohesion, Lexical Resource, Grammatical Range & Accuracy*).`;
+
+    case 'Lịch sử':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN LỊCH SỬ (GDPT 2018 - CHUẨN BGD):
+1. CHÍNH XÁC TUYỆT ĐỐI SỰ KIỆN, MỐC THỜI GIAN & VĂN KIỆN:
+   - Mọi sự kiện lịch sử Việt Nam và Thế giới phải đúng tuyệt đối ngày/tháng/năm, tên hội nghị/hiệp định/văn kiện, tên nhân vật và bối cảnh lịch sử theo SGK GDPT 2018 (Kết nối tri thức).
+2. TƯ LIỆU LỊCH SỬ XÁC THỰC Ở PHẦN II ĐÚNG/SAI & ĐỌC HIỂU:
+   - Mỗi câu Đúng/Sai (hoặc nhóm câu gắn tư liệu) PHẢI cung cấp đoạn trích tư liệu lịch sử xác thực (trong \`prompt\` hoặc \`shared_passage\`), đặt rõ tên văn kiện/tác giả/năm, bảo đảm đủ 4 ý a, b, c, d đánh giá từ nhận diện thông tin tư liệu đến phân tích nguyên nhân, ý nghĩa, bài học lịch sử.
+3. GIẢI THÍCH ĐỐI CHIẾU RÕ RÀNG:
+   - Trường \`explanation\` chỉ rõ căn cứ sử học chứng minh phương án đúng hoặc từng ý Đúng/Sai.`;
+
+    case 'Địa lý':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN ĐỊA LÝ (GDPT 2018 - SỐ LIỆU & TÍNH TOÁN):
+1. BẢNG SỐ LIỆU & ĐỊA DANH CHUẨN XÁC:
+   - Các bảng số liệu khí hậu, dân số, cơ cấu kinh tế, sản lượng các ngành/vùng dùng BẢNG NGANG Markdown chuẩn, số liệu hợp lý và nhất quán.
+2. CÂU TRẢ LỜI NGẮN TÍNH TOÁN CHỈ TIÊU ĐỊA LÝ:
+   - Các câu Phần III Trả lời ngắn tính toán mật độ dân số, tốc độ tăng trưởng (%), tỉ trọng cơ cấu (%), cán cân xuất nhập khẩu, biên độ nhiệt, năng suất... PHẢI nêu công thức và ghi rõ quy tắc làm tròn kết quả ngay cuối đề bài; đáp án \`correct_answer\` chỉ ghi con số duy nhất.
+3. ĐÚNG/SAI GẮN SỐ LIỆU & PHÂN TÍCH VÙNG KINH TẾ:
+   - Câu Đúng/Sai gắn với bảng số liệu hoặc bối cảnh vùng kinh tế Việt Nam / địa lý tự nhiên để đánh giá khả năng đọc số liệu, nhận xét biểu đồ và giải thích nguyên nhân địa lý.`;
+
+    case 'GDKT & PL':
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN GIÁO DỤC KINH TẾ & PHÁP LUẬT (GDPT 2018):
+1. GẮN CHẶT TÌNH HUỐNG THỰC TIỄN KINH TẾ - PHÁP LÝ:
+   - Câu hỏi Vận dụng và Phần II Đúng/Sai BẮT BUỘC gắn với tình huống đời sống cụ thể (doanh nghiệp, thuế, bảo hiểm, lạm phát, thất nghiệp, hợp đồng lao động, quyền công dân, luật dân sự/hôn nhân/quốc tế) có chủ thể và hành vi rõ ràng.
+2. CHÍNH XÁC QUY ĐỊNH PHÁP LUẬT & KHÁI NIỆM KINH TẾ:
+   - Đáp án và \`explanation\` / \`rubric\` viện dẫn đúng quy định pháp luật hiện hành của Việt Nam và kiến thức kinh tế học trong SGK Kết nối tri thức GDPT 2018, phân tích minh bạch vì sao mỗi chủ thể đúng hay vi phạm.`;
+  }
+}
+
+export function getSubjectSolutionAndVerificationRules(
+  subject: ExamSubject,
+  conciseMode: boolean
+): string {
+  if (subjectUsesPythonCodeExecution(subject)) {
+    const chemAddendum =
+      subject === 'Hóa học'
+        ? '\n4. QUY CHUẨN HÓA HỌC: Luôn viết cân bằng phản ứng dạng $\\ce{...}$ và kiểm tra bảo toàn khối lượng/nguyên tố/electron trước khi chốt đáp số.'
+        : subject === 'Vật lý'
+        ? '\n4. QUY CHUẨN VẬT LÝ: Kiểm tra đổi đúng đơn vị SI và quy tắc làm tròn trước khi chốt đáp số.'
+        : '';
+    return `${conciseMode ? CONCISE_MATRIX_SOLUTION_RULES : EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}${chemAddendum}`;
+  }
+
+  if (subject === 'Ngữ văn') {
+    return conciseMode
+      ? `QUY TẮC LỜI GIẢI & BIỂU ĐIỂM MÔN NGỮ VĂN:
+- Trường "step_by_step_solution" tóm tắt ngắn gọn hướng phân tích/dàn ý trọng tâm.
+- Trường "solution" trình bày đáp án chuẩn mực, rõ từng ý Đọc hiểu hoặc dàn ý chi tiết (Mở - Thân - Kết + đoạn/bài viết tham khảo) cho phần Viết.
+- Trường "rubric" PHẢI chia nhỏ điểm tới 0.25 hoặc 0.5 điểm theo từng tiêu chí (Hình thức, Mở bài, từng Luận điểm Thân bài, Kết bài, Diễn đạt/Chính tả, Sáng tạo) có tổng bằng ĐÚNG điểm của câu.`
+      : `QUY TẮC LỜI GIẢI & BIỂU ĐIỂM CHUẨN BGD MÔN NGỮ VĂN:
+- Trường "step_by_step_solution": phân tích yêu cầu đề, chỉ rõ từ khóa lệnh hỏi, phương thức/biện pháp/luận điểm cần đạt.
+- Trường "solution": trình bày lời giải chi tiết chuẩn sư phạm (với Viết: nêu đủ Mở đoạn/Mở bài, các luận điểm triển khai có dẫn chứng, Kết đoạn/Kết bài và gợi ý diễn đạt hay).
+- Trường "rubric": chia biểu điểm từng tiêu chí rõ ràng bậc 0.25–0.5 điểm, tổng các bước BẮT BUỘC bằng chính xác points của câu.`;
+  }
+
+  if (subject === 'Tiếng Anh') {
+    return conciseMode
+      ? `QUY TẮC LỜI GIẢI MÔN TIẾNG ANH:
+- Phần I Trắc nghiệm: "correct_answer" CHỈ ghi 1 ký tự A/B/C/D; "explanation" ngắn gọn 2–4 dòng bằng tiếng Việt giải thích quy tắc ngữ pháp/từ vựng/IPA hoặc dẫn chứng trong đoạn văn và chốt "Chọn ...".
+- Nếu có Tự luận Writing: "solution" cung cấp bài/câu viết mẫu chuẩn B2-C1; "rubric" chia theo 4 tiêu chí (Task Achievement, Coherence & Cohesion, Lexical Resource, Grammatical Range & Accuracy).`
+      : `QUY TẮC LỜI GIẢI & KIỂM CHỨNG MÔN TIẾNG ANH:
+- Kiểm tra chéo ngữ nghĩa và ngữ pháp trong "verification_check", xác nhận chỉ có duy nhất 1 lựa chọn đúng.
+- "explanation" viết chi tiết bằng tiếng Việt kèm phiên âm IPA (nếu Phát âm/Trọng âm) hoặc trích dẫn câu chứa thông tin trong bài đọc hiểu, chốt rõ "Chọn ...".
+- Với Writing ("essay"): đưa bài viết mẫu hoàn chỉnh trong "solution" và chia "rubric" theo 4 tiêu chí chuẩn (*Task Achievement, Coherence & Cohesion, Lexical Resource, Grammatical Range & Accuracy*).`;
+  }
+
+  return conciseMode
+    ? `QUY TẮC LỜI GIẢI SÚC TÍCH MÔN ${subject.toUpperCase()}:
+- Trường "step_by_step_solution" tóm tắt ngắn 2–4 dòng căn cứ lịch sử/địa lý/pháp luật hoặc công thức tính.
+- Phần I: "correct_answer" là A/B/C/D; "explanation" chốt gọn "Chọn ...".
+- Phần II Đúng/Sai: "explanation" chốt rõ từng ý "a) Đúng/Sai", "b) Đúng/Sai", "c) Đúng/Sai", "d) Đúng/Sai" khớp is_true.
+- Phần III Trả lời ngắn: "correct_answer" chỉ gồm con số duy nhất; "explanation" ghi rõ phép tính.
+- Phần IV Tự luận: "solution" đủ ý trọng tâm + "rubric" chia bước 0.25–0.5đ bằng đúng points.`
+    : `QUY TẮC LỜI GIẢI TƯỜNG MINH MÔN ${subject.toUpperCase()}:
+- Đối chiếu kỹ tư liệu, bảng số liệu hoặc quy định pháp luật trước khi chốt đáp án trong "verification_check".
+- Giải thích rõ căn cứ từng lựa chọn hoặc từng ý Đúng/Sai a, b, c, d; với Tự luận chia "rubric" chi tiết từng ý bậc 0.25–0.5đ có tổng bằng đúng points.`;
+}
+
+function getDefaultMatrixFallbackSections(
+  subject: ExamSubject,
+  normalizeLevelSlots: (raw: unknown, count: number, part: ExamMatrixPartKey) => CognitiveLevel[]
+): MatrixSectionPlan[] {
+  if (subject === 'Ngữ văn') {
+    return [
+      {
+        part: 'essay',
+        count: 6,
+        points_per_question: 1.67,
+        section_instruction:
+          'Phần I Đọc hiểu (4 câu đầu dùng chung shared_passage_id="doc-hieu-1": Câu 1: 0.5đ, Câu 2: 0.5đ, Câu 3: 1.5đ, Câu 4: 1.5đ) + Phần II Viết (Câu 5: Viết đoạn NLXH 2.0đ, Câu 6: Viết bài văn NLVH 4.0đ).',
+        level_slots: ['NB', 'TH', 'TH', 'VD', 'VD', 'VDC'],
+      },
+    ];
+  }
+  if (subject === 'Tiếng Anh') {
+    return [
+      {
+        part: 'multiple_choice',
+        count: 40,
+        points_per_question: 0.25,
+        section_instruction:
+          'Cấu trúc Tiếng Anh BGD 2025: Phát âm/Trọng âm/Ngữ pháp + Cloze Test & Reading Comprehension (nhóm các câu dùng chung đoạn văn bằng shared_passage_id & shared_passage) + Arrangement.',
+        level_slots: normalizeLevelSlots(undefined, 40, 'multiple_choice'),
+      },
+    ];
+  }
+  if (subject === 'Tin học' || subject === 'Lịch sử' || subject === 'GDKT & PL') {
+    return [
+      {
+        part: 'multiple_choice',
+        count: 24,
+        points_per_question: 0.25,
+        section_instruction: '',
+        level_slots: normalizeLevelSlots(undefined, 24, 'multiple_choice'),
+      },
+      {
+        part: 'true_false',
+        count: 4,
+        points_per_question: 1.0,
+        section_instruction: '',
+        level_slots: normalizeLevelSlots(undefined, 4, 'true_false'),
+      },
+    ];
+  }
+  if (subject === 'Vật lý' || subject === 'Hóa học' || subject === 'Sinh học' || subject === 'Địa lý') {
+    return [
+      {
+        part: 'multiple_choice',
+        count: 18,
+        points_per_question: 0.25,
+        section_instruction: '',
+        level_slots: normalizeLevelSlots(undefined, 18, 'multiple_choice'),
+      },
+      {
+        part: 'true_false',
+        count: 4,
+        points_per_question: 1.0,
+        section_instruction: '',
+        level_slots: normalizeLevelSlots(undefined, 4, 'true_false'),
+      },
+      {
+        part: 'short_answer',
+        count: 6,
+        points_per_question: 0.25,
+        section_instruction: '',
+        level_slots: normalizeLevelSlots(undefined, 6, 'short_answer'),
+      },
+    ];
+  }
+  return [
+    {
+      part: 'multiple_choice',
+      count: 12,
+      points_per_question: 0.25,
+      section_instruction: '',
+      level_slots: normalizeLevelSlots(undefined, 12, 'multiple_choice'),
+    },
+    {
+      part: 'true_false',
+      count: 2,
+      points_per_question: 1.0,
+      section_instruction: '',
+      level_slots: normalizeLevelSlots(undefined, 2, 'true_false'),
+    },
+    {
+      part: 'short_answer',
+      count: 4,
+      points_per_question: 0.5,
+      section_instruction: '',
+      level_slots: normalizeLevelSlots(undefined, 4, 'short_answer'),
+    },
+    {
+      part: 'essay',
+      count: 3,
+      points_per_question: 1.0,
+      section_instruction: '',
+      level_slots: normalizeLevelSlots(undefined, 3, 'essay'),
+    },
+  ];
+}
 
 function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unknown>> {
   return (list || []).map((item) => {
@@ -3135,17 +3508,32 @@ function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unkn
 export async function planExamMatrixWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
+  subject?: string;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
 }): Promise<{ plan: ExamMatrixPlan; modelUsed: string }> {
+  const inputSnippet = params.parts
+    .map((p) => (typeof p.text === 'string' ? p.text : ''))
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 2000);
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.fallbackTitle || ''} ${inputSnippet}`
+  );
+  const subjectMeta = getSubjectMetadata(resolvedSubject);
 
-  const systemInstruction = `Bạn là chuyên gia lập ma trận đề thi Toán THPT Việt Nam theo chương trình GDPT 2018 (Kết nối tri thức) và cấu trúc Bộ GD&ĐT.
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'matrix')}.
+MÔN HỌC ĐANG LẬP MA TRẬN: ${resolvedSubject}.
+GỢI Ý CẤU TRÚC CHUẨN BỘ GD&ĐT CHO MÔN ${resolvedSubject.toUpperCase()}:
+- ${subjectMeta.defaultStructureSummary}
+
 Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về DUY NHẤT một JSON object hợp lệ (không bọc markdown) đúng cấu trúc sau:
 {
   "title": "Tên đề thi phù hợp",
-  "description": "Mô tả ngắn gọn (lớp, bộ sách Kết nối tri thức, thời gian, tổng điểm)",
+  "description": "Mô tả ngắn gọn (môn ${resolvedSubject}, khối lớp, bộ sách Kết nối tri thức, thời gian, tổng điểm)",
   "matrix_summary": "Tóm tắt phạm vi chương/bài học đúng học kỳ và tỷ lệ Nhận biết - Thông hiểu - Vận dụng - Vận dụng cao",
   "sections": [
     {
@@ -3153,36 +3541,17 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
       "count": 12,
       "points_per_question": 0.25,
       "level_slots": ["NB", "NB", "NB", "NB", "NB", "NB", "TH", "TH", "TH", "TH", "VD", "VD"],
-      "section_instruction": "Chi tiết chủ đề & mức độ từng câu theo đúng level_slots (ghi rõ câu nào cần vẽ đồ thị/BBT/hình học, câu nào bảng thống kê ngang, đúng học kỳ)"
-    },
-    {
-      "part": "true_false",
-      "count": 2,
-      "points_per_question": 1.0,
-      "level_slots": ["TH", "VD"],
-      "section_instruction": "..."
-    },
-    {
-      "part": "short_answer",
-      "count": 4,
-      "points_per_question": 0.5,
-      "level_slots": ["TH", "VD", "VD", "VDC"],
-      "section_instruction": "..."
-    },
-    {
-      "part": "essay",
-      "count": 3,
-      "points_per_question": 1.0,
-      "level_slots": ["TH", "VD", "VDC"],
-      "section_instruction": "..."
+      "section_instruction": "Chi tiết chủ đề & mức độ từng câu theo đúng level_slots (ghi rõ câu nào cần vẽ đồ thị/BBT/hình học, bảng số liệu, hoặc dùng chung shared_passage)"
     }
   ]
 }
 QUY TẮC:
 - Trường "part" chỉ nhận 1 trong 4 giá trị: "multiple_choice", "true_false", "short_answer", "essay".
 - Trường "level_slots" BẮT BUỘC có độ dài bằng ĐÚNG "count", chỉ dùng 4 mã "NB" (Nhận biết), "TH" (Thông hiểu), "VD" (Vận dụng), "VDC" (Vận dụng cao), phản ánh CHÍNH XÁC số lượng/tỷ lệ NB-TH-VD-VDC trong ma trận/mô tả của giáo viên!
-- Nếu đề KHÔNG có phần nào (VD: Đề thi Tốt nghiệp THPT không có Tự luận), đặt count = 0 và level_slots = [] cho phần đó.
-- Nếu người dùng không nêu số câu cụ thể, tự phân bổ cấu trúc chuẩn 10 điểm theo thời lượng (45p: 8 TN + 2 Đ/S + 2 TLN + 2 Tự luận; 90p: 12 TN + 2 Đ/S + 4 TLN + 3 Tự luận).
+- Nếu đề KHÔNG có phần nào (VD: Đề Ngữ văn 100% Tự luận -> multiple_choice=0, true_false=0, short_answer=0; Đề Tiếng Anh THPT 40 câu TNKQ -> essay=0; Đề Tốt nghiệp Toán/Lý/Hóa/Sinh/Tin/Sử/Địa/GDKT không có Tự luận -> essay=0), đặt count = 0 và level_slots = [] cho phần đó (chỉ trả những phần có count > 0).
+- Với môn Ngữ văn hoặc đề có nhiều câu Tự luận điểm số khác nhau (VD: Đọc hiểu 4 câu 0.5-1.5đ + Viết NLXH 2.0đ + NLVH 4.0đ): đưa tất cả vào phần "essay" và GHI RÕ điểm từng câu trong "section_instruction".
+- Với môn Tiếng Anh / Ngữ văn / Lịch sử có bài đọc hiểu hoặc điền khuyết nhiều câu chung 1 ngữ liệu: ghi rõ nhóm câu dùng chung "shared_passage" trong "section_instruction".
+- Nếu người dùng không nêu số câu cụ thể, tự phân bổ cấu trúc chuẩn 10 điểm đúng theo đặc trưng môn ${resolvedSubject} (${subjectMeta.defaultStructureSummary}).
 - Đảm bảo đúng phạm vi Học kỳ 1 / Học kỳ 2 theo yêu cầu, không đưa kiến thức vượt cấp hoặc kỳ sau vào ma trận.`;
 
   const { data: rawPlan, modelUsed } = await generateStructuredJsonWithFallback<ExamMatrixPlan>({
@@ -3202,7 +3571,7 @@ QUY TẮC:
   const defaults: Record<ExamMatrixPartKey, number> = {
     multiple_choice: 0.25,
     true_false: 1.0,
-    short_answer: 0.5,
+    short_answer: resolvedSubject === 'Toán học' ? 0.5 : 0.25,
     essay: 1.0,
   };
 
@@ -3228,41 +3597,20 @@ QUY TẮC:
 
   if (normalizedSections.length === 0) {
     normalizedSections.push(
-      {
-        part: 'multiple_choice',
-        count: 12,
-        points_per_question: 0.25,
-        section_instruction: '',
-        level_slots: normalizeSectionLevelSlots(undefined, 12, 'multiple_choice'),
-      },
-      {
-        part: 'true_false',
-        count: 2,
-        points_per_question: 1.0,
-        section_instruction: '',
-        level_slots: normalizeSectionLevelSlots(undefined, 2, 'true_false'),
-      },
-      {
-        part: 'short_answer',
-        count: 4,
-        points_per_question: 0.5,
-        section_instruction: '',
-        level_slots: normalizeSectionLevelSlots(undefined, 4, 'short_answer'),
-      },
-      {
-        part: 'essay',
-        count: 3,
-        points_per_question: 1.0,
-        section_instruction: '',
-        level_slots: normalizeSectionLevelSlots(undefined, 3, 'essay'),
-      }
+      ...getDefaultMatrixFallbackSections(resolvedSubject, normalizeSectionLevelSlots)
     );
   }
 
   return {
     plan: {
-      title: (rawPlan?.title || params.fallbackTitle || 'Đề kiểm tra Toán theo Ma trận BGD').trim(),
-      description: (rawPlan?.description || 'Chương trình Kết nối tri thức - Chuẩn Bộ GD&ĐT').trim(),
+      title: (
+        rawPlan?.title ||
+        params.fallbackTitle ||
+        `Đề kiểm tra môn ${resolvedSubject} theo Ma trận BGD`
+      ).trim(),
+      description: (
+        rawPlan?.description || `${subjectMeta.defaultDescription}`
+      ).trim(),
       matrix_summary: (rawPlan?.matrix_summary || '').trim(),
       sections: normalizedSections,
     },
@@ -3273,8 +3621,14 @@ QUY TẮC:
 function getSectionJsonTemplate(
   part: ExamMatrixPartKey,
   deepReasoning = false,
-  conciseMode = false
+  conciseMode = false,
+  subject: ExamSubject = 'Toán học'
 ): string {
+  const isLiteratureEssay = subject === 'Ngữ văn' && part === 'essay';
+  const sharedFields = `"shared_passage_id": null,
+      "shared_passage_title": null,
+      "shared_passage": null,`;
+
   if (part === 'multiple_choice') {
     return `{
   "questions": [
@@ -3283,20 +3637,21 @@ function getSectionJsonTemplate(
       "points": 0.25,
       "cognitive_level": "NB",
       "question_text": "Nội dung đề bài chặt chẽ, đầy đủ dữ kiện, bọc công thức trong $...$ (không ghi Câu 1:)",
+      ${sharedFields}
       "variation_table": null,
       "function_graph": null,
       "svg_code": null,
       "step_by_step_solution": "${
         conciseMode
-          ? 'Giải súc tích 3-5 dòng: nêu ĐKXĐ, công thức/biến đổi trọng tâm và đáp số cụ thể.'
+          ? 'Giải súc tích 3-5 dòng: nêu công thức/căn cứ trọng tâm và đáp số cụ thể.'
           : deepReasoning
-          ? 'Giải tường minh TỪNG BƯỚC: nêu ĐKXĐ, từng phép biến đổi đại số/đạo hàm/hình học/BĐT, dấu bằng xảy ra khi nào và tính ra giá trị cụ thể (cấm viết chung chung bỏ bước).'
-          : 'Giải chi tiết từng bước từ đầu đến cuối, nêu ĐKXĐ, không bỏ bước biến đổi trung gian.'
+          ? 'Giải tường minh TỪNG BƯỚC: nêu ĐKXĐ, từng phép biến đổi/suy luận/lập luận và tính ra giá trị cụ thể (cấm viết chung chung bỏ bước).'
+          : 'Giải chi tiết từng bước từ đầu đến cuối, nêu căn cứ rõ ràng, không bỏ bước trung gian.'
       }",
       "verification_check": "${
         conciseMode
-          ? 'Thay ngược kiểm tra 1 dòng xác nhận đáp án đúng duy nhất.'
-          : 'Thay ngược kết quả vừa tính vào giả thiết đề bài (Back-Substitution Check), xác nhận chỉ có duy nhất 1 phương án đúng, không phụ thuộc hình thiếu.'
+          ? 'Kiểm tra xác nhận đáp án đúng duy nhất.'
+          : 'Kiểm chứng giả thiết đề bài, xác nhận chỉ có duy nhất 1 phương án đúng.'
       }",
       "options": [
         { "label": "A", "text": "..." },
@@ -3307,9 +3662,9 @@ function getSectionJsonTemplate(
       "correct_answer": "A",
       "explanation": "${
         conciseMode
-          ? 'Lời giải súc tích 2-4 dòng đi thẳng vào công thức và chốt phương án (VD: Chọn A.).'
+          ? 'Lời giải súc tích 2-4 dòng nêu căn cứ/công thức và chốt phương án (VD: Chọn A.).'
           : deepReasoning
-          ? 'Lời giải chi tiết đầy đủ các bước biến đổi và kết luận chốt đáp án (VD: Chọn A.).'
+          ? 'Lời giải chi tiết đầy đủ các bước và kết luận chốt đáp án (VD: Chọn A.).'
           : 'Lời giải chi tiết từng bước rõ ràng và chốt phương án chọn.'
       }"
     }
@@ -3323,19 +3678,20 @@ function getSectionJsonTemplate(
       "question_number": 1,
       "points": 1.0,
       "cognitive_level": "TH",
-      "question_text": "Nội dung dẫn chung chặt chẽ, đầy đủ hàm số/giả thiết...",
+      "question_text": "Nội dung dẫn chung chặt chẽ (tư liệu / thí nghiệm / giả thiết)...",
+      ${sharedFields}
       "variation_table": null,
       "function_graph": null,
       "svg_code": null,
       "step_by_step_solution": "${
         conciseMode
-          ? 'Súc tích 3-5 dòng nêu công thức/kết quả tính cho từng ý a, b, c, d.'
-          : 'Tính toán và chứng minh tường minh từng ý a, b, c, d với con số/biểu thức cụ thể, kiểm tra kỹ dấu >, >=, biên và ĐKXĐ.'
+          ? 'Súc tích 3-5 dòng nêu căn cứ/kết quả tính cho từng ý a, b, c, d.'
+          : 'Phân tích và chứng minh tường minh từng ý a, b, c, d với số liệu/căn cứ cụ thể.'
       }",
       "verification_check": "${
         conciseMode
           ? 'Kiểm tra nhanh từng ý a, b, c, d khớp is_true.'
-          : 'Thay số kiểm chứng lại từng ý a, b, c, d trước khi chốt Đúng/Sai.'
+          : 'Đối chiếu lại từng ý a, b, c, d trước khi chốt Đúng/Sai.'
       }",
       "statements": [
         { "label": "a", "text": "Mệnh đề a...", "is_true": true },
@@ -3356,12 +3712,13 @@ function getSectionJsonTemplate(
       "points": 0.5,
       "cognitive_level": "VD",
       "question_text": "Nội dung câu hỏi (ghi rõ quy tắc làm tròn nếu kết quả thập phân, không chèn Đáp số: ....)",
+      ${sharedFields}
       "variation_table": null,
       "function_graph": null,
       "svg_code": null,
       "step_by_step_solution": "${
         conciseMode
-          ? 'Giải súc tích 3-5 dòng đi thẳng vào công thức, ĐKXĐ và con số đáp án cuối.'
+          ? 'Giải súc tích 3-5 dòng đi thẳng vào công thức và con số đáp án cuối.'
           : 'Giải từng bước tường minh từ ĐKXĐ đến từng phép biến đổi trung gian và quy tắc làm tròn số chuẩn.'
       }",
       "verification_check": "${
@@ -3384,31 +3741,42 @@ function getSectionJsonTemplate(
   "questions": [
     {
       "question_number": 1,
-      "points": 1.0,
-      "cognitive_level": "VD",
-      "question_text": "Nội dung câu tự luận chặt chẽ, đầy đủ giả thiết...",
+      "points": ${isLiteratureEssay ? 0.5 : 1.0},
+      "cognitive_level": "${isLiteratureEssay ? 'NB' : 'VD'}",
+      "question_text": "${
+        isLiteratureEssay
+          ? 'Câu hỏi Đọc hiểu ngắn gọn (chỉ dùng shared_passage ở câu 1) hoặc đề bài Viết NLXH/NLVH rõ dung lượng...'
+          : 'Nội dung câu tự luận chặt chẽ, đầy đủ giả thiết...'
+      }",
+      ${sharedFields}
       "variation_table": null,
       "function_graph": null,
       "svg_code": null,
       "step_by_step_solution": "${
         conciseMode
-          ? 'Nháp súc tích 3-5 dòng nêu công thức trọng tâm và đáp số cuối cùng.'
-          : 'Giải nháp tường minh mọi phép biến đổi đại số/hình học, điều kiện dấu bằng và tính ra đáp số cuối cùng.'
+          ? 'Nháp súc tích 3-5 dòng nêu ý/công thức trọng tâm và đáp số/kết luận.'
+          : 'Lập luận tường minh mọi bước giải/dàn ý và chốt tổng điểm rubric bằng đúng points.'
       }",
       "verification_check": "${
         conciseMode
-          ? 'Kiểm tra đáp số và tổng điểm rubric bằng đúng points.'
-          : 'Thay ngược kết quả vào giả thiết kiểm chứng 100% và kiểm tra tổng điểm rubric bằng đúng points.'
+          ? 'Kiểm tra đáp án và tổng điểm rubric bằng đúng points.'
+          : 'Kiểm chứng 100% đáp án và xác nhận tổng điểm rubric bằng đúng points của câu.'
       }",
       "solution": "${
-        conciseMode
+        isLiteratureEssay
+          ? 'Gợi ý đáp án chi tiết từng ý Đọc hiểu hoặc dàn ý chuẩn + đoạn/bài văn mẫu tham khảo chuẩn BGD.'
+          : conciseMode
           ? 'Lời giải chuẩn súc tích theo từng bước chấm, kết thúc bằng **Vậy ...**.'
           : 'Lời giải mẫu chi tiết từng ý (cấm viết chung chung), có dòng **Vậy ...** in đậm kết luận ở cuối.'
       }",
       "rubric": [
-        { "step": "Ý 1 - Bước 1", "description": "Nêu điều kiện / thiết lập bài toán", "points": 0.25 },
-        { "step": "Ý 1 - Bước 2", "description": "Biến đổi trung gian", "points": 0.5 },
-        { "step": "Kết luận", "description": "Chốt kết quả cuối cùng", "points": 0.25 }
+        { "step": "${isLiteratureEssay ? 'Hình thức / Mở bài' : 'Ý 1 - Bước 1'}", "description": "${isLiteratureEssay ? 'Đảm bảo hình thức đoạn/bài văn, nêu đúng vấn đề nghị luận' : 'Nêu điều kiện / thiết lập bài toán'}", "points": 0.25 },
+        { "step": "${isLiteratureEssay ? 'Triển khai nội dung' : 'Ý 1 - Bước 2'}", "description": "${isLiteratureEssay ? 'Trình bày luận điểm/chi tiết chính xác, dẫn chứng thuyết phục' : 'Biến đổi trung gian'}", "points": ${isLiteratureEssay ? 0.25 : 0.5} }${
+    isLiteratureEssay
+      ? ''
+      : `,
+        { "step": "Kết luận", "description": "Chốt kết quả cuối cùng", "points": 0.25 }`
+  }
       ]
     }
   ]
@@ -3422,6 +3790,9 @@ export interface SimilarSourceQuestionInput {
   points: number;
   cognitive_level?: CognitiveLevel;
   prompt: string;
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
   has_original_figure?: boolean;
   image_url?: string;
   variation_table?: VariationTableData;
@@ -3482,6 +3853,7 @@ function normalizeSectionQuestions(params: {
   startNum: number;
   examTitle: string;
   examDescription: string;
+  subject?: string;
 }): ParsedExamData[ExamMatrixPartKey] {
   const extractedQuestions = extractSectionQuestionsArray(params.rawSection, params.part);
   const mappedRaw = mapSelfVerifiedRawQuestions(extractedQuestions);
@@ -3489,6 +3861,7 @@ function normalizeSectionQuestions(params: {
   const partialRaw: ParsedExamData = {
     title: params.examTitle,
     description: params.examDescription,
+    subject: params.subject,
     multiple_choice:
       params.part === 'multiple_choice'
         ? (mappedRaw as unknown as ParsedExamData['multiple_choice'])
@@ -3507,7 +3880,7 @@ function normalizeSectionQuestions(params: {
         : [],
   };
 
-  const normalized = normalizeParsedExam(partialRaw, params.examTitle);
+  const normalized = normalizeParsedExam(partialRaw, params.examTitle, params.subject);
   const list = normalized[params.part] as Array<{ question_number: number }>;
   return list.map((q, idx) => {
     const rest = { ...(q as Record<string, unknown>) };
@@ -3567,6 +3940,7 @@ export function alignEssayRubricPoints(
 
 export async function generateExamSectionFromMatrixWithGemini(params: {
   part: ExamMatrixPartKey;
+  subject?: string;
   count: number;
   startQuestionNumber?: number;
   totalInSection?: number;
@@ -3594,6 +3968,11 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
       ? normalizeSectionLevelSlots(params.levelSlots, params.count, params.part)
       : normalizeSectionLevelSlots(undefined, params.count, params.part);
 
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixSummary || ''} ${params.promptText || ''}`
+  );
+
   const levelAssignmentText = resolvedLevelSlots
     .map(
       (lv, idx) =>
@@ -3602,6 +3981,7 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
     .join('; ');
 
   const routing = detectSmartDifficultyRouting({
+    subject: resolvedSubject,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
     promptText: [
@@ -3620,31 +4000,40 @@ export async function generateExamSectionFromMatrixWithGemini(params: {
   });
 
   const conciseMode = params.count > 1;
-  const solutionRules = conciseMode
-    ? CONCISE_MATRIX_SOLUTION_RULES
-    : EXPLICIT_SOLUTION_AND_VERIFICATION_RULES;
+  const domainRules = getSubjectDomainQualityRules(resolvedSubject);
+  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, conciseMode);
+  const subjectLatexNote =
+    resolvedSubject === 'Hóa học'
+      ? `- Bọc mọi công thức hóa học/phản ứng trong \`$\\\\ce{...}$\` hoặc \`$$\\\\ce{...}$$\`, công thức toán/mol trong \`$...$\` (escape backslash chuẩn JSON: \\\\frac, \\\\ce).`
+      : resolvedSubject === 'Tiếng Anh'
+      ? `- Với câu Phát âm giữ thẻ \`<u>...</u>\` gạch chân đúng âm tiết kiểm tra; nhóm Cloze/Reading PHẢI điền \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\` (không lặp lại đoạn văn trong mỗi câu con).`
+      : resolvedSubject === 'Ngữ văn'
+      ? `- Nhóm Đọc hiểu PHẢI điền \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\` (không lặp đoạn ngữ liệu trong từng câu 1, 2, 3...); tôn trọng đúng điểm số từng câu nêu trong phân bổ ma trận.`
+      : `- Mọi công thức Toán/KHTN bọc bằng $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).`;
 
-  const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT.
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
 
-NHIỆM VỤ: Biên soạn ĐÚNG ${params.count} câu hỏi cho ${EXAM_PART_NAME_MAP[params.part]} (đánh số từ ${startNum} đến ${startNum + params.count - 1}), mỗi câu khoảng ${params.pointsPerQuestion} điểm.
+MÔN HỌC: ${resolvedSubject}
+NHIỆM VỤ: Biên soạn ĐÚNG ${params.count} câu hỏi cho ${EXAM_PART_NAME_MAP[params.part]} (đánh số từ ${startNum} đến ${startNum + params.count - 1}), mỗi câu khoảng ${params.pointsPerQuestion} điểm (hoặc theo đúng phân bổ điểm chi tiết trong yêu cầu phần).
 
-${STRICT_MATH_QUALITY_RULES}
+${domainRules}
 
 ${solutionRules}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
-ĐỊNH DẠNG CHUẨN KATEX & WEB:
-- Mọi công thức Toán bọc bằng $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).
+ĐỊNH DẠNG CHUẨN WEB & DOCX:
+${subjectLatexNote}
 - Không ghi tiền tố "Câu X:" ở đầu "question_text"; không chèn dòng "Đáp số: ..." vào câu trả lời ngắn.
-- Bảng số liệu thống kê/mẫu số liệu ghép nhóm viết dạng BẢNG NGANG 2-3 HÀNG bằng Markdown | Nhóm | ... |\\n| :---: | ... |\\n| Tần số | ... |.
-- Chỉ đặt trường "svg_code" với hình học (khi cần hình minh họa); Bảng biến thiên dùng "variation_table"; Đồ thị hàm số dùng "function_graph". KHÔNG sinh <br>, <img> hay ASCII art.
+- Bảng số liệu thống kê/mẫu số liệu viết dạng BẢNG NGANG 2-3 HÀNG bằng Markdown | Nhóm | ... |\\n| :---: | ... |\\n| Tần số | ... |.
+- Chỉ đặt trường "svg_code" với hình vẽ minh họa; Bảng biến thiên dùng "variation_table"; Đồ thị dùng "function_graph". KHÔNG sinh <br>, <img> hay ASCII art.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU:
-${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
+${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode, resolvedSubject)}`;
 
   const userPromptSections = [
     `ĐỀ THI: ${params.examTitle} (${params.examDescription})`,
+    `MÔN HỌC BẮT BUỘC: ${resolvedSubject}`,
     `CẦN BIÊN SOẠN ĐÚNG ${params.count} CÂU CHO: ${EXAM_PART_NAME_MAP[params.part]} (question_number từ ${startNum} đến ${startNum + params.count - 1}, points mặc định ${params.pointsPerQuestion}).`,
     `PHÂN CÔNG MỨC ĐỘ TƯ DUY TỪNG CÂU BẮT BUỘC (KHỚP 100% MA TRẬN — điền đúng mã NB/TH/VD/VDC vào trường "cognitive_level"):\n${levelAssignmentText}`,
     params.sectionInstruction ? `PHÂN BỔ CHUYÊN ĐỀ & MỨC ĐỘ PHẦN NÀY:\n${params.sectionInstruction}` : '',
@@ -3682,6 +4071,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
     startNum,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
+    subject: resolvedSubject,
   }).map((q, idx) => ({
     ...q,
     cognitive_level:
@@ -3732,6 +4122,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
         startNum: missingStart,
         examTitle: params.examTitle,
         examDescription: params.examDescription,
+        subject: resolvedSubject,
       }).map((q, idx) => ({
         ...q,
         cognitive_level:
@@ -3797,6 +4188,7 @@ Hãy biên soạn lại ĐÚNG ${orphanIndices.length} câu hỏi này ở cùng
         startNum,
         examTitle: params.examTitle,
         examDescription: params.examDescription,
+        subject: resolvedSubject,
       });
 
       orphanIndices.forEach((origIdx, rIdx) => {
@@ -3853,6 +4245,7 @@ export interface ExamBundleSectionSpec {
  */
 export async function generateExamBundleFromMatrixWithGemini(params: {
   sections: ExamBundleSectionSpec[];
+  subject?: string;
   examTitle: string;
   examDescription: string;
   matrixSummary: string;
@@ -3872,10 +4265,16 @@ export async function generateExamBundleFromMatrixWithGemini(params: {
     return { sections: {}, modelUsed: GEMINI_MATRIX_MODEL_CHAIN[0] };
   }
 
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixSummary || ''} ${params.promptText || ''}`
+  );
+
   if (validSpecs.length === 1) {
     const single = validSpecs[0];
     const res = await generateExamSectionFromMatrixWithGemini({
       part: single.part,
+      subject: resolvedSubject,
       count: single.count,
       startQuestionNumber: single.startQuestionNumber,
       totalInSection: single.totalInSection,
@@ -3910,7 +4309,7 @@ export async function generateExamBundleFromMatrixWithGemini(params: {
 
   const schemaExamples = resolvedSpecs
     .map((spec) => {
-      const inner = getSectionJsonTemplate(spec.part, false, true);
+      const inner = getSectionJsonTemplate(spec.part, false, true, resolvedSubject);
       const qBlock = inner.replace(/^\s*\{\s*"questions"\s*:\s*/i, '').replace(/\s*\}\s*$/, '');
       return `  "${spec.part}": ${qBlock.replace(/\n/g, '\n  ')}`;
     })
@@ -3923,20 +4322,30 @@ export async function generateExamBundleFromMatrixWithGemini(params: {
     )
     .join('\n');
 
-  const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán THPT Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và cấu trúc chuẩn Bộ GD&ĐT.
+  const bundleFormatNote =
+    resolvedSubject === 'Hóa học'
+      ? `- Bọc công thức hóa học/phản ứng trong \`$\\\\ce{...}$\` hoặc \`$$\\\\ce{...}$$\`, công thức toán/mol trong \`$...$\` (escape backslash chuẩn JSON: \\\\frac, \\\\ce).`
+      : resolvedSubject === 'Tiếng Anh'
+      ? `- Câu Phát âm giữ thẻ \`<u>...</u>\`; nhóm Cloze/Reading PHẢI điền \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\` (không lặp đoạn văn ở câu con).`
+      : resolvedSubject === 'Ngữ văn'
+      ? `- Nhóm Đọc hiểu PHẢI điền \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\` (không lặp đoạn văn ở câu con).`
+      : `- Bọc công thức trong $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).`;
 
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
+
+MÔN HỌC: ${resolvedSubject}
 NHIỆM VỤ: Biên soạn đồng thời các phần sau trong cùng một JSON gọn nhẹ:
 ${taskSummary}
 
-${STRICT_MATH_QUALITY_RULES}
+${getSubjectDomainQualityRules(resolvedSubject)}
 
-${CONCISE_MATRIX_SOLUTION_RULES}
+${getSubjectSolutionAndVerificationRules(resolvedSubject, true)}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
-ĐỊNH DẠNG CHUẨN KATEX & WEB:
-- Bọc công thức trong $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).
-- Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, bảng thống kê dạng BẢNG NGANG Markdown, dùng \`variation_table\`/\`function_graph\`/\`svg_code\` chuẩn SGK.
+ĐỊNH DẠNG CHUẨN WEB & DOCX:
+${bundleFormatNote}
+- Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, bảng thống kê dạng BẢNG NGANG Markdown, dùng \`variation_table\`/\`function_graph\`/\`svg_code\` khi cần hình.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU:
 {
@@ -4000,6 +4409,7 @@ ${schemaExamples}
       startNum: spec.startNum,
       examTitle: params.examTitle,
       examDescription: params.examDescription,
+      subject: resolvedSubject,
     }).map((q, idx) => ({
       ...q,
       cognitive_level:
@@ -4015,6 +4425,7 @@ ${schemaExamples}
       const missingSlots = spec.resolvedSlots.slice(normalizedList.length);
       const topUpRes = await generateExamSectionFromMatrixWithGemini({
         part: spec.part,
+        subject: resolvedSubject,
         count: missingCount,
         startQuestionNumber: missingStart,
         totalInSection: spec.totalInSection,
@@ -4032,7 +4443,10 @@ ${schemaExamples}
             .filter(Boolean),
         ],
         extraParts: params.extraParts,
+        teacherId: params.teacherId,
         apiKey: params.apiKey,
+        apiKeys: params.apiKeys,
+        allowSystemKeyFallback: params.allowSystemKeyFallback,
       });
       finalModelUsed = topUpRes.modelUsed || finalModelUsed;
       normalizedList = [
@@ -4121,6 +4535,7 @@ async function resolveSourceImageParts(
 
 export async function generateSimilarExamSectionWithGemini(params: {
   part: ExamMatrixPartKey;
+  subject?: string;
   variationMode: SimilarVariationMode;
   variantIndex: number;
   totalVariants: number;
@@ -4143,7 +4558,13 @@ export async function generateSimilarExamSectionWithGemini(params: {
   const startNum = Math.max(1, params.startQuestionNumber ?? 1);
   const count = params.sourceQuestions.length;
 
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.sourceTitle || ''} ${params.examDescription || ''}`
+  );
+
   const routing = detectSmartDifficultyRouting({
+    subject: resolvedSubject,
     examTitle: `${params.examTitle} ${params.sourceTitle}`,
     examDescription: params.examDescription,
     part: params.part,
@@ -4157,41 +4578,39 @@ export async function generateSimilarExamSectionWithGemini(params: {
   const modeRule =
     params.variationMode === 'numbers_and_expressions'
       ? `MỨC ĐỘ BIẾN ĐỔI 1 — THAY ĐỔI SỐ LIỆU & BIỂU THỨC:
-- Giữ nguyên ĐÚNG dạng toán, cấu trúc câu hỏi, số lượng ý và thang điểm (points) của từng câu gốc tương ứng 1-1.
-- PHẢI THAY ĐỔI HOÀN TOÀN 100% số liệu, hệ số, hằng số, hàm số, phương trình, tham số và kết quả so với câu gốc (tuyệt đối KHÔNG chép lại y nguyên số liệu hay biểu thức cũ).`
+- Giữ nguyên ĐÚNG dạng bài, cấu trúc câu hỏi, số lượng ý và thang điểm (points) của từng câu gốc tương ứng 1-1.
+- PHẢI THAY ĐỔI HOÀN TOÀN 100% số liệu, hệ số, hằng số, hàm số, phương trình, tham số, tình huống/ngữ liệu tương đương và kết quả so với câu gốc (tuyệt đối KHÔNG chép lại y nguyên dữ liệu cũ).`
       : `MỨC ĐỘ BIẾN ĐỔI 2 — ĐỀ TƯƠNG ĐƯƠNG (CÙNG MA TRẬN & MỨC ĐỘ NHẬN THỨC):
 - Bảo toàn 100% đơn vị kiến thức, chủ đề chuyên môn, mức độ nhận thức (Nhận biết / Thông hiểu / Vận dụng / Vận dụng cao) và thang điểm (points) tại đúng từng vị trí câu hỏi gốc.
-- ĐỔI MỚI cách đặt câu hỏi, bối cảnh bài toán thực tế, góc nhìn toán học hoặc dạng biểu diễn tương đương, đồng thời thay mới hoàn toàn số liệu/hệ số để tạo mã đề độc lập hoàn toàn.`;
+- ĐỔI MỚI cách đặt câu hỏi, bối cảnh bài toán thực tế / ngữ liệu đọc hiểu / tình huống thí nghiệm tương đương, đồng thời thay mới hoàn toàn số liệu/phương án để tạo mã đề độc lập hoàn toàn.`;
 
   const conciseMode = count >= 2;
-  const solutionRules = conciseMode
-    ? CONCISE_MATRIX_SOLUTION_RULES
-    : EXPLICIT_SOLUTION_AND_VERIFICATION_RULES;
+  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, conciseMode);
+  const domainRules = getSubjectDomainQualityRules(resolvedSubject);
 
-  const systemInstruction = `Bạn là chuyên gia Toán học biên soạn mã đề thi tương tự chuẩn Bộ GD&ĐT Việt Nam.
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'similar')}.
 
+MÔN HỌC: ${resolvedSubject}
 NHIỆM VỤ: Tạo ĐÚNG ${count} câu hỏi MỚI tương ứng 1-1 với ${count} câu hỏi gốc bên dưới thuộc ${EXAM_PART_NAME_MAP[params.part]} (đánh số từ ${startNum} đến ${startNum + count - 1}) cho "${params.examTitle}" (mã đề thứ ${params.variantIndex}/${params.totalVariants} sinh từ đề gốc "${params.sourceTitle}").
 
 ${modeRule}
 
-${STRICT_MATH_QUALITY_RULES}
+${domainRules}
 
 ${solutionRules}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
-QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ (ĐẶC BIỆT QUAN TRỌNG VỚI CÂU CÓ HÌNH VẼ):
-1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu thống kê/mẫu số liệu ghép nhóm dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc BẢNG NẰM NGANG 2-3 HÀNG (Hàng 1 là nhóm/khoảng hoặc giá trị, Hàng 2 là tần số, ngăn cách mỗi hàng bằng \\n), thay TOÀN BỘ các con số bên trong bảng và tính lại đáp án theo bảng mới.
-2. BẮT BUỘC VẼ LẠI HÌNH MINH HỌA MỚI KHI \`has_original_figure = true\` (KHÔNG ĐƯỢC CHUYỂN THÀNH CÂU THUẦN CHỮ BỎ HÌNH):
-   - Quan sát kỹ hình ảnh đính kèm (\`attached_image_ref\`) hoặc dữ liệu hình gốc (\`source_variation_table\`, \`source_function_graph\`, \`source_svg_code\`) để nhận diện đúng loại hình vẽ của câu gốc, sau đó BẮT BUỘC xuất dữ liệu hình MỚI khớp 100% với số liệu/hàm số/đáp án MỚI:
-     + Nếu câu gốc là **Bảng biến thiên / Bảng xét dấu**: BẮT BUỘC xuất \`"variation_table"\` mới (\`x_values\`, \`y_prime_signs\`, \`y_values\`, \`asymptotes\`) khớp chiều biến thiên (khoảng dấu \`+\` giá trị trái < phải, tại \`||\` dùng \`"+\\\\infty||-\\\\infty"\`; khoảng dấu \`-\` giá trị trái > phải, tại \`||\` dùng \`"-\\\\infty||+\\\\infty"\`) để vẽ mũi tên chéo lên/xuống chuẩn SGK (KHÔNG thay bằng chữ hay bảng Markdown).
-     + Nếu câu gốc là **Đồ thị hàm số**: BẮT BUỘC xuất \`"function_graph"\` mới (\`expression\`, \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\`, \`oblique_asymptote\`, và \`key_points\` gồm tọa độ cực trị/giao trục mới kèm \`"dashed_to_axes": true\`) khớp tuyệt đối với hàm số mới và đáp án mới.
-     + Nếu câu gốc là **Hình học không gian (chóp, lăng trụ, nón, trụ, cầu...), Hình học phẳng hoặc Mô hình thực tế**: BẮT BUỘC tự vẽ lại \`"svg_code"\` mới (\`<svg viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg">...</svg>\`) nền trắng không khung viền ngoài: nét nhìn thấy \`#0f172a\` \`stroke-width="1.5"\`, nét khuất \`#475569\` \`stroke-dasharray="4,3"\`, ký hiệu góc vuông \`8x8\`, chấm đỉnh \`r="2"\`, nhãn đỉnh in nghiêng (\`Times New Roman 14px\`) đặt cách đỉnh \`12px\` phía ngoài hình cùng số đo/tham số mới!
-3. ĐÚNG / SAI (nếu là Phần II): Thay đổi cân bằng & ngẫu nhiên tổ hợp Đúng/Sai giữa các mệnh đề a, b, c, d thay vì lặp máy móc chuỗi Đúng/Sai giống y câu gốc, và kiểm chứng riêng rẽ từng mệnh đề.
-4. ĐỊNH DẠNG KATEX & WEB: Bọc công thức trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...). Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <br> hay <img>.
+QUY TẮC BỔ SUNG KHI TẠO ĐỀ TƯƠNG TỰ (ĐẶC BIỆT VỚI BẢNG, HÌNH VẼ & NGỮ LIỆU CHUNG):
+1. BẢNG SỐ LIỆU MARKDOWN: Nếu câu gốc có bảng số liệu thống kê/bảng giá trị dạng Markdown ("| ... |"), BẮT BUỘC câu mới phải có bảng Markdown giữ nguyên cấu trúc BẢNG NẰM NGANG 2-3 HÀNG (ngăn cách mỗi hàng bằng \\n), thay TOÀN BỘ các con số bên trong bảng và tính lại đáp án theo bảng mới.
+2. NGỮ LIỆU CHUNG (\`shared_passage\`): Nếu nhóm câu gốc chia sẻ \`shared_passage_id\` & \`shared_passage\`, BẮT BUỘC sáng tác ngữ liệu/đoạn đọc/tư liệu MỚI tương đương trình độ & độ dài trong \`shared_passage\` (giữ cùng cấu trúc nhóm \`shared_passage_id\`) và viết lại các câu hỏi con khớp ngữ liệu mới đó.
+3. BẮT BUỘC VẼ LẠI HÌNH MINH HỌA MỚI KHI \`has_original_figure = true\` (KHÔNG ĐƯỢC CHUYỂN THÀNH CÂU THUẦN CHỮ BỎ HÌNH):
+   - Quan sát kỹ hình ảnh đính kèm (\`attached_image_ref\`) hoặc dữ liệu hình gốc (\`source_variation_table\`, \`source_function_graph\`, \`source_svg_code\`), xuất dữ liệu hình MỚI khớp 100% với số liệu/hàm số/đáp án MỚI (\`variation_table\`, \`function_graph\` hoặc \`svg_code\`).
+4. ĐÚNG / SAI (nếu là Phần II): Thay đổi cân bằng & ngẫu nhiên tổ hợp Đúng/Sai giữa các mệnh đề a, b, c, d thay vì lặp máy móc chuỗi Đúng/Sai giống y câu gốc, và kiểm chứng riêng rẽ từng mệnh đề.
+5. ĐỊNH DẠNG WEB & DOCX: Bọc công thức Toán/Lý trong $...$ hoặc $$...$$; công thức Hóa học trong $\\ce{...}$; Phát âm Tiếng Anh giữ thẻ \`<u>...</u>\`. Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, không sinh <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU SAU:
-${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
+${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode, resolvedSubject)}`;
 
   const runBatch = async (
     slice: SimilarSourceQuestionInput[],
@@ -4215,6 +4634,9 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
         target_question_number: qNum,
         points: Number(q.points) > 0 ? Number(q.points) : 0.25,
         ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
+        ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
+        ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+        ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
         prompt: q.prompt,
         has_original_figure: hasOriginalFigure,
         ...(attachedImageRef ? { attached_image_ref: attachedImageRef } : {}),
@@ -4237,6 +4659,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
 
     const userPrompt = [
       `ĐỀ MỚI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+      `MÔN HỌC: ${resolvedSubject}`,
       `BIÊN SOẠN ĐÚNG ${slice.length} CÂU (question_number từ ${sliceStartNum} đến ${sliceStartNum + slice.length - 1}) TƯƠNG ỨNG VỚI DANH SÁCH CÂU GỐC SAU:`,
       JSON.stringify(compactSources, null, 2),
       imageParts.length > 0
@@ -4271,6 +4694,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode)}`;
       startNum: sliceStartNum,
       examTitle: params.examTitle,
       examDescription: params.examDescription,
+      subject: resolvedSubject,
     });
 
     // Tự động kiểm tra và bổ sung hình vẽ SVG nếu câu gốc có hình mà AI bỏ quên trường hình vẽ mới
@@ -4342,6 +4766,7 @@ ${JSON.stringify(repairPayloads, null, 2)}`;
           startNum: sliceStartNum,
           examTitle: params.examTitle,
           examDescription: params.examDescription,
+          subject: resolvedSubject,
         });
 
         missingFigureIndices.forEach((origIdx, rIdx) => {
@@ -4445,6 +4870,7 @@ export function enforceSingleQuestionPoints<T extends { question_number: number;
 
 export async function regenerateSingleQuestionWithGemini(params: {
   part: ExamMatrixPartKey;
+  subject?: string;
   mode: SingleQuestionRegenerateMode;
   questionNumber: number;
   totalInSection?: number;
@@ -4468,8 +4894,13 @@ export async function regenerateSingleQuestionWithGemini(params: {
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const srcQ = params.currentQuestion;
   const hasTable = hasQuestionTable(srcQ.prompt);
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixContext || ''} ${params.customInstruction || ''}`
+  );
 
   const routing = detectSmartDifficultyRouting({
+    subject: resolvedSubject,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
     promptText: [params.customInstruction, params.matrixContext].filter(Boolean).join('\n'),
@@ -4487,36 +4918,40 @@ export async function regenerateSingleQuestionWithGemini(params: {
 - BẮT BUỘC biên soạn 01 câu hỏi MỚI đáp ứng chính xác yêu cầu/mô tả của giáo viên dưới đây:
   "${(params.customInstruction || '').trim()}"
 - Vẫn BẮT BUỘC giữ đúng định dạng loại câu hỏi của ${EXAM_PART_NAME_MAP[params.part]} và giữ đúng thang điểm points = ${targetPoints}.`
-      : `CHẾ ĐỘ ĐỔI CÂU 1 — GIỮ NGUYÊN DẠNG TOÁN & MỨC ĐỘ, CHỈ THAY SỐ LIỆU MỚI:
-- Phân tích câu hỏi hiện tại: giữ nguyên 100% dạng toán, phương pháp giải, cấu trúc câu hỏi, mức độ nhận thức (NB/TH/VD/VDC) và thang điểm points = ${targetPoints}.
-- PHẢI THAY ĐỔI HOÀN TOÀN 100% số liệu, hệ số, hằng số, hàm số, tham số và kết quả sang một bộ số mới ĐẸP và CHÍNH XÁC (tuyệt đối KHÔNG giữ lại số liệu cũ).
+      : `CHẾ ĐỘ ĐỔI CÂU 1 — GIỮ NGUYÊN DẠNG BÀI & MỨC ĐỘ, CHỈ THAY SỐ LIỆU / NGỮ CẢNH MỚI:
+- Phân tích câu hỏi hiện tại: giữ nguyên 100% dạng bài, phương pháp giải, cấu trúc câu hỏi, mức độ nhận thức (NB/TH/VD/VDC) và thang điểm points = ${targetPoints}.
+- PHẢI THAY ĐỔI HOÀN TOÀN 100% số liệu, hệ số, hàm số/phương trình, hoặc ngữ liệu/tình huống tương đương và kết quả sang một phiên bản mới CHÍNH XÁC (tuyệt đối KHÔNG giữ lại y nguyên nội dung cũ).
 - Nếu câu hiện tại có bảng số liệu dạng Markdown ("| ... |"), bắt buộc giữ nguyên cấu trúc cột và hàng phân cách "| --- | --- |" (xuống dòng \\n giữa mỗi hàng), nhưng thay mới toàn bộ các số bên trong và tính lại đáp án theo bảng mới.`;
 
-  const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán học Việt Nam chuẩn chương trình GDPT 2018 & Bộ GD&ĐT.
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
 
+MÔN HỌC: ${resolvedSubject}
 NHIỆM VỤ: Tạo DUY NHẤT 01 câu hỏi thay thế cho Câu số ${targetNum} (${targetPoints} điểm) thuộc ${EXAM_PART_NAME_MAP[params.part]} trong đề "${params.examTitle}".
 
 ${modeInstruction}
 
-${STRICT_MATH_QUALITY_RULES}
+${getSubjectDomainQualityRules(resolvedSubject)}
 
-${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
-ĐỊNH DẠNG KATEX & WEB:
-- Không ghi tiền tố "Câu ${targetNum}:" ở đầu "question_text", không chèn "Đáp số: ...". Nếu câu cũ có hình vẽ (has_original_figure = true) thì điền dữ liệu hình mới vào \`variation_table\`, \`function_graph\` hoặc \`svg_code\`, HOẶC viết đề tự giải hoàn chỉnh bằng công thức/giả thiết văn bản.
-- Mọi công thức Toán bọc trong $...$ hoặc $$...$$ (escape backslash JSON chuẩn: \\\\frac, \\\\sqrt, \\\\mathbb{R}...).
-- Bảng số liệu thống kê viết dạng BẢNG NGANG 2-3 HÀNG chuẩn Markdown: | Nhóm | ... |\\n| :---: | ... |\\n| Tần số | ... |.
-- Chỉ dùng \`svg_code\` cho hình học; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
+ĐỊNH DẠNG WEB & DOCX:
+- Không ghi tiền tố "Câu ${targetNum}:" ở đầu "question_text", không chèn "Đáp số: ...". Nếu câu cũ có \`shared_passage_id\` thì giữ nguyên nhóm ngữ liệu chung nếu giáo viên không yêu cầu đổi bài đọc.
+- Mọi công thức Toán/Lý bọc trong $...$ hoặc $$...$$; Hóa học dùng $\\ce{...}$; Phát âm Tiếng Anh giữ thẻ \`<u>...</u>\` (escape backslash JSON chuẩn).
+- Bảng số liệu thống kê viết dạng BẢNG NGANG 2-3 HÀNG chuẩn Markdown.
+- Chỉ dùng \`svg_code\` cho hình vẽ; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU:
-${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
+${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedSubject)}`;
 
   const compactSource = {
     question_number: targetNum,
     points: targetPoints,
     ...(srcQ.cognitive_level ? { cognitive_level: srcQ.cognitive_level } : {}),
+    ...(srcQ.shared_passage_id ? { shared_passage_id: srcQ.shared_passage_id } : {}),
+    ...(srcQ.shared_passage_title ? { shared_passage_title: srcQ.shared_passage_title } : {}),
+    ...(srcQ.shared_passage ? { shared_passage: srcQ.shared_passage } : {}),
     prompt: srcQ.prompt,
     has_original_figure: Boolean(srcQ.has_original_figure),
     has_markdown_table: hasTable,
@@ -4534,6 +4969,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
 
   const userPrompt = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+    `MÔN HỌC: ${resolvedSubject}`,
     params.matrixContext ? `NGỮ CẢNH MA TRẬN / CHỦ ĐỀ: ${params.matrixContext}` : '',
     params.mode === 'custom_description'
       ? `YÊU CẦU ĐỔI CÂU TỪ GIÁO VIÊN:\n${(params.customInstruction || '').trim()}`
@@ -4567,6 +5003,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
     startNum: targetNum,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
+    subject: resolvedSubject,
   });
 
   if (!normalized || normalized.length === 0) {
@@ -4592,6 +5029,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning)}`;
 
 export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   part: ExamMatrixPartKey;
+  subject?: string;
   questionNumber: number;
   points: number;
   examTitle: string;
@@ -4610,6 +5048,7 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
 }> {
   return regenerateSingleQuestionWithGemini({
     part: params.part,
+    subject: params.subject,
     mode: 'keep_type_new_numbers',
     questionNumber: params.questionNumber,
     points: params.points,
@@ -4678,6 +5117,7 @@ function getDeepSolveJsonTemplate(part: ExamMatrixPartKey): string {
  */
 export async function solveSingleQuestionProWithGemini(params: {
   part: ExamMatrixPartKey;
+  subject?: string;
   questionNumber: number;
   points: number;
   examTitle: string;
@@ -4696,8 +5136,13 @@ export async function solveSingleQuestionProWithGemini(params: {
   const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const q = params.question;
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${q.prompt || ''}`
+  );
 
   const routing = detectSmartDifficultyRouting({
+    subject: resolvedSubject,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
     part: params.part,
@@ -4707,16 +5152,17 @@ export async function solveSingleQuestionProWithGemini(params: {
     forceDeepReasoning: true,
   });
 
-  const systemInstruction = `Bạn là giáo sư chuyên gia giải đề Toán Học sinh giỏi & Vận dụng cao THPT Việt Nam.
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'solve')}.
 
+MÔN HỌC: ${resolvedSubject}
 NHIỆM VỤ: Giải lại CHUYÊN SÂU từ đầu câu hỏi dưới đây (Câu số ${targetNum}, ${targetPoints} điểm, thuộc ${EXAM_PART_NAME_MAP[params.part]}), tìm ra ĐÁP ÁN CHÍNH XÁC 100% và viết LỜI GIẢI CHI TIẾT TỪNG BƯỚC (tuyệt đối giữ nguyên đề bài, không tự sửa đề).
 
-${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
+${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
 
 QUY TẮC BỔ SUNG KHI GIẢI LẠI CHUYÊN SÂU:
-- Tuyệt đối không tin mù quáng vào đáp án cũ đang ghi trên đề — hãy tự giải độc lập hoàn toàn từ dữ kiện gốc (và hình vẽ đính kèm nếu có).
-- Trình bày tất cả bước biến đổi trung gian, điều kiện xác định, kiểm tra dấu "=" nếu là cực trị/BĐT, sau đó thay ngược kết quả vào đề trong "verification_check".
-- Mọi công thức Toán bọc trong $...$ hoặc $$...$$ (escape chuẩn JSON \\\\frac, \\\\sqrt...).
+- Tuyệt đối không tin mù quáng vào đáp án cũ đang ghi trên đề — hãy tự giải độc lập hoàn toàn từ dữ kiện gốc (và ngữ liệu/hình vẽ đính kèm nếu có).
+- Trình bày tất cả bước lập luận trung gian rõ ràng, sau đó kiểm chứng ngược lại trong "verification_check".
+- Mọi công thức Toán/Lý bọc trong $...$ hoặc $$...$$; công thức Hóa học bọc trong $\\ce{...}$; Phát âm Tiếng Anh giải thích kèm IPA rõ ràng (escape chuẩn JSON \\\\frac, \\\\ce...).
 - Với Tự luận: tổng điểm các bước trong "rubric" PHẢI chia nhỏ tới 0.25 điểm và có tổng bằng đúng ${targetPoints}.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU SAU:
@@ -4724,11 +5170,14 @@ ${getDeepSolveJsonTemplate(params.part)}`;
 
   const promptDetails = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+    `MÔN HỌC: ${resolvedSubject}`,
     `CÂU CẦN GIẢI LẠI CHUYÊN SÂU (Câu ${targetNum} · ${targetPoints} điểm · ${EXAM_PART_NAME_MAP[params.part]}):`,
     JSON.stringify(
       {
         question_number: targetNum,
         points: targetPoints,
+        ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+        ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
         prompt: q.prompt,
         ...(q.options ? { options: q.options } : {}),
         ...(q.statements
@@ -4884,7 +5333,7 @@ ${getDeepSolveJsonTemplate(params.part)}`;
     ];
   }
 
-  const normalized = normalizeParsedExam(partialRaw, params.examTitle);
+  const normalized = normalizeParsedExam(partialRaw, params.examTitle, resolvedSubject);
   const solvedItem = normalized[params.part]?.[0];
   if (!solvedItem) {
     throw new GeminiApiError(
@@ -4893,10 +5342,13 @@ ${getDeepSolveJsonTemplate(params.part)}`;
     );
   }
 
-  // Bảo toàn nguyên văn prompt, lựa chọn và mệnh đề gốc trong trường hợp chữ bị cắt prefix
+  // Bảo toàn nguyên văn prompt, ngữ liệu chung, lựa chọn và mệnh đề gốc trong trường hợp chữ bị cắt prefix
   const preservedItem = {
     ...solvedItem,
     prompt: q.prompt,
+    ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
+    ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+    ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
     ...(params.part === 'multiple_choice' && q.options
       ? {
           options: (['A', 'B', 'C', 'D'] as const).map((label, idx) => {
@@ -4940,6 +5392,7 @@ ${getDeepSolveJsonTemplate(params.part)}`;
 export async function generateExamFromMatrixWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
+  subject?: string;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
@@ -4952,32 +5405,40 @@ export async function generateExamFromMatrixWithGemini(params: {
     .join('\n')
     .slice(0, 6000);
 
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.fallbackTitle || ''} ${textSnippet.slice(0, 1200)}`
+  );
+
   const routing = detectSmartDifficultyRouting({
+    subject: resolvedSubject,
     examTitle: params.fallbackTitle || '',
     extraText: textSnippet,
     standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
   });
 
-  const systemInstruction = `Bạn là chuyên gia biên soạn đề thi Toán cấp THPT tại Việt Nam theo Chương trình GDPT 2018 (bộ sách Kết nối tri thức với cuộc sống) và chuẩn cấu trúc mới nhất của Bộ GD&ĐT.
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
 
-NHIỆM VỤ: Dựa vào mô tả yêu cầu hoặc bảng Ma trận / Bản đặc tả đính kèm, hãy BIÊN SOẠN MỚI HOÀN TOÀN một đề thi hoàn chỉnh, chất lượng cao, chính xác 100% về mặt Toán học.
+MÔN HỌC BẮT BUỘC: ${resolvedSubject}
+NHIỆM VỤ: Dựa vào mô tả yêu cầu hoặc bảng Ma trận / Bản đặc tả đính kèm, hãy BIÊN SOẠN MỚI HOÀN TOÀN một đề thi môn ${resolvedSubject} hoàn chỉnh, chất lượng cao, chính xác 100%.
 
-${STRICT_MATH_QUALITY_RULES}
+${getSubjectDomainQualityRules(resolvedSubject)}
 
-${CONCISE_MATRIX_SOLUTION_RULES}
+${getSubjectSolutionAndVerificationRules(resolvedSubject, true)}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
-ĐỊNH DẠNG: Bọc công thức toán bằng \`$...$\` hoặc \`$$...$$\`, KHÔNG ghi "Câu 1:", bảng thống kê viết BẢNG NGANG 2-3 HÀNG Markdown \`| Nhóm | ... |\`, dùng \`variation_table\` cho BBT, \`function_graph\` cho đồ thị, \`svg_code\` cho hình học, KHÔNG sinh \`<br>\` hay \`<img>\`.
+ĐỊNH DẠNG: Bọc công thức Toán/Lý bằng \`$...$\` hoặc \`$$...$$\`; công thức Hóa học dùng \`$\\\\ce{...}$\`; Phát âm Tiếng Anh dùng \`<u>...</u>\`; KHÔNG ghi "Câu 1:", bảng thống kê viết BẢNG NGANG 2-3 HÀNG Markdown \`| Nhóm | ... |\`, dùng \`shared_passage\` cho ngữ liệu đọc hiểu chung, dùng \`variation_table\` / \`function_graph\` / \`svg_code\` khi cần hình, KHÔNG sinh \`<br>\` hay \`<img>\`.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
 {
   "title": "...",
   "description": "...",
-  "multiple_choice": [{ "question_number": 1, "points": 0.25, "cognitive_level": "NB", "question_text": "...", "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
-  "true_false": [{ "question_number": 1, "points": 1.0, "cognitive_level": "TH", "question_text": "...", "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
-  "short_answer": [{ "question_number": 1, "points": 0.5, "cognitive_level": "VD", "question_text": "...", "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "12,5", "accepted_variants": ["12.5"], "explanation": "..." }],
-  "essay": [{ "question_number": 1, "points": 1.0, "cognitive_level": "VD", "question_text": "...", "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5},{"step":"Bước 2","description":"...","points":0.5}] }]
+  "subject": "${resolvedSubject}",
+  "multiple_choice": [{ "question_number": 1, "points": 0.25, "cognitive_level": "NB", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
+  "true_false": [{ "question_number": 1, "points": 1.0, "cognitive_level": "TH", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
+  "short_answer": [{ "question_number": 1, "points": 0.5, "cognitive_level": "VD", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "12,5", "accepted_variants": ["12.5"], "explanation": "..." }],
+  "essay": [{ "question_number": 1, "points": 1.0, "cognitive_level": "VD", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5},{"step":"Bước 2","description":"...","points":0.5}] }]
 }`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
@@ -4996,13 +5457,14 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
 
   const preMapped: ParsedExamData = {
     ...parsed,
+    subject: resolvedSubject,
     multiple_choice: mapSelfVerifiedRawQuestions(parsed?.multiple_choice || []) as unknown as ParsedExamData['multiple_choice'],
     true_false: mapSelfVerifiedRawQuestions(parsed?.true_false || []) as unknown as ParsedExamData['true_false'],
     short_answer: mapSelfVerifiedRawQuestions(parsed?.short_answer || []) as unknown as ParsedExamData['short_answer'],
     essay: mapSelfVerifiedRawQuestions(parsed?.essay || []) as unknown as ParsedExamData['essay'],
   };
 
-  const normalized = normalizeParsedExam(preMapped, params.fallbackTitle);
+  const normalized = normalizeParsedExam(preMapped, params.fallbackTitle, resolvedSubject);
 
   // Bảo đảm đánh số tuần tự 1..N ở từng phần và loại bỏ hoàn toàn metadata ảnh không áp dụng
   const stripFigureMeta = <T extends { question_number: number }>(
@@ -5043,25 +5505,200 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
   };
 }
 
-const SIMPLE_ESSAY_GRADE_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    score: { type: Type.NUMBER },
-    overall_comment: { type: Type.STRING },
+const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
+  {
+    model: 'gemini-2.5-pro',
+    useCodeExecution: true,
+    label: 'gemini-2.5-pro (Python)',
+    allowPerMinuteRetry: true,
   },
-  required: ['score', 'overall_comment'],
-};
+  {
+    model: 'gemini-2.5-flash',
+    useCodeExecution: true,
+    label: 'gemini-2.5-flash (Python)',
+  },
+  {
+    model: 'gemini-2.5-flash-lite',
+    useCodeExecution: true,
+    label: 'gemini-2.5-flash-lite (Python)',
+  },
+  {
+    model: 'gemini-2.5-flash-lite',
+    useCodeExecution: false,
+    label: 'gemini-2.5-flash-lite',
+  },
+] as const;
+
+const GEMINI_NON_STEM_ESSAY_GRADING_CHAIN = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
+
+interface RawEssayGradePayload {
+  score?: number;
+  overall_comment?: string;
+  steps?: Array<{
+    step?: string;
+    description?: string;
+    max_points?: number;
+    earned_points?: number;
+    status?: string;
+    feedback?: string;
+  }>;
+}
+
+function extractEssayGradeCodeExecResponse(response: GenerateContentResponse): {
+  data: RawEssayGradePayload;
+  usedPythonTool: boolean;
+} {
+  const parts = response.candidates?.[0]?.content?.parts || [];
+  let usedPythonTool = false;
+  const textChunks: string[] = [];
+
+  for (const part of parts as Array<{
+    text?: string;
+    thought?: boolean;
+    executableCode?: unknown;
+    codeExecutionResult?: unknown;
+  }>) {
+    if (!part || typeof part !== 'object') continue;
+    if (part.executableCode || part.codeExecutionResult) {
+      usedPythonTool = true;
+      continue;
+    }
+    if (part.thought) continue;
+    if (typeof part.text === 'string' && part.text.trim()) {
+      textChunks.push(part.text);
+    }
+  }
+
+  const cleanText =
+    textChunks.length > 0 ? textChunks.join('\n').trim() : (response.text || '').trim();
+  if (!cleanText) {
+    throw new Error('Gemini trả về kết quả chấm tự luận rỗng.');
+  }
+
+  const tagMatches = Array.from(
+    cleanText.matchAll(/<FINAL_SOLUTION>([\s\S]*?)<\/FINAL_SOLUTION>/gi)
+  );
+  let candidate =
+    tagMatches.length > 0
+      ? (tagMatches[tagMatches.length - 1]?.[1] || '').trim()
+      : cleanText
+          .replace(/```python[\s\S]*?```/gi, '')
+          .replace(/```tool_outputs?[\s\S]*?```/gi, '')
+          .trim();
+
+  if (!candidate) {
+    candidate = cleanText
+      .replace(/<\/?FINAL_SOLUTION>/gi, '')
+      .replace(/```python[\s\S]*?```/gi, '')
+      .replace(/```tool_outputs?[\s\S]*?```/gi, '')
+      .trim();
+  }
+
+  const parsed = safeParseGeminiJson<RawEssayGradePayload>(candidate);
+  return { data: parsed, usedPythonTool };
+}
+
+function normalizeEssayGradeResult(params: {
+  raw: RawEssayGradePayload;
+  questionId: string;
+  questionNumber: number;
+  maxScore: number;
+  modelUsed?: string;
+  usedPythonTool?: boolean;
+}): EssayQuestionGrade {
+  const validStatuses = new Set<EssayStepGrade['status']>([
+    'correct',
+    'partial',
+    'incorrect',
+    'missing',
+  ]);
+
+  const rawSteps = Array.isArray(params.raw?.steps) ? params.raw.steps : [];
+  const steps: EssayStepGrade[] = rawSteps.map((st, idx) => {
+    const rawStepMax = Number(st?.max_points);
+    const stepMax =
+      Number.isFinite(rawStepMax) && rawStepMax >= 0
+        ? Math.min(params.maxScore, Math.round(rawStepMax * 100) / 100)
+        : 0;
+    const rawEarned = Number(st?.earned_points);
+    const earned = Number.isFinite(rawEarned)
+      ? Math.max(
+          0,
+          Math.min(stepMax > 0 ? stepMax : params.maxScore, Math.round(rawEarned * 100) / 100)
+        )
+      : 0;
+    const statusCandidate = String(st?.status || '').trim().toLowerCase() as EssayStepGrade['status'];
+    const status: EssayStepGrade['status'] = validStatuses.has(statusCandidate)
+      ? statusCandidate
+      : earned <= 0
+      ? 'missing'
+      : stepMax > 0 && earned >= stepMax - 0.001
+      ? 'correct'
+      : 'partial';
+
+    return {
+      step: String(st?.step || `Tiêu chí ${idx + 1}`).trim(),
+      description: normalizeQuestionContent(String(st?.description || '')).trim(),
+      max_points: stepMax,
+      earned_points: earned,
+      status,
+      feedback: normalizeQuestionContent(String(st?.feedback || '')).trim(),
+    };
+  });
+
+  const stepSum =
+    steps.length > 0
+      ? Math.round(steps.reduce((acc, s) => acc + s.earned_points, 0) * 100) / 100
+      : NaN;
+  const rawScore = Number(params.raw?.score);
+  const resolvedRaw = Number.isFinite(rawScore)
+    ? rawScore
+    : Number.isFinite(stepSum)
+    ? stepSum
+    : 0;
+  const safeScore = Math.max(
+    0,
+    Math.min(params.maxScore, Math.round(resolvedRaw * 100) / 100)
+  );
+
+  const comment =
+    typeof params.raw?.overall_comment === 'string' && params.raw.overall_comment.trim()
+      ? normalizeQuestionContent(params.raw.overall_comment).trim()
+      : 'Đã chấm gợi ý tự động; giáo viên có thể xem ảnh và điều chỉnh lại điểm.';
+
+  return {
+    question_id: params.questionId,
+    question_number: params.questionNumber,
+    score: safeScore,
+    max_score: params.maxScore,
+    overall_comment: comment,
+    steps,
+    graded_at: new Date().toISOString(),
+    ...(params.modelUsed ? { graded_model: params.modelUsed } : {}),
+    ...(typeof params.usedPythonTool === 'boolean'
+      ? { used_python_tool: params.usedPythonTool }
+      : {}),
+  };
+}
 
 /**
- * Chấm bài tự luận trực tiếp, gọn nhẹ bằng Gemini Vision:
- * - Gửi đề bài, đáp án/hướng dẫn chấm (nếu có) và ảnh bài làm của học sinh.
- * - Không bật codeExecution (Python), không chia rubric nhiều tầng hay ép thẻ XML phức tạp.
- * - Trả về điểm gợi ý (kẹp trong [0, maxScore]) và nhận xét ngắn gọn để giáo viên tham khảo & chỉnh tay.
+ * Chấm bài tự luận thích ứng theo Môn học (Subject-Adaptive AI Essay Grading):
+ * - Nhóm KHTN & Tin học (Toán, Lý, Hóa, Sinh, Tin): dùng Python codeExecution kiểm chứng công thức/cân bằng/tính toán và chấm chi tiết từng bước 0.25đ (có fallback Vision an toàn).
+ * - Môn Ngữ văn: chấm theo Rubric chi tiết (Hình thức/Bố cục, Mở bài, từng Luận điểm Thân bài, Kết bài, Diễn đạt/Chính tả, Sáng tạo), trích dẫn câu hay & chỉ lỗi diễn đạt, hỗ trợ tối đa 5 ảnh/câu.
+ * - Môn Tiếng Anh (Writing): chấm theo 4 tiêu chí (Task Achievement, Coherence & Cohesion, Lexical Resource, Grammatical Range & Accuracy), chỉ lỗi sai cụ thể & gợi ý sửa câu tự nhiên.
+ * - Nhóm KHXH (Lịch sử, Địa lý, GDKT & PL): đối chiếu ý chính, từ khóa, dữ liệu số & quy định pháp luật theo biểu điểm.
+ * - Luôn tự nhận diện chiều chữ (ảnh xoay nghiêng 90°/270° hoặc lộn ngược 180°) và cho phép giáo viên chỉnh tay.
  */
 export async function gradeEssayWithGemini(params: {
   questionId: string;
   questionNumber: number;
   questionPrompt: string;
+  subject?: string;
+  examTitle?: string;
+  examDescription?: string;
   solution?: string;
   rubric?: EssayRubricStep[];
   maxScore: number;
@@ -5085,6 +5722,12 @@ export async function gradeEssayWithGemini(params: {
     };
   }
 
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${params.questionPrompt || ''}`
+  );
+  const subjectMeta = getSubjectMetadata(resolvedSubject);
+
   const guideSections: string[] = [];
   if (params.solution && params.solution.trim()) {
     guideSections.push(`Đáp án / lời giải tham khảo:\n${params.solution.trim()}`);
@@ -5096,58 +5739,161 @@ export async function gradeEssayWithGemini(params: {
           `- ${step.step || `Ý ${idx + 1}`} (${step.points} điểm): ${step.description}`
       )
       .join('\n');
-    guideSections.push(`Hướng dẫn chấm tham khảo:\n${rubricSummary}`);
+    guideSections.push(`Hướng dẫn chấm / Biểu điểm tham khảo:\n${rubricSummary}`);
   }
 
-  const promptText = `Hãy chấm bài làm tự luận Câu ${params.questionNumber} (thang điểm tối đa: ${maxScore} điểm).
+  const orientationRule =
+    '- Tự nhận diện hướng chữ đúng: nếu ảnh bài làm bị xoay nghiêng (90°/270°) hoặc lộn ngược đầu (180°), hãy tự xác định đúng chiều chữ viết, lề trang và dòng kẻ vở trước khi đọc nội dung và chấm điểm, tuyệt đối không đọc ngược làm sai số, sai chữ hay sai công thức.';
+  const cleanImages = sanitizeParts(params.imageParts);
+
+  // 1. Nhóm KHTN & Tin học (Toán, Lý, Hóa, Sinh, Tin): Bật Python codeExecution
+  if (subjectMeta.usesPythonCodeExecution) {
+    const stemCriteria =
+      resolvedSubject === 'Hóa học'
+        ? '- Kiểm tra bằng Python phương trình phản ứng hóa học ($\\ce{...}$), hệ số cân bằng, số mol, bảo toàn electron/khối lượng, hiệu suất và đơn vị tính.'
+        : resolvedSubject === 'Vật lý'
+        ? '- Kiểm tra bằng Python công thức vật lý, quy đổi đơn vị SI, nghiệm phương trình và sai số/làm tròn kết quả.'
+        : resolvedSubject === 'Sinh học'
+        ? '- Kiểm tra bằng Python phép tính xác suất di truyền, tần số alen, số nucleotit, tỉ lệ phân ly và hiệu suất sinh thái.'
+        : resolvedSubject === 'Tin học'
+        ? '- Dùng Python chạy kiểm chứng thuật toán, truy vết giá trị biến/vòng lặp hoặc cấu trúc truy vấn SQL trong bài làm của học sinh.'
+        : '- Dùng Python (sympy, math, fractions) kiểm chứng từng phép biến đổi đại số, đạo hàm, tích phân, hình học và đáp số cuối cùng trong bài làm viết tay.';
+
+    const promptText = `Hãy chấm bài làm tự luận môn ${resolvedSubject} — Câu ${params.questionNumber} (thang điểm tối đa: ${maxScore} điểm).
 
 Đề bài:
 ${params.questionPrompt || '(Xem câu hỏi trong đề)'}
 
-${guideSections.length > 0 ? `${guideSections.join('\n\n')}\n\n` : ''}Yêu cầu:
-- Đọc ảnh bài làm viết tay đính kèm của học sinh.
-- Tự nhận diện hướng chữ đúng: nếu ảnh bài làm bị xoay nghiêng (90°/270°) hoặc lộn ngược đầu (180°), hãy tự xác định đúng chiều chữ viết, lề trang và dòng kẻ vở trước khi đọc nội dung và chấm điểm, tuyệt đối không đọc ngược làm sai số hay sai công thức.
-- Đánh giá trực tiếp mức độ đúng của bài làm (nếu học sinh giải cách khác đúng Toán học vẫn cho điểm tương ứng).
-- Trả về JSON gồm:
-  + "score": điểm gợi ý dạng số từ 0 đến ${maxScore} (làm tròn tối đa 2 chữ số thập phân).
-  + "overall_comment": lời nhận xét ngắn gọn bằng tiếng Việt (1-3 câu, nêu rõ ý đúng, chỗ sai/thiếu nếu có; có thể dùng $...$ cho công thức).`;
+${guideSections.length > 0 ? `${guideSections.join('\n\n')}\n\n` : ''}Yêu cầu chấm chi tiết:
+- Đọc toàn bộ ${cleanImages.length} ảnh bài làm đính kèm của học sinh theo đúng trình tự làm bài.
+${orientationRule}
+${stemCriteria}
+- Chia điểm từng bước nhỏ đến 0.25 điểm theo biểu điểm (hoặc chia hợp lý theo trình tự giải nếu chưa có rubric). Nếu học sinh làm theo cách giải khác nhưng đúng bản chất khoa học/Toán học vẫn cho đủ điểm tương ứng!
+- CHỈ trả về DUY NHẤT JSON hợp lệ đặt trong cặp thẻ <FINAL_SOLUTION> và </FINAL_SOLUTION> (ẩn code Python khỏi đầu ra, escape backslash JSON như \\\\frac, \\\\ce):
+<FINAL_SOLUTION>
+{
+  "score": 0.75,
+  "overall_comment": "Nhận xét tổng quan ngắn gọn, chỉ rõ phần làm đúng, vị trí sai sót bước nào...",
+  "steps": [
+    {
+      "step": "Bước 1",
+      "description": "Nội dung tiêu chí / bước giải cần đạt",
+      "max_points": 0.5,
+      "earned_points": 0.5,
+      "status": "correct",
+      "feedback": "Giải thích cụ thể dòng/ý tương ứng trong ảnh bài làm của học sinh."
+    }
+  ]
+}
+</FINAL_SOLUTION>`;
 
-  const cleanImages = sanitizeParts(params.imageParts);
-  const { data } = await generateStructuredJsonWithFallback<{
-    score?: number;
-    overall_comment?: string;
-  }>({
+    const stemSystemInstruction = `Bạn là giáo viên chuyên môn ${resolvedSubject} THPT chấm bài tự luận viết tay chính xác, khách quan bằng Python (codeExecution). Nếu ảnh bài làm bị nghiêng hoặc lộn ngược, hãy tự xác định đúng chiều chữ viết trước khi đọc. Chấm chi tiết từng bước đến 0.25đ và xuất kết quả JSON duy nhất trong <FINAL_SOLUTION>...</FINAL_SOLUTION>.`;
+
+    const outcome = await callGeminiSmart<{
+      data: RawEssayGradePayload;
+      usedPythonTool: boolean;
+    }>(
+      params.teacherId,
+      {
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: promptText }, ...cleanImages],
+          },
+        ],
+        config: {
+          systemInstruction: stemSystemInstruction,
+          temperature: 0.1,
+          maxOutputTokens: 4096,
+          tools: [{ codeExecution: {} }],
+        },
+        totalBudgetMs: 54_000,
+        perMinuteDelayMs: 4_000,
+        perAttemptTimeoutMs: (model, remainingMs) =>
+          Math.min(remainingMs, model === 'gemini-2.5-pro' ? 24_000 : 18_000),
+        transformResponse: (response) => extractEssayGradeCodeExecResponse(response),
+      },
+      GEMINI_STEM_ESSAY_GRADING_CHAIN,
+      {
+        apiKey: params.apiKey,
+        apiKeys: params.apiKeys,
+        allowSystemKeyFallback: params.allowSystemKeyFallback,
+        taskMode: 'deep',
+      }
+    );
+
+    const modelLabel = outcome.transformed.usedPythonTool
+      ? outcome.modelUsed
+      : `${outcome.rawModel} (Vision)`;
+
+    return normalizeEssayGradeResult({
+      raw: outcome.transformed.data,
+      questionId: params.questionId,
+      questionNumber: params.questionNumber,
+      maxScore,
+      modelUsed: modelLabel,
+      usedPythonTool: outcome.transformed.usedPythonTool,
+    });
+  }
+
+  // 2. Nhóm phi-KHTN (Ngữ văn, Tiếng Anh Writing, Lịch sử, Địa lý, GDKT & PL): Không dùng Python
+  let domainInstructions = '';
+  let systemInstruction = '';
+
+  if (resolvedSubject === 'Ngữ văn') {
+    domainInstructions = `- Đọc kỹ toàn bộ ${cleanImages.length} trang ảnh bài làm viết tay của học sinh (hỗ trợ chấm bài nhiều trang).
+- Chấm sát theo Biểu điểm Ngữ văn (nếu chưa có rubric sẵn thì chia các tiêu chí: Đảm bảo hình thức & dung lượng; Xác định đúng vấn đề; Mở bài / Câu chủ đề; từng Luận điểm triển khai Thân bài kèm phân tích dẫn chứng; Kết bài; Chính tả & Diễn đạt; Sáng tạo).
+- Trong "overall_comment" và "feedback" từng tiêu chí: hãy TRÍCH DẪN nguyên văn 1-2 câu/hình ảnh viết tốt (nếu có) và chỉ ra rõ chỗ sai chính tả, lỗi diễn đạt, lặp ý hoặc thiếu luận điểm để học sinh rút kinh nghiệm.`;
+    systemInstruction =
+      'Bạn là giáo viên Ngữ văn THPT chấm bài tự luận viết tay tâm huyết, công tâm theo chuẩn biểu điểm Bộ GD&ĐT. Tự nhận diện đúng chiều chữ viết nếu ảnh bị nghiêng hoặc lộn ngược. Chấm chi tiết từng tiêu chí trong Rubric, trích dẫn dẫn chứng cụ thể từ bài làm và trả về đúng JSON ESSAY_GRADING_SCHEMA.';
+  } else if (resolvedSubject === 'Tiếng Anh') {
+    domainInstructions = `- Đọc toàn bộ ${cleanImages.length} ảnh bài làm Writing của học sinh.
+- BẮT BUỘC đánh giá chi tiết trong mảng "steps" theo 4 tiêu chí chuẩn Writing (chia điểm từ tổng ${maxScore} điểm hoặc khớp với rubric tham khảo):
+  1. Task Achievement / Task Response (Đáp ứng yêu cầu đề bài, đủ ý & dung lượng từ)
+  2. Coherence & Cohesion (Mạch lạc, liên kết đoạn văn & từ nối)
+  3. Lexical Resource (Vốn từ vựng, collocation, tránh lặp từ)
+  4. Grammatical Range & Accuracy (Đa dạng cấu trúc câu & độ chính xác ngữ pháp, chính tả)
+- Chỉ rõ lỗi ngữ pháp / dùng từ / chính tả sai cụ thể trong bài của học sinh và đề xuất cách sửa lại thành câu tiếng Anh tự nhiên, hay hơn.`;
+    systemInstruction =
+      'Bạn là giáo viên Tiếng Anh THPT & giám khảo chấm Writing chuyên nghiệp. Tự nhận diện đúng chiều chữ nếu ảnh bài viết bị nghiêng hoặc lộn ngược. Chấm chặt chẽ theo 4 tiêu chí Writing (Task Achievement, Coherence & Cohesion, Lexical Resource, Grammatical Range & Accuracy), chỉ rõ lỗi sai ngữ pháp/từ vựng và gợi ý câu tự nhiên hơn.';
+  } else {
+    domainInstructions = `- Đọc toàn bộ ${cleanImages.length} ảnh bài làm môn ${resolvedSubject} của học sinh.
+- Đối chiếu chặt chẽ từng ý chính, từ khóa cốt lõi, mốc sự kiện/văn kiện (Lịch sử), công thức/số liệu/nhận xét biểu đồ (Địa lý), hoặc điều luật/phân tích hành vi kinh tế (GDKT & PL) với Đáp án và Hướng dẫn chấm.
+- Chỉ rõ ý nào đã nêu đúng, từ khóa nào còn thiếu hoặc tính toán/nhận định nào bị nhầm trong từng tiêu chí của "steps".`;
+    systemInstruction = `Bạn là giáo viên môn ${resolvedSubject} THPT chấm bài tự luận chuẩn xác theo biểu điểm Bộ GD&ĐT. Tự nhận diện đúng chiều chữ nếu ảnh bị nghiêng hoặc lộn ngược, đối chiếu chặt chẽ ý chính, từ khóa và số liệu trong bài làm học sinh.`;
+  }
+
+  const nonStemPrompt = `Hãy chấm bài làm tự luận môn ${resolvedSubject} — Câu ${params.questionNumber} (thang điểm tối đa: ${maxScore} điểm).
+
+Đề bài:
+${params.questionPrompt || '(Xem câu hỏi trong đề)'}
+
+${guideSections.length > 0 ? `${guideSections.join('\n\n')}\n\n` : ''}Yêu cầu chấm:
+${orientationRule}
+${domainInstructions}
+- Tổng "score" phải nằm trong đoạn [0, ${maxScore}] và khớp tổng "earned_points" của các tiêu chí trong "steps". Trả về JSON đúng schema chuẩn.`;
+
+  const { data, modelUsed } = await generateStructuredJsonWithFallback<RawEssayGradePayload>({
     teacherId: params.teacherId,
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,
     allowSystemKeyFallback: params.allowSystemKeyFallback,
-    parts: [{ text: promptText }, ...cleanImages],
-    systemInstruction:
-      'Bạn là giáo viên Toán THPT chấm bài tự luận trực tiếp, khách quan và gọn gàng. Nếu ảnh bài làm bị nghiêng hoặc lộn ngược, hãy tự xác định đúng chiều chữ viết và dòng kẻ vở trước khi đọc nội dung, rồi trả về điểm gợi ý và nhận xét súc tích để giáo viên tham khảo.',
-    responseSchema: SIMPLE_ESSAY_GRADE_SCHEMA,
+    parts: [{ text: nonStemPrompt }, ...cleanImages],
+    systemInstruction,
+    responseSchema: ESSAY_GRADING_SCHEMA,
     temperature: 0.1,
-    maxOutputTokens: 2048,
-    modelChain: GEMINI_ESSAY_MODEL_CHAIN,
-    firstChunkTimeoutMs: 18_000,
-    totalBudgetMs: 45_000,
+    maxOutputTokens: 4096,
+    modelChain: GEMINI_NON_STEM_ESSAY_GRADING_CHAIN,
+    firstChunkTimeoutMs: 24_000,
+    totalBudgetMs: 55_000,
   });
 
-  const rawScore = Number(data?.score);
-  const safeScore = Number.isFinite(rawScore)
-    ? Math.max(0, Math.min(maxScore, Math.round(rawScore * 100) / 100))
-    : 0;
-  const comment =
-    typeof data?.overall_comment === 'string' && data.overall_comment.trim()
-      ? data.overall_comment.trim()
-      : 'Đã chấm gợi ý tự động; giáo viên có thể xem ảnh và điều chỉnh lại điểm.';
-
-  return {
-    question_id: params.questionId,
-    question_number: params.questionNumber,
-    score: safeScore,
-    max_score: maxScore,
-    overall_comment: comment,
-    steps: [],
-    graded_at: new Date().toISOString(),
-  };
+  return normalizeEssayGradeResult({
+    raw: data,
+    questionId: params.questionId,
+    questionNumber: params.questionNumber,
+    maxScore,
+    modelUsed,
+    usedPythonTool: false,
+  });
 }

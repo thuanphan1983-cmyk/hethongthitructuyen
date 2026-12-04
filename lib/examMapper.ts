@@ -14,6 +14,7 @@ import {
   renderVariationTableSvg,
   shouldPreferStructuredSvg,
 } from './mathSvgRenderer';
+import { normalizeExamSubject } from './subjects';
 
 const VALID_COGNITIVE_LEVELS = new Set<CognitiveLevel>(['NB', 'TH', 'VD', 'VDC']);
 
@@ -25,6 +26,9 @@ export function extractQuestionContentExtras(
   cognitive_level?: CognitiveLevel;
   variation_table?: VariationTableData;
   function_graph?: FunctionGraphData;
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
 } {
   if (!content) return {};
   const preferStructured = shouldPreferStructuredSvg(content.figure_svg);
@@ -42,12 +46,28 @@ export function extractQuestionContentExtras(
   const cognitive_level =
     rawLevel && VALID_COGNITIVE_LEVELS.has(rawLevel) ? rawLevel : undefined;
 
+  const shared_passage_id =
+    typeof content.shared_passage_id === 'string' && content.shared_passage_id.trim()
+      ? content.shared_passage_id.trim()
+      : undefined;
+  const shared_passage_title =
+    typeof content.shared_passage_title === 'string' && content.shared_passage_title.trim()
+      ? content.shared_passage_title.trim()
+      : undefined;
+  const shared_passage =
+    typeof content.shared_passage === 'string' && content.shared_passage.trim()
+      ? content.shared_passage.trim()
+      : undefined;
+
   return {
     ...(compiledSvg ? { figure_svg: compiledSvg } : {}),
     ...(content.figure_url ? { figure_url: content.figure_url } : {}),
     ...(cognitive_level ? { cognitive_level } : {}),
     ...(content.variation_table ? { variation_table: content.variation_table } : {}),
     ...(content.function_graph ? { function_graph: content.function_graph } : {}),
+    ...(shared_passage_id ? { shared_passage_id } : {}),
+    ...(shared_passage_title ? { shared_passage_title } : {}),
+    ...(shared_passage ? { shared_passage } : {}),
   };
 }
 
@@ -60,6 +80,9 @@ export interface AiSourceQuestionPayload {
   image_url?: string;
   variation_table?: VariationTableData;
   function_graph?: FunctionGraphData;
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
   svg_code?: string;
   options?: Array<{ label: string; text: string }>;
   statements?: Array<{ label: string; text: string; is_true: boolean }>;
@@ -116,6 +139,9 @@ export function serializeQuestionForAi(
     ...(imageUrl ? { image_url: imageUrl } : {}),
     ...(q.variation_table ? { variation_table: q.variation_table } : {}),
     ...(q.function_graph ? { function_graph: q.function_graph } : {}),
+    ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
+    ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+    ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
     ...(svgCode ? { svg_code: svgCode } : {}),
   };
 
@@ -178,6 +204,15 @@ export function sanitizeAiSourceQuestion(
     ...(imageUrl ? { image_url: imageUrl } : {}),
     ...(variationTable ? { variation_table: variationTable } : {}),
     ...(functionGraph ? { function_graph: functionGraph } : {}),
+    ...(typeof obj.shared_passage_id === 'string' && obj.shared_passage_id.trim()
+      ? { shared_passage_id: obj.shared_passage_id.trim() }
+      : {}),
+    ...(typeof obj.shared_passage_title === 'string' && obj.shared_passage_title.trim()
+      ? { shared_passage_title: obj.shared_passage_title.trim() }
+      : {}),
+    ...(typeof obj.shared_passage === 'string' && obj.shared_passage.trim()
+      ? { shared_passage: obj.shared_passage.trim() }
+      : {}),
     ...(rawSvg ? { svg_code: rawSvg } : {}),
   };
 
@@ -236,12 +271,17 @@ export function sanitizeAiSourceQuestion(
  * sang cấu trúc ParsedExamData chuẩn để xem trước, chỉnh sửa hoặc nhân bản.
  */
 export function examQuestionsToParsedData(
-  examRecord: Pick<ExamRecord, 'title' | 'description'>,
+  examRecord: Pick<ExamRecord, 'title' | 'description' | 'subject'>,
   rows: ExamQuestionRecord[]
 ): ParsedExamData {
+  const subject = normalizeExamSubject(
+    examRecord.subject,
+    `${examRecord.title} ${examRecord.description || ''}`
+  );
   return {
     title: examRecord.title,
     description: examRecord.description || '',
+    subject,
     multiple_choice: rows
       .filter((q) => q.part === 'multiple_choice')
       .map((q, idx) => ({
@@ -440,27 +480,10 @@ export function inferExamGradeLevel(
 }
 
 export function inferExamSubject(
-  exam: Pick<ExamRecord, 'title' | 'description' | 'source_filename'>
+  exam: Pick<ExamRecord, 'title' | 'description' | 'source_filename' | 'subject'>
 ): string {
-  const text = `${exam.title} ${exam.description || ''}`.toLowerCase();
-  if (/(?:toán|giải tích|hình học|đại số|nguyên hàm|tích phân|lượng giác)/i.test(text)) {
-    return 'Toán học';
-  }
-  if (/(?:vật l[ýíy]|vật ly|điện xoay chiều|dao động)/i.test(text)) {
-    return 'Vật lý';
-  }
-  if (/(?:hóa học|hoá học|môn hóa)/i.test(text)) {
-    return 'Hóa học';
-  }
-  if (/(?:sinh học|môn sinh)/i.test(text)) {
-    return 'Sinh học';
-  }
-  if (/(?:tiếng anh|anh văn|english)/i.test(text)) {
-    return 'Tiếng Anh';
-  }
-  if (/(?:tin học)/i.test(text)) {
-    return 'Tin học';
-  }
-  // Hệ thống ưu tiên môn Toán học làm mặc định khi không ghi tên môn khác
-  return 'Toán học';
+  return normalizeExamSubject(
+    exam.subject,
+    `${exam.title} ${exam.description || ''} ${exam.source_filename || ''}`
+  );
 }

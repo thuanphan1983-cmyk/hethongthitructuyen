@@ -49,12 +49,87 @@ export function formatLatexExpressionForVN(expr: string): string {
  * tự động nâng cấp mọi `\lim_{...}` -> `\lim\limits_{...}` và `\sum_{...}` -> `\sum\limits_{...}`
  * để KaTeX và Word Equation hiển thị phần cận chính giữa bên dưới ký hiệu.
  */
+function extractBalancedBracedSpan(
+  str: string,
+  openBraceIndex: number
+): number {
+  if (str[openBraceIndex] !== '{') return -1;
+  let depth = 0;
+  for (let i = openBraceIndex; i < str.length; i += 1) {
+    const ch = str[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Bọc các lệnh Hóa học `\ce{...}` / `\pu{...}` bị rơi ra ngoài cặp `$...$`
+ * vào trong `$...$` để cả KaTeX trên Web và Word OMML đều hiển thị chuẩn.
+ */
+export function wrapBareChemMacrosInText(text: string): string {
+  if (!text || (!text.includes('\\ce{') && !text.includes('\\pu{'))) {
+    return text;
+  }
+  let out = '';
+  let idx = 0;
+  while (idx < text.length) {
+    const slice = text.slice(idx);
+    const ceIdx = slice.indexOf('\\ce{');
+    const puIdx = slice.indexOf('\\pu{');
+    let nextRel = -1;
+    let macroLen = 3;
+    if (ceIdx >= 0 && (puIdx < 0 || ceIdx <= puIdx)) {
+      nextRel = ceIdx;
+      macroLen = 3;
+    } else if (puIdx >= 0) {
+      nextRel = puIdx;
+      macroLen = 3;
+    }
+    if (nextRel < 0) {
+      out += slice;
+      break;
+    }
+    out += slice.slice(0, nextRel);
+    const braceStart = idx + nextRel + macroLen;
+    const endIdx = extractBalancedBracedSpan(text, braceStart);
+    if (endIdx < 0) {
+      out += text.slice(idx + nextRel);
+      break;
+    }
+    out += `$${text.slice(idx + nextRel, endIdx)}$`;
+    idx = endIdx;
+  }
+  return out;
+}
+
 export function formatMathForVN(text?: string | null): string {
   if (!text || typeof text !== 'string') return '';
+  let result = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
   MATH_SEGMENT_RE.lastIndex = 0;
-  return text.replace(MATH_SEGMENT_RE, (segment) =>
-    formatLatexExpressionForVN(segment)
-  );
+
+  while ((match = MATH_SEGMENT_RE.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      result += wrapBareChemMacrosInText(text.slice(lastIdx, match.index));
+    }
+    result += formatLatexExpressionForVN(match[0]);
+    lastIdx = MATH_SEGMENT_RE.lastIndex;
+  }
+
+  if (lastIdx < text.length) {
+    result += wrapBareChemMacrosInText(text.slice(lastIdx));
+  }
+
+  return result;
 }
 
 // Bảo vệ các lệnh LaTeX bắt đầu bằng \n như \ne, \neq, \nu, \nabla, \not, \newline...
@@ -847,4 +922,77 @@ export function tokenizeMathText(input: string): MathToken[] {
   }
 
   return tokens;
+}
+
+export interface SharedPassageItemMeta {
+  shared_passage_id?: string;
+  shared_passage_title?: string;
+  shared_passage?: string;
+}
+
+export interface SharedPassageGroup<T> {
+  passageKey: string | null;
+  passageTitle?: string;
+  passageText?: string;
+  items: T[];
+}
+
+/**
+ * Gom các câu hỏi liên tiếp có cùng ngữ liệu chung (`shared_passage_id` hoặc cùng nội dung `shared_passage`)
+ * thành từng khối để hiển thị đoạn văn bản/bài thơ/đoạn đọc hiểu 1 lần phía trên (Web & Word).
+ */
+export function groupQuestionsBySharedPassage<T>(
+  items: T[],
+  getMeta: (item: T) => SharedPassageItemMeta
+): Array<SharedPassageGroup<T>> {
+  const passageCacheById = new Map<string, { title?: string; text: string }>();
+
+  for (const item of items) {
+    const meta = getMeta(item);
+    const id = (meta.shared_passage_id || '').trim();
+    const text = (meta.shared_passage || '').trim();
+    const title = (meta.shared_passage_title || '').trim() || undefined;
+    if (id && text && !passageCacheById.has(id)) {
+      passageCacheById.set(id, { title, text });
+    }
+  }
+
+  const groups: Array<SharedPassageGroup<T>> = [];
+
+  for (const item of items) {
+    const meta = getMeta(item);
+    const rawId = (meta.shared_passage_id || '').trim();
+    const rawText = (meta.shared_passage || '').trim();
+    const rawTitle = (meta.shared_passage_title || '').trim() || undefined;
+
+    const cached = rawId ? passageCacheById.get(rawId) : undefined;
+    const resolvedText = rawText || cached?.text || '';
+    const resolvedTitle = rawTitle || cached?.title;
+
+    const passageKey = rawId
+      ? `id:${rawId}`
+      : resolvedText
+      ? `txt:${resolvedText.slice(0, 120)}:${resolvedText.length}`
+      : null;
+
+    const lastGroup = groups[groups.length - 1];
+    if (passageKey && lastGroup && lastGroup.passageKey === passageKey) {
+      lastGroup.items.push(item);
+      if (!lastGroup.passageTitle && resolvedTitle) {
+        lastGroup.passageTitle = resolvedTitle;
+      }
+      if (!lastGroup.passageText && resolvedText) {
+        lastGroup.passageText = resolvedText;
+      }
+    } else {
+      groups.push({
+        passageKey,
+        ...(resolvedTitle ? { passageTitle: resolvedTitle } : {}),
+        ...(resolvedText ? { passageText: resolvedText } : {}),
+        items: [item],
+      });
+    }
+  }
+
+  return groups;
 }

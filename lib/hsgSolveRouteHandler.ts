@@ -93,6 +93,7 @@ export async function handleSolveHsgQuestionRequest(request: NextRequest) {
   try {
     const body = (await request.json().catch(() => ({}))) as {
       part?: QuestionPart;
+      subject?: string;
       questionNumber?: number;
       points?: number;
       examTitle?: string;
@@ -146,11 +147,12 @@ export async function handleSolveHsgQuestionRequest(request: NextRequest) {
 
     const result = await solveHsgQuestionWithPythonGemini({
       part: body.part,
+      subject: typeof body.subject === 'string' ? body.subject.trim() : undefined,
       questionNumber,
       points,
       examTitle:
         (typeof body.examTitle === 'string' ? body.examTitle.trim() : '') ||
-        'Đề thi Học sinh giỏi môn Toán',
+        'Đề thi Học sinh giỏi',
       examDescription:
         typeof body.examDescription === 'string' ? body.examDescription.trim() : '',
       question: sanitized,

@@ -3,6 +3,7 @@ import {
   EXAM_LITERAL_EXTRACTION_SCHEMA,
   EXAM_PART_NAME_MAP,
   EXPLICIT_SOLUTION_AND_VERIFICATION_RULES,
+  GEMINI_DEEP_REASONING_CHAIN,
   GEMINI_FREE_MODEL_CHAIN,
   GeminiApiError,
   type ExamMatrixPartKey,
@@ -13,12 +14,20 @@ import {
   callGeminiSmart,
   enforceSingleQuestionPoints,
   generateStructuredJsonWithFallback,
+  getSubjectDomainQualityRules,
+  getSubjectExpertPersona,
+  getSubjectSolutionAndVerificationRules,
   normalizeParsedExam,
   safeParseGeminiJson,
   sanitizeParts,
   sanitizeSvgMarkup,
 } from './gemini';
 import { normalizeQuestionContent } from './questionContent';
+import {
+  type ExamSubject,
+  normalizeExamSubject,
+  subjectUsesPythonCodeExecution,
+} from './subjects';
 import type {
   EssayRubricStep,
   HsgBlueprintSlot,
@@ -287,44 +296,61 @@ export function normalizeHsgRubricToQuarterSteps(
 export async function parseHsgExamFromFileWithGemini(params: {
   parts: Part[];
   fallbackTitle?: string;
+  subject?: string;
   hasFileAnswers: boolean;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
 }): Promise<ParsedExamData> {
+  const inputSnippet = params.parts
+    .map((p) => (typeof p.text === 'string' ? p.text : ''))
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 2000);
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.fallbackTitle || ''} ${inputSnippet}`
+  );
+  const usesPython = subjectUsesPythonCodeExecution(resolvedSubject);
+  const chemNote =
+    resolvedSubject === 'Hóa học'
+      ? `\n   - Với công thức hóa học / ion / phương trình phản ứng: chuyển sang \`\\\\ce{...}\` trong \`$...$\` hoặc \`$$...$$\`.`
+      : '';
+  const sharedPassageNote =
+    '\n   - Nếu nhiều câu chia sẻ chung ngữ liệu Đọc hiểu / bài thơ / tư liệu, nhóm vào `shared_passage_id`, `shared_passage_title`, `shared_passage` (không lặp lại nguyên văn ở mỗi câu).';
 
   const systemInstruction = params.hasFileAnswers
-    ? `Bạn là chuyên gia số hóa đề thi Học sinh giỏi (HSG) môn Toán với độ trung thực nguyên văn 100%.
+    ? `Bạn là chuyên gia số hóa đề thi Học sinh giỏi (HSG) môn ${resolvedSubject} với độ trung thực nguyên văn 100%.
 TÀI LIỆU ĐẦU VÀO ĐÃ CÓ SẴN ĐÁP ÁN / HƯỚNG DẪN CHẤM.
 
 NHIỆM VỤ:
 1. Bóc tách toàn bộ câu hỏi nguyên văn 100% (từng chữ, từng giả thiết, công thức LaTeX bọc trong $...$ hoặc $$...$$, bảng số liệu chuẩn Markdown/HTML) từ file gốc.
    - Đề HSG chủ yếu là Tự luận ("essay"), KHÔNG gán nhầm câu Tự luận sang "short_answer" hay "multiple_choice" trừ khi đề thực sự có phần Trắc nghiệm riêng.
    - Giữ chính xác điểm số từng câu (VD: 4.0, 3.0, 5.0 điểm — tổng thường là 20 hoặc 10 điểm).
-   - TUYỆT ĐỐI KHÔNG tự ý sửa đề bài, không bỏ qua dữ kiện, không viết "Câu 1:" đầu prompt.
+   - TUYỆT ĐỐI KHÔNG tự ý sửa đề bài, không bỏ qua dữ kiện, không viết "Câu 1:" đầu prompt.${chemNote}${sharedPassageNote}
 2. KHỚP NGUYÊN VĂN ĐÁP ÁN & BIỂU ĐIỂM TỪ FILE (KHÔNG TỰ GIẢI LẠI):
    - Tìm phần Đáp án / Hướng dẫn giải / Thang điểm ở cuối file cho từng câu:
      + Đặt answer_source = "file", trích xuất đầy đủ lời giải chi tiết có sẵn vào "solution" (hoặc "explanation"/"correct_answer" nếu có phần TN), và trích xuất từng bước chấm vào "rubric" (step, description, points).
      + Nếu file chỉ có câu đề mà thực sự khuyết lời giải cho câu nào -> đặt answer_source = "missing" cho riêng câu đó.
 3. BẢO TOÀN 100% HÌNH VẼ GỐC (CẤM VẼ SVG/ASCII):
    - Với Word (.docx): gắn mã ảnh minh họa đúng dạng source_image_ref="DOCX_IMG_k" (không đưa ảnh công thức inline vào source_image_ref).
-   - Với PDF / Ảnh chụp: nếu câu hỏi có hình học, đồ thị, bảng biến thiên hoặc biểu đồ -> trả figure_page (1..N) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát chỉ phần hình vẽ của chính câu đó. Không có hình -> figure_page = 0, figure_bbox = [].
+   - Với PDF / Ảnh chụp: nếu câu hỏi có hình vẽ, sơ đồ, đồ thị, bảng biến thiên hoặc biểu đồ -> trả figure_page (1..N) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát chỉ phần hình vẽ của chính câu đó. Không có hình -> figure_page = 0, figure_bbox = [].
    - Tuyệt đối không dùng <br>, không để sót <img src="DOCX_IMG_..." /> trong prompt.
 4. CHUẨN KÝ HIỆU GIỚI HẠN & TỔNG SGK VIỆT NAM:
 ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`
-    : `Bạn là chuyên gia số hóa ĐỀ THI HỌC SINH GIỎI (HSG) môn Toán (từ PDF, Nhiều ảnh chụp đề thi hoặc Word .docx).
-CHẾ ĐỘ HIỆN TẠI: BÓC TÁCH NGUYÊN VĂN ĐỀ TRẮNG (CHƯA CẦN TỰ GIẢI ĐÁP ÁN — BƯỚC GIẢI CHUYÊN SÂU BẰNG PYTHON SẼ CHẠY CUỐN CHIẾU TỪNG CÂU SAU ĐÓ).
+    : `Bạn là chuyên gia số hóa ĐỀ THI HỌC SINH GIỎI (HSG) môn ${resolvedSubject} (từ PDF, Nhiều ảnh chụp đề thi hoặc Word .docx).
+CHẾ ĐỘ HIỆN TẠI: BÓC TÁCH NGUYÊN VĂN ĐỀ TRẮNG (CHƯA CẦN TỰ GIẢI ĐÁP ÁN — BƯỚC GIẢI CHUYÊN SÂU${usesPython ? ' BẰNG PYTHON' : ''} SẼ CHẠY CUỐN CHIẾU TỪNG CÂU SAU ĐÓ).
 
 NHIỆM VỤ:
-1. Bóc tách 100% nguyên văn TẤT CẢ các câu hỏi trong đề theo đúng thứ tự, giữ nguyên từng chữ, từng công thức Toán (chuyển sang LaTeX $...$ / $$...$$ escape backslash JSON), bảng số liệu.
+1. Bóc tách 100% nguyên văn TẤT CẢ các câu hỏi trong đề theo đúng thứ tự, giữ nguyên từng chữ, từng công thức (chuyển sang LaTeX $...$ / $$...$$ escape backslash JSON), bảng số liệu.
    - Đề thi HSG chủ yếu là Tự luận -> đưa vào mảng "essay" (trừ khi đề gốc thực sự có mục Trắc nghiệm rõ ràng).
    - Trích đúng điểm từng câu (nếu đề không ghi điểm từng câu, tự chia đều hợp lý tổng 20 điểm hoặc 10 điểm).
-   - TUYỆT ĐỐI KHÔNG viết tiền tố "Câu 1:" vào đầu prompt.
+   - TUYỆT ĐỐI KHÔNG viết tiền tố "Câu 1:" vào đầu prompt.${chemNote}${sharedPassageNote}
 2. VÌ ĐÂY LÀ ĐỀ TRẮNG CẦN TỐC ĐỘ BÓC TÁCH NHANH:
-   - Đặt answer_source = "missing", để solution = "", rubric = [] (hoặc explanation = "", correct_answer = "MISSING" nếu có TN) để chuyển ngay cho mô-đun Python + Gemini Pro giải từng câu một.
+   - Đặt answer_source = "missing", để solution = "", rubric = [] (hoặc explanation = "", correct_answer = "MISSING" nếu có TN) để chuyển ngay cho mô-đun giải chuyên sâu từng câu một.
 3. BẢO TOÀN 100% HÌNH VẼ GỐC (CẤM VẼ SVG/ASCII):
-   - Với Word (.docx): điền source_image_ref="DOCX_IMG_k" cho hình học / đồ thị / bảng biến thiên.
+   - Với Word (.docx): điền source_image_ref="DOCX_IMG_k" cho hình vẽ / đồ thị / bảng biến thiên.
    - Với PDF / Nhiều ảnh chụp ([Trang 1], [Trang 2]...): câu có hình vẽ -> trả về chính xác figure_page (đúng số trang chứa hình) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát đúng hình vẽ (không dính đề bài chữ). Không có hình -> figure_page = 0, figure_bbox = [].
 4. CHUẨN KÝ HIỆU GIỚI HẠN & TỔNG SGK VIỆT NAM:
 ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
@@ -363,8 +389,9 @@ ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
     });
 
   const prepped: ParsedExamData = {
-    title: parsed?.title || params.fallbackTitle || 'Đề thi Học sinh giỏi môn Toán',
+    title: parsed?.title || params.fallbackTitle || `Đề thi Học sinh giỏi môn ${resolvedSubject}`,
     description: parsed?.description || '',
+    subject: resolvedSubject,
     multiple_choice: Array.isArray(parsed?.multiple_choice)
       ? markSource(
           parsed.multiple_choice.map((q) => ({
@@ -403,7 +430,7 @@ ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
       : [],
   };
 
-  const normalized = normalizeParsedExam(prepped, params.fallbackTitle);
+  const normalized = normalizeParsedExam(prepped, params.fallbackTitle, resolvedSubject);
   const mappedEssay = normalized.essay.map((q, idx) => {
     const rawQ = parsed?.essay?.[idx];
     const hasFileSol =
@@ -440,11 +467,86 @@ ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
   };
 }
 
+function getDefaultHsgTopics(subject: ExamSubject): string[] {
+  switch (subject) {
+    case 'Vật lý':
+      return [
+        'Cơ học vật rắn và Chuyển động',
+        'Nhiệt động lực học và Khí lý tưởng',
+        'Điện trường, Tụ điện và Mạch điện không đổi',
+        'Từ trường và Cảm ứng điện từ',
+        'Dao động cơ, Sóng hoặc Quang học thực nghiệm',
+      ];
+    case 'Hóa học':
+      return [
+        'Tốc độ phản ứng và Cân bằng hóa học nhiệt động',
+        'Điện hóa học và Pin điện',
+        'Hóa học vô cơ và Kim loại / Phức chất',
+        'Tổng hợp hữu cơ, Ester, Cơ chế phản ứng',
+        'Thí nghiệm thực hành, Chuẩn độ và Xác định cấu tạo chất',
+      ];
+    case 'Sinh học':
+      return [
+        'Sinh học tế bào và Chuyển hóa vật chất - năng lượng',
+        'Sinh lý thực vật / động vật',
+        'Di truyền phân tử và Điều hòa hoạt động gen',
+        'Quy luật di truyền và Phả hệ học',
+        'Di truyền quần thể, Tiến hóa và Sinh thái học',
+      ];
+    case 'Tin học':
+      return [
+        'Số học, Xử lý xâu ký tự và Tối ưu độ phức tạp',
+        'Tham lam, Hai con trỏ và Tìm kiếm nhị phân',
+        'Quy hoạch động và Tổ hợp',
+        'Lý thuyết đồ thị (BFS, DFS, Đường đi ngắn nhất, Cây)',
+      ];
+    case 'Ngữ văn':
+      return [
+        'Nghị luận xã hội (Bàn luận tư tưởng, đạo lý / vấn đề thế hệ trẻ)',
+        'Nghị luận văn học (Lý luận văn học và phân tích tác phẩm)',
+      ];
+    case 'Tiếng Anh':
+      return [
+        'Key Word Transformation & Sentence Manipulation',
+        'Chart / Table / Process Academic Report',
+        'Academic Discursive / Opinion Essay',
+      ];
+    case 'Lịch sử':
+      return [
+        'Lịch sử thế giới hiện đại & Quan hệ quốc tế',
+        'Cách mạng tháng Tám và Kháng chiến bảo vệ Tổ quốc',
+        'Công cuộc Đổi mới, Chủ quyền biển đảo và Đối ngoại Việt Nam',
+      ];
+    case 'Địa lý':
+      return [
+        'Địa lý tự nhiên Việt Nam & Biến đổi khí hậu',
+        'Địa lý dân cư & Chuyển dịch cơ cấu kinh tế',
+        'Phân tích bảng số liệu, biểu đồ các ngành & vùng kinh tế',
+      ];
+    case 'GDKT & PL':
+      return [
+        'Tăng trưởng kinh tế, Thị trường & Chính sách kinh tế vĩ mô',
+        'Doanh nghiệp, Pháp luật lao động, Thuế & Bảo hiểm',
+        'Quyền công dân, Pháp luật dân sự & Hội nhập kinh tế quốc tế',
+      ];
+    case 'Toán học':
+    default:
+      return [
+        'Hàm số, cực trị và tham số / Khảo sát',
+        'Phương trình, hệ phương trình và Bất đẳng thức',
+        'Dãy số, giới hạn và Phương trình hàm',
+        'Hình học phẳng / Hình học không gian tổng hợp',
+        'Số học, Chia hết và Tổ hợp - Xác suất nâng cao',
+      ];
+  }
+}
+
 /**
- * Lập dàn ý khung đề HSG (5-7 câu Tự luận chuyên sâu, tổng 20 hoặc 10 điểm).
+ * Lập dàn ý khung đề HSG (tự luận chuyên sâu mọi môn GDPT 2018, tổng 20 hoặc 10 điểm).
  */
 export async function planHsgExamWithGemini(params: {
   title?: string;
+  subject?: string;
   level: HsgExamLevel;
   totalPoints: 20 | 10;
   questionCount: number;
@@ -456,33 +558,39 @@ export async function planHsgExamWithGemini(params: {
 }): Promise<{ plan: HsgExamPlan; modelUsed: string }> {
   const safeCount = Math.max(1, Math.min(12, Math.round(params.questionCount || 5)));
   const safeTotalPoints = params.totalPoints === 10 ? 10 : 20;
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.title || ''} ${params.topicsPrompt || ''}`
+  );
+  const defaultTopics = getDefaultHsgTopics(resolvedSubject);
 
-  const systemInstruction = `Bạn là Trưởng ban ra đề Học sinh giỏi môn Toán (${params.level}).
+  const systemInstruction = `Bạn là Trưởng ban ra đề Học sinh giỏi môn ${resolvedSubject} (${params.level}).
 Hãy lập DÀN Ý CẤU TRÚC ĐỀ THI HSG gồm ĐÚNG ${safeCount} câu Tự luận chuyên sâu với tổng điểm CHÍNH XÁC là ${safeTotalPoints} điểm (điểm mỗi câu là bội số của 0.25 hoặc 0.5).
 
 Trả về JSON hợp lệ theo mẫu:
 {
-  "title": "Đề luyện thi ${params.level} môn Toán",
+  "title": "Đề luyện thi ${params.level} môn ${resolvedSubject}",
   "description": "Cấu trúc ${safeCount} câu Tự luận · Thang điểm ${safeTotalPoints}",
   "slots": [
     {
       "question_number": 1,
       "points": 4.0,
-      "topic": "Chuyên đề / Dạng toán cụ thể của Câu 1",
-      "difficulty_note": "Mức độ phân hóa (VD: Khảo sát hàm số chứa tham số / Phương trình hàm)",
+      "topic": "Chuyên đề / Chủ đề cụ thể của Câu 1",
+      "difficulty_note": "Mức độ phân hóa chuyên sâu",
       "needs_figure": false
     }
   ]
 }`;
 
   const userPrompt = [
+    `Môn học: ${resolvedSubject}`,
     `Cấp độ thi: ${params.level}`,
     `Thang điểm tổng: ${safeTotalPoints} điểm`,
     `Số câu Tự luận: ${safeCount} câu`,
     params.title?.trim() ? `Tiêu đề mong muốn: ${params.title.trim()}` : '',
     params.topicsPrompt.trim()
       ? `Mô tả / Chuyên đề từ giáo viên:\n${params.topicsPrompt.trim()}`
-      : 'Phân bổ cân đối các mảng trọng tâm HSG Toán (Đại số - Giải tích / Bất đẳng thức / Phương trình hàm / Dãy số / Hình học / Số học - Tổ hợp).',
+      : `Phân bổ cân đối các mảng trọng tâm HSG môn ${resolvedSubject}: ${defaultTopics.join('; ')}.`,
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -512,15 +620,6 @@ Trả về JSON hợp lệ theo mẫu:
 
   // Phân bổ lại điểm về đúng bội số 0.25 và tổng chuẩn xác = safeTotalPoints
   const rawSlots = Array.isArray(rawPlan?.slots) ? rawPlan.slots : [];
-  const defaultTopics = [
-    'Hàm số, cực trị và tham số / Khảo sát',
-    'Phương trình, hệ phương trình và Bất đẳng thức',
-    'Dãy số, giới hạn và Phương trình hàm',
-    'Hình học phẳng / Hình học không gian tổng hợp',
-    'Số học, Chia hết và Tổ hợp - Xác suất nâng cao',
-    'Bài toán tối ưu thực tế / Hình học tọa độ',
-    'Bài toán tổng hợp phân hóa cao',
-  ];
 
   const basePts = Math.floor((safeTotalPoints * 4) / safeCount) / 4;
   let remQuarterUnits = Math.round(safeTotalPoints * 4) - Math.round(basePts * 4) * safeCount;
@@ -568,7 +667,7 @@ Trả về JSON hợp lệ theo mẫu:
   return {
     plan: {
       title:
-        (rawPlan?.title || params.title || `Đề luyện thi ${params.level} môn Toán`).trim(),
+        (rawPlan?.title || params.title || `Đề luyện thi ${params.level} môn ${resolvedSubject}`).trim(),
       description:
         (rawPlan?.description || `${params.level} · ${safeCount} câu Tự luận · Thang điểm ${safeTotalPoints}`).trim(),
       total_points: safeTotalPoints,
@@ -580,10 +679,12 @@ Trả về JSON hợp lệ theo mẫu:
 }
 
 /**
- * Biên soạn DUY NHẤT 01 câu Tự luận HSG bằng Gemini 2.5 Pro + công cụ Python codeExecution.
+ * Biên soạn DUY NHẤT 01 câu Tự luận HSG theo Môn học (bật Python codeExecution cho KHTN/Tin;
+ * dùng suy luận Rubric chuyên sâu không chạy code cho Ngữ văn / Tiếng Anh / Sử / Địa / GDKT&PL).
  */
 export async function generateSingleHsgQuestionWithPythonGemini(params: {
   examTitle: string;
+  subject?: string;
   level: HsgExamLevel;
   totalPoints: number;
   questionNumber: number;
@@ -605,62 +706,78 @@ export async function generateSingleHsgQuestionWithPythonGemini(params: {
 }> {
   const qNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Math.round(Number(params.points) * 4) / 4 : 4.0;
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.topicHint || ''} ${params.topicsDescription || ''}`
+  );
+  const usesPython = subjectUsesPythonCodeExecution(resolvedSubject);
+  const domainRules = getSubjectDomainQualityRules(resolvedSubject);
+  const persona = getSubjectExpertPersona(resolvedSubject, 'hsg');
 
-  const systemInstruction = `Bạn là giáo sư trưởng ban ra đề & chấm thi Học sinh giỏi Toán (${params.level}, thang điểm ${params.totalPoints}).
-
-NHIỆM VỤ: Biên soạn DUY NHẤT 01 câu Tự luận HSG chất lượng cao cho Câu số ${qNum}/${params.totalQuestions} (${targetPoints} điểm) theo đúng chuyên đề yêu cầu.
-
-BẮT BUỘC DÙNG CÔNG CỤ THỰC THI MÃ PYTHON (codeExecution) ĐỂ KIỂM CHỨNG 100%:
-- Trước khi chốt đề bài và lời giải, hãy TỰ VIẾT VÀ CHẠY CODE PYTHON (có thể dùng \`sympy\`, \`math\`, \`fractions\`, \`itertools\`) để:
-  1. Thiết kế số liệu/tham số chuẩn xác, đẹp, có nghiệm/cực trị chặt chẽ;
-  2. Giải độc lập bài toán, kiểm tra tất cả nghiệm, điều kiện xác định và điểm rơi dấu bằng ("=");
-  3. Thay ngược kết quả vào giả thiết ban đầu để xác nhận chính xác tuyệt đối 100%.
-
-QUY CHUẨN LỜI GIẢI & THANG ĐIỂM HSG (KHÔNG ĐƯỢC VIẾT CHUNG CHUNG):
-- Lời giải trong trường \`solution\` PHẢI chặt chẽ từng bước: nêu rõ Điều kiện xác định, từng biến đổi đại số/hình học/giải tích trung gian, chứng minh dấu "=" xảy ra tại giá trị nào (với BĐT/cực trị), và kết thúc bằng dòng in đậm \`**Vậy ...**\`.
-- Thang điểm \`rubric\` PHẢI chia chi tiết từng ý nhỏ tới bước \`0.25 điểm\` và tổng các bước bằng CHÍNH XÁC \`${targetPoints}\`.
-- Đề bài \`question_text\` bọc công thức Toán trong \`$...$\` hoặc \`$$...$$\`, KHÔNG ghi tiền tố \`Câu ${qNum}:\`.
-${VIETNAMESE_LIMIT_SUM_LATEX_RULE}
-- ${VISUAL_JSON_SCHEMA_NOTE}
-- Nếu đây là câu Hình học không gian/Hình học phẳng hoặc Khảo sát/Đồ thị cần hình minh họa, BẮT BUỘC điền \`svg_code\` (thuần SVG \`viewBox="0 0 320 240"\`, nền trắng không viền ngoài, nét thấy \`1.5px #0f172a\`, nét khuất \`stroke-dasharray="4,3" #475569\`, góc vuông \`8x8\`, chấm đỉnh \`r="2"\`, nhãn đỉnh \`Times New Roman 14px\` in nghiêng đặt ngoài đỉnh \`12px\`, không dùng \`<foreignObject>\`) hoặc \`function_graph\` / \`variation_table\`. Nếu không cần hình -> để \`null\`.
-
-ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (ẨN CODE PYTHON KHỎI KẾT QUẢ CUỐI):
-Sau khi chạy Python xong, hãy bọc DUY NHẤT JSON kết quả cuối cùng trong cặp thẻ <FINAL_SOLUTION> và </FINAL_SOLUTION>. Không đặt code Python bên trong cặp thẻ này và nhớ escape hai dấu gạch chéo ngược JSON (\\\\frac, \\\\sqrt, \\\\mathbb{R}...).
-<FINAL_SOLUTION>
-{
+  const jsonTemplate = `{
   "question_number": ${qNum},
   "points": ${targetPoints},
   "cognitive_level": "${qNum === 1 ? 'VD' : 'VDC'}",
   "question_text": "...",
+  "shared_passage_id": null,
+  "shared_passage_title": null,
+  "shared_passage": null,
   "variation_table": null,
   "function_graph": null,
   "svg_code": null,
-  "solution": "Lời giải chi tiết từng bước...\\n\\n**Vậy ...**",
+  "solution": "Lời giải chi tiết từng bước / dàn ý chuẩn mực...\\n\\n**Vậy ...**",
   "rubric": [
-    { "step": "Bước 1", "description": "Nêu ĐKXĐ và thiết lập phương trình/bất đẳng thức", "points": 0.5 },
-    { "step": "Bước 2", "description": "Biến đổi trung gian và đánh giá", "points": 0.5 }
+    { "step": "Bước 1", "description": "Tiêu chí / nội dung bước chấm chi tiết", "points": 0.5 },
+    { "step": "Bước 2", "description": "Triển khai / phân tích / biến đổi trung gian", "points": 0.5 }
   ]
-}
-</FINAL_SOLUTION>`;
+}`;
 
   const userPrompt = [
     `ĐỀ THI: ${params.examTitle} (${params.level} · Tổng ${params.totalPoints} điểm)`,
+    `MÔN HỌC: ${resolvedSubject}`,
     `CÂU CẦN BIÊN SOẠN: Câu ${qNum}/${params.totalQuestions} (${targetPoints} điểm)`,
-    `CHUYÊN ĐỀ / DẠNG TOÁN: ${params.topicHint}`,
+    `CHUYÊN ĐỀ / CHỦ ĐỀ: ${params.topicHint}`,
     params.difficultyNote ? `YÊU CẦU PHÂN HÓA: ${params.difficultyNote}` : '',
     params.needsFigure
       ? 'LƯU Ý HÌNH VẼ: Nên kèm hình vẽ minh họa chuẩn nét (`svg_code` hoặc `function_graph` / `variation_table`) phù hợp với bài toán.'
       : '',
     params.topicsDescription ? `BỐI CẢNH ĐỀ TỪ GIÁO VIÊN: ${params.topicsDescription}` : '',
     params.avoidTopics && params.avoidTopics.length > 0
-      ? `TRÁNH TRÙNG DẠNG/SỐ LIỆU VỚI CÁC CÂU ĐÃ TẠO:\n- ${params.avoidTopics.join('\n- ')}`
+      ? `TRÁNH TRÙNG NỘI DUNG / SỐ LIỆU VỚI CÁC CÂU ĐÃ TẠO:\n- ${params.avoidTopics.join('\n- ')}`
       : '',
   ]
     .filter(Boolean)
     .join('\n\n');
 
-  const { data: rawQ, modelUsed, usedPythonTool } =
-    await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
+  let rawQ: Record<string, unknown>;
+  let modelUsed: string;
+  let usedPythonTool = false;
+
+  if (usesPython) {
+    const systemInstruction = `Bạn là ${persona} (${params.level}, thang điểm ${params.totalPoints}).
+
+MÔN HỌC: ${resolvedSubject}
+NHIỆM VỤ: Biên soạn DUY NHẤT 01 câu Tự luận HSG chất lượng cao cho Câu số ${qNum}/${params.totalQuestions} (${targetPoints} điểm) theo đúng chuyên đề yêu cầu.
+
+BẮT BUỘC DÙNG CÔNG CỤ THỰC THI MÃ PYTHON (codeExecution) ĐỂ KIỂM CHỨNG 100%:
+- Trước khi chốt đề bài và lời giải, hãy TỰ VIẾT VÀ CHẠY CODE PYTHON (\`sympy\`, \`math\`, \`fractions\`, \`itertools\`) để thiết kế số liệu chuẩn xác, giải độc lập bài toán/cân bằng phản ứng/kiểm tra công thức và thay ngược kết quả vào giả thiết ban đầu để xác nhận đúng tuyệt đối 100%.
+
+${domainRules}
+
+QUY CHUẨN LỜI GIẢI & THANG ĐIỂM HSG (KHÔNG ĐƯỢC VIẾT CHUNG CHUNG):
+- \`solution\`: lập luận chặt chẽ từng bước không bỏ bước, kết thúc bằng dòng in đậm \`**Vậy ...**\`.
+- \`rubric\`: chia chi tiết từng ý nhỏ tới bước \`0.25 điểm\` và tổng các bước bằng CHÍNH XÁC \`${targetPoints}\`.
+- \`question_text\`: bọc công thức Toán/Lý trong \`$...$\` hoặc \`$$...$$\`, Hóa học trong \`$\\\\ce{...}$\`, KHÔNG ghi tiền tố \`Câu ${qNum}:\`.
+${VIETNAMESE_LIMIT_SUM_LATEX_RULE}
+- ${VISUAL_JSON_SCHEMA_NOTE}
+
+ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (ẨN CODE PYTHON KHỎI KẾT QUẢ CUỐI):
+Sau khi chạy Python xong, hãy bọc DUY NHẤT JSON kết quả cuối cùng trong cặp thẻ <FINAL_SOLUTION> và </FINAL_SOLUTION>. Không đặt code Python bên trong cặp thẻ này và nhớ escape hai dấu gạch chéo ngược JSON (\\\\frac, \\\\ce, \\\\sqrt...).
+<FINAL_SOLUTION>
+${jsonTemplate}
+</FINAL_SOLUTION>`;
+
+    const execResult = await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
       teacherId: params.teacherId,
       apiKey: params.apiKey,
       apiKeys: params.apiKeys,
@@ -670,6 +787,42 @@ Sau khi chạy Python xong, hãy bọc DUY NHẤT JSON kết quả cuối cùng 
       temperature: 0.05,
       totalBudgetMs: 54_000,
     });
+    rawQ = execResult.data;
+    modelUsed = execResult.modelUsed;
+    usedPythonTool = execResult.usedPythonTool;
+  } else {
+    const systemInstruction = `Bạn là ${persona} (${params.level}, thang điểm ${params.totalPoints}).
+
+MÔN HỌC: ${resolvedSubject}
+NHIỆM VỤ: Biên soạn DUY NHẤT 01 câu Tự luận HSG chất lượng cao cho Câu số ${qNum}/${params.totalQuestions} (${targetPoints} điểm) theo đúng chuyên đề yêu cầu.
+
+${domainRules}
+
+${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
+
+${VISUAL_JSON_SCHEMA_NOTE}
+- Thang điểm \`rubric\` PHẢI chia chi tiết từng tiêu chí nhỏ đến \`0.25\` hoặc \`0.5\` điểm có tổng bằng CHÍNH XÁC \`${targetPoints}\`.
+- KHÔNG ghi tiền tố \`Câu ${qNum}:\` vào đầu \`question_text\`.
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU (KHÔNG BỌC MARKDOWN):
+${jsonTemplate}`;
+
+    const deepResult = await generateStructuredJsonWithFallback<Record<string, unknown>>({
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+      parts: [{ text: userPrompt }],
+      systemInstruction,
+      modelChain: GEMINI_DEEP_REASONING_CHAIN,
+      temperature: 0.25,
+      firstChunkTimeoutMs: 22_000,
+      totalBudgetMs: 54_000,
+    });
+    rawQ = deepResult.data;
+    modelUsed = deepResult.modelUsed;
+    usedPythonTool = false;
+  }
 
   const promptRaw =
     typeof rawQ.question_text === 'string' && rawQ.question_text.trim()
@@ -690,6 +843,7 @@ Sau khi chạy Python xong, hãy bọc DUY NHẤT JSON kết quả cuối cùng 
     {
       title: params.examTitle,
       description: '',
+      subject: resolvedSubject,
       multiple_choice: [],
       true_false: [],
       short_answer: [],
@@ -699,6 +853,15 @@ Sau khi chạy Python xong, hãy bọc DUY NHẤT JSON kết quả cuối cùng 
           points: targetPoints,
           cognitive_level: rawQ.cognitive_level === 'VD' ? 'VD' : 'VDC',
           prompt: promptRaw,
+          ...(typeof rawQ.shared_passage_id === 'string' && rawQ.shared_passage_id.trim()
+            ? { shared_passage_id: rawQ.shared_passage_id.trim() }
+            : {}),
+          ...(typeof rawQ.shared_passage_title === 'string' && rawQ.shared_passage_title.trim()
+            ? { shared_passage_title: rawQ.shared_passage_title.trim() }
+            : {}),
+          ...(typeof rawQ.shared_passage === 'string' && rawQ.shared_passage.trim()
+            ? { shared_passage: rawQ.shared_passage.trim() }
+            : {}),
           ...(svgCode ? { figure_svg: svgCode } : {}),
           ...(rawQ.variation_table && typeof rawQ.variation_table === 'object'
             ? { variation_table: rawQ.variation_table as ParsedExamData['essay'][number]['variation_table'] }
@@ -711,7 +874,8 @@ Sau khi chạy Python xong, hãy bọc DUY NHẤT JSON kết quả cuối cùng 
         },
       ],
     },
-    params.examTitle
+    params.examTitle,
+    resolvedSubject
   );
 
   const item = normalized.essay[0];
@@ -771,11 +935,13 @@ function getHsgSolveJsonTemplate(part: ExamMatrixPartKey, targetPoints: number):
 }
 
 /**
- * Giải chuyên sâu 01 câu hỏi (cho cả nút "Giải lại chuyên sâu (Pro)" và luồng cuốn chiếu giải đề trắng HSG)
- * bằng Gemini 2.5 Pro + công cụ Python codeExecution + van điều áp 429/503.
+ * Giải chuyên sâu 01 câu hỏi (cho nút "Giải lại chuyên sâu" & giải đề HSG) thích ứng theo Môn học:
+ * - Nhóm KHTN & Tin: dùng Gemini Pro/Flash + Python codeExecution.
+ * - Nhóm Ngữ văn / Tiếng Anh / Sử / Địa / GDKT&PL: dùng chuỗi Deep Reasoning không chạy Python.
  */
 export async function solveHsgQuestionWithPythonGemini(params: {
   part: ExamMatrixPartKey;
+  subject?: string;
   questionNumber: number;
   points: number;
   examTitle: string;
@@ -795,32 +961,25 @@ export async function solveHsgQuestionWithPythonGemini(params: {
   const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const q = params.question;
-
-  const systemInstruction = `Bạn là giáo sư chuyên gia giải đề Toán Học sinh giỏi (HSG) & Vận dụng cao THPT Việt Nam.
-
-NHIỆM VỤ: Giải ĐỘC LẬP & CHUYÊN SÂU từ đầu câu hỏi dưới đây (Câu số ${targetNum}, ${targetPoints} điểm, thuộc ${EXAM_PART_NAME_MAP[params.part]}), giữ nguyên 100% nội dung đề bài gốc.
-
-BẮT BUỘC SỬ DỤNG CÔNG CỤ THỰC THI MÃ PYTHON (codeExecution):
-- Hãy tự viết và chạy code Python (\`sympy\`, \`math\`, \`fractions\`, \`itertools\`) để giải phương trình, tìm GTLN/GTNN, tính tích phân/xác suất/số học, kiểm tra điều kiện xác định, xét dấu "=" và THAY NGƯỢC kết quả vào giả thiết đề bài để kiểm chứng chính xác 100% trước khi xuất đáp án.
-- TUYỆT ĐỐI không tin vào đáp án cũ đang có sẵn trên câu hỏi (nếu có).
-
-${EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}
-- Nếu là Tự luận (essay): trình bày đầy đủ mọi bước lập luận chặt chẽ không bỏ bước, nêu rõ điều kiện xác định, chỉ rõ dấu "=" xảy ra khi nào, chia thang điểm \`rubric\` chi tiết tới \`0.25 điểm\` có tổng bằng ĐÚNG \`${targetPoints}\`, và in đậm dòng kết luận \`**Vậy ...**\` ở cuối \`solution\`.
-- Bọc công thức Toán trong \`$...$\` hoặc \`$$...$$\`, escape 2 backslash trong JSON (\\\\frac, \\\\sqrt...).
-${VIETNAMESE_LIMIT_SUM_LATEX_RULE}
-
-ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (CHỈ TRẢ VỀ JSON SẠCH TRONG THẺ <FINAL_SOLUTION>, ẨN HOÀN TOÀN CODE PYTHON):
-<FINAL_SOLUTION>
-${getHsgSolveJsonTemplate(params.part, targetPoints)}
-</FINAL_SOLUTION>`;
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${q.prompt || ''}`
+  );
+  const usesPython = subjectUsesPythonCodeExecution(resolvedSubject);
+  const persona = getSubjectExpertPersona(resolvedSubject, 'hsg');
+  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, false);
+  const jsonTemplate = getHsgSolveJsonTemplate(params.part, targetPoints);
 
   const promptDetails = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
-    `CÂU CẦN GIẢI CHUYÊN SÂU BẰNG PYTHON (Câu ${targetNum} · ${targetPoints} điểm · ${EXAM_PART_NAME_MAP[params.part]}):`,
+    `MÔN HỌC: ${resolvedSubject}`,
+    `CÂU CẦN GIẢI CHUYÊN SÂU (Câu ${targetNum} · ${targetPoints} điểm · ${EXAM_PART_NAME_MAP[params.part]}):`,
     JSON.stringify(
       {
         question_number: targetNum,
         points: targetPoints,
+        ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+        ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
         prompt: q.prompt,
         ...(q.options ? { options: q.options } : {}),
         ...(q.statements
@@ -837,8 +996,31 @@ ${getHsgSolveJsonTemplate(params.part, targetPoints)}
     ...(params.extraParts || []),
   ];
 
-  const { data: rawSolved, modelUsed, usedPythonTool } =
-    await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
+  let rawSolved: Record<string, unknown>;
+  let modelUsed: string;
+  let usedPythonTool = false;
+
+  if (usesPython) {
+    const systemInstruction = `Bạn là ${persona}.
+
+MÔN HỌC: ${resolvedSubject}
+NHIỆM VỤ: Giải ĐỘC LẬP & CHUYÊN SÂU từ đầu câu hỏi dưới đây (Câu số ${targetNum}, ${targetPoints} điểm, thuộc ${EXAM_PART_NAME_MAP[params.part]}), giữ nguyên 100% nội dung đề bài gốc.
+
+BẮT BUỘC SỬ DỤNG CÔNG CỤ THỰC THI MÃ PYTHON (codeExecution):
+- Hãy tự viết và chạy code Python (\`sympy\`, \`math\`, \`fractions\`, \`itertools\`) để giải phương trình, kiểm tra cân bằng/tính toán, kiểm tra điều kiện và THAY NGƯỢC kết quả vào giả thiết đề bài để kiểm chứng chính xác 100% trước khi xuất đáp án.
+- TUYỆT ĐỐI không tin vào đáp án cũ đang có sẵn trên câu hỏi (nếu có).
+
+${solutionRules}
+- Nếu là Tự luận (essay): trình bày đầy đủ mọi bước lập luận chặt chẽ không bỏ bước, chia thang điểm \`rubric\` chi tiết tới \`0.25 điểm\` có tổng bằng ĐÚNG \`${targetPoints}\`, và in đậm dòng kết luận \`**Vậy ...**\` ở cuối \`solution\`.
+- Bọc công thức Toán/Lý trong \`$...$\` hoặc \`$$...$$\`, Hóa học trong \`$\\\\ce{...}$\`, escape 2 backslash trong JSON (\\\\frac, \\\\ce, \\\\sqrt...).
+${VIETNAMESE_LIMIT_SUM_LATEX_RULE}
+
+ĐỊNH DẠNG ĐẦU RA BẮT BUỘC (CHỈ TRẢ VỀ JSON SẠCH TRONG THẺ <FINAL_SOLUTION>, ẨN HOÀN TOÀN CODE PYTHON):
+<FINAL_SOLUTION>
+${jsonTemplate}
+</FINAL_SOLUTION>`;
+
+    const execResult = await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
       teacherId: params.teacherId,
       apiKey: params.apiKey,
       apiKeys: params.apiKeys,
@@ -848,6 +1030,39 @@ ${getHsgSolveJsonTemplate(params.part, targetPoints)}
       temperature: 0.05,
       totalBudgetMs: 54_000,
     });
+    rawSolved = execResult.data;
+    modelUsed = execResult.modelUsed;
+    usedPythonTool = execResult.usedPythonTool;
+  } else {
+    const systemInstruction = `Bạn là ${persona}.
+
+MÔN HỌC: ${resolvedSubject}
+NHIỆM VỤ: Giải ĐỘC LẬP & CHUYÊN SÂU từ đầu câu hỏi dưới đây (Câu số ${targetNum}, ${targetPoints} điểm, thuộc ${EXAM_PART_NAME_MAP[params.part]}), giữ nguyên 100% nội dung đề bài gốc.
+
+${getSubjectDomainQualityRules(resolvedSubject)}
+
+${solutionRules}
+- Nếu là Tự luận (essay): trình bày đáp án/dàn ý chuẩn mực chi tiết, chia thang điểm \`rubric\` chi tiết bậc \`0.25 - 0.5 điểm\` có tổng bằng ĐÚNG \`${targetPoints}\`.
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU (KHÔNG BỌC MARKDOWN):
+${jsonTemplate}`;
+
+    const deepResult = await generateStructuredJsonWithFallback<Record<string, unknown>>({
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+      parts: requestParts,
+      systemInstruction,
+      modelChain: GEMINI_DEEP_REASONING_CHAIN,
+      temperature: 0.2,
+      firstChunkTimeoutMs: 22_000,
+      totalBudgetMs: 54_000,
+    });
+    rawSolved = deepResult.data;
+    modelUsed = deepResult.modelUsed;
+    usedPythonTool = false;
+  }
 
   const stepSolution =
     typeof rawSolved?.step_by_step_solution === 'string'
@@ -857,6 +1072,7 @@ ${getHsgSolveJsonTemplate(params.part, targetPoints)}
   const partialRaw: ParsedExamData = {
     title: params.examTitle,
     description: params.examDescription,
+    subject: resolvedSubject,
     multiple_choice: [],
     true_false: [],
     short_answer: [],
@@ -956,7 +1172,7 @@ ${getHsgSolveJsonTemplate(params.part, targetPoints)}
     ];
   }
 
-  const normalized = normalizeParsedExam(partialRaw, params.examTitle);
+  const normalized = normalizeParsedExam(partialRaw, params.examTitle, resolvedSubject);
   const solvedItem = normalized[params.part]?.[0];
   if (!solvedItem) {
     throw new GeminiApiError(
@@ -968,6 +1184,9 @@ ${getHsgSolveJsonTemplate(params.part, targetPoints)}
   const preservedItem = {
     ...solvedItem,
     prompt: q.prompt,
+    ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
+    ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+    ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
     ...(params.part === 'multiple_choice' && q.options
       ? {
           options: (['A', 'B', 'C', 'D'] as const).map((label, idx) => {

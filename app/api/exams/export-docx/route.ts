@@ -56,6 +56,9 @@ function normalizeIncomingParsedExam(raw: unknown): ParsedExamData | null {
   return {
     title: typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : 'Đề kiểm tra',
     description: typeof obj.description === 'string' ? obj.description : '',
+    ...(typeof obj.subject === 'string' && obj.subject.trim()
+      ? { subject: obj.subject.trim() }
+      : {}),
     multiple_choice: Array.isArray(obj.multiple_choice) ? obj.multiple_choice : [],
     true_false: Array.isArray(obj.true_false) ? obj.true_false : [],
     short_answer: Array.isArray(obj.short_answer) ? obj.short_answer : [],

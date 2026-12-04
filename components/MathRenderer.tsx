@@ -2,6 +2,7 @@
 
 import React, { useMemo, useState } from 'react';
 import katex from 'katex';
+import 'katex/contrib/mhchem';
 import { ZoomIn } from 'lucide-react';
 import { FigureLightboxModal } from './QuestionFigure';
 import {
@@ -91,7 +92,9 @@ function renderTextWithFormatting(text: string, keyPrefix: string): React.ReactN
   const nodes: React.ReactNode[] = [];
 
   lines.forEach((line, lineIdx) => {
-    const segmentParts = line.split(/(<img\b[^>]*\/?>|\*\*[^*]+\*\*)/gi);
+    const segmentParts = line.split(
+      /(<img\b[^>]*\/?>|<u>[\s\S]*?<\/u>|\*\*[^*]+\*\*)/gi
+    );
     segmentParts.forEach((part, partIdx) => {
       if (/^<img\b/i.test(part)) {
         const srcMatch = part.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
@@ -109,6 +112,18 @@ function renderTextWithFormatting(text: string, keyPrefix: string): React.ReactN
             />
           );
         }
+        return;
+      }
+
+      if (/^<u>[\s\S]*<\/u>$/i.test(part)) {
+        nodes.push(
+          <u
+            key={`${keyPrefix}-u-${lineIdx}-${partIdx}`}
+            className="underline decoration-2 underline-offset-2 font-medium"
+          >
+            {part.slice(3, -4)}
+          </u>
+        );
         return;
       }
 

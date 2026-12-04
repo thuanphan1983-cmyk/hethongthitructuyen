@@ -331,6 +331,9 @@ export function SimilarExamModal({
             : {
                 title: targetTitle,
                 description: sourceParsed?.description || '',
+                ...(sourceExam.subject || sourceParsed?.subject
+                  ? { subject: sourceExam.subject || sourceParsed?.subject }
+                  : {}),
                 multiple_choice: [],
                 true_false: [],
                 short_answer: [],
@@ -369,6 +372,9 @@ export function SimilarExamModal({
               signal: controller.signal,
               body: JSON.stringify({
                 part: job.part,
+                ...(sourceExam.subject || sourceParsed?.subject
+                  ? { subject: sourceExam.subject || sourceParsed?.subject }
+                  : {}),
                 variationMode: initialCp.variationMode,
                 variantIndex: vIdx + 1,
                 totalVariants: initialCp.variantCount,
@@ -485,6 +491,9 @@ export function SimilarExamModal({
         currentExam = {
           title: initialCp.targetTitles[vIdx + 1] || targetTitle,
           description: sourceParsed?.description || '',
+          ...(sourceExam.subject || sourceParsed?.subject
+            ? { subject: sourceExam.subject || sourceParsed?.subject }
+            : {}),
           multiple_choice: [],
           true_false: [],
           short_answer: [],

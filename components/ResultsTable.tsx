@@ -42,6 +42,7 @@ import {
   isDailyQuotaExhaustedError,
   sanitizeFriendlyErrorMessage,
 } from '@/lib/geminiError';
+import { normalizeExamSubject } from '@/lib/subjects';
 import type {
   ClassRecord,
   EssayQuestionGrade,
@@ -61,7 +62,7 @@ async function postGradeEssayRequest<T>(body: Record<string, unknown>): Promise<
   if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) {
     headers['x-gemini-api-key'] = body.geminiApiKey.trim();
   }
-  const response = await fetch('/api/grade-essay', {
+  const response = await fetch('/api/submissions/grade-essay', {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -364,6 +365,12 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         rubric,
         maxScore,
         imageUrls: imgs,
+        subject: normalizeExamSubject(
+          exam?.subject,
+          `${exam?.title || ''} ${exam?.description || ''}`
+        ),
+        examTitle: exam?.title || '',
+        examDescription: exam?.description || '',
         ...(geminiApiKey ? { geminiApiKey } : {}),
       });
 

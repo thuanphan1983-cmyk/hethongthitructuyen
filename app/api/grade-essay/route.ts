@@ -75,6 +75,7 @@ interface DirectEssayItemRequest {
   questionId: string;
   questionNumber?: number;
   questionPrompt: string;
+  subject?: string;
   solution?: string;
   rubric?: EssayRubricStep[];
   maxScore?: number;
@@ -86,6 +87,9 @@ interface DirectGradeRequest {
   questionId?: string;
   questionNumber?: number;
   questionPrompt?: string;
+  subject?: string;
+  examTitle?: string;
+  examDescription?: string;
   solution?: string;
   rubric?: EssayRubricStep[];
   maxScore?: number;
@@ -158,6 +162,9 @@ export async function POST(request: NextRequest) {
 
       let submission: SubmissionRecord | null = null;
       let questions: ExamQuestionRecord[] = [];
+      let cloudExamSubject = '';
+      let cloudExamTitle = '';
+      let cloudExamDescription = '';
 
       if (supabase) {
         const { data: submissionData, error: subError } = await supabase
@@ -182,16 +189,24 @@ export async function POST(request: NextRequest) {
           );
         }
 
-        const { data: questionsData, error: qError } = await supabase
-          .from('exam_questions')
-          .select('*')
-          .eq('exam_id', examId)
-          .order('question_number', { ascending: true });
+        const [{ data: questionsData, error: qError }, { data: examMetaRow }] = await Promise.all([
+          supabase
+            .from('exam_questions')
+            .select('*')
+            .eq('exam_id', examId)
+            .order('question_number', { ascending: true }),
+          supabase.from('exams').select('*').eq('id', examId).maybeSingle(),
+        ]);
 
         if (qError) {
           return NextResponse.json({ error: qError.message }, { status: 500 });
         }
         questions = (questionsData || []) as ExamQuestionRecord[];
+        const examObj = examMetaRow as { subject?: unknown; title?: unknown; description?: unknown } | null;
+        cloudExamSubject = typeof examObj?.subject === 'string' ? examObj.subject.trim() : '';
+        cloudExamTitle = typeof examObj?.title === 'string' ? examObj.title.trim() : '';
+        cloudExamDescription =
+          typeof examObj?.description === 'string' ? examObj.description.trim() : '';
       } else if (isNeonConfigured()) {
         submission = await getSubmissionWithDetailsNeon(body.submissionId);
         if (!submission) {
@@ -218,6 +233,11 @@ export async function POST(request: NextRequest) {
           );
         }
         questions = await listExamQuestionsNeon(examId);
+        const neonExam = submission.exam_assignments?.exams;
+        cloudExamSubject = typeof neonExam?.subject === 'string' ? neonExam.subject.trim() : '';
+        cloudExamTitle = typeof neonExam?.title === 'string' ? neonExam.title.trim() : '';
+        cloudExamDescription =
+          typeof neonExam?.description === 'string' ? neonExam.description.trim() : '';
       } else {
         return NextResponse.json(
           { error: 'Chưa cấu hình cơ sở dữ liệu Cloud để truy vấn bài nộp.' },
@@ -296,6 +316,18 @@ export async function POST(request: NextRequest) {
           questionId: eq.id,
           questionNumber: eq.question_number,
           questionPrompt: eq.content?.prompt || '',
+          subject:
+            (typeof body.subject === 'string' && body.subject.trim()) ||
+            cloudExamSubject ||
+            undefined,
+          examTitle:
+            (typeof body.examTitle === 'string' && body.examTitle.trim()) ||
+            cloudExamTitle ||
+            undefined,
+          examDescription:
+            (typeof body.examDescription === 'string' && body.examDescription.trim()) ||
+            cloudExamDescription ||
+            undefined,
           solution: eq.answer?.solution || '',
           rubric,
           maxScore,
@@ -380,6 +412,18 @@ export async function POST(request: NextRequest) {
           questionId: item.questionId,
           questionNumber: Number(item.questionNumber) || idx + 1,
           questionPrompt: item.questionPrompt || '',
+          subject:
+            (typeof item.subject === 'string' && item.subject.trim()) ||
+            (typeof body.subject === 'string' && body.subject.trim()) ||
+            undefined,
+          examTitle:
+            typeof body.examTitle === 'string' && body.examTitle.trim()
+              ? body.examTitle.trim()
+              : undefined,
+          examDescription:
+            typeof body.examDescription === 'string' && body.examDescription.trim()
+              ? body.examDescription.trim()
+              : undefined,
           solution: item.solution || '',
           rubric,
           maxScore,
@@ -430,6 +474,18 @@ export async function POST(request: NextRequest) {
       questionId: singleQId,
       questionNumber: Number(body.questionNumber) || 1,
       questionPrompt: body.questionPrompt,
+      subject:
+        typeof body.subject === 'string' && body.subject.trim()
+          ? body.subject.trim()
+          : undefined,
+      examTitle:
+        typeof body.examTitle === 'string' && body.examTitle.trim()
+          ? body.examTitle.trim()
+          : undefined,
+      examDescription:
+        typeof body.examDescription === 'string' && body.examDescription.trim()
+          ? body.examDescription.trim()
+          : undefined,
       solution: body.solution || '',
       rubric,
       maxScore,
