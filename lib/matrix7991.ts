@@ -1439,12 +1439,24 @@ export function normalizeMatrix7991Document(raw: Partial<Matrix7991Document>): M
 
 export const PREFILLED_MATRIX_7991_STORAGE_KEY = 'exam_system_prefilled_matrix_7991_v1';
 
+export interface MatrixQuestionSpecSlot {
+  code: string;
+  questionNumber: number;
+  cognitiveLevel: CognitiveLevel;
+  points: number;
+  chapterName: string;
+  unitName: string;
+  yccd: string;
+  tfLevelBreakdown?: string;
+}
+
 export interface SerializedMatrix7991SectionPlan {
   part: QuestionPart;
   count: number;
   points_per_question: number;
   level_slots: CognitiveLevel[];
   section_instruction: string;
+  question_slots?: MatrixQuestionSpecSlot[];
 }
 
 export interface SerializedMatrix7991BridgePayload {
@@ -1480,11 +1492,41 @@ export function serializeMatrix7991ForExamCreation(
   const saSlots: CognitiveLevel[] = [];
   const esSlots: CognitiveLevel[] = [];
 
+  const mcQuestionSlots: MatrixQuestionSpecSlot[] = [];
+  const tfCommandItems: Array<{
+    level: CognitiveLevel;
+    levelLabel: string;
+    chapterName: string;
+    unitName: string;
+    yccd: string;
+  }> = [];
+  const saQuestionSlots: MatrixQuestionSpecSlot[] = [];
+  const esQuestionSlots: MatrixQuestionSpecSlot[] = [];
+
   const mcInstructions: string[] = [];
   const tfInstructions: string[] = [];
   const saInstructions: string[] = [];
   const esInstructions: string[] = [];
   const fullSpecLines: string[] = [];
+
+  const splitEssayPoints = (totalPts: number, count: number): number[] => {
+    if (count <= 0) return [];
+    if (count === 1) return [round2(totalPts)];
+    const step = 0.25;
+    const rawUnit = Math.floor((totalPts / count) / step) * step;
+    const out: number[] = [];
+    let rem = round2(totalPts);
+    for (let i = 0; i < count; i += 1) {
+      if (i === count - 1) {
+        out.push(Math.max(0, round2(rem)));
+      } else {
+        const val = Math.min(rem, Math.max(step, round2(rawUnit)));
+        out.push(val);
+        rem = round2(rem - val);
+      }
+    }
+    return out;
+  };
 
   const formatUnitSpecYccd = (u: Matrix7991UnitRow, c: MatrixCognitiveCounts): string =>
     [
@@ -1515,13 +1557,38 @@ export function serializeMatrix7991ForExamCreation(
         );
       }
 
-      if (doc.enabledFormats.mc) {
-        for (let i = 0; i < u.mc.biet; i += 1) mcSlots.push('NB');
-        for (let i = 0; i < u.mc.hieu; i += 1) mcSlots.push('TH');
-        for (let i = 0; i < u.mc.vandung; i += 1) mcSlots.push('VD');
+      const pushStandardSlots = (
+        targetArr: MatrixQuestionSpecSlot[],
+        targetLevels: CognitiveLevel[],
+        prefix: string,
+        counts: MatrixCognitiveCounts,
+        pts: number
+      ) => {
+        const pushLvl = (lvlCount: number, cog: CognitiveLevel, yccd: string) => {
+          for (let i = 0; i < lvlCount; i += 1) {
+            targetLevels.push(cog);
+            const qNum = targetArr.length + 1;
+            targetArr.push({
+              code: `${prefix}${qNum}`,
+              questionNumber: qNum,
+              cognitiveLevel: cog,
+              points: pts,
+              chapterName: ch.chapterName,
+              unitName: u.unitName,
+              yccd: yccd || u.unitName,
+            });
+          }
+        };
+        pushLvl(counts.biet, 'NB', u.spec.bietYccd);
+        pushLvl(counts.hieu, 'TH', u.spec.hieuYccd);
+        pushLvl(counts.vandung, 'VD', u.spec.vandungYccd);
         if (includeVdc) {
-          for (let i = 0; i < u.mc.vandungCao; i += 1) mcSlots.push('VDC');
+          pushLvl(counts.vandungCao, 'VDC', u.spec.vandungCaoYccd || u.spec.vandungYccd);
         }
+      };
+
+      if (doc.enabledFormats.mc) {
+        pushStandardSlots(mcQuestionSlots, mcSlots, 'TN', u.mc, doc.pointsConfig.mcPerItem);
         const tot =
           u.mc.biet + u.mc.hieu + u.mc.vandung + (includeVdc ? u.mc.vandungCao : 0);
         if (tot > 0) {
@@ -1539,6 +1606,23 @@ export function serializeMatrix7991ForExamCreation(
             vdcTf >= 2 ? 'VDC' : u.tf.vandung >= 2 ? 'VD' : u.tf.hieu >= 2 ? 'TH' : 'NB';
           const approxQ = Math.max(1, Math.round(totCmds / 4));
           for (let i = 0; i < approxQ; i += 1) tfSlots.push(avgWeight);
+          const pushTfCmds = (n: number, level: CognitiveLevel, levelLabel: string, yccd: string) => {
+            for (let i = 0; i < n; i += 1) {
+              tfCommandItems.push({
+                level,
+                levelLabel,
+                chapterName: ch.chapterName,
+                unitName: u.unitName,
+                yccd: yccd || u.unitName,
+              });
+            }
+          };
+          pushTfCmds(u.tf.biet, 'NB', 'Biết', u.spec.bietYccd);
+          pushTfCmds(u.tf.hieu, 'TH', 'Hiểu', u.spec.hieuYccd);
+          pushTfCmds(u.tf.vandung, 'VD', 'Vận dụng', u.spec.vandungYccd);
+          if (includeVdc) {
+            pushTfCmds(u.tf.vandungCao, 'VDC', 'Vận dụng cao', u.spec.vandungCaoYccd || u.spec.vandungYccd);
+          }
           tfInstructions.push(
             `- ${u.unitName}: phân bổ ${totCmds} ý/lệnh Đúng-Sai (${formatLevelCountsDesc(u.tf)}) · YCCĐ: ${formatUnitSpecYccd(u, u.tf)}`
           );
@@ -1546,12 +1630,7 @@ export function serializeMatrix7991ForExamCreation(
       }
 
       if (doc.enabledFormats.sa) {
-        for (let i = 0; i < u.sa.biet; i += 1) saSlots.push('NB');
-        for (let i = 0; i < u.sa.hieu; i += 1) saSlots.push('TH');
-        for (let i = 0; i < u.sa.vandung; i += 1) saSlots.push('VD');
-        if (includeVdc) {
-          for (let i = 0; i < u.sa.vandungCao; i += 1) saSlots.push('VDC');
-        }
+        pushStandardSlots(saQuestionSlots, saSlots, 'TLN', u.sa, doc.pointsConfig.saPerItem);
         const tot =
           u.sa.biet + u.sa.hieu + u.sa.vandung + (includeVdc ? u.sa.vandungCao : 0);
         if (tot > 0) {
@@ -1562,25 +1641,77 @@ export function serializeMatrix7991ForExamCreation(
       }
 
       if (doc.enabledFormats.es) {
-        for (let i = 0; i < u.es.biet; i += 1) esSlots.push('NB');
-        for (let i = 0; i < u.es.hieu; i += 1) esSlots.push('TH');
-        for (let i = 0; i < u.es.vandung; i += 1) esSlots.push('VD');
-        if (includeVdc) {
-          for (let i = 0; i < u.es.vandungCao; i += 1) esSlots.push('VDC');
-        }
+        const lvlPts = uStat?.esPointsByLevel || { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 };
         const tot =
           u.es.biet + u.es.hieu + u.es.vandung + (includeVdc ? u.es.vandungCao : 0);
+        const unitEsPts = round2(
+          lvlPts.biet +
+            lvlPts.hieu +
+            lvlPts.vandung +
+            (includeVdc ? lvlPts.vandungCao : 0)
+        );
+        const surplusFromZeroCounts = round2(
+          (u.es.biet === 0 ? lvlPts.biet : 0) +
+            (u.es.hieu === 0 ? lvlPts.hieu : 0) +
+            (u.es.vandung === 0 ? lvlPts.vandung : 0) +
+            (!includeVdc || u.es.vandungCao === 0 ? lvlPts.vandungCao : 0)
+        );
+        const combinedUnitYccd = [
+          lvlPts.biet > 0 || u.es.biet > 0 ? u.spec.bietYccd : '',
+          lvlPts.hieu > 0 || u.es.hieu > 0 ? u.spec.hieuYccd : '',
+          lvlPts.vandung > 0 || u.es.vandung > 0 ? u.spec.vandungYccd : '',
+          includeVdc && (lvlPts.vandungCao > 0 || u.es.vandungCao > 0)
+            ? u.spec.vandungCaoYccd || u.spec.vandungYccd
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' | ');
+
+        const unitSlotsStartIdx = esQuestionSlots.length;
+        const pushEsLvl = (lvlCount: number, cog: CognitiveLevel, yccd: string, totalLvlPts: number) => {
+          if (lvlCount <= 0) return;
+          const ptsArr = splitEssayPoints(totalLvlPts > 0 ? totalLvlPts : lvlCount, lvlCount);
+          for (let i = 0; i < lvlCount; i += 1) {
+            esSlots.push(cog);
+            const qNum = esQuestionSlots.length + 1;
+            esQuestionSlots.push({
+              code: `TL${qNum}`,
+              questionNumber: qNum,
+              cognitiveLevel: cog,
+              points: ptsArr[i] ?? 1.0,
+              chapterName: ch.chapterName,
+              unitName: u.unitName,
+              yccd: (tot === 1 && surplusFromZeroCounts > 0 ? combinedUnitYccd : yccd) || u.unitName,
+            });
+          }
+        };
+        pushEsLvl(u.es.biet, 'NB', u.spec.bietYccd, lvlPts.biet);
+        pushEsLvl(u.es.hieu, 'TH', u.spec.hieuYccd, lvlPts.hieu);
+        pushEsLvl(u.es.vandung, 'VD', u.spec.vandungYccd, lvlPts.vandung);
+        if (includeVdc) {
+          pushEsLvl(
+            u.es.vandungCao,
+            'VDC',
+            u.spec.vandungCaoYccd || u.spec.vandungYccd,
+            lvlPts.vandungCao
+          );
+        }
+        // Bảo toàn tổng điểm Tự luận trong đơn vị KT (VD Ngữ văn gộp điểm tiêu chí B/H/VD vào 1 câu Viết 2.0đ / 4.0đ)
+        if (tot > 0 && unitEsPts > 0 && esQuestionSlots.length > unitSlotsStartIdx) {
+          const curSum = round2(
+            esQuestionSlots
+              .slice(unitSlotsStartIdx)
+              .reduce((acc, s) => acc + s.points, 0)
+          );
+          const diff = round2(unitEsPts - curSum);
+          if (Math.abs(diff) > 0.001) {
+            const lastSlot = esQuestionSlots[esQuestionSlots.length - 1];
+            lastSlot.points = Math.max(0.25, round2(lastSlot.points + diff));
+          }
+        }
         if (tot > 0) {
-          const esPts = uStat
-            ? round2(
-                uStat.esPointsByLevel.biet +
-                  uStat.esPointsByLevel.hieu +
-                  uStat.esPointsByLevel.vandung +
-                  (includeVdc ? uStat.esPointsByLevel.vandungCao : 0)
-              )
-            : 1.0;
           esInstructions.push(
-            `- ${u.unitName}: ${tot} câu/ý Tự luận (tổng ${formatVnNumber(esPts)} điểm · ${formatLevelCountsDesc(u.es)}) · YCCĐ: ${formatUnitSpecYccd(u, u.es)}`
+            `- ${u.unitName}: ${tot} câu/ý Tự luận (tổng ${formatVnNumber(unitEsPts)} điểm · ${formatLevelCountsDesc(u.es)}) · YCCĐ: ${formatUnitSpecYccd(u, u.es)}`
           );
         }
       }
@@ -1595,19 +1726,49 @@ export function serializeMatrix7991ForExamCreation(
       points_per_question: doc.pointsConfig.mcPerItem,
       level_slots: mcSlots,
       section_instruction: mcInstructions.join('\n'),
+      question_slots: mcQuestionSlots,
     });
   }
   const exactTfCount = Math.round(totals.questionsByFormat.tfQuestions);
   if (doc.enabledFormats.tf && exactTfCount > 0) {
+    const tfPtsPerQ = round2(doc.pointsConfig.tfPerCommand * 4) || 1.0;
+    const tfQuestionSlots: MatrixQuestionSpecSlot[] = [];
     const balancedTfSlots: CognitiveLevel[] = Array.from({ length: exactTfCount }, (_, idx) => {
-      return tfSlots[idx] || (idx >= exactTfCount - 1 ? 'VD' : 'TH');
+      const cmdSlice = tfCommandItems.slice(idx * 4, (idx + 1) * 4);
+      const lvl =
+        cmdSlice.some((c) => c.level === 'VDC')
+          ? 'VDC'
+          : cmdSlice.some((c) => c.level === 'VD')
+          ? 'VD'
+          : cmdSlice.some((c) => c.level === 'TH')
+          ? 'TH'
+          : tfSlots[idx] || (idx >= exactTfCount - 1 ? 'VD' : 'TH');
+      const uniqueUnits = Array.from(new Set(cmdSlice.map((c) => c.unitName))).filter(Boolean);
+      const uniqueChapters = Array.from(new Set(cmdSlice.map((c) => c.chapterName))).filter(Boolean);
+      const uniqueYccd = Array.from(new Set(cmdSlice.map((c) => c.yccd))).filter(Boolean);
+      const stmtLabels = ['a', 'b', 'c', 'd'];
+      const breakdown = cmdSlice
+        .map((c, sIdx) => `ý ${stmtLabels[sIdx] || String(sIdx + 1)}: ${c.levelLabel} (${c.unitName})`)
+        .join('; ');
+      tfQuestionSlots.push({
+        code: `ĐS${idx + 1}`,
+        questionNumber: idx + 1,
+        cognitiveLevel: lvl,
+        points: tfPtsPerQ,
+        chapterName: uniqueChapters.join(' / ') || doc.chapters[0]?.chapterName || '',
+        unitName: uniqueUnits.join(' & ') || 'Đơn vị kiến thức trọng tâm',
+        yccd: uniqueYccd.join(' | ') || '',
+        ...(breakdown ? { tfLevelBreakdown: breakdown } : {}),
+      });
+      return lvl;
     });
     sections.push({
       part: 'true_false',
       count: exactTfCount,
-      points_per_question: round2(doc.pointsConfig.tfPerCommand * 4) || 1.0,
+      points_per_question: tfPtsPerQ,
       level_slots: balancedTfSlots,
       section_instruction: tfInstructions.join('\n'),
+      question_slots: tfQuestionSlots,
     });
   }
   if (doc.enabledFormats.sa && saSlots.length > 0) {
@@ -1617,6 +1778,7 @@ export function serializeMatrix7991ForExamCreation(
       points_per_question: doc.pointsConfig.saPerItem,
       level_slots: saSlots,
       section_instruction: saInstructions.join('\n'),
+      question_slots: saQuestionSlots,
     });
   }
   if (doc.enabledFormats.es && esSlots.length > 0) {
@@ -1627,6 +1789,7 @@ export function serializeMatrix7991ForExamCreation(
         esSlots.length > 0 ? round2(totals.pointsByFormat.es / esSlots.length) : 1.0,
       level_slots: esSlots,
       section_instruction: esInstructions.join('\n'),
+      question_slots: esQuestionSlots,
     });
   }
 

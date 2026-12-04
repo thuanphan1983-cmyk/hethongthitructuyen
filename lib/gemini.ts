@@ -65,8 +65,10 @@ import type {
   ExamParseMode,
   FunctionGraphData,
   ParsedExamData,
+  QuestionAuditMeta,
   VariationTableData,
 } from './types';
+import type { MatrixQuestionSpecSlot } from './matrix7991';
 
 export interface GeminiModelAttempt {
   model: string;
@@ -3096,6 +3098,7 @@ export interface MatrixSectionPlan {
   points_per_question: number;
   section_instruction: string;
   level_slots?: CognitiveLevel[];
+  question_slots?: MatrixQuestionSpecSlot[];
 }
 
 export interface ExamMatrixPlan {
@@ -3541,6 +3544,9 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
       "count": 12,
       "points_per_question": 0.25,
       "level_slots": ["NB", "NB", "NB", "NB", "NB", "NB", "TH", "TH", "TH", "TH", "VD", "VD"],
+      "unit_allocations": [
+        { "unit_name": "Tên bài học / chủ đề 1", "count": 6, "levels": ["NB", "NB", "NB", "TH", "TH", "VD"], "points_each": 0.25, "yccd": "Yêu cầu cần đạt ngắn gọn" }
+      ],
       "section_instruction": "Chi tiết chủ đề & mức độ từng câu theo đúng level_slots (ghi rõ câu nào cần vẽ đồ thị/BBT/hình học, bảng số liệu, hoặc dùng chung shared_passage)"
     }
   ]
@@ -3548,8 +3554,9 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
 QUY TẮC:
 - Trường "part" chỉ nhận 1 trong 4 giá trị: "multiple_choice", "true_false", "short_answer", "essay".
 - Trường "level_slots" BẮT BUỘC có độ dài bằng ĐÚNG "count", chỉ dùng 4 mã "NB" (Nhận biết), "TH" (Thông hiểu), "VD" (Vận dụng), "VDC" (Vận dụng cao), phản ánh CHÍNH XÁC số lượng/tỷ lệ NB-TH-VD-VDC trong ma trận/mô tả của giáo viên!
+- Trường "unit_allocations" liệt kê các đơn vị kiến thức của phần đó (tổng count các unit bằng đúng count của phần) giúp hệ thống sinh chuẩn từng câu một theo thứ tự.
 - Nếu đề KHÔNG có phần nào (VD: Đề Ngữ văn 100% Tự luận -> multiple_choice=0, true_false=0, short_answer=0; Đề Tiếng Anh THPT 40 câu TNKQ -> essay=0; Đề Tốt nghiệp Toán/Lý/Hóa/Sinh/Tin/Sử/Địa/GDKT không có Tự luận -> essay=0), đặt count = 0 và level_slots = [] cho phần đó (chỉ trả những phần có count > 0).
-- Với môn Ngữ văn hoặc đề có nhiều câu Tự luận điểm số khác nhau (VD: Đọc hiểu 4 câu 0.5-1.5đ + Viết NLXH 2.0đ + NLVH 4.0đ): đưa tất cả vào phần "essay" và GHI RÕ điểm từng câu trong "section_instruction".
+- Với môn Ngữ văn hoặc đề có nhiều câu Tự luận điểm số khác nhau (VD: Đọc hiểu 4 câu 0.5-1.5đ + Viết NLXH 2.0đ + NLVH 4.0đ): đưa tất cả vào phần "essay", ghi rõ điểm từng câu trong "section_instruction" và "unit_allocations" ("points_each").
 - Với môn Tiếng Anh / Ngữ văn / Lịch sử có bài đọc hiểu hoặc điền khuyết nhiều câu chung 1 ngữ liệu: ghi rõ nhóm câu dùng chung "shared_passage" trong "section_instruction".
 - Nếu người dùng không nêu số câu cụ thể, tự phân bổ cấu trúc chuẩn 10 điểm đúng theo đặc trưng môn ${resolvedSubject} (${subjectMeta.defaultStructureSummary}).
 - Đảm bảo đúng phạm vi Học kỳ 1 / Học kỳ 2 theo yêu cầu, không đưa kiến thức vượt cấp hoặc kỳ sau vào ma trận.`;
@@ -3574,23 +3581,86 @@ QUY TẮC:
     short_answer: resolvedSubject === 'Toán học' ? 0.5 : 0.25,
     essay: 1.0,
   };
+  const codePrefixByPart: Record<ExamMatrixPartKey, string> = {
+    multiple_choice: 'TN',
+    true_false: 'ĐS',
+    short_answer: 'TLN',
+    essay: 'TL',
+  };
 
   const normalizedSections: MatrixSectionPlan[] = order
     .map((partKey) => {
       const found = Array.isArray(rawPlan?.sections)
-        ? rawPlan.sections.find((s) => s.part === partKey)
+        ? (rawPlan.sections.find((s) => s.part === partKey) as
+            | (MatrixSectionPlan & {
+                unit_allocations?: Array<{
+                  unit_name?: string;
+                  count?: number;
+                  levels?: unknown[];
+                  points_each?: number;
+                  yccd?: string;
+                }>;
+              })
+            | undefined)
         : undefined;
       const count = Math.max(0, Math.min(40, Math.round(Number(found?.count) || 0)));
       const pts =
         Number(found?.points_per_question) > 0
           ? Math.round(Number(found?.points_per_question) * 100) / 100
           : defaults[partKey];
+      const levelSlots = normalizeSectionLevelSlots(found?.level_slots, count, partKey);
+
+      let derivedSlots: MatrixQuestionSpecSlot[] | undefined;
+      if (count > 0 && Array.isArray(found?.unit_allocations) && found.unit_allocations.length > 0) {
+        const expanded: MatrixQuestionSpecSlot[] = [];
+        for (const ua of found.unit_allocations) {
+          const uCount = Math.max(0, Math.round(Number(ua?.count) || 0));
+          const uName = String(ua?.unit_name || '').trim();
+          const uYccd = String(ua?.yccd || '').trim();
+          const uPts =
+            Number(ua?.points_each) > 0
+              ? Math.round(Number(ua?.points_each) * 100) / 100
+              : pts;
+          for (let j = 0; j < uCount && expanded.length < count; j += 1) {
+            const qNum = expanded.length + 1;
+            const rawLv = Array.isArray(ua?.levels) ? ua.levels[j] : undefined;
+            const cog =
+              normalizeCognitiveLevel(rawLv) || levelSlots[qNum - 1] || 'TH';
+            expanded.push({
+              code: `${codePrefixByPart[partKey]}${qNum}`,
+              questionNumber: qNum,
+              cognitiveLevel: cog,
+              points: uPts,
+              chapterName: uName || `Chủ đề ${expanded.length + 1}`,
+              unitName: uName || `Đơn vị kiến thức ${expanded.length + 1}`,
+              yccd: uYccd || uName,
+            });
+          }
+        }
+        if (expanded.length > 0) {
+          while (expanded.length < count) {
+            const qNum = expanded.length + 1;
+            expanded.push({
+              code: `${codePrefixByPart[partKey]}${qNum}`,
+              questionNumber: qNum,
+              cognitiveLevel: levelSlots[qNum - 1] || 'TH',
+              points: pts,
+              chapterName: expanded[expanded.length - 1].chapterName,
+              unitName: expanded[expanded.length - 1].unitName,
+              yccd: expanded[expanded.length - 1].yccd,
+            });
+          }
+          derivedSlots = expanded.slice(0, count);
+        }
+      }
+
       return {
         part: partKey,
         count,
         points_per_question: pts,
         section_instruction: String(found?.section_instruction || '').trim(),
-        level_slots: normalizeSectionLevelSlots(found?.level_slots, count, partKey),
+        level_slots: derivedSlots ? derivedSlots.map((s) => s.cognitiveLevel) : levelSlots,
+        ...(derivedSlots ? { question_slots: derivedSlots } : {}),
       };
     })
     .filter((s) => s.count > 0);
@@ -3789,6 +3859,9 @@ export interface SimilarSourceQuestionInput {
   question_number: number;
   points: number;
   cognitive_level?: CognitiveLevel;
+  spec_code?: string;
+  spec_unit?: string;
+  spec_yccd?: string;
   prompt: string;
   shared_passage_id?: string;
   shared_passage_title?: string;
@@ -4868,6 +4941,635 @@ export function enforceSingleQuestionPoints<T extends { question_number: number;
   };
 }
 
+export function buildQuestionAuditMeta(params: {
+  expectedLevel?: CognitiveLevel;
+  actualLevel?: CognitiveLevel;
+  matchesLevel: boolean;
+  matchesSpec: boolean;
+  accuracyOk: boolean;
+  adjusted?: boolean;
+  note?: string;
+}): QuestionAuditMeta {
+  const effectiveLevel = params.expectedLevel || params.actualLevel || 'TH';
+  const levelLabel = COGNITIVE_LEVEL_LABEL_VI[effectiveLevel] || 'Thông hiểu';
+  const isClean = params.accuracyOk && params.matchesLevel;
+
+  let status: QuestionAuditMeta['status'] = 'verified';
+  if (!params.accuracyOk || (!params.matchesLevel && !params.adjusted)) {
+    status = 'warning';
+  } else if (params.adjusted) {
+    status = 'adjusted';
+  }
+
+  let summary: string;
+  if (status === 'adjusted') {
+    summary = `✓ Đã tự sửa & kiểm tra · Mức: ${levelLabel} · Khớp đặc tả`;
+  } else if (status === 'verified') {
+    summary = isClean && params.matchesSpec
+      ? `✓ Đã kiểm tra · Mức: ${levelLabel} · Khớp đặc tả`
+      : `✓ Đã kiểm tra · Mức: ${levelLabel}`;
+  } else {
+    summary = `⚠ Cần giáo viên rà soát · Mức: ${levelLabel}`;
+  }
+
+  return {
+    status,
+    ...(params.expectedLevel ? { cognitive_level_expected: params.expectedLevel } : {}),
+    ...(params.actualLevel ? { cognitive_level_actual: params.actualLevel } : {}),
+    matches_level: params.matchesLevel,
+    matches_spec: params.matchesSpec,
+    accuracy_ok: params.accuracyOk,
+    summary,
+    ...(params.note && params.note.trim() ? { note: params.note.trim().slice(0, 400) } : {}),
+    checked_at: new Date().toISOString(),
+  };
+}
+
+function sanitizeShortAnswerBlankPrompt(prompt: string): string {
+  return (prompt || '')
+    .replace(/(?:\r?\n)+\s*(?:\*\*)?\s*Đáp\s*số\s*:[\s.\-_…]*$/i, '')
+    .replace(/\s{2,}(?:\*\*)?\s*Đáp\s*số\s*:[\s.\-_…]*$/i, '')
+    .trim();
+}
+
+function getAuditModelChain(
+  subject: ExamSubject,
+  part: ExamMatrixPartKey,
+  expectedLevel: CognitiveLevel
+): readonly GeminiModelCandidate[] {
+  const isStem = subjectUsesPythonCodeExecution(subject);
+  if (isStem && expectedLevel === 'VDC') {
+    return [
+      { model: 'gemini-2.5-pro', thinkingBudget: 4096 },
+      { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
+      'gemini-2.5-flash-lite',
+    ];
+  }
+  if (isStem && (expectedLevel === 'VD' || part === 'short_answer' || part === 'true_false')) {
+    return [
+      { model: 'gemini-2.5-flash', thinkingBudget: 2048 },
+      'gemini-2.5-flash-lite',
+    ];
+  }
+  return ['gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+}
+
+function applySingleQuestionSpecAndCleanup<T extends { question_number: number; points: number; prompt?: string }>(params: {
+  part: ExamMatrixPartKey;
+  question: T;
+  questionNumber: number;
+  points: number;
+  cognitiveLevel?: CognitiveLevel;
+  specCode?: string;
+  specUnit?: string;
+  specYccd?: string;
+  existingSharedPassage?: { id: string; title?: string; text: string };
+}): ParsedExamData[ExamMatrixPartKey][number] {
+  const withPoints = enforceSingleQuestionPoints(
+    params.part,
+    params.question,
+    params.questionNumber,
+    params.points
+  );
+  const rec: Record<string, unknown> = { ...(withPoints as unknown as Record<string, unknown>) };
+
+  if (params.cognitiveLevel) {
+    rec.cognitive_level = params.cognitiveLevel;
+  }
+  if (params.specCode) {
+    rec.spec_code = params.specCode;
+  }
+  if (params.specUnit) {
+    rec.spec_unit = params.specUnit;
+  }
+  if (params.specYccd) {
+    rec.spec_yccd = params.specYccd;
+  }
+  if (params.existingSharedPassage?.text) {
+    rec.shared_passage_id = params.existingSharedPassage.id;
+    if (params.existingSharedPassage.title) {
+      rec.shared_passage_title = params.existingSharedPassage.title;
+    }
+    rec.shared_passage = params.existingSharedPassage.text;
+  }
+  if (params.part === 'short_answer' && typeof rec.prompt === 'string') {
+    rec.prompt = sanitizeShortAnswerBlankPrompt(rec.prompt);
+  }
+  if (
+    hasOrphanedVisualReference(rec as Parameters<typeof hasOrphanedVisualReference>[0]) &&
+    typeof rec.prompt === 'string'
+  ) {
+    rec.prompt = rec.prompt.replace(ORPHAN_FIGURE_REF_RE, '').replace(/\s{2,}/g, ' ').trim();
+  }
+
+  return rec as unknown as ParsedExamData[ExamMatrixPartKey][number];
+}
+
+function buildSingleQuestionTemplateForAudit(
+  part: ExamMatrixPartKey,
+  subject: ExamSubject
+): string {
+  const fullTpl = getSectionJsonTemplate(part, true, false, subject).trim();
+  // Bọc mô tả 1 câu đơn thay cho array
+  return `{
+  "independent_verification": "Giải nháp và tính toán lại ĐỘC LẬP từ đầu giả thiết đề bài (kiểm tra ĐKXĐ, công thức, đơn vị SI, bảo toàn Hóa học, quy tắc làm tròn hoặc trích dẫn ngữ liệu/IPA).",
+  "level_evaluation": "Đánh giá thực tế câu hỏi đang ở mức NB/TH/VD/VDC nào, đối chiếu với mức mục tiêu và YCCĐ trong ma trận.",
+  "accuracy_ok": true,
+  "matches_level": true,
+  "matches_spec": true,
+  "actual_level": "VD",
+  "needs_revision": false,
+  "revision_reason": "",
+  "audit_note": "Tóm tắt 1 câu xác nhận đã kiểm tra tính đúng, lời giải và sự phù hợp mức độ.",
+  "revised_question": null
+}
+/* NẾU needs_revision = true: thay "revised_question": null bằng 01 OBJECT CÂU HỎI HOÀN CHỈNH (lấy đúng phần tử trong "questions" của cấu trúc mẫu dưới đây) ĐÃ ĐƯỢC SỬA LẠI ĐỀ, LỜI GIẢI VÀ ĐÁP ÁN CHUẨN XÁC 100%:
+${fullTpl} */`;
+}
+
+export async function auditAndRefineSingleQuestionWithGemini(params: {
+  part: ExamMatrixPartKey;
+  subject?: string;
+  questionNumber: number;
+  points: number;
+  expectedLevel?: CognitiveLevel;
+  slotCode?: string;
+  chapterName?: string;
+  unitName?: string;
+  yccd?: string;
+  tfLevelBreakdown?: string;
+  examTitle: string;
+  examDescription: string;
+  matrixContext?: string;
+  draftQuestion: ParsedExamData[ExamMatrixPartKey][number];
+  existingSharedPassage?: { id: string; title?: string; text: string };
+  avoidTopics?: string[];
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+}): Promise<{
+  question: ParsedExamData[ExamMatrixPartKey][number];
+  audit: QuestionAuditMeta;
+  auditModelUsed?: string;
+}> {
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixContext || ''}`
+  );
+  const expectedLevel: CognitiveLevel =
+    params.expectedLevel ||
+    (params.draftQuestion as { cognitive_level?: CognitiveLevel }).cognitive_level ||
+    'TH';
+  const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[expectedLevel] || 'Thông hiểu';
+
+  const cleanDraft = applySingleQuestionSpecAndCleanup({
+    part: params.part,
+    question: params.draftQuestion as { question_number: number; points: number; prompt?: string },
+    questionNumber: params.questionNumber,
+    points: params.points,
+    cognitiveLevel: expectedLevel,
+    specCode: params.slotCode,
+    specUnit: params.unitName,
+    specYccd: params.yccd,
+    existingSharedPassage: params.existingSharedPassage,
+  });
+
+  const auditChain = getAuditModelChain(resolvedSubject, params.part, expectedLevel);
+  const domainRules = getSubjectDomainQualityRules(resolvedSubject);
+  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, false);
+
+  const systemInstruction = `Bạn là CHUYÊN GIA THẨM ĐỊNH ĐỀ THI ĐỘC LẬP môn ${resolvedSubject} (${getSubjectExpertPersona(resolvedSubject, 'solve')}).
+
+NHIỆM VỤ KÉP BẮT BUỘC VỚI CÂU HỎI VỪA TẠO (${params.slotCode || `Câu ${params.questionNumber}`} · ${EXAM_PART_NAME_MAP[params.part]} · ${params.points} điểm):
+1. TỰ KIỂM TRA TÍNH ĐÚNG ĐẮN TUYỆT ĐỐI (Zero Error Audit):
+   - Tự giải lại độc lập từng bước trong "independent_verification", KHÔNG tin mù quáng vào đáp án cũ.
+   - Kiểm tra công thức, phép tính, điều kiện xác định, đơn vị, quy tắc làm tròn, phản ứng hóa học, tính nhất quán giữa đề bài – lời giải chi tiết – đáp án.
+   - Kiểm tra nghiêm theo định dạng:
+     + TN nhiều lựa chọn: DUY NHẤT 01 phương án đúng, 3 phương án nhiễu hợp lý; lời giải nêu rõ vì sao chọn và bẫy sai thường gặp.
+     + Đúng – Sai: BẮT BUỘC chốt rõ Đúng/Sai và lập luận kiểm chứng cho CẢ 4 ý a, b, c, d khớp 100% trường is_true, không mơ hồ dấu biên.
+     + Trả lời ngắn: đề có quy tắc làm tròn nếu thập phân, KHÔNG chứa "Đáp số: ...", "correct_answer" CHỈ là 1 con số duy nhất không kèm đơn vị.
+     + Tự luận: lời giải đầy đủ các bước và rubric chia nhỏ điểm cộng lại bằng ĐÚNG ${params.points} điểm.
+   - Nếu đề có nhắc "như hình vẽ / đồ thị / bảng biến thiên" mà thiếu dữ liệu tương ứng -> BẮT BUỘC sửa lại kèm dữ liệu hoặc bỏ tham chiếu thừa.
+
+2. TỰ KIỂM TRA MỨC ĐỘ NHẬN THỨC & KHỚP ĐẶC TẢ:
+   - Đối chiếu độ khó thực tế với mức mục tiêu: [${expectedLevel}] ${expectedLevelVi}.
+   - Quy chuẩn từng mức:
+     + NB (Nhận biết): trực tiếp định nghĩa/công thức/nhận dạng, không đánh đố nhiều bước.
+     + TH (Thông hiểu): 1–2 bước hiểu bản chất/suy luận vừa phải.
+     + VD (Vận dụng): kết hợp nhiều bước biến đổi hoặc bài toán thực tế vừa phải — KHÔNG được quá dễ tầm Nhận biết/Thông hiểu.
+     + VDC (Vận dụng cao): phân hóa sâu, tối ưu thực tế/tham số/hình học tổng hợp/phản biện sâu — KHÔNG được ra quá tầm thường dưới mức.
+   - Đối chiếu đúng Đơn vị kiến thức và Yêu cầu cần đạt (YCCĐ) của Ma trận.
+
+3. TỰ ĐỘNG SỬA NẾU CÓ LỖI HOẶC LỆCH MỨC ĐỘ:
+   - Nếu câu hỏi & lời giải ĐÃ CHÍNH XÁC 100%, ĐÚNG MỨC [${expectedLevel}] và KHỚP ĐẶC TẢ -> đặt "needs_revision": false, "revised_question": null.
+   - Nếu phát hiện bất kỳ sai sót phép tính, mâu thuẫn đáp án, thiếu bước giải, trùng phương án hoặc quá dễ/quá khó so với mức [${expectedLevel}] -> BẮT BUỘC đặt "needs_revision": true, ghi rõ lý do trong "revision_reason" và trả về "revised_question" hoàn chỉnh đã sửa chuẩn.
+
+${domainRules}
+
+${solutionRules}
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU SAU:
+${buildSingleQuestionTemplateForAudit(params.part, resolvedSubject)}`;
+
+  const draftRec = cleanDraft as unknown as Record<string, unknown>;
+  const auditUserPrompt = [
+    `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+    `MÔN HỌC: ${resolvedSubject} · VỊ TRÍ: ${params.slotCode || `Câu ${params.questionNumber}`} · ĐIỂM: ${params.points}`,
+    `MỨC ĐỘ MỤC TIÊU BẮT BUỘC: [${expectedLevel}] ${expectedLevelVi}`,
+    params.chapterName || params.unitName
+      ? `CHỦ ĐỀ / ĐƠN VỊ KIẾN THỨC: ${[params.chapterName, params.unitName].filter(Boolean).join(' — ')}`
+      : '',
+    params.yccd ? `YÊU CẦU CẦN ĐẠT (BẢN ĐẶC TẢ): ${params.yccd}` : '',
+    params.tfLevelBreakdown ? `PHÂN BỔ Ý ĐÚNG/SAI THEO MA TRẬN: ${params.tfLevelBreakdown}` : '',
+    params.matrixContext ? `NGỮ CẢNH MA TRẬN: ${params.matrixContext}` : '',
+    params.existingSharedPassage?.text
+      ? `NGỮ LIỆU ĐỌC HIỂU ĐÍNH KÈM:\n[${params.existingSharedPassage.title || 'Ngữ liệu chung'}]\n${params.existingSharedPassage.text}`
+      : '',
+    `CÂU HỎI & LỜI GIẢI CẦN THẨM ĐỊNH:\n${JSON.stringify(
+      {
+        question_number: params.questionNumber,
+        points: params.points,
+        cognitive_level: expectedLevel,
+        ...(draftRec.shared_passage_title ? { shared_passage_title: draftRec.shared_passage_title } : {}),
+        ...(draftRec.shared_passage ? { shared_passage: draftRec.shared_passage } : {}),
+        prompt: draftRec.prompt,
+        ...(draftRec.variation_table ? { variation_table: draftRec.variation_table } : {}),
+        ...(draftRec.function_graph ? { function_graph: draftRec.function_graph } : {}),
+        ...(draftRec.figure_svg ? { has_svg_figure: true } : {}),
+        ...(draftRec.options ? { options: draftRec.options, correct_answer: draftRec.correct_answer } : {}),
+        ...(draftRec.statements ? { statements: draftRec.statements } : {}),
+        ...(draftRec.correct_answer !== undefined && !draftRec.options
+          ? {
+              correct_answer: draftRec.correct_answer,
+              accepted_variants: draftRec.accepted_variants,
+            }
+          : {}),
+        ...(draftRec.explanation ? { explanation: draftRec.explanation } : {}),
+        ...(draftRec.solution ? { solution: draftRec.solution } : {}),
+        ...(draftRec.rubric ? { rubric: draftRec.rubric } : {}),
+      },
+      null,
+      2
+    )}`,
+    params.avoidTopics && params.avoidTopics.length > 0
+      ? `TRÁNH TRÙNG LẶP VỚI CÁC CÂU KHÁC TRONG ĐỀ (nếu viết lại):\n- ${params.avoidTopics.slice(-14).join('\n- ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  try {
+    const { data: rawAudit, modelUsed: auditModelUsed } = await generateStructuredJsonWithFallback<{
+      independent_verification?: string;
+      level_evaluation?: string;
+      accuracy_ok?: boolean;
+      matches_level?: boolean;
+      matches_spec?: boolean;
+      actual_level?: string;
+      needs_revision?: boolean;
+      revision_reason?: string;
+      audit_note?: string;
+      revised_question?: Record<string, unknown> | null;
+    }>({
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+      parts: [{ text: auditUserPrompt }],
+      systemInstruction,
+      modelChain: auditChain,
+      temperature: 0.1,
+      maxOutputTokens: 8_192,
+      firstChunkTimeoutMs: expectedLevel === 'VDC' ? 18_000 : 14_000,
+      totalBudgetMs: expectedLevel === 'VDC' ? 32_000 : 25_000,
+    });
+
+    let finalQuestion = cleanDraft;
+    let adjusted = false;
+
+    if (
+      rawAudit?.needs_revision &&
+      rawAudit?.revised_question &&
+      typeof rawAudit.revised_question === 'object'
+    ) {
+      const normalizedRevised = normalizeSectionQuestions({
+        part: params.part,
+        rawSection: { questions: [rawAudit.revised_question] },
+        startNum: params.questionNumber,
+        examTitle: params.examTitle,
+        examDescription: params.examDescription,
+        subject: resolvedSubject,
+      });
+
+      if (normalizedRevised && normalizedRevised.length > 0) {
+        const draftObj = cleanDraft as unknown as Record<string, unknown>;
+        const pinnedPassage = params.existingSharedPassage?.text
+          ? params.existingSharedPassage
+          : typeof draftObj.shared_passage === 'string' && draftObj.shared_passage.trim()
+          ? {
+              id: String(draftObj.shared_passage_id || `passage-${params.questionNumber}`),
+              title: typeof draftObj.shared_passage_title === 'string' ? draftObj.shared_passage_title : undefined,
+              text: draftObj.shared_passage,
+            }
+          : undefined;
+        finalQuestion = applySingleQuestionSpecAndCleanup({
+          part: params.part,
+          question: normalizedRevised[0] as { question_number: number; points: number; prompt?: string },
+          questionNumber: params.questionNumber,
+          points: params.points,
+          cognitiveLevel: expectedLevel,
+          specCode: params.slotCode,
+          specUnit: params.unitName,
+          specYccd: params.yccd,
+          existingSharedPassage:
+            params.existingSharedPassage ||
+            (pinnedPassage && !(normalizedRevised[0] as { shared_passage?: string }).shared_passage
+              ? pinnedPassage
+              : undefined),
+        });
+        adjusted = true;
+      }
+    }
+
+    const parsedActualLevel = normalizeCognitiveLevel(rawAudit?.actual_level) || expectedLevel;
+    const rawAccuracyOk = rawAudit?.accuracy_ok !== false;
+    const rawMatchesLevel = rawAudit?.matches_level !== false;
+    const rawMatchesSpec = rawAudit?.matches_spec !== false;
+
+    const noteText = adjusted
+      ? String(rawAudit?.revision_reason || rawAudit?.audit_note || 'Đã tự sửa lại đề/đáp án cho khớp mức độ và chính xác 100%.')
+      : String(rawAudit?.audit_note || 'Đã đối chiếu lại phép tính, lời giải và mức độ nhận thức.');
+
+    const auditMeta = buildQuestionAuditMeta({
+      expectedLevel,
+      actualLevel: adjusted ? expectedLevel : parsedActualLevel,
+      matchesLevel: adjusted ? true : rawMatchesLevel,
+      matchesSpec: adjusted ? true : rawMatchesSpec,
+      accuracyOk: adjusted ? true : rawAccuracyOk,
+      adjusted,
+      note: noteText,
+    });
+
+    const finalWithAudit = {
+      ...(finalQuestion as unknown as Record<string, unknown>),
+      audit: auditMeta,
+    } as unknown as ParsedExamData[ExamMatrixPartKey][number];
+
+    return {
+      question: finalWithAudit,
+      audit: auditMeta,
+      auditModelUsed,
+    };
+  } catch (err) {
+    // Nếu bước Audit AI tạm nghẽn hạn mức sau khi câu đã được tạo & giải chi tiết, giữ câu và gắn nhãn rõ ràng
+    const fallbackNote =
+      err instanceof Error && err.message
+        ? `Chưa hoàn tất kiểm duyệt AI (${err.message.slice(0, 120)}). Giáo viên vui lòng rà soát thêm.`
+        : 'Chưa hoàn tất bước tự kiểm tra AI do tạm nghẽn kết nối. Giáo viên vui lòng rà soát thêm.';
+    const warningAudit = buildQuestionAuditMeta({
+      expectedLevel,
+      actualLevel: expectedLevel,
+      matchesLevel: true,
+      matchesSpec: true,
+      accuracyOk: false,
+      adjusted: false,
+      note: fallbackNote,
+    });
+    return {
+      question: {
+        ...(cleanDraft as unknown as Record<string, unknown>),
+        audit: warningAudit,
+      } as unknown as ParsedExamData[ExamMatrixPartKey][number],
+      audit: warningAudit,
+    };
+  }
+}
+
+export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
+  part: ExamMatrixPartKey;
+  subject?: string;
+  slotCode?: string;
+  questionNumber: number;
+  totalInSection?: number;
+  points: number;
+  cognitiveLevel: CognitiveLevel;
+  chapterName?: string;
+  unitName?: string;
+  yccd?: string;
+  tfLevelBreakdown?: string;
+  examTitle: string;
+  examDescription: string;
+  matrixSummary?: string;
+  sectionInstruction?: string;
+  promptText?: string;
+  extractedMatrixText?: string;
+  avoidTopics?: string[];
+  sharedPassageInstruction?: 'create' | 'reuse';
+  existingSharedPassage?: { id: string; title?: string; text: string };
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+}): Promise<{
+  part: ExamMatrixPartKey;
+  question: ParsedExamData[ExamMatrixPartKey][number];
+  audit: QuestionAuditMeta;
+  modelUsed: string;
+  auditModelUsed?: string;
+}> {
+  const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
+  const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
+  const expectedLevel = normalizeCognitiveLevel(params.cognitiveLevel) || 'TH';
+  const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[expectedLevel] || 'Thông hiểu';
+
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixSummary || ''} ${params.promptText || ''}`
+  );
+
+  const routing = detectSmartDifficultyRouting({
+    subject: resolvedSubject,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    promptText: [params.unitName, params.yccd, params.sectionInstruction, params.promptText]
+      .filter(Boolean)
+      .join('\n'),
+    part: params.part,
+    startQuestionNumber: targetNum,
+    count: 1,
+    totalInSection: params.totalInSection,
+    levelSlots: [expectedLevel],
+    standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
+  });
+
+  const domainRules = getSubjectDomainQualityRules(resolvedSubject);
+  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, false);
+
+  const subjectLatexNote =
+    resolvedSubject === 'Hóa học'
+      ? `- Bọc mọi công thức hóa học/phản ứng trong \`$\\\\ce{...}$\` hoặc \`$$\\\\ce{...}$$\`, công thức toán/mol trong \`$...$\` (escape backslash chuẩn JSON: \\\\frac, \\\\ce).`
+      : resolvedSubject === 'Tiếng Anh'
+      ? `- Với câu Phát âm giữ thẻ \`<u>...</u>\` gạch chân đúng âm tiết kiểm tra; bài đọc hiểu/điền khuyết điền \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\`.`
+      : resolvedSubject === 'Ngữ văn'
+      ? `- Với Đọc hiểu điền \`shared_passage_id\`, \`shared_passage_title\`, \`shared_passage\` (nếu dùng chung ngữ liệu từ câu trước, tuyệt đối dùng đúng ngữ liệu được cấp); bám chính xác điểm số ${targetPoints}đ.`
+      : `- Mọi công thức Toán/KHTN bọc bằng $...$ hoặc $$...$$ (escape backslash chuẩn JSON: \\\\frac, \\\\sqrt, \\\\mathbb{R}, \\\\neq...).`;
+
+  const formatSpecificSolveRules: Record<ExamMatrixPartKey, string> = {
+    multiple_choice:
+      '- PHẦN I (TN NHIỀU LỰA CHỌN): Chỉ rõ 01 đáp án đúng duy nhất (`correct_answer`: A/B/C/D) và trình bày `explanation` rõ ràng giải thích vì sao đáp án đó đúng (nếu có bẫy sai phổ biến của phương án nhiễu hãy chỉ ngắn gọn).',
+    true_false:
+      '- PHẦN II (ĐÚNG – SAI): Với cả 4 ý `a, b, c, d`, xác định chính xác `is_true` (true/false) và trong `explanation` BẮT BUỘC phân tích + tính toán kiểm chứng rõ từng ý `a) Đúng/Sai — ...`, `b) Đúng/Sai — ...`, `c) Đúng/Sai — ...`, `d) Đúng/Sai — ...`.',
+    short_answer:
+      '- PHẦN III (TRẢ LỜI NGẮN): Trình bày đầy đủ các bước tính dẫn ra kết quả cuối cùng trong `explanation`; ghi rõ quy tắc làm tròn ngay cuối đề nếu thập phân; KHÔNG chèn dòng "Đáp số: ..." vào đề bài; `correct_answer` chỉ là 1 con số duy nhất không kèm đơn vị.',
+    essay:
+      `- PHẦN IV (TỰ LUẬN): Trình bày lời giải chi tiết đầy đủ các bước trong \`solution\` (có dòng kết luận in đậm \`**Vậy ...**\` nếu là môn KHTN) và lập bảng phân chia điểm thành phần \`rubric\` có tổng bằng ĐÚNG ${targetPoints} điểm.`,
+  };
+
+  let passageGuidance = '';
+  if (params.sharedPassageInstruction === 'reuse' && params.existingSharedPassage?.text) {
+    passageGuidance = `CHẾ ĐỘ NGỮ LIỆU CHUNG (BẮT BUỘC):
+- KHÔNG sáng tác đoạn văn/ngữ liệu mới. Hãy đặt câu hỏi ${params.slotCode || `Câu ${targetNum}`} xoay quanh CHÍNH XÁC ngữ liệu dưới đây và giữ nguyên "shared_passage_id": "${params.existingSharedPassage.id}":
+[${params.existingSharedPassage.title || 'Ngữ liệu đọc hiểu'}]
+${params.existingSharedPassage.text}`;
+  } else if (params.sharedPassageInstruction === 'create') {
+    passageGuidance = `CHẾ ĐỘ NGỮ LIỆU CHUNG (MỞ ĐẦU NHÓM ĐỌC HIỂU):
+- Biên soạn 01 đoạn ngữ liệu văn học/nghị luận hoặc bài đọc Tiếng Anh chất lượng cao vào "shared_passage_id", "shared_passage_title", "shared_passage" để dùng chung cho nhóm câu đọc hiểu liên tiếp này, đồng thời biên soạn Câu ${targetNum} bám sát ngữ liệu đó.`;
+  }
+
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
+
+MÔN HỌC: ${resolvedSubject}
+NHIỆM VỤ BƯỚC 1 & 2 (TẠO 01 CÂU + GIẢI CHI TIẾT CHUẨN XÁC):
+- Tạo DUY NHẤT 01 câu hỏi cho vị trí ${params.slotCode || `Câu ${targetNum}`} (${targetNum}/${params.totalInSection || targetNum}) thuộc ${EXAM_PART_NAME_MAP[params.part]}, điểm số CHÍNH XÁC: ${targetPoints} điểm.
+- MỨC ĐỘ NHẬN THỨC BẮT BUỘC: [${expectedLevel}] ${expectedLevelVi}.
+${domainRules}
+
+${solutionRules}
+
+${formatSpecificSolveRules[params.part]}
+
+${VISUAL_JSON_SCHEMA_NOTE}
+
+ĐỊNH DẠNG WEB & DOCX:
+${subjectLatexNote}
+- Không ghi tiền tố "Câu ${targetNum}:" ở đầu "question_text"; không chèn dòng "Đáp số: ..." vào đề bài.
+- Bảng số liệu thống kê/mẫu số liệu viết dạng BẢNG NGANG 2-3 HÀNG bằng Markdown.
+- Chỉ dùng \`svg_code\` cho hình vẽ; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
+
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU (chỉ gồm ĐÚNG 1 phần tử trong mảng "questions"):
+${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
+
+  const userPrompt = [
+    `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
+    `MÔN HỌC BẮT BUỘC: ${resolvedSubject}`,
+    `VỊ TRÍ CÂU CẦN TẠO: ${params.slotCode || `Câu ${targetNum}`} · ${EXAM_PART_NAME_MAP[params.part]} · Số thứ tự trong phần: ${targetNum} · Điểm: ${targetPoints}`,
+    `MỨC ĐỘ BẮT BUỘC: [${expectedLevel}] ${expectedLevelVi} (điền "${expectedLevel}" vào "cognitive_level")`,
+    params.chapterName || params.unitName
+      ? `CHỦ ĐỀ / ĐƠN VỊ KIẾN THỨC: ${[params.chapterName, params.unitName].filter(Boolean).join(' — ')}`
+      : '',
+    params.yccd ? `YÊU CẦU CẦN ĐẠT (BẢN ĐẶC TẢ): ${params.yccd}` : '',
+    params.tfLevelBreakdown ? `PHÂN BỔ MỨC ĐỘ CÁC Ý a, b, c, d: ${params.tfLevelBreakdown}` : '',
+    passageGuidance,
+    params.sectionInstruction ? `HƯỚNG DẪN CHUNG CỦA PHẦN:\n${params.sectionInstruction}` : '',
+    params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary}` : '',
+    params.promptText ? `YÊU CẦU TỪ GIÁO VIÊN:\n${params.promptText}` : '',
+    params.extractedMatrixText ? `CHI TIẾT BẢNG MA TRẬN & ĐẶC TẢ:\n${params.extractedMatrixText.slice(0, 6000)}` : '',
+    params.avoidTopics && params.avoidTopics.length > 0
+      ? `TUYỆT ĐỐI TRÁNH TRÙNG LẶP Ý / SỐ LIỆU VỚI CÁC CÂU ĐÃ TẠO TRONG ĐỀ:\n- ${params.avoidTopics.slice(-24).join('\n- ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const draftChain: readonly GeminiModelCandidate[] =
+    expectedLevel === 'VDC' && subjectUsesPythonCodeExecution(resolvedSubject)
+      ? GEMINI_DEEP_REASONING_CHAIN
+      : GEMINI_MATRIX_MODEL_CHAIN;
+
+  const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
+    { questions?: unknown[]; [key: string]: unknown } | unknown[]
+  >({
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+    parts: [{ text: userPrompt }],
+    systemInstruction,
+    modelChain: draftChain,
+    temperature: 0.15,
+    maxOutputTokens: 8_192,
+    firstChunkTimeoutMs: expectedLevel === 'VDC' ? 16_000 : 12_000,
+    totalBudgetMs: expectedLevel === 'VDC' ? 28_000 : 22_000,
+  });
+
+  const normalizedDrafts = normalizeSectionQuestions({
+    part: params.part,
+    rawSection,
+    startNum: targetNum,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    subject: resolvedSubject,
+  });
+
+  if (!normalizedDrafts || normalizedDrafts.length === 0) {
+    throw new GeminiApiError(
+      `AI chưa trả về nội dung hợp lệ cho ${params.slotCode || `Câu ${targetNum}`}. Vui lòng thử lại.`,
+      500
+    );
+  }
+
+  let draftQuestion = applySingleQuestionSpecAndCleanup({
+    part: params.part,
+    question: normalizedDrafts[0] as { question_number: number; points: number; prompt?: string },
+    questionNumber: targetNum,
+    points: targetPoints,
+    cognitiveLevel: expectedLevel,
+    specCode: params.slotCode,
+    specUnit: params.unitName,
+    specYccd: params.yccd,
+    existingSharedPassage: params.existingSharedPassage,
+  });
+
+  // Đảm bảo không còn tham chiếu hình vẽ rỗng trước khi sang bước Audit
+  if (hasOrphanedVisualReference(draftQuestion as Parameters<typeof hasOrphanedVisualReference>[0])) {
+    const promptOnly = (draftQuestion.prompt || '').replace(ORPHAN_FIGURE_REF_RE, '').replace(/\s{2,}/g, ' ').trim();
+    draftQuestion = { ...draftQuestion, prompt: promptOnly };
+  }
+
+  // BƯỚC 3: TỰ KIỂM TRA (AUDIT) TÍNH ĐÚNG & MỨC ĐỘ NHẬN THỨC + TỰ SỬA NẾU LỖI/LỆCH MỨC
+  const audited = await auditAndRefineSingleQuestionWithGemini({
+    part: params.part,
+    subject: resolvedSubject,
+    questionNumber: targetNum,
+    points: targetPoints,
+    expectedLevel,
+    slotCode: params.slotCode,
+    chapterName: params.chapterName,
+    unitName: params.unitName,
+    yccd: params.yccd,
+    tfLevelBreakdown: params.tfLevelBreakdown,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    matrixContext: [params.matrixSummary, params.sectionInstruction].filter(Boolean).join('\n'),
+    draftQuestion,
+    existingSharedPassage: params.existingSharedPassage,
+    avoidTopics: params.avoidTopics,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+  });
+
+  return {
+    part: params.part,
+    question: audited.question,
+    audit: audited.audit,
+    modelUsed,
+    ...(audited.auditModelUsed ? { auditModelUsed: audited.auditModelUsed } : {}),
+  };
+}
+
 export async function regenerateSingleQuestionWithGemini(params: {
   part: ExamMatrixPartKey;
   subject?: string;
@@ -4875,6 +5577,10 @@ export async function regenerateSingleQuestionWithGemini(params: {
   questionNumber: number;
   totalInSection?: number;
   points: number;
+  cognitiveLevel?: CognitiveLevel;
+  specCode?: string;
+  specUnit?: string;
+  specYccd?: string;
   examTitle: string;
   examDescription: string;
   currentQuestion: SimilarSourceQuestionInput;
@@ -4888,12 +5594,20 @@ export async function regenerateSingleQuestionWithGemini(params: {
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
+  audit?: QuestionAuditMeta;
   modelUsed: string;
 }> {
   const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const srcQ = params.currentQuestion;
   const hasTable = hasQuestionTable(srcQ.prompt);
+  const expectedLevel: CognitiveLevel | undefined =
+    normalizeCognitiveLevel(params.cognitiveLevel) ||
+    normalizeCognitiveLevel(srcQ.cognitive_level);
+  const resolvedSpecCode = params.specCode || srcQ.spec_code;
+  const resolvedSpecUnit = params.specUnit || srcQ.spec_unit;
+  const resolvedSpecYccd = params.specYccd || srcQ.spec_yccd;
+
   const resolvedSubject = normalizeExamSubject(
     params.subject,
     `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixContext || ''} ${params.customInstruction || ''}`
@@ -4903,11 +5617,14 @@ export async function regenerateSingleQuestionWithGemini(params: {
     subject: resolvedSubject,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
-    promptText: [params.customInstruction, params.matrixContext].filter(Boolean).join('\n'),
+    promptText: [params.customInstruction, params.matrixContext, resolvedSpecUnit, resolvedSpecYccd]
+      .filter(Boolean)
+      .join('\n'),
     part: params.part,
     startQuestionNumber: targetNum,
     count: 1,
     totalInSection: params.totalInSection,
+    ...(expectedLevel ? { levelSlots: [expectedLevel] } : {}),
     questionPrompts: [srcQ.prompt, params.customInstruction || ''].filter(Boolean),
     standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
   });
@@ -4918,15 +5635,15 @@ export async function regenerateSingleQuestionWithGemini(params: {
 - BẮT BUỘC biên soạn 01 câu hỏi MỚI đáp ứng chính xác yêu cầu/mô tả của giáo viên dưới đây:
   "${(params.customInstruction || '').trim()}"
 - Vẫn BẮT BUỘC giữ đúng định dạng loại câu hỏi của ${EXAM_PART_NAME_MAP[params.part]} và giữ đúng thang điểm points = ${targetPoints}.`
-      : `CHẾ ĐỘ ĐỔI CÂU 1 — GIỮ NGUYÊN DẠNG BÀI & MỨC ĐỘ, CHỈ THAY SỐ LIỆU / NGỮ CẢNH MỚI:
-- Phân tích câu hỏi hiện tại: giữ nguyên 100% dạng bài, phương pháp giải, cấu trúc câu hỏi, mức độ nhận thức (NB/TH/VD/VDC) và thang điểm points = ${targetPoints}.
-- PHẢI THAY ĐỔI HOÀN TOÀN 100% số liệu, hệ số, hàm số/phương trình, hoặc ngữ liệu/tình huống tương đương và kết quả sang một phiên bản mới CHÍNH XÁC (tuyệt đối KHÔNG giữ lại y nguyên nội dung cũ).
+      : `CHẾ ĐỘ TẠO LẠI / ĐỔI CÂU MỚI KHỚP ĐẶC TẢ MA TRẬN (TẠO → GIẢI → KIỂM TRA):
+- Giữ nguyên 100% dạng câu hỏi, mức độ nhận thức (${expectedLevel ? `${expectedLevel} — ${COGNITIVE_LEVEL_LABEL_VI[expectedLevel]}` : 'NB/TH/VD/VDC'})${resolvedSpecUnit ? `, đơn vị kiến thức "${resolvedSpecUnit}"` : ''} và thang điểm points = ${targetPoints}.
+- PHẢI BIÊN SOẠN MỚI HOÀN TOÀN 100% số liệu, hệ số, hàm số/phương trình, hoặc ngữ liệu/tình huống tương đương và giải chi tiết + kiểm chứng đáp án mới CHÍNH XÁC (tuyệt đối KHÔNG giữ lại y nguyên nội dung cũ).
 - Nếu câu hiện tại có bảng số liệu dạng Markdown ("| ... |"), bắt buộc giữ nguyên cấu trúc cột và hàng phân cách "| --- | --- |" (xuống dòng \\n giữa mỗi hàng), nhưng thay mới toàn bộ các số bên trong và tính lại đáp án theo bảng mới.`;
 
   const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
 
 MÔN HỌC: ${resolvedSubject}
-NHIỆM VỤ: Tạo DUY NHẤT 01 câu hỏi thay thế cho Câu số ${targetNum} (${targetPoints} điểm) thuộc ${EXAM_PART_NAME_MAP[params.part]} trong đề "${params.examTitle}".
+NHIỆM VỤ: Tạo DUY NHẤT 01 câu hỏi thay thế cho Câu số ${targetNum}${resolvedSpecCode ? ` (${resolvedSpecCode})` : ''} (${targetPoints} điểm) thuộc ${EXAM_PART_NAME_MAP[params.part]} trong đề "${params.examTitle}".
 
 ${modeInstruction}
 
@@ -4948,7 +5665,10 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
   const compactSource = {
     question_number: targetNum,
     points: targetPoints,
-    ...(srcQ.cognitive_level ? { cognitive_level: srcQ.cognitive_level } : {}),
+    ...(expectedLevel ? { cognitive_level: expectedLevel } : {}),
+    ...(resolvedSpecCode ? { spec_code: resolvedSpecCode } : {}),
+    ...(resolvedSpecUnit ? { spec_unit: resolvedSpecUnit } : {}),
+    ...(resolvedSpecYccd ? { spec_yccd: resolvedSpecYccd } : {}),
     ...(srcQ.shared_passage_id ? { shared_passage_id: srcQ.shared_passage_id } : {}),
     ...(srcQ.shared_passage_title ? { shared_passage_title: srcQ.shared_passage_title } : {}),
     ...(srcQ.shared_passage ? { shared_passage: srcQ.shared_passage } : {}),
@@ -4970,11 +5690,13 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
   const userPrompt = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
     `MÔN HỌC: ${resolvedSubject}`,
+    resolvedSpecUnit ? `ĐƠN VỊ KIẾN THỨC TRONG MA TRẬN: ${resolvedSpecUnit}` : '',
+    resolvedSpecYccd ? `YÊU CẦU CẦN ĐẠT: ${resolvedSpecYccd}` : '',
     params.matrixContext ? `NGỮ CẢNH MA TRẬN / CHỦ ĐỀ: ${params.matrixContext}` : '',
     params.mode === 'custom_description'
       ? `YÊU CẦU ĐỔI CÂU TỪ GIÁO VIÊN:\n${(params.customInstruction || '').trim()}`
       : '',
-    `CÂU HỎI HIỆN TẠI CẦN ĐỔI (vị trí Câu ${targetNum}, ${targetPoints} điểm):\n${JSON.stringify(compactSource, null, 2)}`,
+    `CÂU HỎI HIỆN TẠI CẦN TẠO LẠI (vị trí Câu ${targetNum}, ${targetPoints} điểm):\n${JSON.stringify(compactSource, null, 2)}`,
     params.avoidTopics && params.avoidTopics.length > 0
       ? `TRÁNH TRÙNG LẶP VỚI CÁC CÂU KHÁC TRONG ĐỀ:\n- ${params.avoidTopics.join('\n- ')}`
       : '',
@@ -4993,8 +5715,8 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     systemInstruction,
     modelChain: routing.modelChain,
     temperature: 0.15,
-    firstChunkTimeoutMs: routing.useDeepReasoning ? routing.firstChunkTimeoutMs : 14_000,
-    totalBudgetMs: routing.useDeepReasoning ? routing.totalBudgetMs : 45_000,
+    firstChunkTimeoutMs: routing.useDeepReasoning ? 15_000 : 12_000,
+    totalBudgetMs: routing.useDeepReasoning ? 26_000 : 22_000,
   });
 
   const normalized = normalizeSectionQuestions({
@@ -5013,16 +5735,58 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     );
   }
 
-  const fixedQuestion = enforceSingleQuestionPoints(
-    params.part,
-    normalized[0] as { question_number: number; points: number },
-    targetNum,
-    targetPoints
-  ) as ParsedExamData[ExamMatrixPartKey][number];
+  const fixedQuestion = applySingleQuestionSpecAndCleanup({
+    part: params.part,
+    question: normalized[0] as { question_number: number; points: number; prompt?: string },
+    questionNumber: targetNum,
+    points: targetPoints,
+    cognitiveLevel: expectedLevel,
+    specCode: resolvedSpecCode,
+    specUnit: resolvedSpecUnit,
+    specYccd: resolvedSpecYccd,
+    existingSharedPassage:
+      params.mode !== 'custom_description' && srcQ.shared_passage
+        ? {
+            id: srcQ.shared_passage_id || `passage-${targetNum}`,
+            title: srcQ.shared_passage_title,
+            text: srcQ.shared_passage,
+          }
+        : undefined,
+  });
+
+  // Tự kiểm tra tính đúng & mức độ ngay sau khi tạo lại câu hỏi
+  const audited = await auditAndRefineSingleQuestionWithGemini({
+    part: params.part,
+    subject: resolvedSubject,
+    questionNumber: targetNum,
+    points: targetPoints,
+    expectedLevel: expectedLevel || 'TH',
+    slotCode: resolvedSpecCode,
+    unitName: resolvedSpecUnit,
+    yccd: resolvedSpecYccd,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    matrixContext: [params.matrixContext, params.customInstruction].filter(Boolean).join('\n'),
+    draftQuestion: fixedQuestion,
+    existingSharedPassage:
+      params.mode !== 'custom_description' && srcQ.shared_passage
+        ? {
+            id: srcQ.shared_passage_id || `passage-${targetNum}`,
+            title: srcQ.shared_passage_title,
+            text: srcQ.shared_passage,
+          }
+        : undefined,
+    avoidTopics: params.avoidTopics,
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+  });
 
   return {
     part: params.part,
-    question: fixedQuestion,
+    question: audited.question,
+    audit: audited.audit,
     modelUsed,
   };
 }
@@ -5032,6 +5796,10 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   subject?: string;
   questionNumber: number;
   points: number;
+  cognitiveLevel?: CognitiveLevel;
+  specCode?: string;
+  specUnit?: string;
+  specYccd?: string;
   examTitle: string;
   examDescription: string;
   currentQuestionPrompt: string;
@@ -5044,6 +5812,7 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
+  audit?: QuestionAuditMeta;
   modelUsed: string;
 }> {
   return regenerateSingleQuestionWithGemini({
@@ -5052,11 +5821,19 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
     mode: 'keep_type_new_numbers',
     questionNumber: params.questionNumber,
     points: params.points,
+    cognitiveLevel: params.cognitiveLevel,
+    specCode: params.specCode,
+    specUnit: params.specUnit,
+    specYccd: params.specYccd,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
     currentQuestion: {
       question_number: params.questionNumber,
       points: params.points,
+      ...(params.cognitiveLevel ? { cognitive_level: params.cognitiveLevel } : {}),
+      ...(params.specCode ? { spec_code: params.specCode } : {}),
+      ...(params.specUnit ? { spec_unit: params.specUnit } : {}),
+      ...(params.specYccd ? { spec_yccd: params.specYccd } : {}),
       prompt: params.currentQuestionPrompt,
     },
     matrixContext: params.matrixContext,

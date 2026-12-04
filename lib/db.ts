@@ -710,6 +710,10 @@ export async function saveExamWithQuestions(
       shared_passage_id?: string;
       shared_passage_title?: string;
       shared_passage?: string;
+      audit?: ExamQuestionRecord['content']['audit'];
+      spec_code?: string;
+      spec_unit?: string;
+      spec_yccd?: string;
     }) => ({
       ...(q.figure_svg ? { figure_svg: q.figure_svg } : {}),
       ...(q.figure_url ? { figure_url: q.figure_url } : {}),
@@ -719,6 +723,10 @@ export async function saveExamWithQuestions(
       ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
       ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
       ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
+      ...(q.audit ? { audit: q.audit } : {}),
+      ...(q.spec_code ? { spec_code: q.spec_code } : {}),
+      ...(q.spec_unit ? { spec_unit: q.spec_unit } : {}),
+      ...(q.spec_yccd ? { spec_yccd: q.spec_yccd } : {}),
     });
 
     examData.multiple_choice.forEach((q, idx) => {

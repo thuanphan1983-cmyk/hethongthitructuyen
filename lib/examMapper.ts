@@ -6,6 +6,7 @@ import type {
   ExamRecord,
   FunctionGraphData,
   ParsedExamData,
+  QuestionAuditMeta,
   QuestionPart,
   VariationTableData,
 } from './types';
@@ -68,6 +69,10 @@ export function extractQuestionContentExtras(
     ...(shared_passage_id ? { shared_passage_id } : {}),
     ...(shared_passage_title ? { shared_passage_title } : {}),
     ...(shared_passage ? { shared_passage } : {}),
+    ...(content.audit ? { audit: content.audit } : {}),
+    ...(content.spec_code ? { spec_code: content.spec_code } : {}),
+    ...(content.spec_unit ? { spec_unit: content.spec_unit } : {}),
+    ...(content.spec_yccd ? { spec_yccd: content.spec_yccd } : {}),
   };
 }
 
@@ -75,6 +80,9 @@ export interface AiSourceQuestionPayload {
   question_number: number;
   points: number;
   cognitive_level?: CognitiveLevel;
+  spec_code?: string;
+  spec_unit?: string;
+  spec_yccd?: string;
   prompt: string;
   has_original_figure?: boolean;
   image_url?: string;
@@ -132,6 +140,9 @@ export function serializeQuestionForAi(
     question_number: questionNumber,
     points: Number(q.points) > 0 ? Number(q.points) : 0.25,
     ...(q.cognitive_level ? { cognitive_level: q.cognitive_level } : {}),
+    ...(q.spec_code ? { spec_code: q.spec_code } : {}),
+    ...(q.spec_unit ? { spec_unit: q.spec_unit } : {}),
+    ...(q.spec_yccd ? { spec_yccd: q.spec_yccd } : {}),
     prompt: q.prompt,
     has_original_figure: Boolean(
       q.figure_url || q.figure_svg || q.variation_table || q.function_graph
@@ -196,6 +207,15 @@ export function sanitizeAiSourceQuestion(
     ...(typeof obj.cognitive_level === 'string' &&
     VALID_COGNITIVE_LEVELS.has(obj.cognitive_level as CognitiveLevel)
       ? { cognitive_level: obj.cognitive_level as CognitiveLevel }
+      : {}),
+    ...(typeof obj.spec_code === 'string' && obj.spec_code.trim()
+      ? { spec_code: obj.spec_code.trim().slice(0, 30) }
+      : {}),
+    ...(typeof obj.spec_unit === 'string' && obj.spec_unit.trim()
+      ? { spec_unit: obj.spec_unit.trim().slice(0, 240) }
+      : {}),
+    ...(typeof obj.spec_yccd === 'string' && obj.spec_yccd.trim()
+      ? { spec_yccd: obj.spec_yccd.trim().slice(0, 600) }
       : {}),
     prompt,
     has_original_figure: Boolean(

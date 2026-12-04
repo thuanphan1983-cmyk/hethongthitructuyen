@@ -6,6 +6,18 @@ export type ExamParseMode = 'extract_with_answers' | 'extract_and_solve';
 
 export type AnswerSource = 'file' | 'ai';
 
+export interface QuestionAuditMeta {
+  status: 'verified' | 'adjusted' | 'warning';
+  cognitive_level_expected?: CognitiveLevel;
+  cognitive_level_actual?: CognitiveLevel;
+  matches_level: boolean;
+  matches_spec: boolean;
+  accuracy_ok: boolean;
+  summary: string;
+  note?: string;
+  checked_at?: string;
+}
+
 export type HsgExamLevel = 'HSG Cấp Trường/Huyện' | 'HSG Cấp Tỉnh' | 'Ôn thi Chuyên';
 
 export interface HsgBlueprintSlot {
@@ -90,6 +102,10 @@ export interface MultipleChoiceQuestionInput {
   correct_answer: 'A' | 'B' | 'C' | 'D';
   explanation: string;
   answer_source?: AnswerSource;
+  audit?: QuestionAuditMeta;
+  spec_code?: string;
+  spec_unit?: string;
+  spec_yccd?: string;
 }
 
 export interface TrueFalseQuestionInput {
@@ -112,6 +128,10 @@ export interface TrueFalseQuestionInput {
   statements: TrueFalseStatement[];
   explanation: string;
   answer_source?: AnswerSource;
+  audit?: QuestionAuditMeta;
+  spec_code?: string;
+  spec_unit?: string;
+  spec_yccd?: string;
 }
 
 export interface ShortAnswerQuestionInput {
@@ -135,6 +155,10 @@ export interface ShortAnswerQuestionInput {
   accepted_variants: string[];
   explanation: string;
   answer_source?: AnswerSource;
+  audit?: QuestionAuditMeta;
+  spec_code?: string;
+  spec_unit?: string;
+  spec_yccd?: string;
 }
 
 export interface EssayQuestionInput {
@@ -157,6 +181,10 @@ export interface EssayQuestionInput {
   solution: string;
   rubric: EssayRubricStep[];
   answer_source?: AnswerSource;
+  audit?: QuestionAuditMeta;
+  spec_code?: string;
+  spec_unit?: string;
+  spec_yccd?: string;
 }
 
 export interface ParsedExamData {
@@ -289,6 +317,10 @@ export interface ExamQuestionContent {
   shared_passage?: string;
   options?: MultipleChoiceOption[];
   statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string }>;
+  audit?: QuestionAuditMeta;
+  spec_code?: string;
+  spec_unit?: string;
+  spec_yccd?: string;
 }
 
 export interface ExamQuestionAnswer {

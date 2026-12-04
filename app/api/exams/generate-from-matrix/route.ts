@@ -6,6 +6,7 @@ import {
   ExamBundleSectionSpec,
   ExamMatrixPartKey,
   GeminiApiError,
+  generateAndAuditSingleMatrixQuestionWithGemini,
   generateExamBundleFromMatrixWithGemini,
   generateExamFromMatrixWithGemini,
   generateExamSectionFromMatrixWithGemini,
@@ -197,7 +198,7 @@ export async function POST(request: NextRequest) {
     let matrixFile: File | null = null;
     let matrixPages: File[] = [];
 
-    // Tham số cho mode === 'section'
+    // Tham số cho mode === 'section' hoặc 'question_pipeline'
     let sectionPart: ExamMatrixPartKey = 'multiple_choice';
     let sectionCount = 0;
     let startQuestionNumber = 1;
@@ -215,6 +216,14 @@ export async function POST(request: NextRequest) {
     let matrixContext = '';
     let questionNumber = 1;
     let singlePoints = 0.25;
+    let slotCode = '';
+    let cognitiveLevel: CognitiveLevel = 'TH';
+    let chapterName = '';
+    let unitName = '';
+    let yccd = '';
+    let tfLevelBreakdown = '';
+    let sharedPassageInstruction: 'create' | 'reuse' | undefined = undefined;
+    let existingSharedPassage: { id: string; title?: string; text: string } | undefined = undefined;
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
@@ -263,6 +272,14 @@ export async function POST(request: NextRequest) {
         extractedMatrixText?: string;
         currentQuestionPrompt?: string;
         matrixContext?: string;
+        slotCode?: string;
+        cognitiveLevel?: string;
+        chapterName?: string;
+        unitName?: string;
+        yccd?: string;
+        tfLevelBreakdown?: string;
+        sharedPassageInstruction?: 'create' | 'reuse';
+        existingSharedPassage?: { id?: string; title?: string; text?: string };
         avoidTopics?: string[];
         levelSlots?: string[];
         bundle?: Array<{
@@ -307,6 +324,34 @@ export async function POST(request: NextRequest) {
         typeof body.currentQuestionPrompt === 'string' ? body.currentQuestionPrompt.trim() : '';
       matrixContext =
         typeof body.matrixContext === 'string' ? body.matrixContext.trim() : '';
+      slotCode = typeof body.slotCode === 'string' ? body.slotCode.trim() : '';
+      cognitiveLevel = normalizeCognitiveLevel(body.cognitiveLevel) || 'TH';
+      chapterName = typeof body.chapterName === 'string' ? body.chapterName.trim() : '';
+      unitName = typeof body.unitName === 'string' ? body.unitName.trim() : '';
+      yccd = typeof body.yccd === 'string' ? body.yccd.trim() : '';
+      tfLevelBreakdown =
+        typeof body.tfLevelBreakdown === 'string' ? body.tfLevelBreakdown.trim() : '';
+      sharedPassageInstruction =
+        body.sharedPassageInstruction === 'create' || body.sharedPassageInstruction === 'reuse'
+          ? body.sharedPassageInstruction
+          : undefined;
+      if (
+        body.existingSharedPassage &&
+        typeof body.existingSharedPassage.text === 'string' &&
+        body.existingSharedPassage.text.trim()
+      ) {
+        existingSharedPassage = {
+          id:
+            typeof body.existingSharedPassage.id === 'string' && body.existingSharedPassage.id.trim()
+              ? body.existingSharedPassage.id.trim()
+              : `passage-${questionNumber}`,
+          ...(typeof body.existingSharedPassage.title === 'string' &&
+          body.existingSharedPassage.title.trim()
+            ? { title: body.existingSharedPassage.title.trim() }
+            : {}),
+          text: body.existingSharedPassage.text.trim(),
+        };
+      }
       avoidTopics = Array.isArray(body.avoidTopics)
         ? body.avoidTopics.map((t) => String(t).trim()).filter(Boolean).slice(0, 30)
         : [];
@@ -350,7 +395,46 @@ export async function POST(request: NextRequest) {
       return auth.response;
     }
 
-    // ==================== MODE 3: ĐỔI 1 CÂU HỎI KHÁC TƯƠNG ĐƯƠNG (~2 GIÂY) ====================
+    // ==================== MODE 2C: TẠO TỪNG CÂU -> GIẢI CHI TIẾT -> TỰ KIỂM TRA (AUDIT) ====================
+    if (mode === 'question_pipeline') {
+      const result = await generateAndAuditSingleMatrixQuestionWithGemini({
+        part: sectionPart,
+        subject: subject || undefined,
+        slotCode: slotCode || undefined,
+        questionNumber,
+        totalInSection,
+        points: singlePoints,
+        cognitiveLevel,
+        chapterName: chapterName || undefined,
+        unitName: unitName || undefined,
+        yccd: yccd || undefined,
+        tfLevelBreakdown: tfLevelBreakdown || undefined,
+        examTitle: examTitle || customTitle || `Đề kiểm tra${subject ? ` ${subject}` : ''}`,
+        examDescription,
+        matrixSummary,
+        sectionInstruction,
+        promptText,
+        extractedMatrixText,
+        avoidTopics,
+        sharedPassageInstruction,
+        existingSharedPassage,
+        teacherId: auth.session.teacherId,
+        apiKey: auth.clientApiKey,
+        apiKeys: auth.clientApiKeys,
+      });
+
+      return NextResponse.json({
+        success: true,
+        mode: 'question_pipeline',
+        part: result.part,
+        question: result.question,
+        audit: result.audit,
+        modelUsed: result.modelUsed,
+        ...(result.auditModelUsed ? { auditModelUsed: result.auditModelUsed } : {}),
+      });
+    }
+
+    // ==================== MODE 3: ĐỔI 1 CÂU HỎI KHÁC TƯƠNG ĐƯƠNG (KÈM GIẢI + TỰ KIỂM TRA) ====================
     if (mode === 'regenerate_question') {
       if (!currentQuestionPrompt) {
         return NextResponse.json(
@@ -364,6 +448,10 @@ export async function POST(request: NextRequest) {
         subject: subject || undefined,
         questionNumber,
         points: singlePoints,
+        cognitiveLevel,
+        specCode: slotCode || undefined,
+        specUnit: unitName || undefined,
+        specYccd: yccd || undefined,
         examTitle: examTitle || customTitle || `Đề kiểm tra${subject ? ` ${subject}` : ''}`,
         examDescription,
         currentQuestionPrompt,
@@ -379,6 +467,7 @@ export async function POST(request: NextRequest) {
         mode: 'regenerate_question',
         part: result.part,
         question: result.question,
+        ...(result.audit ? { audit: result.audit } : {}),
         modelUsed: result.modelUsed,
       });
     }

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticateTeacherAiRequest } from '@/lib/aiRouteAuth';
 import { sanitizeAiSourceQuestion, VALID_QUESTION_PARTS } from '@/lib/examMapper';
 import {
+  normalizeCognitiveLevel,
   regenerateSingleQuestionWithGemini,
   type SingleQuestionRegenerateMode,
 } from '@/lib/gemini';
@@ -27,6 +28,10 @@ export async function POST(request: NextRequest) {
       currentQuestion?: unknown;
       currentQuestionPrompt?: string;
       matrixContext?: string;
+      cognitiveLevel?: string;
+      specCode?: string;
+      specUnit?: string;
+      specYccd?: string;
       avoidTopics?: unknown;
       geminiApiKey?: string;
     };
@@ -96,6 +101,16 @@ export async function POST(request: NextRequest) {
           ? Math.max(1, Math.round(Number(body.totalInSection)))
           : undefined,
       points,
+      cognitiveLevel: normalizeCognitiveLevel(body.cognitiveLevel) || sanitizedCurrent.cognitive_level,
+      specCode:
+        (typeof body.specCode === 'string' ? body.specCode.trim() : '') ||
+        sanitizedCurrent.spec_code,
+      specUnit:
+        (typeof body.specUnit === 'string' ? body.specUnit.trim() : '') ||
+        sanitizedCurrent.spec_unit,
+      specYccd:
+        (typeof body.specYccd === 'string' ? body.specYccd.trim() : '') ||
+        sanitizedCurrent.spec_yccd,
       examTitle:
         (typeof body.examTitle === 'string' ? body.examTitle.trim() : '') ||
         'Đề kiểm tra',
@@ -115,6 +130,7 @@ export async function POST(request: NextRequest) {
       success: true,
       part: result.part,
       question: result.question,
+      ...(result.audit ? { audit: result.audit } : {}),
       modelUsed: result.modelUsed,
     });
   } catch (err: unknown) {

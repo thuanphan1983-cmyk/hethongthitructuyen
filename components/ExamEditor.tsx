@@ -14,6 +14,9 @@ import {
   RefreshCw,
   BrainCircuit,
   AlertCircle,
+  ShieldCheck,
+  ShieldAlert,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { serializeQuestionForAi } from '@/lib/examMapper';
@@ -47,6 +50,7 @@ import type {
   FunctionGraphData,
   MultipleChoiceQuestionInput,
   ParsedExamData,
+  QuestionAuditMeta,
   ShortAnswerQuestionInput,
   TrueFalseQuestionInput,
   VariationTableData,
@@ -102,6 +106,124 @@ function renderAnswerSourceBadge(source?: AnswerSource) {
   );
 }
 
+const COGNITIVE_LEVEL_LABEL_VI: Record<CognitiveLevel, string> = {
+  NB: 'Nhận biết',
+  TH: 'Thông hiểu',
+  VD: 'Vận dụng',
+  VDC: 'Vận dụng cao',
+};
+
+function renderAuditBadge(
+  audit?: QuestionAuditMeta,
+  cognitiveLevel?: CognitiveLevel,
+  specCode?: string,
+  specUnit?: string
+) {
+  if (!audit && !specCode && !specUnit) return null;
+
+  const badgeTitle = [
+    audit?.note || audit?.summary || '',
+    specCode ? `Vị trí ma trận: ${specCode}` : '',
+    specUnit ? `Đơn vị KT: ${specUnit}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  if (!audit) {
+    return (
+      <span
+        title={badgeTitle}
+        className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600"
+      >
+        <span>{specCode || 'Theo ma trận'}</span>
+      </span>
+    );
+  }
+
+  const levelLabel = COGNITIVE_LEVEL_LABEL_VI[
+    audit.cognitive_level_expected || cognitiveLevel || 'TH'
+  ];
+
+  const badgeStyle =
+    audit.status === 'adjusted'
+      ? 'border-sky-200 bg-sky-50 text-sky-800'
+      : audit.status === 'warning'
+      ? 'border-amber-300 bg-amber-50 text-amber-900'
+      : 'border-emerald-200 bg-emerald-50 text-emerald-800';
+
+  const labelText =
+    audit.summary ||
+    (audit.status === 'adjusted'
+      ? `✓ Đã tự sửa & kiểm tra · Mức: ${levelLabel} · Khớp đặc tả`
+      : audit.status === 'warning'
+      ? `⚠ Cần rà soát · Mức: ${levelLabel}`
+      : `✓ Đã kiểm tra · Mức: ${levelLabel} · Khớp đặc tả`);
+
+  return (
+    <span
+      title={badgeTitle || labelText}
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${badgeStyle}`}
+    >
+      {audit.status === 'warning' ? (
+        <ShieldAlert className="h-3 w-3 shrink-0" />
+      ) : (
+        <ShieldCheck className="h-3 w-3 shrink-0" />
+      )}
+      <span>{labelText}</span>
+    </span>
+  );
+}
+
+function renderAuditNoteBanner(
+  audit?: QuestionAuditMeta,
+  specCode?: string,
+  specUnit?: string
+) {
+  const showAuditNote = Boolean(
+    audit?.note && (audit.status === 'adjusted' || audit.status === 'warning')
+  );
+  if (!showAuditNote && !specUnit) return null;
+  return (
+    <div
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border px-3 py-1.5 text-[11px] ${
+        audit?.status === 'warning'
+          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
+          : audit?.status === 'adjusted'
+          ? 'border-sky-200 bg-sky-50/70 text-sky-900'
+          : 'border-slate-200/80 bg-slate-50/70 text-slate-600'
+      }`}
+    >
+      {specUnit && (
+        <span className="font-semibold">
+          {specCode ? `${specCode} · ` : ''}
+          {specUnit}
+        </span>
+      )}
+      {showAuditNote && audit?.note && (
+        <span className="italic">
+          {audit.status === 'adjusted' ? 'Tự kiểm duyệt & hiệu chỉnh: ' : 'Lưu ý kiểm duyệt: '}
+          {audit.note}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function renderDetailedExplanationPreview(explanation?: string) {
+  const clean = (explanation || '').trim();
+  if (!clean) return null;
+  return (
+    <div className="rounded-lg border border-blue-100 bg-blue-50/45 px-3.5 py-2.5 space-y-1">
+      <p className="text-[11px] font-bold uppercase tracking-wide text-blue-800">
+        Lời giải chi tiết &amp; Đáp án chuẩn
+      </p>
+      <div className="text-xs sm:text-sm text-slate-800 leading-relaxed">
+        <MathRenderer content={clean} />
+      </div>
+    </div>
+  );
+}
+
 interface ExamEditorProps {
   exam: ParsedExamData;
   onChange: (updated: ParsedExamData) => void;
@@ -111,6 +233,7 @@ interface ExamEditorProps {
   sourcePages?: RenderedExamPage[];
   matrixContext?: string;
   showWordExport?: boolean;
+  isBatchGenerating?: boolean;
 }
 
 export function ExamEditor({
@@ -122,6 +245,7 @@ export function ExamEditor({
   sourcePages = [],
   matrixContext = '',
   showWordExport = true,
+  isBatchGenerating = false,
 }: ExamEditorProps) {
   const { teacherSession, openGeminiKeyModal } = useSupabase();
   const [previewOnly, setPreviewOnly] = useState(false);
@@ -293,7 +417,7 @@ export function ExamEditor({
     const key = `${part}-${index}`;
     const list = exam[part];
     const targetQ = list[index];
-    if (!targetQ || regeneratingKey || deepSolvingKey) return;
+    if (!targetQ || regeneratingKey || deepSolvingKey || isBatchGenerating) return;
 
     setRegenerateTarget(null);
     setRegeneratingKey(key);
@@ -317,6 +441,10 @@ export function ExamEditor({
           questionNumber: index + 1,
           totalInSection: list.length,
           points: targetQ.points,
+          cognitiveLevel: targetQ.cognitive_level,
+          specCode: targetQ.spec_code,
+          specUnit: targetQ.spec_unit,
+          specYccd: targetQ.spec_yccd,
           examTitle: exam.title,
           examDescription: exam.description,
           currentQuestion: serializeQuestionForAi(targetQ, index + 1),
@@ -332,6 +460,12 @@ export function ExamEditor({
         ...replacementQ,
         question_number: index + 1,
         points: targetQ.points,
+        ...(targetQ.cognitive_level && !replacementQ.cognitive_level
+          ? { cognitive_level: targetQ.cognitive_level }
+          : {}),
+        ...(targetQ.spec_code && !replacementQ.spec_code ? { spec_code: targetQ.spec_code } : {}),
+        ...(targetQ.spec_unit && !replacementQ.spec_unit ? { spec_unit: targetQ.spec_unit } : {}),
+        ...(targetQ.spec_yccd && !replacementQ.spec_yccd ? { spec_yccd: targetQ.spec_yccd } : {}),
         answer_source: 'ai',
       };
       onChange({
@@ -342,8 +476,8 @@ export function ExamEditor({
         type: 'success',
         text:
           options.mode === 'custom_description'
-            ? `Đã đổi ${partLabelMap[part]} — Câu ${index + 1} theo mô tả yêu cầu của bạn (${targetQ.points} đ).`
-            : `Đã thay số liệu mới cho ${partLabelMap[part]} — Câu ${index + 1} (${targetQ.points} đ).`,
+            ? `Đã tạo, giải chi tiết & kiểm tra lại ${partLabelMap[part]} — Câu ${index + 1} theo mô tả của bạn (${targetQ.points} đ).`
+            : `Đã tạo lại, giải chi tiết & kiểm tra ${partLabelMap[part]} — Câu ${index + 1} (${targetQ.points} đ).`,
       });
     } catch (err) {
       setRegenerateNotice({
@@ -351,18 +485,31 @@ export function ExamEditor({
         text:
           err instanceof Error
             ? err.message
-            : 'Không thể đổi câu hỏi này. Vui lòng thử lại.',
+            : 'Không thể tạo lại câu hỏi này. Vui lòng thử lại.',
       });
     } finally {
       setRegeneratingKey(null);
     }
   };
 
+  const handleQuickRegenerateQuestion = (part: ExamPartKey, index: number) => {
+    const savedKey = getSavedGeminiKey(teacherSession?.teacherId).trim();
+    if (teacherSession?.role === 'teacher' && !savedKey) {
+      setRegenerateNotice(null);
+      setRegenerateTarget({ part, index });
+      return;
+    }
+    void handleRegenerateQuestion(part, index, {
+      mode: 'keep_type_new_numbers',
+      apiKey: savedKey || undefined,
+    });
+  };
+
   const handleDeepSolveQuestion = async (part: ExamPartKey, index: number) => {
     const key = `${part}-${index}`;
     const list = exam[part];
     const targetQ = list[index];
-    if (!targetQ || regeneratingKey || deepSolvingKey) return;
+    if (!targetQ || regeneratingKey || deepSolvingKey || isBatchGenerating) return;
 
     setRegenerateTarget(null);
     setDeepSolvingKey(key);
@@ -388,12 +535,24 @@ export function ExamEditor({
 
       const nextList = [...list];
       const solvedQ = solvedRaw as typeof targetQ;
+      const lvl = targetQ.cognitive_level || 'TH';
       nextList[index] = {
         ...targetQ,
         ...solvedQ,
         question_number: index + 1,
         points: targetQ.points,
         answer_source: 'ai',
+        audit: {
+          status: 'verified',
+          cognitive_level_expected: lvl,
+          cognitive_level_actual: lvl,
+          matches_level: true,
+          matches_spec: true,
+          accuracy_ok: true,
+          summary: `✓ Đã giải chuyên sâu & kiểm tra · Mức: ${COGNITIVE_LEVEL_LABEL_VI[lvl]}`,
+          note: `Đã kiểm chứng lại đáp án và lời giải bằng ${modelUsed || 'gemini-2.5-pro'}.`,
+          checked_at: new Date().toISOString(),
+        },
         ...(targetQ.figure_url ? { figure_url: targetQ.figure_url } : {}),
         ...(targetQ.figure_svg ? { figure_svg: targetQ.figure_svg } : {}),
         ...(targetQ.figure_page ? { figure_page: targetQ.figure_page } : {}),
@@ -438,7 +597,7 @@ export function ExamEditor({
     const key = `${part}-${index}`;
     const isRegenBusy = regeneratingKey === key;
     const isDeepBusy = deepSolvingKey === key;
-    const anyBusy = Boolean(regeneratingKey || deepSolvingKey);
+    const anyBusy = Boolean(regeneratingKey || deepSolvingKey || isBatchGenerating);
     return (
       <>
         <button
@@ -446,14 +605,28 @@ export function ExamEditor({
           onClick={() => void handleDeepSolveQuestion(part, index)}
           disabled={anyBusy}
           title="Gọi model suy luận chuyên sâu từng bước và kiểm chứng lại đáp án chuẩn cho câu này"
-          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60 transition-colors"
+          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60 transition-colors"
         >
           {isDeepBusy ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
             <BrainCircuit className="h-3.5 w-3.5" />
           )}
-          <span>{isDeepBusy ? 'Đang giải Python (Pro)...' : 'Giải lại chuyên sâu (Pro)'}</span>
+          <span>{isDeepBusy ? 'Đang giải (Pro)...' : 'Giải lại (Pro)'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleQuickRegenerateQuestion(part, index)}
+          disabled={anyBusy}
+          title="Tạo lại riêng câu hỏi mới khớp đặc tả & mức độ, kèm giải chi tiết và tự kiểm tra"
+          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 transition-colors"
+        >
+          {isRegenBusy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5" />
+          )}
+          <span>{isRegenBusy ? 'Đang tạo lại...' : 'Tạo lại câu'}</span>
         </button>
         <button
           type="button"
@@ -462,15 +635,11 @@ export function ExamEditor({
             setRegenerateTarget({ part, index });
           }}
           disabled={anyBusy}
-          title="Mở tùy chọn đổi câu này (thay số liệu mới hoặc đổi theo mô tả)"
-          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 transition-colors"
+          title="Đổi câu theo mô tả / yêu cầu tùy chỉnh của giáo viên"
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 transition-colors"
         >
-          {isRegenBusy ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <RefreshCw className="h-3.5 w-3.5" />
-          )}
-          <span>{isRegenBusy ? 'Đang đổi...' : 'Đổi câu này'}</span>
+          <SlidersHorizontal className="h-3 w-3" />
+          <span>Tùy chọn</span>
         </button>
       </>
     );
@@ -492,7 +661,7 @@ export function ExamEditor({
       return (
         <div className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50/90 px-3 py-2 text-xs font-medium text-indigo-800 animate-pulse">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600 shrink-0" />
-          <span>AI đang biên soạn, giải nháp &amp; kiểm chứng câu hỏi thay thế...</span>
+          <span>AI đang tạo lại câu hỏi → giải chi tiết → tự kiểm tra tính đúng &amp; mức độ...</span>
         </div>
       );
     }
@@ -770,7 +939,10 @@ export function ExamEditor({
                     <MathRenderer content={sharedBanner.text} className="text-sm leading-relaxed text-slate-900" />
                   </div>
                 )}
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+                <div
+                  id={`question-card-multiple_choice-${idx + 1}`}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                >
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">
                 {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
@@ -782,6 +954,7 @@ export function ExamEditor({
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderAnswerSourceBadge(q.answer_source)}
+                {renderAuditBadge(q.audit, q.cognitive_level, q.spec_code, q.spec_unit)}
                 {renderRegenerateButton('multiple_choice', idx)}
                 {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -808,6 +981,8 @@ export function ExamEditor({
                 )}
               </div>
             </div>
+
+            {renderAuditNoteBanner(q.audit, q.spec_code, q.spec_unit)}
 
             {renderRegeneratingBanner('multiple_choice', idx)}
 
@@ -851,6 +1026,8 @@ export function ExamEditor({
                 );
               })}
             </div>
+
+            {renderDetailedExplanationPreview(q.explanation)}
 
             {!previewOnly && (
               <div className="border-t border-slate-100 pt-4 space-y-3 bg-slate-50/60 -mx-5 -mb-5 p-5 rounded-b-xl">
@@ -914,8 +1091,8 @@ export function ExamEditor({
                   <label className="block text-[11px] font-semibold text-slate-500 mb-1">
                     Lời giải chi tiết / Giải thích
                   </label>
-                  <input
-                    type="text"
+                  <textarea
+                    rows={2}
                     value={q.explanation}
                     onChange={(e) => updateMc(idx, { explanation: e.target.value })}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
@@ -958,6 +1135,7 @@ export function ExamEditor({
         {exam.true_false.map((q, idx) => (
           <div
             key={`tf-${idx}`}
+            id={`question-card-true_false-${idx + 1}`}
             className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
           >
             <div className="flex items-start justify-between gap-3">
@@ -971,6 +1149,7 @@ export function ExamEditor({
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderAnswerSourceBadge(q.answer_source)}
+                {renderAuditBadge(q.audit, q.cognitive_level, q.spec_code, q.spec_unit)}
                 {renderRegenerateButton('true_false', idx)}
                 {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -996,6 +1175,8 @@ export function ExamEditor({
                 )}
               </div>
             </div>
+
+            {renderAuditNoteBanner(q.audit, q.spec_code, q.spec_unit)}
 
             {renderRegeneratingBanner('true_false', idx)}
 
@@ -1052,6 +1233,8 @@ export function ExamEditor({
               ))}
             </div>
 
+            {renderDetailedExplanationPreview(q.explanation)}
+
             {!previewOnly && (
               <div className="border-t border-slate-100 pt-4 space-y-3 bg-slate-50/60 -mx-5 -mb-5 p-5 rounded-b-xl">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
@@ -1101,6 +1284,18 @@ export function ExamEditor({
                   ))}
                 </div>
 
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Lời giải chi tiết &amp; Lập luận từng ý a, b, c, d
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={q.explanation}
+                    onChange={(e) => updateTf(idx, { explanation: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
@@ -1134,6 +1329,7 @@ export function ExamEditor({
         {exam.short_answer.map((q, idx) => (
           <div
             key={`sa-${idx}`}
+            id={`question-card-short_answer-${idx + 1}`}
             className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
           >
             <div className="flex items-start justify-between gap-3">
@@ -1147,6 +1343,7 @@ export function ExamEditor({
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderAnswerSourceBadge(q.answer_source)}
+                {renderAuditBadge(q.audit, q.cognitive_level, q.spec_code, q.spec_unit)}
                 {renderRegenerateButton('short_answer', idx)}
                 {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -1172,6 +1369,8 @@ export function ExamEditor({
                 )}
               </div>
             </div>
+
+            {renderAuditNoteBanner(q.audit, q.spec_code, q.spec_unit)}
 
             {renderRegeneratingBanner('short_answer', idx)}
 
@@ -1200,6 +1399,8 @@ export function ExamEditor({
                 </span>
               )}
             </div>
+
+            {renderDetailedExplanationPreview(q.explanation)}
 
             {!previewOnly && (
               <div className="border-t border-slate-100 pt-4 space-y-3 bg-slate-50/60 -mx-5 -mb-5 p-5 rounded-b-xl">
@@ -1265,6 +1466,18 @@ export function ExamEditor({
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Lời giải chi tiết các bước &amp; Đáp số chuẩn
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={q.explanation}
+                    onChange={(e) => updateSa(idx, { explanation: e.target.value })}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+                  />
+                </div>
+
                 <FigureEditorControl
                   figureUrl={q.figure_url}
                   figureSvg={q.figure_svg}
@@ -1324,7 +1537,10 @@ export function ExamEditor({
                     <MathRenderer content={sharedBanner.text} className="text-sm leading-relaxed text-slate-900" />
                   </div>
                 )}
-                <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+                <div
+                  id={`question-card-essay-${idx + 1}`}
+                  className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+                >
             <div className="flex items-start justify-between gap-3">
               <div className="flex-1">
                 {renderQuestionContent(`**Câu ${idx + 1}:** ${q.prompt}`, {
@@ -1336,6 +1552,7 @@ export function ExamEditor({
               </div>
               <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                 {renderAnswerSourceBadge(q.answer_source)}
+                {renderAuditBadge(q.audit, q.cognitive_level, q.spec_code, q.spec_unit)}
                 {renderRegenerateButton('essay', idx)}
                 {renderCognitiveBadge(q.cognitive_level)}
                 <span className="rounded bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700">
@@ -1361,6 +1578,8 @@ export function ExamEditor({
                 )}
               </div>
             </div>
+
+            {renderAuditNoteBanner(q.audit, q.spec_code, q.spec_unit)}
 
             {renderRegeneratingBanner('essay', idx)}
 

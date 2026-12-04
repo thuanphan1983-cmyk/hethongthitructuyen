@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   FileUp,
@@ -20,6 +20,10 @@ import {
   FileSpreadsheet,
   TableProperties,
   X,
+  Square,
+  ShieldCheck,
+  ShieldAlert,
+  Play,
 } from 'lucide-react';
 import { Navbar } from '@/components/Navbar';
 import { ExamEditor } from '@/components/ExamEditor';
@@ -66,6 +70,7 @@ import {
   PREFILLED_MATRIX_7991_STORAGE_KEY,
   serializeMatrix7991ForExamCreation,
   type Matrix7991Document,
+  type MatrixQuestionSpecSlot,
   type SerializedMatrix7991BridgePayload,
 } from '@/lib/matrix7991';
 import {
@@ -76,22 +81,24 @@ import {
 } from '@/lib/lessonPlan5512';
 import type { CognitiveLevel, ExamParseMode, ExamRecord, ParsedExamData, QuestionPart } from '@/lib/types';
 
-type MatrixChunkItemSpec = {
-  part: QuestionPart;
-  count: number;
-  startNumber: number;
-  totalInSection: number;
-  pointsPerQuestion: number;
-  sectionInstruction: string;
-  levelSlots?: CognitiveLevel[];
-};
+type MatrixSlotAuditState = 'verified' | 'adjusted' | 'warning';
 
-type MatrixChunkWave = {
-  mode: 'section' | 'section_bundle';
-  statusText: string;
-  chipLabel: string;
-  items: MatrixChunkItemSpec[];
-};
+interface MatrixQuestionJob {
+  id: string;
+  code: string;
+  part: QuestionPart;
+  questionNumber: number;
+  totalInSection: number;
+  points: number;
+  cognitiveLevel: CognitiveLevel;
+  chapterName: string;
+  unitName: string;
+  yccd: string;
+  tfLevelBreakdown?: string;
+  sectionInstruction: string;
+  sharedPassageGroup?: string;
+  sharedPassageRole?: 'create' | 'reuse';
+}
 
 interface MatrixCheckpointState {
   subject?: ExamSubject;
@@ -100,14 +107,141 @@ interface MatrixCheckpointState {
   matrixSummary: string;
   promptText: string;
   extractedMatrixText: string;
-  waves: MatrixChunkWave[];
-  nextWaveIndex: number;
+  jobs: MatrixQuestionJob[];
+  nextJobIndex: number;
   accumulatedExam: ParsedExamData;
+  slotStates: Record<string, MatrixSlotAuditState>;
   completedLabels: string[];
   generatedTopics: string[];
+  activePassages?: Record<string, { id: string; title?: string; text: string }>;
   totalCount: number;
   lastModelUsed: string;
+  stoppedByUser?: boolean;
   errorDetail?: string | null;
+}
+
+const COGNITIVE_LEVEL_VI: Record<CognitiveLevel, string> = {
+  NB: 'Nhận biết',
+  TH: 'Thông hiểu',
+  VD: 'Vận dụng',
+  VDC: 'Vận dụng cao',
+};
+
+const MATRIX_PART_CODE_PREFIX: Record<QuestionPart, string> = {
+  multiple_choice: 'TN',
+  true_false: 'ĐS',
+  short_answer: 'TLN',
+  essay: 'TL',
+};
+
+function parseEssayPointHints(instruction: string): Record<number, number> {
+  const out: Record<number, number> = {};
+  if (!instruction) return out;
+  const re = /Câu\s*(\d+)\s*[:\-–]\s*(\d+(?:[.,]\d+)?)\s*(?:đ|điểm)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(instruction)) !== null) {
+    const qNum = Number.parseInt(match[1], 10);
+    const pts = Number.parseFloat(match[2].replace(',', '.'));
+    if (qNum > 0 && Number.isFinite(pts) && pts > 0) {
+      out[qNum] = Math.round(pts * 100) / 100;
+    }
+  }
+  return out;
+}
+
+function buildSequentialMatrixJobs(
+  sections: Array<{
+    part: QuestionPart;
+    count: number;
+    points_per_question: number;
+    section_instruction: string;
+    level_slots?: CognitiveLevel[];
+    question_slots?: MatrixQuestionSpecSlot[];
+  }>,
+  subject: ExamSubject
+): MatrixQuestionJob[] {
+  const order: QuestionPart[] = ['multiple_choice', 'true_false', 'short_answer', 'essay'];
+  const jobs: MatrixQuestionJob[] = [];
+
+  for (const partKey of order) {
+    const sec = sections.find((s) => s.part === partKey && s.count > 0);
+    if (!sec) continue;
+    const prefix = MATRIX_PART_CODE_PREFIX[partKey];
+    const pointHints = partKey === 'essay' ? parseEssayPointHints(sec.section_instruction) : {};
+    const explicitSlots = Array.isArray(sec.question_slots) ? sec.question_slots : [];
+    const total = Math.max(0, Math.round(sec.count));
+
+    const partJobs: MatrixQuestionJob[] = [];
+    for (let idx = 0; idx < total; idx += 1) {
+      const qNum = idx + 1;
+      const specSlot = explicitSlots[idx];
+      const cog: CognitiveLevel =
+        specSlot?.cognitiveLevel ||
+        (Array.isArray(sec.level_slots) ? sec.level_slots[idx] : undefined) ||
+        'TH';
+      const pts =
+        Number(specSlot?.points) > 0
+          ? Number(specSlot.points)
+          : pointHints[qNum] ||
+            (Number(sec.points_per_question) > 0 ? Number(sec.points_per_question) : 0.25);
+      const code = specSlot?.code || `${prefix}${qNum}`;
+
+      // Xác định nhóm Đọc hiểu dùng chung ngữ liệu cho Ngữ văn / Tiếng Anh
+      let sharedGroup: string | undefined;
+      if (subject === 'Ngữ văn' && partKey === 'essay') {
+        const unitLower = `${specSlot?.chapterName || ''} ${specSlot?.unitName || ''} ${specSlot?.yccd || ''}`.toLowerCase();
+        const isReadingByText = /đọc\s*hiểu|ngữ\s*liệu/.test(unitLower);
+        const isWritingByText = /viết|nghị\s*luận|nlxh|nlvh/.test(unitLower);
+        if (isReadingByText && !isWritingByText) {
+          sharedGroup = 'van-doc-hieu';
+        } else if (!unitLower.trim() && qNum <= 4 && total >= 5) {
+          sharedGroup = 'van-doc-hieu';
+        }
+      } else if (subject === 'Tiếng Anh' && partKey === 'multiple_choice') {
+        const unitText = `${specSlot?.unitName || ''} ${specSlot?.yccd || ''}`;
+        if (/đọc\s*hiểu|reading|cloze|điền\s*từ|điền\s*khuyết|đoạn\s*văn/i.test(unitText)) {
+          sharedGroup = `en-passage-${(specSlot?.unitName || 'reading').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}`;
+        }
+      }
+
+      partJobs.push({
+        id: `${partKey}-${qNum}`,
+        code,
+        part: partKey,
+        questionNumber: qNum,
+        totalInSection: total,
+        points: pts,
+        cognitiveLevel: cog,
+        chapterName: specSlot?.chapterName || '',
+        unitName: specSlot?.unitName || '',
+        yccd: specSlot?.yccd || '',
+        ...(specSlot?.tfLevelBreakdown ? { tfLevelBreakdown: specSlot.tfLevelBreakdown } : {}),
+        sectionInstruction: sec.section_instruction || '',
+        ...(sharedGroup ? { sharedPassageGroup: sharedGroup } : {}),
+      });
+    }
+
+    // Gán vai trò create / reuse cho các câu chung ngữ liệu (tối đa 6 câu/nhóm cho Tiếng Anh)
+    const seenGroupCounts = new Map<string, number>();
+    for (const j of partJobs) {
+      if (!j.sharedPassageGroup) continue;
+      const curCount = seenGroupCounts.get(j.sharedPassageGroup) || 0;
+      const subIdx = Math.floor(curCount / 6);
+      const effectiveGroup = subIdx > 0 ? `${j.sharedPassageGroup}-${subIdx + 1}` : j.sharedPassageGroup;
+      j.sharedPassageGroup = effectiveGroup;
+      j.sharedPassageRole = curCount % 6 === 0 ? 'create' : 'reuse';
+      seenGroupCounts.set(j.sharedPassageGroup, curCount + 1);
+      // Update raw base count too
+      if (subIdx > 0) {
+        const baseGroup = effectiveGroup.replace(/-\d+$/, '');
+        seenGroupCounts.set(baseGroup, curCount + 1);
+      }
+    }
+
+    jobs.push(...partJobs);
+  }
+
+  return jobs;
 }
 
 const MATRIX_PART_DISPLAY: Record<QuestionPart, string> = {
@@ -173,10 +307,21 @@ export default function CreateExamPage() {
     totalSteps: number;
     percent: number;
     completedLabels: string[];
+    currentCode?: string;
+    slots?: Array<{
+      id: string;
+      code: string;
+      part: QuestionPart;
+      questionNumber: number;
+      level: CognitiveLevel;
+    }>;
+    slotStates?: Record<string, MatrixSlotAuditState>;
   } | null>(null);
   const [matrixError, setMatrixError] = useState<string | null>(null);
   const [matrixCheckpoint, setMatrixCheckpoint] = useState<MatrixCheckpointState | null>(null);
   const [generatedModelInfo, setGeneratedModelInfo] = useState<string | null>(null);
+  const matrixAbortRef = useRef<AbortController | null>(null);
+  const matrixStopRequestedRef = useRef<boolean>(false);
 
   const [serverGeminiReady, setServerGeminiReady] = useState<boolean | null>(null);
   const [clientGeminiKey, setClientGeminiKey] = useState('');
@@ -320,8 +465,8 @@ export default function CreateExamPage() {
     if (
       saved &&
       saved.accumulatedExam &&
-      Array.isArray(saved.waves) &&
-      saved.nextWaveIndex < saved.waves.length &&
+      Array.isArray(saved.jobs) &&
+      saved.nextJobIndex < saved.jobs.length &&
       countParsedExamQuestions(saved.accumulatedExam) > 0
     ) {
       setMatrixCheckpoint(saved);
@@ -544,20 +689,46 @@ export default function CreateExamPage() {
 
   const callMatrixWithOverloadRetry = async <T extends { error?: string; code?: string }>(
     doFetch: () => Promise<Response>,
-    retryNotice: string
+    retryNotice: string,
+    signal?: AbortSignal
   ): Promise<T> => {
+    const waitWithAbort = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        const timer = window.setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          window.clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+
     let response = await doFetch();
     let payload = await parseMatrixJsonResponse<T>(response);
 
-    if (
-      (response.status === 503 || response.status === 429) &&
-      payload.error &&
-      !isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })
-    ) {
-      setMatrixStatus(retryNotice);
-      await new Promise((resolve) => setTimeout(resolve, 1200));
-      response = await doFetch();
-      payload = await parseMatrixJsonResponse<T>(response);
+    const retryDelays = [1400, 3200];
+    for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (
+        (response.status === 503 || response.status === 429) &&
+        payload.error &&
+        !isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })
+      ) {
+        setMatrixStatus(retryNotice);
+        await waitWithAbort(retryDelays[attempt]);
+        response = await doFetch();
+        payload = await parseMatrixJsonResponse<T>(response);
+      } else {
+        break;
+      }
     }
 
     if (!response.ok) {
@@ -573,17 +744,38 @@ export default function CreateExamPage() {
     return payload;
   };
 
-  const runMatrixWaves = async (
+  const handleStopMatrixGeneration = () => {
+    matrixStopRequestedRef.current = true;
+    matrixAbortRef.current?.abort();
+  };
+
+  const runSequentialMatrixPipeline = async (
     initialState: MatrixCheckpointState,
     savedKey: string
   ) => {
-    const { waves } = initialState;
-    const totalSteps = Math.max(1, waves.length);
+    const { jobs } = initialState;
+    const totalCount = Math.max(1, jobs.length);
     let currentExam = initialState.accumulatedExam;
     const completedLabels = [...initialState.completedLabels];
+    const slotStates: Record<string, MatrixSlotAuditState> = { ...initialState.slotStates };
+    const activePassages: Record<string, { id: string; title?: string; text: string }> = {
+      ...(initialState.activePassages || {}),
+    };
     let generatedTopics = collectExamTopicSnippets(currentExam, 28);
     let lastModelUsed = initialState.lastModelUsed || 'gemini-2.5-flash-lite';
-    let currentWaveIdx = initialState.nextWaveIndex;
+    let currentJobIdx = initialState.nextJobIndex;
+
+    const slotsMeta = jobs.map((j) => ({
+      id: j.id,
+      code: j.code,
+      part: j.part,
+      questionNumber: j.questionNumber,
+      level: j.cognitiveLevel,
+    }));
+
+    const controller = new AbortController();
+    matrixAbortRef.current = controller;
+    matrixStopRequestedRef.current = false;
 
     setGeneratingMatrix(true);
     setMatrixCheckpoint(null);
@@ -592,159 +784,208 @@ export default function CreateExamPage() {
     setExamData({ ...currentExam });
 
     try {
-      for (let i = initialState.nextWaveIndex; i < waves.length; i += 1) {
-        currentWaveIdx = i;
-        const wave = waves[i];
+      for (let i = initialState.nextJobIndex; i < jobs.length; i += 1) {
+        if (matrixStopRequestedRef.current || controller.signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+
+        currentJobIdx = i;
+        const job = jobs[i];
+        const unitLabel = job.unitName ? ` — ${job.unitName}` : '';
+        const lvlLabel = COGNITIVE_LEVEL_VI[job.cognitiveLevel] || job.cognitiveLevel;
+
         setMatrixStatus(
-          `Đợt ${i + 1}/${totalSteps}: ${wave.statusText.replace(/^Đang biên soạn /, '')}`
+          `Đang tạo, giải chi tiết & kiểm duyệt câu ${job.code} (${i + 1}/${totalCount})${unitLabel} · Mức: ${lvlLabel}...`
         );
         setMatrixProgress({
           currentStep: i + 1,
-          totalSteps,
-          percent: Math.min(95, Math.round((i / totalSteps) * 85) + 12),
+          totalSteps: totalCount,
+          percent: Math.min(97, Math.max(5, Math.round((i / totalCount) * 90) + 5)),
           completedLabels: [...completedLabels],
+          currentCode: job.code,
+          slots: slotsMeta,
+          slotStates: { ...slotStates },
         });
 
-        if (wave.mode === 'section_bundle') {
-          const bundlePayload = await callMatrixWithOverloadRetry<{
-            sections?: Partial<Record<QuestionPart, ParsedExamData[QuestionPart]>>;
-            modelUsed?: string;
-            error?: string;
-            code?: string;
-          }>(
-            () =>
-              fetch('/api/exams/generate-from-matrix', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
-                },
-                body: JSON.stringify({
-                  mode: 'section_bundle',
-                  subject: initialState.subject || currentExam.subject || selectedSubject,
-                  examTitle: currentExam.title,
-                  examDescription: currentExam.description,
-                  matrixSummary: initialState.matrixSummary,
-                  promptText: initialState.promptText,
-                  extractedMatrixText: initialState.extractedMatrixText,
-                  avoidTopics: generatedTopics.slice(-24),
-                  geminiApiKey: savedKey || undefined,
-                  bundle: wave.items.map((item) => ({
-                    part: item.part,
-                    count: item.count,
-                    startQuestionNumber: item.startNumber,
-                    totalInSection: item.totalInSection,
-                    pointsPerQuestion: item.pointsPerQuestion,
-                    sectionInstruction: item.sectionInstruction,
-                    ...(item.levelSlots && item.levelSlots.length > 0
-                      ? { levelSlots: item.levelSlots }
-                      : {}),
-                  })),
-                }),
-              }),
-            `Đang thử lại ${wave.chipLabel} bằng model dự phòng (gemini-2.5-flash-lite)...`
-          );
+        const existingSharedPassage =
+          job.sharedPassageRole === 'reuse' && job.sharedPassageGroup
+            ? activePassages[job.sharedPassageGroup]
+            : undefined;
 
-          let waveTotalQs = 0;
-          wave.items.forEach((item) => {
-            const rawQs = Array.isArray(bundlePayload.sections?.[item.part])
-              ? (bundlePayload.sections?.[item.part] as unknown[])
-              : [];
-            waveTotalQs += rawQs.length;
-            currentExam = appendPartQuestionsImmutable(currentExam, item.part, rawQs);
-          });
-          if (bundlePayload.modelUsed) {
-            lastModelUsed = bundlePayload.modelUsed;
-          }
-          completedLabels.push(`Phần II & III (${waveTotalQs} câu)`);
-        } else {
-          const job = wave.items[0];
-          const sectionPayload = await callMatrixWithOverloadRetry<{
-            questions?: ParsedExamData[QuestionPart];
-            modelUsed?: string;
-            error?: string;
-            code?: string;
-          }>(
-            () =>
-              fetch('/api/exams/generate-from-matrix', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
-                },
-                body: JSON.stringify({
-                  mode: 'section',
-                  subject: initialState.subject || currentExam.subject || selectedSubject,
-                  part: job.part,
-                  count: job.count,
-                  startQuestionNumber: job.startNumber,
-                  totalInSection: job.totalInSection,
-                  pointsPerQuestion: job.pointsPerQuestion,
-                  examTitle: currentExam.title,
-                  examDescription: currentExam.description,
-                  matrixSummary: initialState.matrixSummary,
-                  sectionInstruction: job.sectionInstruction,
-                  ...(job.levelSlots && job.levelSlots.length > 0
-                    ? { levelSlots: job.levelSlots }
-                    : {}),
-                  promptText: initialState.promptText,
-                  extractedMatrixText: initialState.extractedMatrixText,
-                  avoidTopics: generatedTopics.slice(-24),
-                  geminiApiKey: savedKey || undefined,
-                }),
+        const qPayload = await callMatrixWithOverloadRetry<{
+          part?: QuestionPart;
+          question?: ParsedExamData[QuestionPart][number];
+          audit?: { status?: MatrixSlotAuditState };
+          modelUsed?: string;
+          auditModelUsed?: string;
+          error?: string;
+          code?: string;
+        }>(
+          () =>
+            fetch('/api/exams/generate-from-matrix', {
+              method: 'POST',
+              signal: controller.signal,
+              headers: {
+                'Content-Type': 'application/json',
+                ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+              },
+              body: JSON.stringify({
+                mode: 'question_pipeline',
+                subject: initialState.subject || currentExam.subject || selectedSubject,
+                part: job.part,
+                slotCode: job.code,
+                questionNumber: job.questionNumber,
+                totalInSection: job.totalInSection,
+                points: job.points,
+                cognitiveLevel: job.cognitiveLevel,
+                chapterName: job.chapterName,
+                unitName: job.unitName,
+                yccd: job.yccd,
+                tfLevelBreakdown: job.tfLevelBreakdown,
+                examTitle: currentExam.title,
+                examDescription: currentExam.description,
+                matrixSummary: initialState.matrixSummary,
+                sectionInstruction: job.sectionInstruction,
+                promptText: initialState.promptText,
+                extractedMatrixText: initialState.extractedMatrixText,
+                avoidTopics: generatedTopics.slice(-26),
+                ...(job.sharedPassageRole ? { sharedPassageInstruction: job.sharedPassageRole } : {}),
+                ...(existingSharedPassage ? { existingSharedPassage } : {}),
+                geminiApiKey: savedKey || undefined,
               }),
-            `Đang thử lại ${wave.chipLabel} bằng model dự phòng (gemini-2.5-flash-lite)...`
-          );
+            }),
+          `Model đang chạm ngưỡng phút — chờ ít giây để tạo và kiểm duyệt tiếp câu ${job.code}...`,
+          controller.signal
+        );
 
-          const rawQs = Array.isArray(sectionPayload.questions)
-            ? sectionPayload.questions
-            : [];
-          currentExam = appendPartQuestionsImmutable(currentExam, job.part, rawQs);
-          if (sectionPayload.modelUsed) {
-            lastModelUsed = sectionPayload.modelUsed;
-          }
-          completedLabels.push(`${MATRIX_PART_DISPLAY[job.part]} (${rawQs.length} câu)`);
+        if (!qPayload.question) {
+          throw new Error(`AI chưa trả về dữ liệu cho câu ${job.code}.`);
         }
+
+        const savedQuestion = qPayload.question as ParsedExamData[QuestionPart][number] & {
+          shared_passage_id?: string;
+          shared_passage_title?: string;
+          shared_passage?: string;
+        };
+
+        if (
+          job.sharedPassageRole === 'create' &&
+          job.sharedPassageGroup &&
+          savedQuestion.shared_passage &&
+          savedQuestion.shared_passage.trim()
+        ) {
+          activePassages[job.sharedPassageGroup] = {
+            id: savedQuestion.shared_passage_id || job.sharedPassageGroup,
+            ...(savedQuestion.shared_passage_title
+              ? { title: savedQuestion.shared_passage_title }
+              : {}),
+            text: savedQuestion.shared_passage.trim(),
+          };
+        }
+
+        currentExam = appendPartQuestionsImmutable(currentExam, job.part, [savedQuestion]);
+        const auditStatus: MatrixSlotAuditState =
+          qPayload.audit?.status || savedQuestion.audit?.status || 'verified';
+        slotStates[job.id] = auditStatus;
+
+        if (qPayload.auditModelUsed || qPayload.modelUsed) {
+          lastModelUsed = [qPayload.modelUsed, qPayload.auditModelUsed]
+            .filter(Boolean)
+            .join(' + Kiểm duyệt ');
+        }
+
+        const slotTag =
+          auditStatus === 'adjusted'
+            ? `${job.code} (✓ tự sửa & kiểm tra)`
+            : auditStatus === 'warning'
+            ? `${job.code} (⚠ rà soát)`
+            : `${job.code} ✓`;
+        completedLabels.push(slotTag);
 
         generatedTopics = collectExamTopicSnippets(currentExam, 28);
         setExamData({ ...currentExam });
 
         const nextCheckpoint: MatrixCheckpointState = {
           ...initialState,
-          nextWaveIndex: i + 1,
+          nextJobIndex: i + 1,
           accumulatedExam: currentExam,
+          slotStates: { ...slotStates },
           completedLabels: [...completedLabels],
           generatedTopics,
+          activePassages: { ...activePassages },
           lastModelUsed,
+          stoppedByUser: false,
           errorDetail: null,
         };
         saveSessionCheckpoint(MATRIX_CHECKPOINT_STORAGE_KEY, nextCheckpoint);
 
-        if (i < waves.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 500));
+        setMatrixProgress({
+          currentStep: i + 1,
+          totalSteps: totalCount,
+          percent: Math.min(99, Math.round(((i + 1) / totalCount) * 100)),
+          completedLabels: [...completedLabels],
+          currentCode: job.code,
+          slots: slotsMeta,
+          slotStates: { ...slotStates },
+        });
+
+        if (i < jobs.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
         }
       }
 
       clearSessionCheckpoint(MATRIX_CHECKPOINT_STORAGE_KEY);
       setMatrixCheckpoint(null);
       setMatrixProgress({
-        currentStep: totalSteps,
-        totalSteps,
+        currentStep: totalCount,
+        totalSteps: totalCount,
         percent: 100,
         completedLabels: [...completedLabels],
+        slots: slotsMeta,
+        slotStates: { ...slotStates },
       });
       setGeneratedModelInfo(lastModelUsed);
     } catch (err) {
-      const errMsg = sanitizeFriendlyErrorMessage(err, 'Lỗi kết nối tới Gemini API.');
+      const isAbort =
+        matrixStopRequestedRef.current ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
       const completedCount = countParsedExamQuestions(currentExam);
-      if (shouldActivateCheckpoint(completedCount, initialState.totalCount, currentWaveIdx)) {
+
+      if (isAbort) {
+        if (completedCount > 0 && currentJobIdx < jobs.length) {
+          const stoppedCheckpoint: MatrixCheckpointState = {
+            ...initialState,
+            nextJobIndex: currentJobIdx,
+            accumulatedExam: currentExam,
+            slotStates: { ...slotStates },
+            completedLabels: [...completedLabels],
+            generatedTopics,
+            activePassages: { ...activePassages },
+            lastModelUsed,
+            stoppedByUser: true,
+            errorDetail: null,
+          };
+          saveSessionCheckpoint(MATRIX_CHECKPOINT_STORAGE_KEY, stoppedCheckpoint);
+          setMatrixCheckpoint(stoppedCheckpoint);
+          setExamData({ ...currentExam });
+        }
+        setMatrixError(null);
+        return;
+      }
+
+      const errMsg = sanitizeFriendlyErrorMessage(err, 'Lỗi kết nối tới Gemini API.');
+      if (shouldActivateCheckpoint(completedCount, initialState.totalCount, currentJobIdx)) {
         const pausedCheckpoint: MatrixCheckpointState = {
           ...initialState,
-          nextWaveIndex: currentWaveIdx,
+          nextJobIndex: currentJobIdx,
           accumulatedExam: currentExam,
+          slotStates: { ...slotStates },
           completedLabels: [...completedLabels],
           generatedTopics,
+          activePassages: { ...activePassages },
           lastModelUsed,
+          stoppedByUser: false,
           errorDetail: errMsg,
         };
         saveSessionCheckpoint(MATRIX_CHECKPOINT_STORAGE_KEY, pausedCheckpoint);
@@ -755,6 +996,8 @@ export default function CreateExamPage() {
         setMatrixError(errMsg);
       }
     } finally {
+      matrixAbortRef.current = null;
+      matrixStopRequestedRef.current = false;
       setGeneratingMatrix(false);
       setMatrixStatus('');
     }
@@ -767,6 +1010,7 @@ export default function CreateExamPage() {
       points_per_question: number;
       section_instruction: string;
       level_slots?: CognitiveLevel[];
+      question_slots?: MatrixQuestionSpecSlot[];
     }
     interface MatrixPlan {
       title: string;
@@ -799,11 +1043,11 @@ export default function CreateExamPage() {
     clearSessionCheckpoint(MATRIX_CHECKPOINT_STORAGE_KEY);
     setMatrixCheckpoint(null);
     setGeneratingMatrix(true);
-    setMatrixStatus('Đang phân tích cấu trúc & ma trận đề thi...');
+    setMatrixStatus('Đang phân tích cấu trúc & danh sách câu hỏi theo Ma trận / Đặc tả...');
     setMatrixProgress({
       currentStep: 0,
-      totalSteps: 4,
-      percent: 8,
+      totalSteps: 1,
+      percent: 4,
       completedLabels: [],
     });
     setMatrixError(null);
@@ -844,7 +1088,6 @@ export default function CreateExamPage() {
         plan = prefilled7991Bridge.exactPlan;
         extractedMatrixText = prefilled7991Bridge.extractedMatrixText || '';
       } else {
-        // Lượt 0: Lập kế hoạch nhanh các phần có trong cấu trúc đề (~1-2 giây)
         const planPayload = await callMatrixWithOverloadRetry<{
           plan?: MatrixPlan;
           extractedMatrixText?: string;
@@ -878,96 +1121,11 @@ export default function CreateExamPage() {
         extractedMatrixText = planPayload.extractedMatrixText || '';
         planModelUsed = planPayload.modelUsed || 'gemini-2.5-flash-lite';
       }
-      const waves: MatrixChunkWave[] = [];
-      const secByPart = new Map<QuestionPart, SectionPlan>();
-      plan.sections.forEach((sec) => {
-        if (sec.count > 0) secByPart.set(sec.part, sec);
-      });
 
-      const pushSinglePartWaves = (
-        sec: SectionPlan | undefined,
-        maxPerBatch: number,
-        waveTitle: string
-      ) => {
-        if (!sec || sec.count <= 0) return;
-        let offset = 0;
-        let subIdx = 1;
-        const totalBatches = Math.ceil(sec.count / maxPerBatch);
-        while (offset < sec.count) {
-          const batchCount = Math.min(maxPerBatch, sec.count - offset);
-          const sliceSlots = Array.isArray(sec.level_slots)
-            ? sec.level_slots.slice(offset, offset + batchCount)
-            : undefined;
-          const suffix = totalBatches > 1 ? ` (nhóm ${subIdx}/${totalBatches})` : '';
-          waves.push({
-            mode: 'section',
-            statusText: `Đang biên soạn ${waveTitle}${suffix}...`,
-            chipLabel: `${MATRIX_PART_DISPLAY[sec.part]} (${batchCount} câu)`,
-            items: [
-              {
-                part: sec.part,
-                count: batchCount,
-                startNumber: offset + 1,
-                totalInSection: sec.count,
-                pointsPerQuestion: sec.points_per_question,
-                sectionInstruction: sec.section_instruction,
-                levelSlots: sliceSlots,
-              },
-            ],
-          });
-          offset += batchCount;
-          subIdx += 1;
-        }
-      };
-
-      // Đợt 1: Phần I (Trắc nghiệm nhiều lựa chọn, tối đa 12 câu/đợt)
-      pushSinglePartWaves(secByPart.get('multiple_choice'), 12, 'Phần I (TNKQ)');
-
-      // Đợt 2: Phần II (Đúng/Sai) + Phần III (Trả lời ngắn)
-      const tfSec = secByPart.get('true_false');
-      const saSec = secByPart.get('short_answer');
-      if (tfSec && saSec && tfSec.count + saSec.count <= 10) {
-        waves.push({
-          mode: 'section_bundle',
-          statusText: 'Đang biên soạn Phần II & III (Đúng/Sai & Trả lời ngắn)...',
-          chipLabel: `Phần II & III (${tfSec.count + saSec.count} câu)`,
-          items: [
-            {
-              part: 'true_false',
-              count: tfSec.count,
-              startNumber: 1,
-              totalInSection: tfSec.count,
-              pointsPerQuestion: tfSec.points_per_question,
-              sectionInstruction: tfSec.section_instruction,
-              levelSlots: Array.isArray(tfSec.level_slots)
-                ? tfSec.level_slots.slice(0, tfSec.count)
-                : undefined,
-            },
-            {
-              part: 'short_answer',
-              count: saSec.count,
-              startNumber: 1,
-              totalInSection: saSec.count,
-              pointsPerQuestion: saSec.points_per_question,
-              sectionInstruction: saSec.section_instruction,
-              levelSlots: Array.isArray(saSec.level_slots)
-                ? saSec.level_slots.slice(0, saSec.count)
-                : undefined,
-            },
-          ],
-        });
-      } else {
-        pushSinglePartWaves(tfSec, 6, 'Phần II (Đúng/Sai)');
-        pushSinglePartWaves(saSec, 8, 'Phần III (Trả lời ngắn)');
+      const jobs = buildSequentialMatrixJobs(plan.sections, selectedSubject);
+      if (jobs.length === 0) {
+        throw new Error('Ma trận chưa có câu hỏi nào (số câu = 0).');
       }
-
-      // Đợt 3: Phần IV (Tự luận)
-      pushSinglePartWaves(secByPart.get('essay'), 6, 'Phần IV (Tự luận)');
-
-      const totalCount = plan.sections.reduce(
-        (acc, s) => acc + Math.max(0, Number(s.count) || 0),
-        0
-      );
 
       const initialExam: ParsedExamData = {
         title: matrixTitle.trim() || plan.title,
@@ -979,7 +1137,7 @@ export default function CreateExamPage() {
         essay: [],
       };
 
-      await runMatrixWaves(
+      await runSequentialMatrixPipeline(
         {
           subject: selectedSubject,
           examTitle: initialExam.title,
@@ -987,12 +1145,14 @@ export default function CreateExamPage() {
           matrixSummary: plan.matrix_summary,
           promptText: trimmedPrompt,
           extractedMatrixText,
-          waves,
-          nextWaveIndex: 0,
+          jobs,
+          nextJobIndex: 0,
           accumulatedExam: initialExam,
+          slotStates: {},
           completedLabels: [],
           generatedTopics: [],
-          totalCount: Math.max(1, totalCount),
+          activePassages: {},
+          totalCount: jobs.length,
           lastModelUsed: planModelUsed,
         },
         savedKey
@@ -1010,7 +1170,7 @@ export default function CreateExamPage() {
     if (!matrixCheckpoint) return;
     const savedKey =
       getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
-    await runMatrixWaves(matrixCheckpoint, savedKey);
+    await runSequentialMatrixPipeline(matrixCheckpoint, savedKey);
   };
 
   const handleStopAndUseMatrixCheckpoint = () => {
@@ -1569,8 +1729,9 @@ export default function CreateExamPage() {
                   </div>
                   <p className="text-[11px] text-emerald-800 leading-relaxed">
                     {prefilled7991Bridge.matrixSummary}. Khi bấm{' '}
-                    <strong>Sinh đề thi bằng Gemini AI</strong>, hệ thống sẽ bám sát 100% số câu,
-                    điểm số từng phần, mức độ Biết/Hiểu/Vận dụng và Yêu cầu cần đạt từ bảng đặc tả này.
+                    <strong>Sinh đề thi bằng Gemini AI</strong>, hệ thống sẽ chạy quy trình{' '}
+                    <strong>Tạo từng câu → Giải chi tiết → Tự kiểm tra</strong>, bám sát 100% số câu,
+                    điểm số từng phần, mức độ Biết/Hiểu/Vận dụng/Vận dụng cao và Yêu cầu cần đạt từ bảng đặc tả này.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1716,19 +1877,45 @@ export default function CreateExamPage() {
             </div>
 
             {generatingMatrix && (
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50/80 p-4 space-y-3">
-                <div className="flex items-center justify-between gap-3 text-xs sm:text-sm text-indigo-950">
-                  <div className="flex items-center gap-2.5 font-semibold">
+              <div className="rounded-xl border border-indigo-200 bg-indigo-50/85 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm text-indigo-950">
+                  <div className="flex items-center gap-2.5 font-semibold min-w-0 flex-1">
                     <Loader2 className="h-4 w-4 animate-spin text-indigo-600 shrink-0" />
-                    <span>
-                      {matrixStatus || 'Gemini AI đang biên soạn từng phần theo cấu trúc BGD...'}
+                    <span className="truncate sm:whitespace-normal">
+                      {matrixStatus || 'Gemini AI đang tạo từng câu, giải chi tiết & kiểm duyệt...'}
                     </span>
                   </div>
-                  {matrixProgress && (
-                    <span className="font-mono text-xs font-bold text-indigo-700 shrink-0">
-                      {matrixProgress.percent}%
-                    </span>
-                  )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {matrixProgress && (
+                      <span className="font-mono text-xs font-bold text-indigo-700">
+                        {matrixProgress.percent}%
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleStopMatrixGeneration}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-50 transition-colors"
+                      title="Dừng tạo tiếp và giữ lại toàn bộ các câu đã hoàn thành"
+                    >
+                      <Square className="h-3 w-3 fill-rose-600 text-rose-600" />
+                      <span>Dừng lại</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Thanh quy trình 3 bước cho mỗi câu */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-indigo-800">
+                  <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
+                    1. Tạo câu đúng thứ tự Ma trận
+                  </span>
+                  <span>→</span>
+                  <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
+                    2. Giải chi tiết &amp; Đáp án chuẩn
+                  </span>
+                  <span>→</span>
+                  <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
+                    3. Tự kiểm tra tính đúng &amp; Mức độ
+                  </span>
                 </div>
 
                 {matrixProgress && (
@@ -1739,17 +1926,47 @@ export default function CreateExamPage() {
                         style={{ width: `${matrixProgress.percent}%` }}
                       />
                     </div>
-                    {matrixProgress.completedLabels.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        {matrixProgress.completedLabels.map((lbl, idx) => (
-                          <span
-                            key={`${lbl}-${idx}`}
-                            className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800"
-                          >
-                            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                            <span>{lbl}</span>
-                          </span>
-                        ))}
+                    {matrixProgress.slots && matrixProgress.slots.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5 max-h-32 overflow-y-auto">
+                        {matrixProgress.slots.map((slot) => {
+                          const state = matrixProgress.slotStates?.[slot.id];
+                          const isActive = matrixProgress.currentCode === slot.code && !state;
+                          const chipStyle =
+                            state === 'verified'
+                              ? 'bg-emerald-100 border-emerald-300 text-emerald-800 hover:bg-emerald-200 cursor-pointer'
+                              : state === 'adjusted'
+                              ? 'bg-sky-100 border-sky-300 text-sky-900 hover:bg-sky-200 cursor-pointer'
+                              : state === 'warning'
+                              ? 'bg-amber-100 border-amber-300 text-amber-900 hover:bg-amber-200 cursor-pointer'
+                              : isActive
+                              ? 'bg-indigo-600 border-indigo-600 text-white animate-pulse'
+                              : 'bg-white/80 border-slate-200 text-slate-400';
+
+                          return (
+                            <button
+                              key={slot.id}
+                              type="button"
+                              disabled={!state}
+                              onClick={() => {
+                                const el = document.getElementById(
+                                  `question-card-${slot.part}-${slot.questionNumber}`
+                                );
+                                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
+                              title={`${slot.code} · Mức ${COGNITIVE_LEVEL_VI[slot.level]}`}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold transition-colors ${chipStyle}`}
+                            >
+                              {state === 'warning' ? (
+                                <ShieldAlert className="h-3 w-3 shrink-0" />
+                              ) : state ? (
+                                <ShieldCheck className="h-3 w-3 shrink-0" />
+                              ) : isActive ? (
+                                <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                              ) : null}
+                              <span>{slot.code}</span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </>
@@ -1758,25 +1975,71 @@ export default function CreateExamPage() {
             )}
 
             {generatedModelInfo && !generatingMatrix && !matrixError && !matrixCheckpoint && (
-              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
-                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                <span>
-                  Đã biên soạn xong đề thi bằng model{' '}
-                  <code className="font-mono font-semibold">{generatedModelInfo}</code>. Bạn có thể kiểm tra, chỉnh sửa trực tiếp bên dưới và bấm <strong>Lưu đề vào kho</strong>.
-                </span>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>
+                      Đã hoàn tất quy trình <strong>Tạo từng câu → Giải chi tiết → Tự kiểm tra</strong> (
+                      <code className="font-mono font-semibold">{generatedModelInfo}</code>). Bạn có thể sửa tay trực tiếp, bấm <strong>Tạo lại câu</strong> hoặc xuất Word (.docx) bên dưới.
+                    </span>
+                  </div>
+                  {matrixProgress?.slotStates && (
+                    <span className="rounded-full bg-white border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                      {Object.values(matrixProgress.slotStates).filter((s) => s !== 'warning').length}/
+                      {Object.keys(matrixProgress.slotStates).length} câu đạt kiểm duyệt
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 
             {matrixCheckpoint && !generatingMatrix && (
-              <GenerationCheckpointPanel
-                completedCount={countParsedExamQuestions(matrixCheckpoint.accumulatedExam)}
-                totalCount={matrixCheckpoint.totalCount}
-                completedLabels={matrixCheckpoint.completedLabels}
-                errorDetail={matrixCheckpoint.errorDetail}
-                actionVerb="tạo"
-                onResume={handleResumeMatrixCheckpoint}
-                onStopAndUseCompleted={handleStopAndUseMatrixCheckpoint}
-              />
+              matrixCheckpoint.stoppedByUser ? (
+                <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/90 p-4 sm:p-5 shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-bold text-indigo-950">
+                        Đã dừng theo yêu cầu (Hoàn thành {countParsedExamQuestions(matrixCheckpoint.accumulatedExam)}/{matrixCheckpoint.totalCount} câu)
+                      </h3>
+                      <p className="text-xs text-indigo-900 leading-relaxed">
+                        Các câu đã tạo đều đã được giải chi tiết và kiểm duyệt ở bên dưới. Bạn có thể sửa tay, bấm <strong>Tạo lại câu</strong> hoặc tiếp tục từ câu{' '}
+                        <strong>{matrixCheckpoint.jobs[matrixCheckpoint.nextJobIndex]?.code || matrixCheckpoint.nextJobIndex + 1}</strong>.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleResumeMatrixCheckpoint}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        <span>
+                          Tiếp tục từ câu {matrixCheckpoint.jobs[matrixCheckpoint.nextJobIndex]?.code || matrixCheckpoint.nextJobIndex + 1}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStopAndUseMatrixCheckpoint}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                        <span>Dùng ngay {countParsedExamQuestions(matrixCheckpoint.accumulatedExam)} câu hiện có</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <GenerationCheckpointPanel
+                  completedCount={countParsedExamQuestions(matrixCheckpoint.accumulatedExam)}
+                  totalCount={matrixCheckpoint.totalCount}
+                  completedLabels={matrixCheckpoint.completedLabels}
+                  errorDetail={matrixCheckpoint.errorDetail}
+                  actionVerb="tạo"
+                  onResume={handleResumeMatrixCheckpoint}
+                  onStopAndUseCompleted={handleStopAndUseMatrixCheckpoint}
+                />
+              )
             )}
 
             {matrixError && !matrixCheckpoint && (
@@ -1846,6 +2109,7 @@ export default function CreateExamPage() {
             saveLabel={editingExamId ? 'Cập nhật đề trong kho' : 'Lưu đề vào kho'}
             sourcePages={sourcePages}
             matrixContext={matrixPrompt.trim() || examData.description}
+            isBatchGenerating={generatingMatrix}
           />
         )}
 
