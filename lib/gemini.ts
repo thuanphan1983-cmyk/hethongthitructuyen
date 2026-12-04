@@ -127,6 +127,8 @@ export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
   { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
   { model: 'gemini-2.5-flash-lite' },
   { model: 'gemini-flash-lite-latest' },
+  { model: 'gemini-flash-latest' },
+  { model: 'gemini-3.1-flash-lite' },
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
@@ -134,6 +136,7 @@ export const GEMINI_ESSAY_MODEL_CHAIN = [
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
+  'gemini-3.1-flash-lite',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -3226,6 +3229,9 @@ Nhiệm vụ của bạn:
    - ${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
 3. ${sharedFigureAndTableRules}`;
 
+  const routeDeadlineAt = Date.now() + 49_000;
+  const pass1BudgetMs = Math.min(routing.totalBudgetMs, 35_000);
+
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({
     teacherId: params.teacherId,
     apiKey: params.apiKey,
@@ -3236,8 +3242,8 @@ Nhiệm vụ của bạn:
     responseSchema: isLiteralFileAnswerMode ? EXAM_LITERAL_EXTRACTION_SCHEMA : EXAM_EXTRACTION_SCHEMA,
     modelChain: routing.modelChain,
     temperature: 0.05,
-    firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
-    totalBudgetMs: routing.totalBudgetMs,
+    firstChunkTimeoutMs: Math.min(routing.firstChunkTimeoutMs, 16_000),
+    totalBudgetMs: pass1BudgetMs,
   });
 
   // Ghi nhận các câu bị khuyết đáp án ở Chế độ 1 (trước khi normalizeParsedExam ép 'MISSING' -> 'A')
@@ -3422,10 +3428,25 @@ Nhiệm vụ của bạn:
     })),
   };
 
-  // Chế độ 1: CHỈ tự giải bổ sung nếu có câu thực sự bị khuyết đáp án trong file;
-  // nếu toàn bộ câu đã có đáp án từ file gốc -> bỏ qua bước giải lại để trả về ngay trong 3–5s!
-  if (isLiteralFileAnswerMode && missingTasks.length > 0) {
-    if (missingTasks.length <= 3) {
+  // Bước 2a: Nếu đề có hình vẽ tay (figure_handwritten === true), dựng lại sang SVG chuẩn SGK trước trong ngân sách còn lại của route (< 60s Vercel)
+  const remainingForHandwrittenMs = routeDeadlineAt - Date.now();
+  if (remainingForHandwrittenMs >= 8_000) {
+    finalExam = await reconstructHandwrittenFiguresInExamWithGemini({
+      exam: finalExam,
+      sourceParts: params.parts,
+      subject: resolvedSubject,
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+      totalBudgetMs: Math.min(20_000, remainingForHandwrittenMs - 2_000),
+    });
+  }
+
+  // Bước 2b (Chế độ 1): CHỈ giải bổ sung câu khuyết đáp án khi vẫn còn đủ quỹ thời gian an toàn trước ngưỡng 60s Vercel
+  const remainingForSolveMs = routeDeadlineAt - Date.now();
+  if (isLiteralFileAnswerMode && missingTasks.length > 0 && remainingForSolveMs >= 7_000) {
+    if (missingTasks.length === 1 && remainingForSolveMs >= 24_000) {
       const results = await Promise.allSettled(
         missingTasks.map(async (task) => {
           const sourceQ = finalExam[task.part][task.index];
@@ -3442,6 +3463,7 @@ Nhiệm vụ của bạn:
             apiKey: params.apiKey,
             apiKeys: params.apiKeys,
             allowSystemKeyFallback: params.allowSystemKeyFallback,
+            totalBudgetMs: Math.min(18_000, remainingForSolveMs - 3_000),
           });
           return { task, solvedQ: solvedRes.question };
         })
@@ -3494,7 +3516,7 @@ Nhiệm vụ của bạn:
         }
       }
     } else {
-      // Nếu có > 3 câu khuyết đáp án (VD tải nhầm đề trắng ở Chế độ 1): giải gộp 1 lần nhanh bằng Flash-Lite
+      // Giải nhanh hàng loạt câu khuyết đáp án trong 1 request Flash-Lite / Flash để không vượt timeout 60s
       try {
         const missingPayload = missingTasks.map((task) => {
           const q = finalExam[task.part][task.index];
@@ -3539,8 +3561,8 @@ Nhiệm vụ của bạn:
           systemInstruction: `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
           modelChain: GEMINI_FREE_MODEL_CHAIN,
           temperature: 0.1,
-          firstChunkTimeoutMs: 14_000,
-          totalBudgetMs: 22_000,
+          firstChunkTimeoutMs: Math.min(12_000, remainingForSolveMs),
+          totalBudgetMs: Math.max(8_000, remainingForSolveMs - 2_000),
         });
 
         for (const item of batchRes.data?.solved || []) {
@@ -3598,17 +3620,6 @@ Nhiệm vụ của bạn:
       }
     }
   }
-
-  // Nếu đề có hình vẽ tay (figure_handwritten === true), dựng lại toàn bộ các hình vẽ tay sang SVG chuẩn SGK
-  finalExam = await reconstructHandwrittenFiguresInExamWithGemini({
-    exam: finalExam,
-    sourceParts: params.parts,
-    subject: resolvedSubject,
-    teacherId: params.teacherId,
-    apiKey: params.apiKey,
-    apiKeys: params.apiKeys,
-    allowSystemKeyFallback: params.allowSystemKeyFallback,
-  });
 
   return finalExam;
 }
@@ -3891,6 +3902,7 @@ export async function reconstructHandwrittenFiguresInExamWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<ParsedExamData> {
   const partsOrder: ExamMatrixPartKey[] = ['multiple_choice', 'true_false', 'short_answer', 'essay'];
   const targets: Array<{
@@ -3943,8 +3955,8 @@ ${JSON.stringify(targets, null, 2)}`;
       responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
       modelChain: GEMINI_FREE_MODEL_CHAIN,
       temperature: 0.1,
-      firstChunkTimeoutMs: 16_000,
-      totalBudgetMs: 48_000,
+      firstChunkTimeoutMs: 14_000,
+      totalBudgetMs: params.totalBudgetMs ?? 24_000,
     });
 
     const nextExam: ParsedExamData = {
@@ -8239,6 +8251,7 @@ export async function solveSingleQuestionProWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -8316,8 +8329,8 @@ ${getDeepSolveJsonTemplate(params.part)}`;
     systemInstruction,
     modelChain: routing.modelChain,
     temperature: 0.1,
-    firstChunkTimeoutMs: routing.firstChunkTimeoutMs,
-    totalBudgetMs: routing.totalBudgetMs,
+    firstChunkTimeoutMs: Math.min(routing.firstChunkTimeoutMs, params.totalBudgetMs ?? routing.firstChunkTimeoutMs),
+    totalBudgetMs: params.totalBudgetMs ?? routing.totalBudgetMs,
   });
 
   const stepSolution =
