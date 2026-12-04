@@ -1914,7 +1914,7 @@ export default function CreateExamPage() {
                   </span>
                   <span>→</span>
                   <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
-                    3. Tự kiểm tra tính đúng &amp; Mức độ
+                    3. Giải độc lập &amp; Kiểm chứng thực tế
                   </span>
                 </div>
 
@@ -1980,7 +1980,7 @@ export default function CreateExamPage() {
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                     <span>
-                      Đã hoàn tất quy trình <strong>Tạo từng câu → Giải chi tiết → Tự kiểm tra</strong> (
+                      Đã hoàn tất quy trình <strong>Tạo từng câu → Giải chi tiết → Kiểm chứng độc lập</strong> (
                       <code className="font-mono font-semibold">{generatedModelInfo}</code>). Bạn có thể sửa tay trực tiếp, bấm <strong>Tạo lại câu</strong> hoặc xuất Word (.docx) bên dưới.
                     </span>
                   </div>

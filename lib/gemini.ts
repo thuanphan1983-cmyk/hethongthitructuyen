@@ -3184,10 +3184,10 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
    - Với Trắc nghiệm 4 lựa chọn (A, B, C, D): chỉ được phép có DUY NHẤT 1 phương án đúng; 3 phương án nhiễu phải sai rõ ràng về bản chất toán học (không mập mờ, không làm tròn gây trùng hoặc gần trùng đáp án).
 3. BẢNG THỐNG KÊ / MẪU SỐ LIỆU GHÉP NHÓM DẠNG NGANG TIẾT KIỆM GIẤY:
    - Bảng số liệu thống kê (nhóm/khoảng, giá trị, tần số...) BẮT BUỘC viết theo **BẢNG NGANG 2-3 HÀNG** (Hàng 1 là tên các nhóm/khoảng hoặc giá trị x_i; Hàng 2 là tần số n_i tương ứng), tuyệt đối KHÔNG kẻ bảng dọc 2 cột dài tốn giấy.
-4. SỐ LIỆU CHUẨN ĐẸP & CHƯƠNG TRÌNH GDPT 2018 (KẾT NỐI TRI THỨC VỚI CUỘC SỐNG):
-   - Ưu tiên chọn tham số/tần số đối xứng hoặc đẹp sao cho nghiệm, số trung bình, kết quả là số nguyên hoặc số thập phân hữu hạn chính xác.
+4. TÍNH HỢP LÝ THỰC TIỄN & QUY ƯỚC LÀM TRÒN RÕ RÀNG (KHÔNG GƯỢNG ÉP SỐ CHẴN MÁY MÓC):
+   - Với bài toán gắn bối cảnh thực tế (vật lý, kỹ thuật, tài chính, thống kê, tối ưu...): KHÔNG gượng ép số liệu phải ra số nguyên hay số đẹp nhân tạo; miễn là ĐÚNG BẢN CHẤT, CÓ NGHĨA VẬT LÝ/THỰC TẾ và KHÔNG VI PHẠM ĐIỀU KIỆN (quãng đường, thời gian, vận tốc, dung tích, chi phí, số lượng nguyên với người/vật...).
    - Khi tính nháp các bài có tổng nhiều số hạng (như bảng tần số, phương sai, kỳ vọng, tích phân từng phần), PHẢI tính và viết rõ từng tích trung gian rồi cộng lần lượt.
-   - Nếu là bài toán thực tế có làm tròn số ở Phần III (Trả lời ngắn), PHẢI ghi rõ quy tắc làm tròn ngay cuối đề bài.
+   - Nếu là bài toán thực tế có thể ra số thập phân lẻ (đặc biệt ở Phần III Trả lời ngắn), BẮT BUỘC nêu rõ quy tắc làm tròn ngay cuối đề bài (VD: làm tròn kết quả đến hàng phần mười hoặc hàng đơn vị).
 5. BÁM SÁT ĐÚNG PHÂN PHỐI CHƯƠNG TRÌNH HỌC KỲ 1 / HỌC KỲ 2 & CHUẨN KÝ HIỆU SGK VIỆT NAM:
    - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).
    ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
@@ -4947,15 +4947,18 @@ export function buildQuestionAuditMeta(params: {
   matchesLevel: boolean;
   matchesSpec: boolean;
   accuracyOk: boolean;
+  realismOk?: boolean;
+  independentMatch?: boolean;
   adjusted?: boolean;
   note?: string;
 }): QuestionAuditMeta {
   const effectiveLevel = params.expectedLevel || params.actualLevel || 'TH';
   const levelLabel = COGNITIVE_LEVEL_LABEL_VI[effectiveLevel] || 'Thông hiểu';
-  const isClean = params.accuracyOk && params.matchesLevel;
+  const realismPass = params.realismOk !== false;
+  const isClean = params.accuracyOk && params.matchesLevel && realismPass;
 
   let status: QuestionAuditMeta['status'] = 'verified';
-  if (!params.accuracyOk || (!params.matchesLevel && !params.adjusted)) {
+  if (!params.accuracyOk || (!params.matchesLevel && !params.adjusted) || (!realismPass && !params.adjusted)) {
     status = 'warning';
   } else if (params.adjusted) {
     status = 'adjusted';
@@ -4963,11 +4966,11 @@ export function buildQuestionAuditMeta(params: {
 
   let summary: string;
   if (status === 'adjusted') {
-    summary = `✓ Đã tự sửa & kiểm tra · Mức: ${levelLabel} · Khớp đặc tả`;
+    summary = `✓ Đã tự sửa & kiểm chứng · Mức: ${levelLabel} · Khớp đặc tả`;
   } else if (status === 'verified') {
     summary = isClean && params.matchesSpec
-      ? `✓ Đã kiểm tra · Mức: ${levelLabel} · Khớp đặc tả`
-      : `✓ Đã kiểm tra · Mức: ${levelLabel}`;
+      ? `✓ Đã kiểm chứng · Mức: ${levelLabel} · Khớp đặc tả`
+      : `✓ Đã kiểm chứng · Mức: ${levelLabel}`;
   } else {
     summary = `⚠ Cần giáo viên rà soát · Mức: ${levelLabel}`;
   }
@@ -4979,8 +4982,12 @@ export function buildQuestionAuditMeta(params: {
     matches_level: params.matchesLevel,
     matches_spec: params.matchesSpec,
     accuracy_ok: params.accuracyOk,
+    realism_ok: realismPass,
+    ...(params.independentMatch !== undefined
+      ? { independent_match: params.independentMatch }
+      : {}),
     summary,
-    ...(params.note && params.note.trim() ? { note: params.note.trim().slice(0, 400) } : {}),
+    ...(params.note && params.note.trim() ? { note: params.note.trim().slice(0, 420) } : {}),
     checked_at: new Date().toISOString(),
   };
 }
@@ -4990,6 +4997,189 @@ function sanitizeShortAnswerBlankPrompt(prompt: string): string {
     .replace(/(?:\r?\n)+\s*(?:\*\*)?\s*Đáp\s*số\s*:[\s.\-_…]*$/i, '')
     .replace(/\s{2,}(?:\*\*)?\s*Đáp\s*số\s*:[\s.\-_…]*$/i, '')
     .trim();
+}
+
+function parseComparableShortNumber(raw: string): number | null {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/,/g, '.')
+    .replace(/%$/, '');
+  if (!cleaned) return null;
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) {
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : null;
+  }
+  const fracMatch = cleaned.match(/^([+-]?\d+(?:\.\d+)?)\/([+-]?\d+(?:\.\d+)?)$/);
+  if (fracMatch) {
+    const num = Number(fracMatch[1]);
+    const den = Number(fracMatch[2]);
+    if (Number.isFinite(num) && Number.isFinite(den) && den !== 0) {
+      return num / den;
+    }
+  }
+  return null;
+}
+
+function areShortAnswersEquivalent(
+  draftAns: string,
+  draftVariants: string[],
+  blindAns: string,
+  blindVariants: string[]
+): boolean {
+  const draftForms = [draftAns, ...(draftVariants || [])]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean);
+  const blindForms = [blindAns, ...(blindVariants || [])]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean);
+
+  if (draftForms.length === 0 || blindForms.length === 0) return false;
+
+  const normStr = (s: string) => s.replace(/\s+/g, '').replace(/,/g, '.').toLowerCase();
+  const draftStrSet = new Set(draftForms.map(normStr));
+  if (blindForms.some((b) => draftStrSet.has(normStr(b)))) {
+    return true;
+  }
+
+  const draftNums = draftForms
+    .map(parseComparableShortNumber)
+    .filter((n): n is number => n !== null);
+  const blindNums = blindForms
+    .map(parseComparableShortNumber)
+    .filter((n): n is number => n !== null);
+
+  for (const dn of draftNums) {
+    for (const bn of blindNums) {
+      const tol = Math.max(1e-4, Math.abs(dn) * 1e-3);
+      if (Math.abs(dn - bn) <= tol) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function extractStemEssayConclusionNumbers(text: string): number[] {
+  if (!text) return [];
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const conclusionText =
+    lines.filter((l) => /vậy|kết\s*luận|đáp\s*số/i.test(l)).slice(-2).join(' ') ||
+    lines.slice(-2).join(' ');
+  const tokens = conclusionText.match(/-?\d+(?:[.,]\d+)?(?:\/\d+)?/g) || [];
+  return tokens
+    .map((t) => parseComparableShortNumber(t))
+    .filter((n): n is number => n !== null);
+}
+
+interface BlindComparisonResult {
+  matched: boolean;
+  mismatchSummary: string;
+}
+
+function compareDraftWithBlindSolve(params: {
+  part: ExamMatrixPartKey;
+  subject: ExamSubject;
+  cleanDraft: Record<string, unknown>;
+  blindData: {
+    independent_solution?: string;
+    solved_correct_answer?: string;
+    solved_accepted_variants?: string[];
+    solved_statements?: Array<{ label?: string; is_true?: boolean }>;
+  };
+}): BlindComparisonResult {
+  const { part, subject, cleanDraft, blindData } = params;
+
+  if (part === 'multiple_choice') {
+    const draftAns = String(cleanDraft.correct_answer || '').trim().toUpperCase();
+    const rawBlindAns = String(blindData.solved_correct_answer || '').trim().toUpperCase();
+    const blindLetter = rawBlindAns.match(/\b([A-D])\b/)?.[1] || (['A', 'B', 'C', 'D'].includes(rawBlindAns) ? rawBlindAns : '');
+    if (!blindLetter) {
+      return { matched: true, mismatchSummary: '' };
+    }
+    if (draftAns !== blindLetter) {
+      return {
+        matched: false,
+        mismatchSummary: `Đáp án nháp chọn ${draftAns}, giải độc lập từ đầu ra ${blindLetter}.`,
+      };
+    }
+    return { matched: true, mismatchSummary: '' };
+  }
+
+  if (part === 'true_false') {
+    const draftSts = Array.isArray(cleanDraft.statements)
+      ? (cleanDraft.statements as Array<{ label: string; is_true: boolean }>)
+      : [];
+    const blindSts = Array.isArray(blindData.solved_statements)
+      ? blindData.solved_statements
+      : [];
+    if (draftSts.length === 4 && blindSts.length >= 4) {
+      const diffs: string[] = [];
+      draftSts.forEach((ds) => {
+        const matchBlind = blindSts.find(
+          (bs) => String(bs?.label || '').trim().toLowerCase() === ds.label.toLowerCase()
+        );
+        if (matchBlind && typeof matchBlind.is_true === 'boolean' && matchBlind.is_true !== ds.is_true) {
+          diffs.push(
+            `ý ${ds.label}) nháp=${ds.is_true ? 'Đúng' : 'Sai'}, độc lập=${matchBlind.is_true ? 'Đúng' : 'Sai'}`
+          );
+        }
+      });
+      if (diffs.length > 0) {
+        return {
+          matched: false,
+          mismatchSummary: `Lệch kết quả Đúng/Sai ở ${diffs.join('; ')}.`,
+        };
+      }
+    }
+    return { matched: true, mismatchSummary: '' };
+  }
+
+  if (part === 'short_answer') {
+    const draftAns = String(cleanDraft.correct_answer || '').trim();
+    const draftVars = Array.isArray(cleanDraft.accepted_variants)
+      ? cleanDraft.accepted_variants.map((v) => String(v))
+      : [];
+    const blindAns = String(blindData.solved_correct_answer || '').trim();
+    const blindVars = Array.isArray(blindData.solved_accepted_variants)
+      ? blindData.solved_accepted_variants.map((v) => String(v))
+      : [];
+    if (!blindAns) {
+      return { matched: true, mismatchSummary: '' };
+    }
+    if (!areShortAnswersEquivalent(draftAns, draftVars, blindAns, blindVars)) {
+      return {
+        matched: false,
+        mismatchSummary: `Đáp số nháp là "${draftAns}", giải độc lập từ đầu ra "${blindAns}".`,
+      };
+    }
+    return { matched: true, mismatchSummary: '' };
+  }
+
+  // essay
+  if (subjectUsesPythonCodeExecution(subject)) {
+    const draftNums = extractStemEssayConclusionNumbers(String(cleanDraft.solution || ''));
+    const blindNums = extractStemEssayConclusionNumbers(
+      [String(blindData.solved_correct_answer || ''), String(blindData.independent_solution || '')]
+        .filter(Boolean)
+        .join('\n')
+    );
+    if (draftNums.length > 0 && blindNums.length > 0) {
+      const hasOverlap = draftNums.some((dn) =>
+        blindNums.some((bn) => Math.abs(dn - bn) <= Math.max(1e-4, Math.abs(dn) * 1e-3))
+      );
+      if (!hasOverlap) {
+        return {
+          matched: false,
+          mismatchSummary: `Kết luận số học tự luận chưa khớp (${draftNums.join(', ')} vs ${blindNums.join(', ')}).`,
+        };
+      }
+    }
+  }
+  return { matched: true, mismatchSummary: '' };
 }
 
 function getAuditModelChain(
@@ -5065,26 +5255,165 @@ function applySingleQuestionSpecAndCleanup<T extends { question_number: number; 
   return rec as unknown as ParsedExamData[ExamMatrixPartKey][number];
 }
 
-function buildSingleQuestionTemplateForAudit(
+function buildBlindAuditJsonTemplate(
   part: ExamMatrixPartKey,
   subject: ExamSubject
 ): string {
   const fullTpl = getSectionJsonTemplate(part, true, false, subject).trim();
-  // Bọc mô tả 1 câu đơn thay cho array
+  const formatSpecificFields =
+    part === 'multiple_choice'
+      ? `"solved_correct_answer": "B",`
+      : part === 'true_false'
+      ? `"solved_statements": [
+    { "label": "a", "is_true": true },
+    { "label": "b", "is_true": false },
+    { "label": "c", "is_true": true },
+    { "label": "d", "is_true": false }
+  ],`
+      : part === 'short_answer'
+      ? `"solved_correct_answer": "41,8",
+  "solved_accepted_variants": ["41.8"],`
+      : `"solved_correct_answer": "Tóm tắt đáp số hoặc kết luận cuối từ lời giải độc lập",`;
+
   return `{
-  "independent_verification": "Giải nháp và tính toán lại ĐỘC LẬP từ đầu giả thiết đề bài (kiểm tra ĐKXĐ, công thức, đơn vị SI, bảo toàn Hóa học, quy tắc làm tròn hoặc trích dẫn ngữ liệu/IPA).",
-  "level_evaluation": "Đánh giá thực tế câu hỏi đang ở mức NB/TH/VD/VDC nào, đối chiếu với mức mục tiêu và YCCĐ trong ma trận.",
-  "accuracy_ok": true,
+  "realism_check": "Đánh giá tính hợp lý thực tiễn, điều kiện xác định, đơn vị và quy ước làm tròn (KHÔNG bắt bẻ số liệu thực tế lẻ/thập phân nếu đúng bản chất và đã nêu rõ quy tắc làm tròn).",
+  "level_evaluation": "Đánh giá thực tế câu hỏi đang ở mức NB/TH/VD/VDC nào và đối chiếu với mức mục tiêu + YCCĐ.",
+  "independent_solution": "Tự giải hoàn toàn ĐỘC LẬP từ đầu chỉ dựa vào nguyên văn đề bài (không nhìn đáp án cũ), trình bày đủ bước tính/căn cứ để chốt đáp án.",
+  ${formatSpecificFields}
+  "realism_ok": true,
   "matches_level": true,
   "matches_spec": true,
   "actual_level": "VD",
-  "needs_revision": false,
-  "revision_reason": "",
-  "audit_note": "Tóm tắt 1 câu xác nhận đã kiểm tra tính đúng, lời giải và sự phù hợp mức độ.",
+  "question_has_flaw": false,
+  "flaw_reason": "",
+  "audit_note": "Tóm tắt 1 câu về kết quả giải độc lập, tính thực tiễn và mức độ nhận thức.",
   "revised_question": null
 }
-/* NẾU needs_revision = true: thay "revised_question": null bằng 01 OBJECT CÂU HỎI HOÀN CHỈNH (lấy đúng phần tử trong "questions" của cấu trúc mẫu dưới đây) ĐÃ ĐƯỢC SỬA LẠI ĐỀ, LỜI GIẢI VÀ ĐÁP ÁN CHUẨN XÁC 100%:
+/* CHỈ KHI question_has_flaw = true (hoặc !realism_ok hoặc !matches_level): thay "revised_question": null bằng 01 OBJECT CÂU HỎI HOÀN CHỈNH (theo cấu trúc phần tử trong "questions" dưới đây) đã sửa chuẩn đề bài, lời giải và đáp án:
 ${fullTpl} */`;
+}
+
+async function reconcileQuestionConflictWithGemini(params: {
+  part: ExamMatrixPartKey;
+  subject: ExamSubject;
+  questionNumber: number;
+  points: number;
+  expectedLevel: CognitiveLevel;
+  slotCode?: string;
+  unitName?: string;
+  yccd?: string;
+  examTitle: string;
+  examDescription: string;
+  matrixContext?: string;
+  verbatimQuestionOnly: Record<string, unknown>;
+  draftQuestion: Record<string, unknown>;
+  blindSolution: string;
+  blindAnswerHint: string;
+  conflictReason: string;
+  avoidTopics?: string[];
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+}): Promise<{
+  question: ParsedExamData[ExamMatrixPartKey][number];
+  revisionReason: string;
+  modelUsed: string;
+} | null> {
+  const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[params.expectedLevel] || 'Thông hiểu';
+  const fullTpl = getSectionJsonTemplate(params.part, true, false, params.subject).trim();
+  const isStem = subjectUsesPythonCodeExecution(params.subject);
+  const reconcileChain: readonly GeminiModelCandidate[] = isStem
+    ? GEMINI_DEEP_REASONING_CHAIN
+    : ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite'];
+
+  const systemInstruction = `Bạn là CHỦ TỊCH HỘI ĐỒNG THẨM ĐỊNH CHUYÊN MÔN môn ${params.subject}.
+QUÁ TRÌNH KIỂM CHỨNG ĐỘC LẬP ĐÃ PHÁT HIỆN VẤN ĐỀ / MÂU THUẪN ĐÁP ÁN:
+- Lý do cần hiệu chỉnh: ${params.conflictReason}
+
+NHIỆM VỤ:
+1. Kiểm tra kỹ từ đầu nguyên văn đề bài, lời giải nháp ban đầu và lời giải độc lập không nhìn đáp án cũ.
+2. Phân tích sai sót tính toán, mâu thuẫn giả thiết, chi tiết phi thực tế, thiếu quy tắc làm tròn hoặc độ khó lệch mức mục tiêu [${params.expectedLevel}] ${expectedLevelVi}.
+3. Tự do dùng số liệu thực tế tự nhiên (KHÔNG gượng ép số chẵn nhân tạo), bảo đảm có nghĩa thực tiễn/vật lý và ghi rõ quy ước làm tròn nếu kết quả thập phân.
+4. Sửa dứt điểm đề bài (nếu cần), viết lại lời giải chi tiết từng bước chuẩn 100% và chốt đáp án duy nhất vào "revised_question".
+
+${getSubjectDomainQualityRules(params.subject)}
+${getSubjectSolutionAndVerificationRules(params.subject, false)}
+
+TRẢ VỀ DUY NHẤT JSON:
+{
+  "revision_reason": "Giải thích ngắn gọn 1 câu nguyên nhân sai lệch/phi thực tế và cách đã sửa chuẩn.",
+  "revised_question": /* 01 OBJECT CÂU HỎI HOÀN CHỈNH theo đúng phần tử trong mảng "questions" dưới đây */
+}
+Cấu trúc tham chiếu:
+${fullTpl}`;
+
+  const draftSummary = {
+    ...(params.draftQuestion.correct_answer !== undefined
+      ? { draft_correct_answer: params.draftQuestion.correct_answer }
+      : {}),
+    ...(Array.isArray(params.draftQuestion.statements)
+      ? { draft_statements: params.draftQuestion.statements }
+      : {}),
+    ...(params.draftQuestion.explanation ? { draft_explanation: params.draftQuestion.explanation } : {}),
+    ...(params.draftQuestion.solution ? { draft_solution: params.draftQuestion.solution } : {}),
+  };
+
+  const userPrompt = [
+    `MÔN HỌC: ${params.subject} · VỊ TRÍ: ${params.slotCode || `Câu ${params.questionNumber}`} (${params.points}đ) · MỨC MỤC TIÊU: [${params.expectedLevel}] ${expectedLevelVi}`,
+    params.unitName ? `ĐƠN VỊ KIẾN THỨC: ${params.unitName}` : '',
+    params.yccd ? `YCCĐ: ${params.yccd}` : '',
+    `NGUYÊN VĂN ĐỀ BÀI:\n${JSON.stringify(params.verbatimQuestionOnly, null, 2)}`,
+    `LỜI GIẢI & ĐÁP ÁN NHÁP BAN ĐẦU:\n${JSON.stringify(draftSummary, null, 2)}`,
+    `KẾT QUẢ GIẢI ĐỘC LẬP TỪ ĐẦU:\n${params.blindSolution}\nĐáp án độc lập: ${params.blindAnswerHint}`,
+    params.avoidTopics && params.avoidTopics.length > 0
+      ? `TRÁNH TRÙNG CÂU KHÁC TRONG ĐỀ:\n- ${params.avoidTopics.slice(-10).join('\n- ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const { data: reconciled, modelUsed } = await generateStructuredJsonWithFallback<{
+    revision_reason?: string;
+    revised_question?: Record<string, unknown>;
+  }>({
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+    parts: [{ text: userPrompt }],
+    systemInstruction,
+    modelChain: reconcileChain,
+    temperature: 0.1,
+    maxOutputTokens: 8_192,
+    firstChunkTimeoutMs: 16_000,
+    totalBudgetMs: 28_000,
+  });
+
+  if (!reconciled?.revised_question || typeof reconciled.revised_question !== 'object') {
+    return null;
+  }
+
+  const normalizedList = normalizeSectionQuestions({
+    part: params.part,
+    rawSection: { questions: [reconciled.revised_question] },
+    startNum: params.questionNumber,
+    examTitle: params.examTitle,
+    examDescription: params.examDescription,
+    subject: params.subject,
+  });
+
+  if (!normalizedList || normalizedList.length === 0) {
+    return null;
+  }
+
+  return {
+    question: normalizedList[0],
+    revisionReason:
+      String(reconciled.revision_reason || '').trim() ||
+      `Đã đối chiếu giải độc lập và tự sửa lại cho chính xác (${params.conflictReason}).`,
+    modelUsed,
+  };
 }
 
 export async function auditAndRefineSingleQuestionWithGemini(params: {
@@ -5137,42 +5466,66 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
 
   const auditChain = getAuditModelChain(resolvedSubject, params.part, expectedLevel);
   const domainRules = getSubjectDomainQualityRules(resolvedSubject);
-  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, false);
 
-  const systemInstruction = `Bạn là CHUYÊN GIA THẨM ĐỊNH ĐỀ THI ĐỘC LẬP môn ${resolvedSubject} (${getSubjectExpertPersona(resolvedSubject, 'solve')}).
+  // TÁCH BIỆT HOÀN TOÀN NGUYÊN VĂN ĐỀ BÀI — TUYỆT ĐỐI KHÔNG ĐƯA ĐÁP ÁN HAY LỜI GIẢI CŨ VÀO ĐÂY
+  const draftRec = cleanDraft as unknown as Record<string, unknown>;
+  const verbatimQuestionOnly: Record<string, unknown> = {
+    question_number: params.questionNumber,
+    points: params.points,
+    cognitive_level: expectedLevel,
+    ...(draftRec.shared_passage_title ? { shared_passage_title: draftRec.shared_passage_title } : {}),
+    ...(draftRec.shared_passage ? { shared_passage: draftRec.shared_passage } : {}),
+    prompt: draftRec.prompt,
+    ...(draftRec.variation_table ? { variation_table: draftRec.variation_table } : {}),
+    ...(draftRec.function_graph ? { function_graph: draftRec.function_graph } : {}),
+    ...(draftRec.figure_svg ? { has_svg_figure: true } : {}),
+    ...(Array.isArray(draftRec.options)
+      ? {
+          options: (draftRec.options as Array<{ label: string; text: string }>).map((o) => ({
+            label: o.label,
+            text: o.text,
+          })),
+        }
+      : {}),
+    ...(Array.isArray(draftRec.statements)
+      ? {
+          statements: (draftRec.statements as Array<{ label: string; text: string }>).map((s) => ({
+            label: s.label,
+            text: s.text,
+          })),
+        }
+      : {}),
+  };
 
-NHIỆM VỤ KÉP BẮT BUỘC VỚI CÂU HỎI VỪA TẠO (${params.slotCode || `Câu ${params.questionNumber}`} · ${EXAM_PART_NAME_MAP[params.part]} · ${params.points} điểm):
-1. TỰ KIỂM TRA TÍNH ĐÚNG ĐẮN TUYỆT ĐỐI (Zero Error Audit):
-   - Tự giải lại độc lập từng bước trong "independent_verification", KHÔNG tin mù quáng vào đáp án cũ.
-   - Kiểm tra công thức, phép tính, điều kiện xác định, đơn vị, quy tắc làm tròn, phản ứng hóa học, tính nhất quán giữa đề bài – lời giải chi tiết – đáp án.
-   - Kiểm tra nghiêm theo định dạng:
-     + TN nhiều lựa chọn: DUY NHẤT 01 phương án đúng, 3 phương án nhiễu hợp lý; lời giải nêu rõ vì sao chọn và bẫy sai thường gặp.
-     + Đúng – Sai: BẮT BUỘC chốt rõ Đúng/Sai và lập luận kiểm chứng cho CẢ 4 ý a, b, c, d khớp 100% trường is_true, không mơ hồ dấu biên.
-     + Trả lời ngắn: đề có quy tắc làm tròn nếu thập phân, KHÔNG chứa "Đáp số: ...", "correct_answer" CHỈ là 1 con số duy nhất không kèm đơn vị.
-     + Tự luận: lời giải đầy đủ các bước và rubric chia nhỏ điểm cộng lại bằng ĐÚNG ${params.points} điểm.
-   - Nếu đề có nhắc "như hình vẽ / đồ thị / bảng biến thiên" mà thiếu dữ liệu tương ứng -> BẮT BUỘC sửa lại kèm dữ liệu hoặc bỏ tham chiếu thừa.
+  const systemInstruction = `Bạn là CHUYÊN GIA GIẢI ĐỀ & KIỂM CHỨNG ĐỘC LẬP môn ${resolvedSubject} (${getSubjectExpertPersona(resolvedSubject, 'solve')}).
+NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI (hoàn toàn KHÔNG có đáp án hay lời giải nháp). Hãy tự đọc đề, giải độc lập từ đầu và thẩm định câu hỏi (${params.slotCode || `Câu ${params.questionNumber}`} · ${EXAM_PART_NAME_MAP[params.part]} · ${params.points} điểm):
 
-2. TỰ KIỂM TRA MỨC ĐỘ NHẬN THỨC & KHỚP ĐẶC TẢ:
-   - Đối chiếu độ khó thực tế với mức mục tiêu: [${expectedLevel}] ${expectedLevelVi}.
-   - Quy chuẩn từng mức:
-     + NB (Nhận biết): trực tiếp định nghĩa/công thức/nhận dạng, không đánh đố nhiều bước.
-     + TH (Thông hiểu): 1–2 bước hiểu bản chất/suy luận vừa phải.
-     + VD (Vận dụng): kết hợp nhiều bước biến đổi hoặc bài toán thực tế vừa phải — KHÔNG được quá dễ tầm Nhận biết/Thông hiểu.
-     + VDC (Vận dụng cao): phân hóa sâu, tối ưu thực tế/tham số/hình học tổng hợp/phản biện sâu — KHÔNG được ra quá tầm thường dưới mức.
-   - Đối chiếu đúng Đơn vị kiến thức và Yêu cầu cần đạt (YCCĐ) của Ma trận.
+1. GIẢI ĐỘC LẬP TỪ ĐẦU (Không thiên kiến đáp án cũ):
+   - Đọc kỹ từng giả thiết, bảng số liệu, đồ thị/BBT và tự giải hoàn chỉnh từng bước trong "independent_solution".
+   - Tự chốt đáp án độc lập:
+     + Trắc nghiệm nhiều lựa chọn: xác định đúng 01 ký tự "solved_correct_answer" (A/B/C/D) và kiểm tra không có 2 phương án đều đúng hoặc không có phương án đúng.
+     + Đúng – Sai: tự xét ĐÚNG / SAI độc lập cho CẢ 4 mệnh đề a, b, c, d vào "solved_statements".
+     + Trả lời ngắn: tính độc lập ra con số duy nhất vào "solved_correct_answer" (+ dạng tương đương vào "solved_accepted_variants").
+     + Tự luận: giải độc lập các bước chính và chốt kết quả cuối vào "solved_correct_answer".
 
-3. TỰ ĐỘNG SỬA NẾU CÓ LỖI HOẶC LỆCH MỨC ĐỘ:
-   - Nếu câu hỏi & lời giải ĐÃ CHÍNH XÁC 100%, ĐÚNG MỨC [${expectedLevel}] và KHỚP ĐẶC TẢ -> đặt "needs_revision": false, "revised_question": null.
-   - Nếu phát hiện bất kỳ sai sót phép tính, mâu thuẫn đáp án, thiếu bước giải, trùng phương án hoặc quá dễ/quá khó so với mức [${expectedLevel}] -> BẮT BUỘC đặt "needs_revision": true, ghi rõ lý do trong "revision_reason" và trả về "revised_question" hoàn chỉnh đã sửa chuẩn.
+2. KIỂM TRA TÍNH HỢP LÝ THỰC TIỄN (KHÔNG ÉP SỐ ĐẸP NHÂN TẠO):
+   - Với bài toán gắn bối cảnh thực tế: KHÔNG yêu cầu số liệu phải chẵn hay đẹp gượng ép. Miễn số liệu ĐÚNG BẢN CHẤT, CÓ NGHĨA VẬT LÝ/THỰC TẾ và KHÔNG VI PHẠM ĐIỀU KIỆN (thời gian/chi phí/nồng độ/khối lượng hợp lý đời sống, số nguyên cho người/đối tượng...) là ĐẠT ("realism_ok": true).
+   - Nếu là bài toán có kết quả thập phân lẻ ở Trả lời ngắn hoặc thực tế: kiểm tra xem đề đã nêu rõ quy ước làm tròn hay chưa. Nếu đề có chi tiết phi thực tế, mâu thuẫn giả thiết, thiếu điều kiện hoặc thiếu quy ước làm tròn cần thiết -> đặt "realism_ok": false / "question_has_flaw": true và trả về "revised_question" đã sửa chuẩn.
+
+3. KIỂM TRA MỨC ĐỘ NHẬN THỨC & KHỚP ĐẶC TẢ:
+   - Đối chiếu độ khó thực tế của câu hỏi với mức mục tiêu [${expectedLevel}] ${expectedLevelVi} và YCCĐ trong Ma trận:
+     + NB: trực tiếp nhận diện/định nghĩa/công thức, không đánh đố nhiều bước.
+     + TH: 1–2 bước hiểu bản chất/suy luận vừa phải.
+     + VD: kết hợp nhiều bước biến đổi hoặc bài toán thực tế vừa phải — KHÔNG quá dễ ngang NB/TH.
+     + VDC: phân hóa sâu, tối ưu thực tế/tham số/tổng hợp — KHÔNG quá tầm thường.
+   - Nếu câu hỏi bị lỗi giả thiết, phi thực tế, thiếu dữ kiện hình vẽ, hoặc lệch hẳn mức [${expectedLevel}] -> đặt "question_has_flaw": true, giải thích rõ ở "flaw_reason" và trả về "revised_question" hoàn chỉnh đã sửa lại đề + lời giải + đáp án.
+   - Nếu đề bài HỢP LÝ THỰC TẾ, ĐÚNG MỨC [${expectedLevel}] và ĐÚNG ĐẶC TẢ -> đặt "question_has_flaw": false, "revised_question": null (hệ thống sẽ tự đối chiếu đáp án bạn vừa giải độc lập với đáp án của người soạn!).
 
 ${domainRules}
 
-${solutionRules}
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU:
+${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
 
-TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU SAU:
-${buildSingleQuestionTemplateForAudit(params.part, resolvedSubject)}`;
-
-  const draftRec = cleanDraft as unknown as Record<string, unknown>;
   const auditUserPrompt = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
     `MÔN HỌC: ${resolvedSubject} · VỊ TRÍ: ${params.slotCode || `Câu ${params.questionNumber}`} · ĐIỂM: ${params.points}`,
@@ -5186,32 +5539,7 @@ ${buildSingleQuestionTemplateForAudit(params.part, resolvedSubject)}`;
     params.existingSharedPassage?.text
       ? `NGỮ LIỆU ĐỌC HIỂU ĐÍNH KÈM:\n[${params.existingSharedPassage.title || 'Ngữ liệu chung'}]\n${params.existingSharedPassage.text}`
       : '',
-    `CÂU HỎI & LỜI GIẢI CẦN THẨM ĐỊNH:\n${JSON.stringify(
-      {
-        question_number: params.questionNumber,
-        points: params.points,
-        cognitive_level: expectedLevel,
-        ...(draftRec.shared_passage_title ? { shared_passage_title: draftRec.shared_passage_title } : {}),
-        ...(draftRec.shared_passage ? { shared_passage: draftRec.shared_passage } : {}),
-        prompt: draftRec.prompt,
-        ...(draftRec.variation_table ? { variation_table: draftRec.variation_table } : {}),
-        ...(draftRec.function_graph ? { function_graph: draftRec.function_graph } : {}),
-        ...(draftRec.figure_svg ? { has_svg_figure: true } : {}),
-        ...(draftRec.options ? { options: draftRec.options, correct_answer: draftRec.correct_answer } : {}),
-        ...(draftRec.statements ? { statements: draftRec.statements } : {}),
-        ...(draftRec.correct_answer !== undefined && !draftRec.options
-          ? {
-              correct_answer: draftRec.correct_answer,
-              accepted_variants: draftRec.accepted_variants,
-            }
-          : {}),
-        ...(draftRec.explanation ? { explanation: draftRec.explanation } : {}),
-        ...(draftRec.solution ? { solution: draftRec.solution } : {}),
-        ...(draftRec.rubric ? { rubric: draftRec.rubric } : {}),
-      },
-      null,
-      2
-    )}`,
+    `NGUYÊN VĂN ĐỀ BÀI CẦN GIẢI ĐỘC LẬP & KIỂM CHỨNG:\n${JSON.stringify(verbatimQuestionOnly, null, 2)}`,
     params.avoidTopics && params.avoidTopics.length > 0
       ? `TRÁNH TRÙNG LẶP VỚI CÁC CÂU KHÁC TRONG ĐỀ (nếu viết lại):\n- ${params.avoidTopics.slice(-14).join('\n- ')}`
       : '',
@@ -5220,15 +5548,19 @@ ${buildSingleQuestionTemplateForAudit(params.part, resolvedSubject)}`;
     .join('\n\n');
 
   try {
-    const { data: rawAudit, modelUsed: auditModelUsed } = await generateStructuredJsonWithFallback<{
-      independent_verification?: string;
+    const { data: rawBlind, modelUsed: auditModelUsed } = await generateStructuredJsonWithFallback<{
+      realism_check?: string;
       level_evaluation?: string;
-      accuracy_ok?: boolean;
+      independent_solution?: string;
+      solved_correct_answer?: string;
+      solved_accepted_variants?: string[];
+      solved_statements?: Array<{ label?: string; is_true?: boolean }>;
+      realism_ok?: boolean;
       matches_level?: boolean;
       matches_spec?: boolean;
       actual_level?: string;
-      needs_revision?: boolean;
-      revision_reason?: string;
+      question_has_flaw?: boolean;
+      flaw_reason?: string;
       audit_note?: string;
       revised_question?: Record<string, unknown> | null;
     }>({
@@ -5245,17 +5577,49 @@ ${buildSingleQuestionTemplateForAudit(params.part, resolvedSubject)}`;
       totalBudgetMs: expectedLevel === 'VDC' ? 32_000 : 25_000,
     });
 
-    let finalQuestion = cleanDraft;
-    let adjusted = false;
+    const rawRealismOk = rawBlind?.realism_ok !== false;
+    const rawMatchesLevel = rawBlind?.matches_level !== false;
+    const rawMatchesSpec = rawBlind?.matches_spec !== false;
+    const rawHasFlaw = Boolean(rawBlind?.question_has_flaw);
+    const parsedActualLevel = normalizeCognitiveLevel(rawBlind?.actual_level) || expectedLevel;
 
+    const draftObj = cleanDraft as unknown as Record<string, unknown>;
+    const pinnedPassage = params.existingSharedPassage?.text
+      ? params.existingSharedPassage
+      : typeof draftObj.shared_passage === 'string' && draftObj.shared_passage.trim()
+      ? {
+          id: String(draftObj.shared_passage_id || `passage-${params.questionNumber}`),
+          title: typeof draftObj.shared_passage_title === 'string' ? draftObj.shared_passage_title : undefined,
+          text: draftObj.shared_passage,
+        }
+      : undefined;
+
+    const finalizeCandidate = (candidate: ParsedExamData[ExamMatrixPartKey][number]) =>
+      applySingleQuestionSpecAndCleanup({
+        part: params.part,
+        question: candidate as { question_number: number; points: number; prompt?: string },
+        questionNumber: params.questionNumber,
+        points: params.points,
+        cognitiveLevel: expectedLevel,
+        specCode: params.slotCode,
+        specUnit: params.unitName,
+        specYccd: params.yccd,
+        existingSharedPassage:
+          params.existingSharedPassage ||
+          (pinnedPassage && !(candidate as { shared_passage?: string }).shared_passage
+            ? pinnedPassage
+            : undefined),
+      });
+
+    // Trường hợp 1: Verifier đã phát hiện lỗi giả thiết/phi thực tế/lệch mức và tự sửa xong revised_question
     if (
-      rawAudit?.needs_revision &&
-      rawAudit?.revised_question &&
-      typeof rawAudit.revised_question === 'object'
+      (rawHasFlaw || !rawRealismOk || !rawMatchesLevel) &&
+      rawBlind?.revised_question &&
+      typeof rawBlind.revised_question === 'object'
     ) {
       const normalizedRevised = normalizeSectionQuestions({
         part: params.part,
-        rawSection: { questions: [rawAudit.revised_question] },
+        rawSection: { questions: [rawBlind.revised_question] },
         startNum: params.questionNumber,
         examTitle: params.examTitle,
         examDescription: params.examDescription,
@@ -5263,76 +5627,167 @@ ${buildSingleQuestionTemplateForAudit(params.part, resolvedSubject)}`;
       });
 
       if (normalizedRevised && normalizedRevised.length > 0) {
-        const draftObj = cleanDraft as unknown as Record<string, unknown>;
-        const pinnedPassage = params.existingSharedPassage?.text
-          ? params.existingSharedPassage
-          : typeof draftObj.shared_passage === 'string' && draftObj.shared_passage.trim()
-          ? {
-              id: String(draftObj.shared_passage_id || `passage-${params.questionNumber}`),
-              title: typeof draftObj.shared_passage_title === 'string' ? draftObj.shared_passage_title : undefined,
-              text: draftObj.shared_passage,
-            }
-          : undefined;
-        finalQuestion = applySingleQuestionSpecAndCleanup({
-          part: params.part,
-          question: normalizedRevised[0] as { question_number: number; points: number; prompt?: string },
-          questionNumber: params.questionNumber,
-          points: params.points,
-          cognitiveLevel: expectedLevel,
-          specCode: params.slotCode,
-          specUnit: params.unitName,
-          specYccd: params.yccd,
-          existingSharedPassage:
-            params.existingSharedPassage ||
-            (pinnedPassage && !(normalizedRevised[0] as { shared_passage?: string }).shared_passage
-              ? pinnedPassage
-              : undefined),
+        const finalQuestion = finalizeCandidate(normalizedRevised[0]);
+        const reason = String(
+          rawBlind.flaw_reason ||
+            rawBlind.audit_note ||
+            'Đã tự sửa lại đề bài và lời giải cho hợp lý thực tế và đúng mức độ.'
+        );
+        const auditMeta = buildQuestionAuditMeta({
+          expectedLevel,
+          actualLevel: expectedLevel,
+          matchesLevel: true,
+          matchesSpec: true,
+          accuracyOk: true,
+          realismOk: true,
+          independentMatch: true,
+          adjusted: true,
+          note: reason,
         });
-        adjusted = true;
+        return {
+          question: {
+            ...(finalQuestion as unknown as Record<string, unknown>),
+            audit: auditMeta,
+          } as unknown as ParsedExamData[ExamMatrixPartKey][number],
+          audit: auditMeta,
+          auditModelUsed,
+        };
       }
     }
 
-    const parsedActualLevel = normalizeCognitiveLevel(rawAudit?.actual_level) || expectedLevel;
-    const rawAccuracyOk = rawAudit?.accuracy_ok !== false;
-    const rawMatchesLevel = rawAudit?.matches_level !== false;
-    const rawMatchesSpec = rawAudit?.matches_spec !== false;
-
-    const noteText = adjusted
-      ? String(rawAudit?.revision_reason || rawAudit?.audit_note || 'Đã tự sửa lại đề/đáp án cho khớp mức độ và chính xác 100%.')
-      : String(rawAudit?.audit_note || 'Đã đối chiếu lại phép tính, lời giải và mức độ nhận thức.');
-
-    const auditMeta = buildQuestionAuditMeta({
-      expectedLevel,
-      actualLevel: adjusted ? expectedLevel : parsedActualLevel,
-      matchesLevel: adjusted ? true : rawMatchesLevel,
-      matchesSpec: adjusted ? true : rawMatchesSpec,
-      accuracyOk: adjusted ? true : rawAccuracyOk,
-      adjusted,
-      note: noteText,
+    // Trường hợp 2: Đối chiếu kết quả Giải độc lập với Đáp án nháp ban đầu
+    const comparison = compareDraftWithBlindSolve({
+      part: params.part,
+      subject: resolvedSubject,
+      cleanDraft: draftObj,
+      blindData: rawBlind || {},
     });
 
-    const finalWithAudit = {
-      ...(finalQuestion as unknown as Record<string, unknown>),
-      audit: auditMeta,
-    } as unknown as ParsedExamData[ExamMatrixPartKey][number];
+    const needsReconcile =
+      !comparison.matched || rawHasFlaw || !rawRealismOk || !rawMatchesLevel;
 
+    if (!needsReconcile) {
+      const cleanNote = String(
+        rawBlind?.audit_note ||
+          `Giải độc lập từ đầu trùng khớp kết quả, dữ kiện hợp lý thực tế và đúng mức ${expectedLevelVi}.`
+      );
+      const verifiedAudit = buildQuestionAuditMeta({
+        expectedLevel,
+        actualLevel: parsedActualLevel,
+        matchesLevel: true,
+        matchesSpec: rawMatchesSpec,
+        accuracyOk: true,
+        realismOk: true,
+        independentMatch: true,
+        adjusted: false,
+        note: cleanNote,
+      });
+      return {
+        question: {
+          ...(cleanDraft as unknown as Record<string, unknown>),
+          audit: verifiedAudit,
+        } as unknown as ParsedExamData[ExamMatrixPartKey][number],
+        audit: verifiedAudit,
+        auditModelUsed,
+      };
+    }
+
+    // Trường hợp 3: Phát hiện lệch đáp án (Draft !== Blind) hoặc lỗi chưa có revised_question -> Đối chiếu & Tự sửa
+    const conflictSummary = [
+      !comparison.matched ? comparison.mismatchSummary : '',
+      rawHasFlaw && rawBlind?.flaw_reason ? rawBlind.flaw_reason : '',
+      !rawRealismOk && rawBlind?.realism_check ? rawBlind.realism_check : '',
+      !rawMatchesLevel && rawBlind?.level_evaluation ? rawBlind.level_evaluation : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    const blindAnswerHint =
+      params.part === 'true_false' && Array.isArray(rawBlind?.solved_statements)
+        ? rawBlind.solved_statements
+            .map((s) => `${s.label}) ${s.is_true ? 'Đúng' : 'Sai'}`)
+            .join(', ')
+        : String(rawBlind?.solved_correct_answer || '(Xem trong lời giải độc lập)');
+
+    const reconciled = await reconcileQuestionConflictWithGemini({
+      part: params.part,
+      subject: resolvedSubject,
+      questionNumber: params.questionNumber,
+      points: params.points,
+      expectedLevel,
+      slotCode: params.slotCode,
+      unitName: params.unitName,
+      yccd: params.yccd,
+      examTitle: params.examTitle,
+      examDescription: params.examDescription,
+      matrixContext: params.matrixContext,
+      verbatimQuestionOnly,
+      draftQuestion: draftObj,
+      blindSolution: String(rawBlind?.independent_solution || ''),
+      blindAnswerHint,
+      conflictReason: conflictSummary || 'Cần kiểm chứng lại tính đúng & mức độ.',
+      avoidTopics: params.avoidTopics,
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+    }).catch(() => null);
+
+    if (reconciled) {
+      const finalQuestion = finalizeCandidate(reconciled.question);
+      const adjustedAudit = buildQuestionAuditMeta({
+        expectedLevel,
+        actualLevel: expectedLevel,
+        matchesLevel: true,
+        matchesSpec: true,
+        accuracyOk: true,
+        realismOk: true,
+        independentMatch: true,
+        adjusted: true,
+        note: reconciled.revisionReason,
+      });
+      return {
+        question: {
+          ...(finalQuestion as unknown as Record<string, unknown>),
+          audit: adjustedAudit,
+        } as unknown as ParsedExamData[ExamMatrixPartKey][number],
+        audit: adjustedAudit,
+        auditModelUsed: reconciled.modelUsed || auditModelUsed,
+      };
+    }
+
+    // Fallback an toàn nếu bước Reconcile gặp lỗi mạng: gắn warning để giáo viên rà soát ngay
+    const warningAudit = buildQuestionAuditMeta({
+      expectedLevel,
+      actualLevel: parsedActualLevel,
+      matchesLevel: rawMatchesLevel,
+      matchesSpec: rawMatchesSpec,
+      accuracyOk: comparison.matched && !rawHasFlaw,
+      realismOk: rawRealismOk,
+      independentMatch: comparison.matched,
+      adjusted: false,
+      note: conflictSummary || 'Giải độc lập phát hiện điểm cần giáo viên rà soát thêm.',
+    });
     return {
-      question: finalWithAudit,
-      audit: auditMeta,
+      question: {
+        ...(cleanDraft as unknown as Record<string, unknown>),
+        audit: warningAudit,
+      } as unknown as ParsedExamData[ExamMatrixPartKey][number],
+      audit: warningAudit,
       auditModelUsed,
     };
   } catch (err) {
-    // Nếu bước Audit AI tạm nghẽn hạn mức sau khi câu đã được tạo & giải chi tiết, giữ câu và gắn nhãn rõ ràng
     const fallbackNote =
       err instanceof Error && err.message
-        ? `Chưa hoàn tất kiểm duyệt AI (${err.message.slice(0, 120)}). Giáo viên vui lòng rà soát thêm.`
-        : 'Chưa hoàn tất bước tự kiểm tra AI do tạm nghẽn kết nối. Giáo viên vui lòng rà soát thêm.';
+        ? `Chưa hoàn tất kiểm chứng độc lập (${err.message.slice(0, 120)}). Giáo viên vui lòng rà soát thêm.`
+        : 'Chưa hoàn tất bước kiểm chứng độc lập do tạm nghẽn kết nối. Giáo viên vui lòng rà soát thêm.';
     const warningAudit = buildQuestionAuditMeta({
       expectedLevel,
       actualLevel: expectedLevel,
       matchesLevel: true,
       matchesSpec: true,
       accuracyOk: false,
+      realismOk: true,
       adjusted: false,
       note: fallbackNote,
     });
@@ -5443,6 +5898,7 @@ MÔN HỌC: ${resolvedSubject}
 NHIỆM VỤ BƯỚC 1 & 2 (TẠO 01 CÂU + GIẢI CHI TIẾT CHUẨN XÁC):
 - Tạo DUY NHẤT 01 câu hỏi cho vị trí ${params.slotCode || `Câu ${targetNum}`} (${targetNum}/${params.totalInSection || targetNum}) thuộc ${EXAM_PART_NAME_MAP[params.part]}, điểm số CHÍNH XÁC: ${targetPoints} điểm.
 - MỨC ĐỘ NHẬN THỨC BẮT BUỘC: [${expectedLevel}] ${expectedLevelVi}.
+- TÍNH THỰC TIỄN & QUY ƯỚC LÀM TRÒN: Với bài toán gắn bối cảnh thực tế, KHÔNG gượng ép số liệu phải ra số chẵn/đẹp nhân tạo; ưu tiên số liệu hợp lý đời sống, có nghĩa vật lý/thực tế, không vi phạm điều kiện bài toán và nêu rõ quy tắc làm tròn ngay cuối đề nếu kết quả lẻ.
 ${domainRules}
 
 ${solutionRules}

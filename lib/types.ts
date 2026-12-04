@@ -13,6 +13,8 @@ export interface QuestionAuditMeta {
   matches_level: boolean;
   matches_spec: boolean;
   accuracy_ok: boolean;
+  realism_ok?: boolean;
+  independent_match?: boolean;
   summary: string;
   note?: string;
   checked_at?: string;

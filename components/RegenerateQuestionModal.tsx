@@ -173,10 +173,10 @@ export function RegenerateQuestionModal({
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 space-y-2.5">
             <div>
               <p className="text-xs font-bold text-indigo-950">
-                Tùy chọn 1: Tạo lại câu mới khớp đặc tả &amp; mức độ (Tạo → Giải → Tự kiểm tra)
+                Tùy chọn 1: Tạo lại câu mới khớp đặc tả &amp; mức độ (Tạo → Giải → Kiểm chứng độc lập)
               </p>
               <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
-                AI tự động biên soạn lại câu hỏi mới cùng dạng bài/đơn vị kiến thức, viết lời giải chi tiết từng bước và tự kiểm tra lại tính đúng lẫn mức độ nhận thức trước khi thay thế.
+                AI tự động biên soạn lại câu hỏi mới có số liệu hợp lý thực tế, viết lời giải chi tiết từng bước và giải lại độc lập không nhìn đáp án cũ để kiểm chứng tính đúng lẫn mức độ.
               </p>
             </div>
             <button
@@ -185,7 +185,7 @@ export function RegenerateQuestionModal({
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-700 transition-colors"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              <span>Tạo lại &amp; Kiểm tra câu này</span>
+              <span>Tạo lại &amp; Kiểm chứng câu này</span>
             </button>
           </div>
 

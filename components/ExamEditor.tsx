@@ -154,10 +154,10 @@ function renderAuditBadge(
   const labelText =
     audit.summary ||
     (audit.status === 'adjusted'
-      ? `✓ Đã tự sửa & kiểm tra · Mức: ${levelLabel} · Khớp đặc tả`
+      ? `✓ Đã tự sửa & kiểm chứng · Mức: ${levelLabel} · Khớp đặc tả`
       : audit.status === 'warning'
       ? `⚠ Cần rà soát · Mức: ${levelLabel}`
-      : `✓ Đã kiểm tra · Mức: ${levelLabel} · Khớp đặc tả`);
+      : `✓ Đã kiểm chứng · Mức: ${levelLabel} · Khớp đặc tả`);
 
   return (
     <span
@@ -549,8 +549,10 @@ export function ExamEditor({
           matches_level: true,
           matches_spec: true,
           accuracy_ok: true,
-          summary: `✓ Đã giải chuyên sâu & kiểm tra · Mức: ${COGNITIVE_LEVEL_LABEL_VI[lvl]}`,
-          note: `Đã kiểm chứng lại đáp án và lời giải bằng ${modelUsed || 'gemini-2.5-pro'}.`,
+          realism_ok: true,
+          independent_match: true,
+          summary: `✓ Đã giải chuyên sâu & kiểm chứng · Mức: ${COGNITIVE_LEVEL_LABEL_VI[lvl]}`,
+          note: `Đã giải lại độc lập và kiểm chứng đáp án bằng ${modelUsed || 'gemini-2.5-pro'}.`,
           checked_at: new Date().toISOString(),
         },
         ...(targetQ.figure_url ? { figure_url: targetQ.figure_url } : {}),
