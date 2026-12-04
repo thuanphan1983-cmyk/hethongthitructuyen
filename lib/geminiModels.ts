@@ -28,9 +28,9 @@ if (!globalForModelsCache.__geminiAvailableModelsCache) {
   globalForModelsCache.__geminiAvailableModelsCache = availableModelsCache;
 }
 
-// Tuyệt đối loại bỏ các model cũ/hết hạn/chuyên ảnh/âm thanh/đa phương thức limit=0 (bao gồm gemini-3.5, -image, omni)
+// Tuyệt đối loại bỏ các model cũ/thử nghiệm/hết hạn/chuyên ảnh/đa phương thức limit=0 (3.5, 4-*, -image, omni, argon/carbon)
 const DISALLOWED_MODEL_RE =
-  /(?:^gemini-pro$|^gemini-1\.0|gemini-3\.5|gemini-3\.6|vision|image|omni|learnlm|embedding|imagen|veo|tts|native-audio|\baudio\b|\blive\b|\baqa\b|robotics|computer-use|deep-research|nano|gemma|bison|gecko)/i;
+  /(?:^gemini-pro$|^gemini-1\.0|gemini-3\.5|gemini-3\.6|gemini-4-|argon|carbon|neon|xenon|helios|vision|image|omni|learnlm|embedding|imagen|veo|tts|native-audio|\baudio\b|\blive\b|\baqa\b|robotics|computer-use|deep-research|nano|gemma|bison|gecko)/i;
 
 export function isAllowedGenerativeGeminiModel(name: string): boolean {
   const clean = (name || '').replace(/^models\//, '').trim();
@@ -208,16 +208,18 @@ export function mergeDiscoveredWithConfiguredChain<
     }
   }
 
-  // 2. Bổ sung tối đa 2 model ổn định dự phòng từ danh sách Google trả về (tránh chèn preview/3.x lên trước)
+  // 2. Chỉ bổ sung tối đa 1 model ổn định thuộc họ 2.0/2.5/-latest nếu chuỗi cấu hình quá ngắn (tránh chèn model thử nghiệm 3.x/4.x)
   let extraCount = 0;
   for (const modelName of discoveredModels) {
     if (added.has(modelName)) continue;
-    const isUnstablePreview = /-(?:preview|exp|experimental)|^gemini-3\./i.test(modelName);
-    if (isUnstablePreview && merged.length > 0) continue;
+    const isStableKnownTextModel =
+      /^gemini-(?:2\.0|2\.5)-(?:flash|pro)(?:-lite)?$/i.test(modelName) ||
+      /^gemini-(?:flash|flash-lite)-latest$/i.test(modelName);
+    if (!isStableKnownTextModel && merged.length > 0) continue;
     added.add(modelName);
     merged.push(modelName);
     extraCount += 1;
-    if (extraCount >= 2 && merged.length >= 2) break;
+    if (extraCount >= 1 && merged.length >= 2) break;
   }
 
   return merged.length > 0 ? merged : Array.from(configuredChain);

@@ -1369,13 +1369,13 @@ Mỗi buổi dạy thêm PHẢI hoàn chỉnh theo đúng cấu trúc ${periodsP
    - **Tiết 1 (periodNumber: 1, periodRole: "theory_basic", 45 phút) — Hệ thống hóa lý thuyết trọng tâm & Dạng bài cơ bản:**
      + Tóm tắt kiến thức cốt lõi ("coreKnowledge"), chỉ rõ sai lầm hay gặp ("commonMistakes").
      + Soạn rõ hoạt động giáo viên ("teacherActivity") và học sinh ("studentActivity").
-     + BẮT BUỘC có **2 Ví dụ mẫu minh họa từng bước** ("examples", mỗi ví dụ có "prompt" đầy đủ + "detailedSolution" từng bước) và **3 bài tập khởi động/củng cố** mức "Cơ bản" hoặc "Củng cố" ("exercises", mỗi bài ĐỀU CÓ "prompt" + "detailedSolution" đầy đủ).
+     + BẮT BUỘC có **2 Ví dụ mẫu minh họa từng bước** ("examples", mỗi ví dụ có "prompt" đầy đủ + "detailedSolution" súc tích từng bước) và **2–3 bài tập khởi động/củng cố** mức "Cơ bản" hoặc "Củng cố" ("exercises", mỗi bài ĐỀU CÓ "prompt" + "detailedSolution" rõ ràng).
    - **Tiết 2 (periodNumber: 2, periodRole: "problem_types_practice", 45 phút) — Phân dạng bài tập & Luyện tập chuyên sâu:**
      + Tổ chức thành **2–3 Dạng bài tập cụ thể**: điền tên dạng vào "topicGroup" (VD: "Dạng 1: Xét tính đơn điệu và tìm cực trị hàm bậc ba") và phương pháp giải chi tiết vào "topicMethod" trên các phần tử của "examples[]" và "exercises[]"!
-     + BẮT BUỘC có **tối thiểu 2 Ví dụ minh họa** ("examples", gắn "topicGroup" + "topicMethod") và **4–5 Bài tập rèn luyện tại lớp** ("exercises", trải đều mức "Cơ bản" & "Củng cố", gắn đúng "topicGroup" + "topicMethod", MỖI BÀI ĐỀU CÓ đáp án và "detailedSolution" chi tiết).
-     + "teacherActivity" & "studentActivity" mô tả cụ thể cách GV hướng dẫn nhận diện dạng bài, tổ chức HS giải trực tiếp và chữa/chốt phương pháp.
+     + BẮT BUỘC có **2 Ví dụ minh họa** ("examples", gắn "topicGroup" + "topicMethod") và **3–4 Bài tập rèn luyện tại lớp** ("exercises", trải đều mức "Cơ bản" & "Củng cố", gắn đúng "topicGroup" + "topicMethod", MỖI BÀI ĐỀU CÓ đáp án và "detailedSolution" súc tích).
+     + "teacherActivity" & "studentActivity" mô tả cụ thể cách GV hướng dẫn nhận diện dạng bài, tổ chức HS giải trực tiếp và chữa/chốt phương pháp (trình bày gọn rõ, không viết dàn trải quá dài tránh ngắt JSON).
    - **Tiết 3 (periodNumber: 3, periodRole: "advanced_assessment", 45 phút) — Bài tập vận dụng – nâng cao / ôn thi & Kiểm tra đánh giá cuối buổi:**
-     + Gồm **3–4 bài tập mức "Vận dụng / Ôn thi"** ("exercises" gắn bài toán thực tế/tham số/tổng hợp chuẩn cấu trúc đề GDPT 2018, mỗi bài ĐỀU CÓ đề bài đầy đủ "prompt" + đáp án và "detailedSolution" từng bước).
+     + Gồm **2–3 bài tập mức "Vận dụng / Ôn thi"** ("exercises" gắn bài toán thực tế/tham số/tổng hợp chuẩn cấu trúc đề GDPT 2018, mỗi bài ĐỀU CÓ đề bài đầy đủ "prompt" + đáp án và "detailedSolution" rõ bước).
      + "assessmentAndHomework": Nội dung kiểm tra đánh giá nhanh cuối buổi (hình thức, tiêu chí đạt) + dặn dò tự luyện về nhà.
    (Nếu periodsPerSession < 3 hoặc = 4 thì phân bổ tương ứng nhưng vẫn đầy đủ lí thuyết, phân dạng bài tập giải chi tiết và đánh giá).
 3. PHIẾU BÀI TẬP TỰ LUYỆN CỦA BUỔI ("worksheet"):

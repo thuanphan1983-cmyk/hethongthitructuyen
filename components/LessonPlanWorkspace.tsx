@@ -1028,11 +1028,15 @@ export function LessonPlanWorkspace() {
           };
 
           let { res: batchRes, payload: batchPayload } = await sendSessionReq();
-          if (!batchRes.ok && [429, 503, 504].includes(batchRes.status)) {
+          for (
+            let retryRound = 1;
+            retryRound <= 2 && !batchRes.ok && [429, 503, 504].includes(batchRes.status);
+            retryRound += 1
+          ) {
             setGeneratingStatus(
-              `Google AI đang bận, tự động thử lại Buổi ${sStart}/${tutoringTotalSessions}...`
+              `Google AI đang bận, tự động thử lại lần ${retryRound}/2 cho Buổi ${sStart}/${tutoringTotalSessions}...`
             );
-            await new Promise((r) => setTimeout(r, 1800));
+            await new Promise((r) => setTimeout(r, 1800 * retryRound));
             ({ res: batchRes, payload: batchPayload } = await sendSessionReq());
           }
           if (!batchRes.ok || !Array.isArray(batchPayload.sessions)) {

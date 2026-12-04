@@ -796,10 +796,11 @@ export async function generateStructuredJsonWithFallback<T>(params: {
       : undefined;
     const isLastModel = i === models.length - 1;
     const remainingModelsAfter = Math.max(0, models.length - 1 - i);
-    // Giữ tối thiểu quỹ thời gian cho các model dự phòng (2.5-flash-lite / flash-lite-latest) tránh 1 model treo làm đói dây chuyền
-    const reserveForBackupModels = !isLastModel
-      ? Math.min(16_000, Math.floor(totalBudgetMs * 0.34), remainingModelsAfter * 8_000)
-      : 0;
+    // Chỉ giữ ngân sách cho model dự phòng ở 2 lượt đầu (2.5-flash / 2.5-flash-lite); khi đã vào flash-lite-latest dùng toàn bộ thời gian còn lại
+    const reserveForBackupModels =
+      !isLastModel && i < 2
+        ? Math.min(12_000, Math.floor(totalBudgetMs * 0.3), remainingModelsAfter * 6_000)
+        : 0;
 
     const candidateKeys = orderedActiveKeys.filter((k) => {
       if (authFailedKeys.has(k)) return false;
