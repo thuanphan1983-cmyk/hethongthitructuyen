@@ -96,19 +96,57 @@ function extractBalancedBracedSpan(
   return -1;
 }
 
-const BARE_BRACED_MACROS = ['\\ce{', '\\pu{', '\\overrightarrow{', '\\vec{'] as const;
+const TWO_ARG_BARE_MACROS = ['\\frac{', '\\dfrac{', '\\tfrac{', '\\binom{'] as const;
+const OPT_ARG_BARE_MACROS = ['\\sqrt{', '\\sqrt['] as const;
+const ONE_ARG_BARE_MACROS = [
+  '\\ce{',
+  '\\pu{',
+  '\\overrightarrow{',
+  '\\vec{',
+  '\\overline{',
+  '\\widehat{',
+  '\\widetilde{',
+] as const;
+const ALL_BARE_BRACED_MACROS = [
+  ...TWO_ARG_BARE_MACROS,
+  ...OPT_ARG_BARE_MACROS,
+  ...ONE_ARG_BARE_MACROS,
+] as const;
+
+function skipWs(text: string, idx: number): number {
+  let cursor = idx;
+  while (cursor < text.length && /\s/.test(text[cursor])) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function extractBalancedBracketSpan(str: string, openBracketIndex: number): number {
+  if (str[openBracketIndex] !== '[') return -1;
+  let depth = 0;
+  for (let i = openBracketIndex; i < str.length; i += 1) {
+    const ch = str[i];
+    if (ch === '\\') {
+      i += 1;
+      continue;
+    }
+    if (ch === '[') depth += 1;
+    else if (ch === ']') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
 
 /**
- * Bọc các lệnh Hóa học `\ce{...}` / `\pu{...}` hoặc vectơ `\vec{...}` / `\overrightarrow{...}`
+ * Bọc các lệnh Hóa học / Toán học (`\ce{...}`, `\frac{...}{...}`, `\sqrt{...}`, `\vec{...}`, ...)
  * bị rơi ra ngoài cặp `$...$` vào trong `$...$` để cả KaTeX trên Web và Word OMML đều hiển thị chuẩn.
  */
 export function wrapBareChemMacrosInText(text: string): string {
   if (
     !text ||
-    (!text.includes('\\ce{') &&
-      !text.includes('\\pu{') &&
-      !text.includes('\\overrightarrow{') &&
-      !text.includes('\\vec{'))
+    !ALL_BARE_BRACED_MACROS.some((macro) => text.includes(macro))
   ) {
     return text;
   }
@@ -119,7 +157,7 @@ export function wrapBareChemMacrosInText(text: string): string {
     let nextRel = -1;
     let matchedMacro = '';
 
-    for (const macro of BARE_BRACED_MACROS) {
+    for (const macro of ALL_BARE_BRACED_MACROS) {
       const pos = slice.indexOf(macro);
       if (pos >= 0 && (nextRel < 0 || pos < nextRel)) {
         nextRel = pos;
@@ -131,14 +169,38 @@ export function wrapBareChemMacrosInText(text: string): string {
       out += slice;
       break;
     }
+
+    const absStart = idx + nextRel;
     out += slice.slice(0, nextRel);
-    const braceStart = idx + nextRel + matchedMacro.length - 1;
-    const endIdx = extractBalancedBracedSpan(text, braceStart);
+
+    let endIdx = -1;
+    if (matchedMacro === '\\sqrt[') {
+      const bracketStart = absStart + matchedMacro.length - 1;
+      const afterBracket = extractBalancedBracketSpan(text, bracketStart);
+      if (afterBracket > 0) {
+        const braceStart = skipWs(text, afterBracket);
+        endIdx = extractBalancedBracedSpan(text, braceStart);
+      }
+    } else {
+      const firstBraceStart = absStart + matchedMacro.length - 1;
+      const afterFirstBrace = extractBalancedBracedSpan(text, firstBraceStart);
+      if (afterFirstBrace > 0) {
+        if ((TWO_ARG_BARE_MACROS as readonly string[]).includes(matchedMacro)) {
+          const secondBraceStart = skipWs(text, afterFirstBrace);
+          const afterSecondBrace = extractBalancedBracedSpan(text, secondBraceStart);
+          endIdx = afterSecondBrace > 0 ? afterSecondBrace : afterFirstBrace;
+        } else {
+          endIdx = afterFirstBrace;
+        }
+      }
+    }
+
     if (endIdx < 0) {
-      out += text.slice(idx + nextRel);
+      out += text.slice(absStart);
       break;
     }
-    out += `$${text.slice(idx + nextRel, endIdx)}$`;
+
+    out += `$${text.slice(absStart, endIdx)}$`;
     idx = endIdx;
   }
   return out;

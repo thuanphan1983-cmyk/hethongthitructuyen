@@ -99,7 +99,7 @@ export function extractGoogleErrorDetail(error: unknown): GoogleErrorDetail {
         };
       };
       if (parsed?.error) {
-        if (!Number.isFinite(httpStatus) && Number.isFinite(Number(parsed.error.code))) {
+        if (Number.isFinite(Number(parsed.error.code))) {
           httpStatus = Number(parsed.error.code);
         }
         if (typeof parsed.error.status === 'string' && parsed.error.status.trim()) {
@@ -304,7 +304,7 @@ export function formatUserFriendlyGeminiError(
   // Giữ nguyên thông báo đã gắn mã HTTP / nguyên văn Google từ backend, tránh che mờ ở frontend
   if (
     raw &&
-    !containsRawTechnicalJson(raw) &&
+    (!containsRawTechnicalJson(raw) || /^Đã thử \d+ Key/i.test(raw)) &&
     (/\bHTTP\s+\d{3}\b|Lỗi gốc từ Google:|Đã thử \d+ Key/i.test(raw) ||
       (errorCode && errorCode.startsWith('GEMINI_')))
   ) {

@@ -653,7 +653,20 @@ export function convertLatexToWordMathComponent(
     console.warn('Fallback OMML MathRun for LaTeX:', normalizedLatex, err);
   }
 
+  // Không bao giờ để lọt lệnh LaTeX thô (\frac, \sqrt...) trong fallback MathRun nếu công thức quá lạ
+  let readableFallback = normalizedLatex
+    .replace(/\\(?:d|t)?frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, '($1)/($2)')
+    .replace(/\\sqrt\s*\{([^{}]+)\}/g, '√($1)')
+    .replace(/\\(?:cdot|times)/g, '·')
+    .replace(/\\(?:le|leq)\b/g, '≤')
+    .replace(/\\(?:ge|geq)\b/g, '≥')
+    .replace(/\\(?:ne|neq)\b/g, '≠')
+    .replace(/\\infty\b/g, '∞')
+    .replace(/\\(?:Rightarrow|implies)\b/g, '⇒')
+    .replace(/\\(?:Leftrightarrow|iff)\b/g, '⇔')
+    .replace(/\\to\b|\\rightarrow\b/g, '→');
+
   return new DocxMath({
-    children: [new MathRun(normalizedLatex)],
+    children: [new MathRun(readableFallback)],
   });
 }

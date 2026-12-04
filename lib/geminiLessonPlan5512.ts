@@ -611,8 +611,9 @@ ${buildDigitalInstructionBlock(ctx, allPeriodNums)}`;
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.25,
     maxOutputTokens: 8192,
-    firstChunkTimeoutMs: 20_000,
-    totalBudgetMs: 45_000,
+    firstChunkTimeoutMs: 12_000,
+    totalBudgetMs: 42_000,
+    overloadRetryDelayMs: 1_500,
   });
 
   const rawOutlines = Array.isArray(data.periodOutlines) ? data.periodOutlines : [];
@@ -1249,8 +1250,9 @@ NHIỆM VỤ LẦN NÀY (GIAI ĐOẠN 1/2 — LẬP KHUNG KẾ HOẠCH DẠY TH�
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.25,
     maxOutputTokens: 8192,
-    firstChunkTimeoutMs: 20_000,
-    totalBudgetMs: 45_000,
+    firstChunkTimeoutMs: 12_000,
+    totalBudgetMs: 42_000,
+    overloadRetryDelayMs: 1_500,
   });
 
   const rawOutlines = Array.isArray(data.sessionOutlines) ? data.sessionOutlines : [];
@@ -1442,8 +1444,8 @@ ${nlsPerSessionRules}`;
         modelChain: GEMINI_MATRIX_MODEL_CHAIN,
         temperature: attempt === 1 ? 0.25 : 0.2,
         maxOutputTokens: 16384,
-        firstChunkTimeoutMs: 22_000,
-        totalBudgetMs: attempt === 1 ? 30_000 : 25_000,
+        firstChunkTimeoutMs: 12_000,
+        totalBudgetMs: attempt === 1 ? 32_000 : 24_000,
         overloadRetryDelayMs: 2_000,
       });
 

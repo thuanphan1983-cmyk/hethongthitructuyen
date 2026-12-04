@@ -29,7 +29,11 @@ import {
   type TutoringProblemTypeGroup,
   type TutoringSessionDocument,
 } from './lessonPlan5512';
-import { normalizeQuestionContent, tokenizeMathText } from './questionContent';
+import {
+  normalizeQuestionContent,
+  tokenizeMathText,
+  wrapBareChemMacrosInText,
+} from './questionContent';
 
 const FONT_NAME = 'Times New Roman';
 
@@ -135,48 +139,58 @@ function buildRichMathParagraphs(
     return [];
   }
 
-  const lines = normalized ? normalized.split('\n') : [''];
-  const paragraphs: Paragraph[] = [];
-  let pendingPrefix = options?.prefixRuns ? [...options.prefixRuns] : [];
-
-  for (let lIdx = 0; lIdx < lines.length; lIdx += 1) {
-    const line = lines[lIdx];
-    const tokens = tokenizeMathText(line);
-    let inlineChildren: ParagraphChild[] = [...pendingPrefix];
-    pendingPrefix = [];
-
-    const flushInline = (isLastLineFlush = false) => {
-      if (inlineChildren.length === 0) return;
-      if (isLastLineFlush && options?.suffixRuns?.length) {
-        inlineChildren.push(...options.suffixRuns);
-      }
-      paragraphs.push(
-        new Paragraph({
-          ...(paragraphs.length === 0 && options?.pageBreakBefore ? { pageBreakBefore: true } : {}),
-          alignment: options?.alignment ?? AlignmentType.LEFT,
-          indent: options?.indentLeftTwips ? { left: options.indentLeftTwips } : undefined,
-          spacing: {
-            before: paragraphs.length === 0 ? options?.before ?? 40 : 30,
-            after: options?.after ?? 50,
-            line: lineSpacing,
-            lineRule: LineRuleType.AUTO,
-          },
-          children: inlineChildren,
-        })
-      );
-      inlineChildren = [];
-    };
-
-    if (tokens.length === 0 && inlineChildren.length > 0) {
-      flushInline(lIdx === lines.length - 1);
-      continue;
+  const rawTokens = tokenizeMathText(normalized);
+  const expandedTokens: Array<{ type: 'text' | 'inline-math' | 'display-math'; content: string }> = [];
+  for (const tok of rawTokens) {
+    if (
+      tok.type === 'text' &&
+      tok.content &&
+      /\\(?:(?:d|t)?frac\s*\{|sqrt\s*[\{\[]|binom\s*\{|(?:ce|pu|overrightarrow|vec|overline|widehat|widetilde)\s*\{)/.test(
+        tok.content
+      )
+    ) {
+      const wrapped = wrapBareChemMacrosInText(tok.content);
+      expandedTokens.push(...tokenizeMathText(wrapped));
+    } else {
+      expandedTokens.push(tok);
     }
+  }
 
-    for (const token of tokens) {
-      if (token.type === 'text') {
-        if (token.content) {
+  const paragraphs: Paragraph[] = [];
+  let inlineChildren: ParagraphChild[] = options?.prefixRuns ? [...options.prefixRuns] : [];
+  let suffixAttached = !options?.suffixRuns || options.suffixRuns.length === 0;
+
+  const flushInline = (isFinalFlush = false) => {
+    if (isFinalFlush && !suffixAttached && options?.suffixRuns?.length) {
+      inlineChildren.push(...options.suffixRuns);
+      suffixAttached = true;
+    }
+    if (inlineChildren.length === 0) return;
+    paragraphs.push(
+      new Paragraph({
+        ...(paragraphs.length === 0 && options?.pageBreakBefore ? { pageBreakBefore: true } : {}),
+        alignment: options?.alignment ?? AlignmentType.LEFT,
+        indent: options?.indentLeftTwips ? { left: options.indentLeftTwips } : undefined,
+        spacing: {
+          before: paragraphs.length === 0 ? options?.before ?? 40 : 30,
+          after: options?.after ?? 50,
+          line: lineSpacing,
+          lineRule: LineRuleType.AUTO,
+        },
+        children: inlineChildren,
+      })
+    );
+    inlineChildren = [];
+  };
+
+  for (const token of expandedTokens) {
+    if (token.type === 'text') {
+      const textLines = token.content.split('\n');
+      for (let tIdx = 0; tIdx < textLines.length; tIdx += 1) {
+        const piece = textLines[tIdx];
+        if (piece) {
           inlineChildren.push(
-            textRun(token.content, {
+            textRun(piece, {
               bold: options?.bold,
               italics: options?.italics,
               size: fontSize,
@@ -184,28 +198,30 @@ function buildRichMathParagraphs(
             })
           );
         }
-      } else if (token.type === 'inline-math') {
-        inlineChildren.push(
-          convertLatexToWordMathComponent(token.content, { displayMode: false })
-        );
-      } else {
-        flushInline(false);
-        paragraphs.push(
-          new Paragraph({
-            alignment: AlignmentType.CENTER,
-            spacing: { before: 50, after: 50, line: lineSpacing, lineRule: LineRuleType.AUTO },
-            children: [
-              convertLatexToWordMathComponent(token.content, { displayMode: true }),
-            ],
-          })
-        );
+        if (tIdx < textLines.length - 1) {
+          flushInline(false);
+        }
       }
-    }
-
-    if (inlineChildren.length > 0 || (lIdx === lines.length - 1 && options?.suffixRuns?.length)) {
-      flushInline(lIdx === lines.length - 1);
+    } else if (token.type === 'inline-math') {
+      inlineChildren.push(
+        convertLatexToWordMathComponent(token.content, { displayMode: false })
+      );
+    } else {
+      flushInline(false);
+      paragraphs.push(
+        new Paragraph({
+          ...(paragraphs.length === 0 && options?.pageBreakBefore ? { pageBreakBefore: true } : {}),
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 50, after: 50, line: lineSpacing, lineRule: LineRuleType.AUTO },
+          children: [
+            convertLatexToWordMathComponent(token.content, { displayMode: true }),
+          ],
+        })
+      );
     }
   }
+
+  flushInline(true);
 
   return paragraphs;
 }

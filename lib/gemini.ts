@@ -761,7 +761,8 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     inferredTaskMode
   );
 
-  const deadlineAt = Date.now() + (params.totalBudgetMs ?? 52_000);
+  const totalBudgetMs = params.totalBudgetMs ?? 52_000;
+  const deadlineAt = Date.now() + totalBudgetMs;
   const perMinuteDelayMs = params.overloadRetryDelayMs ?? 3_500;
   const firstChunkLimit = params.firstChunkTimeoutMs ?? 20_000;
 
@@ -781,6 +782,11 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         : undefined
       : undefined;
     const isLastModel = i === models.length - 1;
+    const remainingModelsAfter = Math.max(0, models.length - 1 - i);
+    // Giữ tối thiểu quỹ thời gian cho các model dự phòng (2.5-flash-lite / flash-lite-latest) tránh 1 model treo làm đói dây chuyền
+    const reserveForBackupModels = !isLastModel
+      ? Math.min(16_000, Math.floor(totalBudgetMs * 0.34), remainingModelsAfter * 8_000)
+      : 0;
 
     const candidateKeys = orderedActiveKeys.filter((k) => {
       if (authFailedKeys.has(k)) return false;
@@ -819,16 +825,37 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         break;
       }
 
-      const overallMs = Math.max(remainingMs, 2500);
+      if (!isLastModel && remainingMs <= reserveForBackupModels + 2_000 && kIdx > 0) {
+        break;
+      }
+
+      const usableBudgetForAttempt =
+        !isLastModel && remainingMs > reserveForBackupModels + 4_000
+          ? remainingMs - reserveForBackupModels
+          : remainingMs;
+      const overallMs = Math.max(usableBudgetForAttempt, 2500);
       const controller = new AbortController();
+      let rejectAbort: ((reason?: unknown) => void) | null = null;
+      const abortPromise = new Promise<never>((_, reject) => {
+        rejectAbort = reject;
+      });
+      const onAbort = () => {
+        const reason =
+          controller.signal.reason instanceof Error
+            ? controller.signal.reason
+            : new Error(String(controller.signal.reason || `Aborted on ${model}`));
+        rejectAbort?.(reason);
+      };
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+
       const overallTimer = setTimeout(
         () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
         overallMs
       );
-      const maxFirstChunkCap = hasInlineMedia ? 15_000 : 12_000;
+      const maxFirstChunkCap = hasInlineMedia ? 15_000 : 10_000;
       const effectiveFirstChunkLimit =
         candidateKeys.length > 1 || !isLastModel
-          ? Math.min(firstChunkLimit, maxFirstChunkCap)
+          ? Math.min(firstChunkLimit, maxFirstChunkCap, Math.max(4_500, Math.floor(overallMs * 0.7)))
           : firstChunkLimit;
       let firstChunkTimer: ReturnType<typeof setTimeout> | null =
         !isLastModel || !isLastKey
@@ -844,6 +871,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
           clearTimeout(firstChunkTimer);
           firstChunkTimer = null;
         }
+        controller.signal.removeEventListener('abort', onAbort);
       };
 
       try {
@@ -866,20 +894,26 @@ export async function generateStructuredJsonWithFallback<T>(params: {
 
         if (typeof aiClient.models.generateContentStream === 'function') {
           try {
-            const stream = await aiClient.models.generateContentStream({
-              model,
-              contents: [{ role: 'user', parts: cleanParts }],
-              config: requestConfig,
-            });
-            for await (const chunk of stream) {
-              if (firstChunkTimer) {
-                clearTimeout(firstChunkTimer);
-                firstChunkTimer = null;
+            const readStream = async () => {
+              const stream = await aiClient.models.generateContentStream({
+                model,
+                contents: [{ role: 'user', parts: cleanParts }],
+                config: requestConfig,
+              });
+              for await (const chunk of stream) {
+                if (controller.signal.aborted) {
+                  throw controller.signal.reason || new Error(`Aborted stream on ${model}`);
+                }
+                if (firstChunkTimer) {
+                  clearTimeout(firstChunkTimer);
+                  firstChunkTimer = null;
+                }
+                if (chunk?.text) {
+                  streamedChunks.push(chunk.text);
+                }
               }
-              if (chunk?.text) {
-                streamedChunks.push(chunk.text);
-              }
-            }
+            };
+            await Promise.race([readStream(), abortPromise]);
             rawText = streamedChunks.join('');
           } catch (streamErr) {
             if (firstChunkTimer) {
