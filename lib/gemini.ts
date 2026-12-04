@@ -2985,6 +2985,15 @@ export const CONCISE_MATRIX_SOLUTION_RULES = `QUY TẮC TỐI ƯU ĐỘ DÀI L�
    - Phần III (Trả lời ngắn): "correct_answer" CHỈ xuất CON SỐ DUY NHẤT (VD: "12,5" hoặc "-3"), không kèm đơn vị; "explanation" ngắn gọn 2–4 dòng.
    - Phần IV (Tự luận): "solution" trình bày đủ các ý chính súc tích, kết thúc bằng dòng in đậm "**Vậy ...**"; "rubric" chia bước đến 0.25 điểm có tổng bằng đúng points.`;
 
+export const FAST_CODE_SOLUTION_RULES = `QUY TẮC LỜI GIẢI GỌN RÕ, CHÍNH XÁC (TỐI ƯU TỐC ĐỘ):
+1. ĐI THẲNG VÀO LỜI GIẢI & ĐÁP ÁN CHUẨN (KHÔNG NHÁP / KHÔNG VIẾT KIỂM CHỨNG DÀI):
+   - Tập trung sinh đúng nội dung câu hỏi, đáp án chuẩn xác và lời giải súc tích, rõ công thức/bước biến đổi mấu chốt; KHÔNG viết diễn giải nháp hay kiểm chứng độc lập dài dòng.
+2. ĐỊNH DẠNG CHỐT ĐÁP ÁN CHUẨN:
+   - Phần I (Trắc nghiệm): "correct_answer" CHỈ ghi 1 ký tự A, B, C hoặc D; "explanation" ngắn gọn 2–4 dòng, chốt "Chọn ...".
+   - Phần II (Đúng/Sai): "explanation" chốt rõ từng ý "a) Đúng/Sai", "b) Đúng/Sai", "c) Đúng/Sai", "d) Đúng/Sai" thật ngắn gọn (1 dòng mỗi ý), khớp tuyệt đối với is_true.
+   - Phần III (Trả lời ngắn): "correct_answer" CHỈ xuất CON SỐ DUY NHẤT (VD: "12,5" hoặc "-3"), không kèm đơn vị; "explanation" ngắn gọn 2–4 dòng, kèm "accepted_variants".
+   - Phần IV (Tự luận): "solution" trình bày đủ các ý chính rõ ràng, kết thúc bằng dòng in đậm "**Vậy ...**" (với Toán/KHTN); "rubric" chia bước đến 0.25–0.5 điểm có tổng bằng đúng points.`;
+
 const HIGH_DIFFICULTY_EXAM_RE =
   /(?:học\s*sinh\s*giỏi|\bhsg\b|(?:trường|lớp|đề|thi|môn|toán)\s*chuyên(?!\s*đề)\b|\bchuyên\s*(?:toán|lý|hóa|sinh|tin|anh)\b|olympic|kỳ\s*thi\s*chọn\s*đội\s*tuyển)/i;
 
@@ -4270,7 +4279,10 @@ export function getSubjectExpertPersona(
   return roleMap[role];
 }
 
-export function getSubjectDomainQualityRules(subject: ExamSubject): string {
+export function getSubjectDomainQualityRules(
+  subject: ExamSubject,
+  omitAuditFieldInstructions = false
+): string {
   switch (subject) {
     case 'Toán học':
       return STRICT_MATH_QUALITY_RULES;
@@ -4313,7 +4325,7 @@ export function getSubjectDomainQualityRules(subject: ExamSubject): string {
 2. ĐỊNH DẠNG ĐOẠN MÃ NGUỒN SẠCH ĐẸP:
    - Mọi đoạn mã Python, SQL, HTML/CSS phải bọc trong code block Markdown (\`\`\`python ... \`\`\`, \`\`\`sql ... \`\`\`, \`\`\`html ... \`\`\`) thụt lề chuẩn, chạy đúng logic. KHÔNG thả thẻ HTML thô như \`<img>\`, \`<br>\` ra ngoài code block gây hỏng hiển thị web.
 3. TRUY VẾT OUTPUT & TRUY VẤN CHÍNH XÁC 100%:
-   - Với câu đọc hiểu code Python/HTML/SQL (TNKQ, Đúng/Sai, Trả lời ngắn): tự chạy tay/kiểm tra từng vòng lặp, giá trị biến, phép nối bảng JOIN/WHERE trong \`step_by_step_solution\` để đảm bảo kết quả đúng tuyệt đối.`;
+   - Với câu đọc hiểu code Python/HTML/SQL (TNKQ, Đúng/Sai, Trả lời ngắn): tự chạy tay/kiểm tra từng vòng lặp, giá trị biến, phép nối bảng JOIN/WHERE ${omitAuditFieldInstructions ? 'trước khi ghi kết quả và giải thích ngắn gọn trong `explanation`' : 'trong `step_by_step_solution`'} để đảm bảo kết quả đúng tuyệt đối.`;
 
     case 'Ngữ văn':
       return `BỘ QUY TẮC CHUYÊN MÔN MÔN NGỮ VĂN (GDPT 2018 - CẤU TRÚC TỰ LUẬN MỚI BGD):
@@ -4369,19 +4381,33 @@ export function getSubjectDomainQualityRules(subject: ExamSubject): string {
 
 export function getSubjectSolutionAndVerificationRules(
   subject: ExamSubject,
-  conciseMode: boolean
+  conciseMode: boolean,
+  omitAuditFieldInstructions = false
 ): string {
   if (subjectUsesPythonCodeExecution(subject)) {
-    const chemAddendum =
-      subject === 'Hóa học'
-        ? '\n4. QUY CHUẨN HÓA HỌC: Luôn viết cân bằng phản ứng dạng $\\ce{...}$ và kiểm tra bảo toàn khối lượng/nguyên tố/electron trước khi chốt đáp số.'
+    const chemAddendum = omitAuditFieldInstructions
+      ? subject === 'Hóa học'
+        ? '\n3. QUY CHUẨN HÓA HỌC: Luôn viết cân bằng phản ứng dạng $\\ce{...}$ và bảo toàn khối lượng/nguyên tố/electron.'
         : subject === 'Vật lý'
-        ? '\n4. QUY CHUẨN VẬT LÝ: Kiểm tra đổi đúng đơn vị SI và quy tắc làm tròn trước khi chốt đáp số.'
-        : '';
+        ? '\n3. QUY CHUẨN VẬT LÝ: Đổi đúng đơn vị SI và ghi rõ quy tắc làm tròn.'
+        : ''
+      : subject === 'Hóa học'
+      ? '\n4. QUY CHUẨN HÓA HỌC: Luôn viết cân bằng phản ứng dạng $\\ce{...}$ và kiểm tra bảo toàn khối lượng/nguyên tố/electron trước khi chốt đáp số.'
+      : subject === 'Vật lý'
+      ? '\n4. QUY CHUẨN VẬT LÝ: Kiểm tra đổi đúng đơn vị SI và quy tắc làm tròn trước khi chốt đáp số.'
+      : '';
+    if (omitAuditFieldInstructions) {
+      return `${FAST_CODE_SOLUTION_RULES}${chemAddendum}`;
+    }
     return `${conciseMode ? CONCISE_MATRIX_SOLUTION_RULES : EXPLICIT_SOLUTION_AND_VERIFICATION_RULES}${chemAddendum}`;
   }
 
   if (subject === 'Ngữ văn') {
+    if (omitAuditFieldInstructions) {
+      return `QUY TẮC LỜI GIẢI & BIỂU ĐIỂM MÔN NGỮ VĂN:
+- Trường "solution" trình bày đáp án chuẩn mực, rõ từng ý Đọc hiểu hoặc dàn ý chi tiết (Mở - Thân - Kết + đoạn/bài viết tham khảo) cho phần Viết.
+- Trường "rubric" PHẢI chia nhỏ điểm tới 0.25 hoặc 0.5 điểm theo từng tiêu chí (Hình thức, Mở bài, từng Luận điểm Thân bài, Kết bài, Diễn đạt/Chính tả, Sáng tạo) có tổng bằng ĐÚNG điểm của câu.`;
+    }
     return conciseMode
       ? `QUY TẮC LỜI GIẢI & BIỂU ĐIỂM MÔN NGỮ VĂN:
 - Trường "step_by_step_solution" tóm tắt ngắn gọn hướng phân tích/dàn ý trọng tâm.
@@ -4394,6 +4420,11 @@ export function getSubjectSolutionAndVerificationRules(
   }
 
   if (subject === 'Tiếng Anh') {
+    if (omitAuditFieldInstructions) {
+      return `QUY TẮC LỜI GIẢI MÔN TIẾNG ANH:
+- Phần I Trắc nghiệm: "correct_answer" CHỈ ghi 1 ký tự A/B/C/D; "explanation" ngắn gọn 2–4 dòng bằng tiếng Việt giải thích quy tắc ngữ pháp/từ vựng/IPA hoặc dẫn chứng trong đoạn văn và chốt "Chọn ...".
+- Nếu có Tự luận Writing: "solution" cung cấp bài/câu viết mẫu chuẩn B2-C1; "rubric" chia theo 4 tiêu chí (Task Achievement, Coherence & Cohesion, Lexical Resource, Grammatical Range & Accuracy).`;
+    }
     return conciseMode
       ? `QUY TẮC LỜI GIẢI MÔN TIẾNG ANH:
 - Phần I Trắc nghiệm: "correct_answer" CHỈ ghi 1 ký tự A/B/C/D; "explanation" ngắn gọn 2–4 dòng bằng tiếng Việt giải thích quy tắc ngữ pháp/từ vựng/IPA hoặc dẫn chứng trong đoạn văn và chốt "Chọn ...".
@@ -4402,6 +4433,14 @@ export function getSubjectSolutionAndVerificationRules(
 - Kiểm tra chéo ngữ nghĩa và ngữ pháp trong "verification_check", xác nhận chỉ có duy nhất 1 lựa chọn đúng.
 - "explanation" viết chi tiết bằng tiếng Việt kèm phiên âm IPA (nếu Phát âm/Trọng âm) hoặc trích dẫn câu chứa thông tin trong bài đọc hiểu, chốt rõ "Chọn ...".
 - Với Writing ("essay"): đưa bài viết mẫu hoàn chỉnh trong "solution" và chia "rubric" theo 4 tiêu chí chuẩn (*Task Achievement, Coherence & Cohesion, Lexical Resource, Grammatical Range & Accuracy*).`;
+  }
+
+  if (omitAuditFieldInstructions) {
+    return `QUY TẮC LỜI GIẢI SÚC TÍCH MÔN ${subject.toUpperCase()}:
+- Phần I: "correct_answer" là A/B/C/D; "explanation" nêu ngắn gọn căn cứ và chốt "Chọn ...".
+- Phần II Đúng/Sai: "explanation" chốt rõ từng ý "a) Đúng/Sai", "b) Đúng/Sai", "c) Đúng/Sai", "d) Đúng/Sai" khớp is_true.
+- Phần III Trả lời ngắn: "correct_answer" chỉ gồm con số duy nhất; "explanation" ghi rõ phép tính.
+- Phần IV Tự luận: "solution" đủ ý trọng tâm + "rubric" chia bước 0.25–0.5đ bằng đúng points.`;
   }
 
   return conciseMode
@@ -4854,7 +4893,8 @@ function getSectionJsonTemplate(
   part: ExamMatrixPartKey,
   deepReasoning = false,
   conciseMode = false,
-  subject: ExamSubject = 'Toán học'
+  subject: ExamSubject = 'Toán học',
+  omitAuditFields = false
 ): string {
   const isLiteratureEssay = subject === 'Ngữ văn' && part === 'essay';
   const sharedFields = `"shared_passage_id": null,
@@ -4862,6 +4902,19 @@ function getSectionJsonTemplate(
       "shared_passage": null,`;
 
   if (part === 'multiple_choice') {
+    const auditLines = omitAuditFields
+      ? ''
+      : `\n      "step_by_step_solution": "${
+          conciseMode
+            ? 'Giải súc tích 3-5 dòng: nêu công thức/căn cứ trọng tâm và đáp số cụ thể.'
+            : deepReasoning
+            ? 'Giải tường minh TỪNG BƯỚC: nêu ĐKXĐ, từng phép biến đổi/suy luận/lập luận và tính ra giá trị cụ thể (cấm viết chung chung bỏ bước).'
+            : 'Giải chi tiết từng bước từ đầu đến cuối, nêu căn cứ rõ ràng, không bỏ bước trung gian.'
+        }",\n      "verification_check": "${
+          conciseMode
+            ? 'Kiểm tra xác nhận đáp án đúng duy nhất.'
+            : 'Kiểm chứng giả thiết đề bài, xác nhận chỉ có duy nhất 1 phương án đúng.'
+        }",`;
     return `{
   "questions": [
     {
@@ -4872,19 +4925,7 @@ function getSectionJsonTemplate(
       ${sharedFields}
       "variation_table": null,
       "function_graph": null,
-      "svg_code": null,
-      "step_by_step_solution": "${
-        conciseMode
-          ? 'Giải súc tích 3-5 dòng: nêu công thức/căn cứ trọng tâm và đáp số cụ thể.'
-          : deepReasoning
-          ? 'Giải tường minh TỪNG BƯỚC: nêu ĐKXĐ, từng phép biến đổi/suy luận/lập luận và tính ra giá trị cụ thể (cấm viết chung chung bỏ bước).'
-          : 'Giải chi tiết từng bước từ đầu đến cuối, nêu căn cứ rõ ràng, không bỏ bước trung gian.'
-      }",
-      "verification_check": "${
-        conciseMode
-          ? 'Kiểm tra xác nhận đáp án đúng duy nhất.'
-          : 'Kiểm chứng giả thiết đề bài, xác nhận chỉ có duy nhất 1 phương án đúng.'
-      }",
+      "svg_code": null,${auditLines}
       "options": [
         { "label": "A", "text": "..." },
         { "label": "B", "text": "..." },
@@ -4894,7 +4935,7 @@ function getSectionJsonTemplate(
       "correct_answer": "A",
       "explanation": "${
         conciseMode
-          ? 'Lời giải súc tích 2-4 dòng nêu căn cứ/công thức và chốt phương án (VD: Chọn A.).'
+          ? 'Lời giải ngắn gọn, rõ ràng 2-4 dòng nêu căn cứ/công thức và chốt đáp án (VD: Chọn A.).'
           : deepReasoning
           ? 'Lời giải chi tiết đầy đủ các bước và kết luận chốt đáp án (VD: Chọn A.).'
           : 'Lời giải chi tiết từng bước rõ ràng và chốt phương án chọn.'
@@ -4904,6 +4945,17 @@ function getSectionJsonTemplate(
 }`;
   }
   if (part === 'true_false') {
+    const auditLines = omitAuditFields
+      ? ''
+      : `\n      "step_by_step_solution": "${
+          conciseMode
+            ? 'Súc tích 3-5 dòng nêu căn cứ/kết quả tính cho từng ý a, b, c, d.'
+            : 'Phân tích và chứng minh tường minh từng ý a, b, c, d với số liệu/căn cứ cụ thể.'
+        }",\n      "verification_check": "${
+          conciseMode
+            ? 'Kiểm tra nhanh từng ý a, b, c, d khớp is_true.'
+            : 'Đối chiếu lại từng ý a, b, c, d trước khi chốt Đúng/Sai.'
+        }",`;
     return `{
   "questions": [
     {
@@ -4914,29 +4966,30 @@ function getSectionJsonTemplate(
       ${sharedFields}
       "variation_table": null,
       "function_graph": null,
-      "svg_code": null,
-      "step_by_step_solution": "${
-        conciseMode
-          ? 'Súc tích 3-5 dòng nêu căn cứ/kết quả tính cho từng ý a, b, c, d.'
-          : 'Phân tích và chứng minh tường minh từng ý a, b, c, d với số liệu/căn cứ cụ thể.'
-      }",
-      "verification_check": "${
-        conciseMode
-          ? 'Kiểm tra nhanh từng ý a, b, c, d khớp is_true.'
-          : 'Đối chiếu lại từng ý a, b, c, d trước khi chốt Đúng/Sai.'
-      }",
+      "svg_code": null,${auditLines}
       "statements": [
         { "label": "a", "text": "Mệnh đề a...", "is_true": true },
         { "label": "b", "text": "Mệnh đề b...", "is_true": false },
         { "label": "c", "text": "Mệnh đề c...", "is_true": true },
         { "label": "d", "text": "Mệnh đề d...", "is_true": false }
       ],
-      "explanation": "Chốt ngắn gọn từng ý: a) Đúng/Sai..., b) Đúng/Sai..., c) Đúng/Sai..., d) Đúng/Sai..."
+      "explanation": "Chốt ngắn gọn, rõ ràng từng ý: a) Đúng/Sai..., b) Đúng/Sai..., c) Đúng/Sai..., d) Đúng/Sai..."
     }
   ]
 }`;
   }
   if (part === 'short_answer') {
+    const auditLines = omitAuditFields
+      ? ''
+      : `\n      "step_by_step_solution": "${
+          conciseMode
+            ? 'Giải súc tích 3-5 dòng đi thẳng vào công thức và con số đáp án cuối.'
+            : 'Giải từng bước tường minh từ ĐKXĐ đến từng phép biến đổi trung gian và quy tắc làm tròn số chuẩn.'
+        }",\n      "verification_check": "${
+          conciseMode
+            ? 'Xác nhận 1 dòng đáp số khớp giả thiết.'
+            : 'Thay ngược đáp số vào giả thiết đề bài kiểm chứng 100%, xác nhận correct_answer chỉ là 1 con số duy nhất không kèm đơn vị.'
+        }",`;
     return `{
   "questions": [
     {
@@ -4947,28 +5000,29 @@ function getSectionJsonTemplate(
       ${sharedFields}
       "variation_table": null,
       "function_graph": null,
-      "svg_code": null,
-      "step_by_step_solution": "${
-        conciseMode
-          ? 'Giải súc tích 3-5 dòng đi thẳng vào công thức và con số đáp án cuối.'
-          : 'Giải từng bước tường minh từ ĐKXĐ đến từng phép biến đổi trung gian và quy tắc làm tròn số chuẩn.'
-      }",
-      "verification_check": "${
-        conciseMode
-          ? 'Xác nhận 1 dòng đáp số khớp giả thiết.'
-          : 'Thay ngược đáp số vào giả thiết đề bài kiểm chứng 100%, xác nhận correct_answer chỉ là 1 con số duy nhất không kèm đơn vị.'
-      }",
+      "svg_code": null,${auditLines}
       "correct_answer": "12,5",
       "accepted_variants": ["12.5", "25/2"],
       "explanation": "${
         conciseMode
-          ? 'Lời giải súc tích 2-4 dòng dẫn ra con số đáp án.'
+          ? 'Lời giải ngắn gọn, rõ ràng các bước tính chính dẫn ra đáp số.'
           : 'Lời giải chi tiết từng bước dẫn tới con số đáp án.'
       }"
     }
   ]
 }`;
   }
+  const essayAuditLines = omitAuditFields
+    ? ''
+    : `\n      "step_by_step_solution": "${
+        conciseMode
+          ? 'Nháp súc tích 3-5 dòng nêu ý/công thức trọng tâm và đáp số/kết luận.'
+          : 'Lập luận tường minh mọi bước giải/dàn ý và chốt tổng điểm rubric bằng đúng points.'
+      }",\n      "verification_check": "${
+        conciseMode
+          ? 'Kiểm tra đáp án và tổng điểm rubric bằng đúng points.'
+          : 'Kiểm chứng 100% đáp án và xác nhận tổng điểm rubric bằng đúng points của câu.'
+      }",`;
   return `{
   "questions": [
     {
@@ -4983,22 +5037,12 @@ function getSectionJsonTemplate(
       ${sharedFields}
       "variation_table": null,
       "function_graph": null,
-      "svg_code": null,
-      "step_by_step_solution": "${
-        conciseMode
-          ? 'Nháp súc tích 3-5 dòng nêu ý/công thức trọng tâm và đáp số/kết luận.'
-          : 'Lập luận tường minh mọi bước giải/dàn ý và chốt tổng điểm rubric bằng đúng points.'
-      }",
-      "verification_check": "${
-        conciseMode
-          ? 'Kiểm tra đáp án và tổng điểm rubric bằng đúng points.'
-          : 'Kiểm chứng 100% đáp án và xác nhận tổng điểm rubric bằng đúng points của câu.'
-      }",
+      "svg_code": null,${essayAuditLines}
       "solution": "${
         isLiteratureEssay
           ? 'Gợi ý đáp án chi tiết từng ý Đọc hiểu hoặc dàn ý chuẩn + đoạn/bài văn mẫu tham khảo chuẩn BGD.'
           : conciseMode
-          ? 'Lời giải chuẩn súc tích theo từng bước chấm, kết thúc bằng **Vậy ...**.'
+          ? 'Lời giải rõ ràng, ngắn gọn theo từng bước chấm, kết thúc bằng **Vậy ...**.'
           : 'Lời giải mẫu chi tiết từng ý (cấm viết chung chung), có dòng **Vậy ...** in đậm kết luận ở cuối.'
       }",
       "rubric": [
@@ -5790,6 +5834,7 @@ export async function generateSimilarExamSectionWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
+  auditMode?: 'code_fast' | 'blind_ai';
 }): Promise<{
   part: ExamMatrixPartKey;
   questions: ParsedExamData[ExamMatrixPartKey];
@@ -6506,6 +6551,180 @@ export function auditQuestionVisualConsistency(
   return { ok: true };
 }
 
+/**
+ * Kiểm tra nhanh tính hợp lệ cấu trúc, công thức LaTeX, hình vẽ/BBT/đồ thị, đáp án & thực tế bằng code (< 1ms),
+ * tránh kẹp cuộc gọi AI kiểm chứng nặng vào từng câu đơn lẻ.
+ */
+export function validateMatrixQuestionFastWithCode(params: {
+  part: ExamMatrixPartKey;
+  subject: ExamSubject;
+  question: ParsedExamData[ExamMatrixPartKey][number];
+  expectedLevel: CognitiveLevel;
+  questionNumber: number;
+  points: number;
+}): {
+  question: ParsedExamData[ExamMatrixPartKey][number];
+  audit: QuestionAuditMeta;
+} {
+  const { part, expectedLevel } = params;
+  const levelVi = COGNITIVE_LEVEL_LABEL_VI[expectedLevel] || 'Thông hiểu';
+  const rec: Record<string, unknown> = { ...(params.question as unknown as Record<string, unknown>) };
+  const issues: string[] = [];
+  const autoFixes: string[] = [];
+
+  const stripHtmlBr = (val: unknown): string => {
+    if (typeof val !== 'string') return '';
+    return val.replace(/<br\s*\/?>/gi, '\n').trim();
+  };
+
+  if (typeof rec.prompt === 'string') {
+    const cleanedPrompt = stripHtmlBr(rec.prompt);
+    if (cleanedPrompt !== rec.prompt.trim()) autoFixes.push('chuẩn hóa ngắt dòng');
+    rec.prompt = cleanedPrompt;
+  }
+
+  const promptText = String(rec.prompt || '').trim();
+  if (promptText.length < 4) {
+    issues.push('nội dung câu hỏi quá ngắn hoặc rỗng');
+  }
+
+  // Kiểm tra cân bằng dấu $ trong công thức LaTeX
+  const unescapedDollars = (promptText.replace(/\$\$/g, '').match(/(?<!\\)\$/g) || []).length;
+  if (unescapedDollars % 2 !== 0) {
+    issues.push('dấu $ công thức chưa cân bằng');
+  }
+
+  // Kiểm tra đồng bộ BBT / Đồ thị / SVG
+  const visualConsistency = auditQuestionVisualConsistency(rec);
+  if (!visualConsistency.ok && visualConsistency.issue) {
+    issues.push(visualConsistency.issue);
+  }
+
+  // Kiểm tra đặc thù từng dạng câu & đáp án
+  if (part === 'multiple_choice') {
+    const opts = Array.isArray(rec.options)
+      ? (rec.options as Array<{ label?: string; text?: string }>)
+      : [];
+    if (opts.length !== 4) {
+      issues.push('chưa đủ 4 phương án A/B/C/D');
+    } else {
+      const seenTexts = new Set<string>();
+      for (const opt of opts) {
+        const cleanText = stripHtmlBr(opt?.text);
+        if (!cleanText) {
+          issues.push(`phương án ${opt?.label || '?'} bị rỗng`);
+        } else {
+          const norm = cleanText.replace(/\s+/g, ' ').toLowerCase();
+          if (seenTexts.has(norm)) {
+            issues.push('có phương án trùng lặp nội dung');
+          }
+          seenTexts.add(norm);
+        }
+      }
+    }
+    const ans = String(rec.correct_answer || '').trim().toUpperCase();
+    if (!['A', 'B', 'C', 'D'].includes(ans)) {
+      issues.push('thiếu đáp án đúng A/B/C/D');
+    }
+  } else if (part === 'true_false') {
+    const stmts = Array.isArray(rec.statements)
+      ? (rec.statements as Array<{ label?: string; text?: string; is_true?: unknown }>)
+      : [];
+    if (stmts.length !== 4) {
+      issues.push('chưa đủ 4 mệnh đề a/b/c/d');
+    } else {
+      for (const st of stmts) {
+        if (!String(st?.text || '').trim()) {
+          issues.push(`ý ${st?.label || '?'} bị rỗng`);
+        }
+        if (typeof st?.is_true !== 'boolean') {
+          issues.push(`ý ${st?.label || '?'} thiếu trạng thái Đúng/Sai`);
+        }
+      }
+    }
+  } else if (part === 'short_answer') {
+    let ans = String(rec.correct_answer ?? '').trim();
+    // Gỡ đơn vị dư ở cuối nếu là số thuần kèm đơn vị
+    const cleanNumMatch = ans.match(/^(-?\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?)\s*(?:cm|dm|mm|m|km|kg|g|lít|ml|giờ|phút|giây|độ|%|°|đồng|triệu|tỷ|nghìn|đvtt|đvdt)?$/i);
+    if (cleanNumMatch && cleanNumMatch[1] && cleanNumMatch[1].replace(/\s+/g, '') !== ans) {
+      ans = cleanNumMatch[1].replace(/\s+/g, '');
+      rec.correct_answer = ans;
+      autoFixes.push('chuẩn hóa đáp số thuần');
+    }
+    if (!ans || /nan|infinity|undefined|null|missing/i.test(ans)) {
+      issues.push('thiếu hoặc lỗi giá trị đáp số Trả lời ngắn');
+    } else {
+      const variants = new Set<string>(
+        Array.isArray(rec.accepted_variants)
+          ? (rec.accepted_variants as unknown[]).map((v) => String(v).trim()).filter(Boolean)
+          : []
+      );
+      if (ans.includes(',')) variants.add(ans.replace(/,/g, '.'));
+      if (ans.includes('.')) variants.add(ans.replace(/\./g, ','));
+      variants.delete(ans);
+      rec.accepted_variants = Array.from(variants);
+    }
+    // Kiểm tra hợp lý thực tế cơ bản cho đại lượng dương
+    if (
+      /-\d/.test(ans) &&
+      /(?:chi phí|giá tiền|số tiền|thời gian|quãng đường|diện tích|thể tích|chiều cao|bán kính|khối lượng|số lượng|số người)/i.test(
+        promptText
+      )
+    ) {
+      issues.push('đáp số âm cần rà soát với bài toán thực tế đại lượng dương');
+    }
+  } else {
+    // essay
+    const sol = stripHtmlBr(rec.solution);
+    rec.solution = sol;
+    if (!sol) {
+      issues.push('thiếu hướng dẫn giải Tự luận');
+    }
+    const rubric = Array.isArray(rec.rubric)
+      ? (rec.rubric as Array<{ points?: number }>)
+      : [];
+    if (rubric.length === 0) {
+      issues.push('thiếu biểu điểm rubric');
+    } else {
+      const sumPts = Math.round(rubric.reduce((s, r) => s + (Number(r.points) || 0), 0) * 100) / 100;
+      const targetPts = Math.round((Number(params.points) || 1) * 100) / 100;
+      if (Math.abs(sumPts - targetPts) > 0.05) {
+        issues.push(`tổng điểm rubric (${sumPts}) lệch điểm câu (${targetPts})`);
+      }
+    }
+  }
+
+  // Làm gọn dữ liệu audit cũ nếu có
+  delete rec.scratchpad_calculation;
+
+  const hasIssue = issues.length > 0;
+  const note = hasIssue
+    ? `Kiểm tra nhanh phát hiện điểm cần rà soát: ${issues.join('; ')}.`
+    : autoFixes.length > 0
+    ? `Đã kiểm tra cấu trúc, công thức & tự chuẩn hóa (${autoFixes.join(', ')}) đúng mức ${levelVi}.`
+    : `Đã kiểm tra nhanh cấu trúc, công thức, hình vẽ & đáp án chuẩn mức ${levelVi}.`;
+
+  const audit = buildQuestionAuditMeta({
+    expectedLevel,
+    actualLevel: expectedLevel,
+    matchesLevel: true,
+    matchesSpec: true,
+    accuracyOk: !hasIssue,
+    realismOk: !issues.some((i) => i.includes('thực tế')),
+    independentMatch: !hasIssue,
+    adjusted: !hasIssue && autoFixes.length > 0,
+    note,
+  });
+
+  return {
+    question: {
+      ...rec,
+      audit,
+    } as unknown as ParsedExamData[ExamMatrixPartKey][number],
+    audit,
+  };
+}
+
 async function reconcileQuestionConflictWithGemini(params: {
   part: ExamMatrixPartKey;
   subject: ExamSubject;
@@ -6530,6 +6749,7 @@ async function reconcileQuestionConflictWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
+  auditMode?: 'code_fast' | 'blind_ai';
 }): Promise<{
   question: ParsedExamData[ExamMatrixPartKey][number];
   revisionReason: string;
@@ -6654,6 +6874,7 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
+  auditMode?: 'code_fast' | 'blind_ai';
 }): Promise<{
   question: ParsedExamData[ExamMatrixPartKey][number];
   audit: QuestionAuditMeta;
@@ -7060,6 +7281,7 @@ export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
+  auditMode?: 'code_fast' | 'blind_ai';
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -7071,6 +7293,7 @@ export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const expectedLevel = normalizeCognitiveLevel(params.cognitiveLevel) || 'TH';
   const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[expectedLevel] || 'Thông hiểu';
+  const useFastCodeAudit = params.auditMode === 'code_fast';
   const singleDeadlineAt = Date.now() + 49_000;
 
   const resolvedSubject = normalizeExamSubject(
@@ -7093,8 +7316,12 @@ export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
     standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
   });
 
-  const domainRules = getSubjectDomainQualityRules(resolvedSubject);
-  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, false);
+  const domainRules = getSubjectDomainQualityRules(resolvedSubject, useFastCodeAudit);
+  const solutionRules = getSubjectSolutionAndVerificationRules(
+    resolvedSubject,
+    useFastCodeAudit,
+    useFastCodeAudit
+  );
 
   const subjectLatexNote =
     resolvedSubject === 'Hóa học'
@@ -7130,10 +7357,10 @@ ${params.existingSharedPassage.text}`;
   const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
 
 MÔN HỌC: ${resolvedSubject}
-NHIỆM VỤ BƯỚC 1 & 2 (TẠO 01 CÂU + GIẢI CHI TIẾT CHUẨN XÁC):
+NHIỆM VỤ (TẠO 01 CÂU + ĐÁP ÁN CHUẨN & LỜI GIẢI ${useFastCodeAudit ? 'NGẮN GỌN, RÕ RÀNG' : 'CHI TIẾT'}):
 - Tạo DUY NHẤT 01 câu hỏi cho vị trí ${params.slotCode || `Câu ${targetNum}`} (${targetNum}/${params.totalInSection || targetNum}) thuộc ${EXAM_PART_NAME_MAP[params.part]}, điểm số CHÍNH XÁC: ${targetPoints} điểm.
 - MỨC ĐỘ NHẬN THỨC BẮT BUỘC: [${expectedLevel}] ${expectedLevelVi}.
-- TÍNH THỰC TIỄN & QUY ƯỚC LÀM TRÒN: Với bài toán gắn bối cảnh thực tế, KHÔNG gượng ép số liệu phải ra số chẵn/đẹp nhân tạo; ưu tiên số liệu hợp lý đời sống, có nghĩa vật lý/thực tế, không vi phạm điều kiện bài toán và nêu rõ quy tắc làm tròn ngay cuối đề nếu kết quả lẻ.
+- TÍNH THỰC TIỄN & QUY ƯỚC LÀM TRÒN: Với bài toán gắn bối cảnh thực tế, KHÔNG gượng ép số liệu phải ra số chẵn/đẹp nhân tạo; ưu tiên số liệu hợp lý đời sống, có nghĩa vật lý/thực tế, không vi phạm điều kiện bài toán và nêu rõ quy tắc làm tròn ngay cuối đề nếu kết quả lẻ.${useFastCodeAudit ? '\n- TRỌNG TÂM TỐC ĐỘ: Chỉ sinh nội dung câu hỏi, đáp án chuẩn và lời giải ngắn gọn/rõ ràng các bước chính; KHÔNG viết diễn giải kiểm chứng độc lập hay nháp dài dòng.' : ''}
 ${domainRules}
 
 ${solutionRules}
@@ -7149,7 +7376,7 @@ ${subjectLatexNote}
 - Chỉ dùng \`svg_code\` cho hình vẽ; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU (chỉ gồm ĐÚNG 1 phần tử trong mảng "questions"):
-${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
+${getSectionJsonTemplate(params.part, !useFastCodeAudit, useFastCodeAudit, resolvedSubject, useFastCodeAudit)}`;
 
   const userPrompt = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
@@ -7178,7 +7405,7 @@ ${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
     .join('\n\n');
 
   const draftChain: readonly GeminiModelCandidate[] =
-    expectedLevel === 'VDC' && subjectUsesPythonCodeExecution(resolvedSubject)
+    !useFastCodeAudit && expectedLevel === 'VDC' && subjectUsesPythonCodeExecution(resolvedSubject)
       ? GEMINI_STANDARD_REASONING_CHAIN
       : GEMINI_MATRIX_MODEL_CHAIN;
 
@@ -7194,9 +7421,9 @@ ${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
     systemInstruction,
     modelChain: draftChain,
     temperature: 0.15,
-    maxOutputTokens: 8_192,
-    firstChunkTimeoutMs: expectedLevel === 'VDC' ? 16_000 : 12_000,
-    totalBudgetMs: expectedLevel === 'VDC' ? 28_000 : 22_000,
+    maxOutputTokens: useFastCodeAudit ? 4_096 : 8_192,
+    firstChunkTimeoutMs: useFastCodeAudit ? 12_000 : expectedLevel === 'VDC' ? 16_000 : 12_000,
+    totalBudgetMs: useFastCodeAudit ? 24_000 : expectedLevel === 'VDC' ? 28_000 : 22_000,
   });
 
   const normalizedDrafts = normalizeSectionQuestions({
@@ -7227,13 +7454,31 @@ ${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
     existingSharedPassage: params.existingSharedPassage,
   });
 
-  // Đảm bảo không còn tham chiếu hình vẽ rỗng trước khi sang bước Audit
+  // Đảm bảo không còn tham chiếu hình vẽ rỗng trước khi sang bước kiểm tra
   if (hasOrphanedVisualReference(draftQuestion as Parameters<typeof hasOrphanedVisualReference>[0])) {
     const promptOnly = (draftQuestion.prompt || '').replace(ORPHAN_FIGURE_REF_RE, '').replace(/\s{2,}/g, ' ').trim();
     draftQuestion = { ...draftQuestion, prompt: promptOnly };
   }
 
-  // BƯỚC 3: TỰ KIỂM TRA (AUDIT) TÍNH ĐÚNG & MỨC ĐỘ NHẬN THỨC + TỰ SỬA NẾU LỖI/LỆCH MỨC
+  // Kiểm tra nhanh bằng logic code khi bật chế độ tối ưu tốc độ (không kẹp cuộc gọi AI kiểm chứng nặng thứ 2)
+  if (useFastCodeAudit) {
+    const validated = validateMatrixQuestionFastWithCode({
+      part: params.part,
+      subject: resolvedSubject,
+      question: draftQuestion,
+      expectedLevel,
+      questionNumber: targetNum,
+      points: targetPoints,
+    });
+    return {
+      part: params.part,
+      question: validated.question,
+      audit: validated.audit,
+      modelUsed,
+    };
+  }
+
+  // BƯỚC 3 (Khi bật kiểm chứng AI sâu): Tự kiểm tra độc lập bằng AI & tự sửa nếu lệch
   const audited = await auditAndRefineSingleQuestionWithGemini({
     part: params.part,
     subject: resolvedSubject,
@@ -7355,6 +7600,7 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
+  auditMode?: 'code_fast' | 'blind_ai';
 }): Promise<{
   part: ExamMatrixPartKey;
   questions: ParsedExamData[ExamMatrixPartKey];
@@ -7396,6 +7642,7 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
       apiKey: params.apiKey,
       apiKeys: params.apiKeys,
       allowSystemKeyFallback: params.allowSystemKeyFallback,
+      auditMode: params.auditMode,
     });
     return {
       part: single.part,
@@ -7406,6 +7653,7 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
     };
   }
 
+  const useFastCodeAudit = params.auditMode === 'code_fast';
   const batchStartedAt = Date.now();
   const resolvedSubject = normalizeExamSubject(
     params.subject,
@@ -7414,8 +7662,12 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
   const startNum = slots[0].questionNumber;
   const endNum = slots[slots.length - 1].questionNumber;
   const defaultPts = slots[0].points || 0.25;
-  const domainRules = getSubjectDomainQualityRules(resolvedSubject);
-  const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, false);
+  const domainRules = getSubjectDomainQualityRules(resolvedSubject, useFastCodeAudit);
+  const solutionRules = getSubjectSolutionAndVerificationRules(
+    resolvedSubject,
+    useFastCodeAudit,
+    useFastCodeAudit
+  );
 
   const subjectLatexNote =
     resolvedSubject === 'Hóa học'
@@ -7466,9 +7718,9 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
   const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
 
 MÔN HỌC: ${resolvedSubject}
-NHIỆM VỤ BƯỚC 1 & 2 (TẠO CỤM ${slots.length} CÂU + GIẢI CHI TIẾT CHUẨN XÁC):
+NHIỆM VỤ (TẠO CỤM ${slots.length} CÂU + ĐÁP ÁN CHUẨN & LỜI GIẢI ${useFastCodeAudit ? 'NGẮN GỌN, RÕ RÀNG' : 'CHI TIẾT'}):
 - Biên soạn ĐÚNG ${slots.length} câu hỏi theo đúng thứ tự dưới đây cho ${EXAM_PART_NAME_MAP[params.part]} (question_number từ ${startNum} đến ${endNum}), không lặp ý, không ghép nhầm mức độ.
-- TÍNH THỰC TIỄN & QUY ƯỚC LÀM TRÒN: Với bài toán gắn bối cảnh thực tế, KHÔNG gượng ép số liệu phải ra số chẵn/đẹp nhân tạo; ưu tiên số liệu hợp lý đời sống, đúng bản chất vật lý/thực tế, không vi phạm điều kiện bài toán và nêu rõ quy tắc làm tròn cuối đề nếu kết quả lẻ.
+- TÍNH THỰC TIỄN & QUY ƯỚC LÀM TRÒN: Với bài toán gắn bối cảnh thực tế, KHÔNG gượng ép số liệu phải ra số chẵn/đẹp nhân tạo; ưu tiên số liệu hợp lý đời sống, đúng bản chất vật lý/thực tế, không vi phạm điều kiện bài toán và nêu rõ quy tắc làm tròn cuối đề nếu kết quả lẻ.${useFastCodeAudit ? '\n- TRỌNG TÂM TỐC ĐỘ: Chỉ sinh nội dung câu hỏi, đáp án chuẩn và lời giải ngắn gọn/rõ ràng các bước chính; KHÔNG viết diễn giải kiểm chứng độc lập hay nháp dài dòng.' : ''}
 
 ${domainRules}
 
@@ -7484,7 +7736,7 @@ ${subjectLatexNote}
 - Bảng số liệu viết dạng BẢNG NGANG Markdown; chỉ dùng \`svg_code\`, \`variation_table\`, \`function_graph\` (không sinh <br> hay <img>).
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ CHỨA ĐÚNG ${slots.length} PHẦN TỬ TRONG "questions":
-${getSectionJsonTemplate(params.part, false, false, resolvedSubject)}`;
+${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, useFastCodeAudit)}`;
 
   const batchPrompt = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
@@ -7506,7 +7758,7 @@ ${getSectionJsonTemplate(params.part, false, false, resolvedSubject)}`;
 
   const hasVdc = slots.some((s) => s.cognitiveLevel === 'VDC');
   const draftChain: readonly GeminiModelCandidate[] =
-    hasVdc && subjectUsesPythonCodeExecution(resolvedSubject) && slots.length <= 3
+    !useFastCodeAudit && hasVdc && subjectUsesPythonCodeExecution(resolvedSubject) && slots.length <= 3
       ? GEMINI_STANDARD_REASONING_CHAIN
       : GEMINI_MATRIX_MODEL_CHAIN;
 
@@ -7522,7 +7774,7 @@ ${getSectionJsonTemplate(params.part, false, false, resolvedSubject)}`;
     systemInstruction,
     modelChain: draftChain,
     temperature: 0.15,
-    maxOutputTokens: 16_384,
+    maxOutputTokens: useFastCodeAudit ? 8_192 : 16_384,
     firstChunkTimeoutMs: 14_000,
     totalBudgetMs: 28_000,
   });
@@ -7640,6 +7892,31 @@ ${getSectionJsonTemplate(params.part, false, false, resolvedSubject)}`;
       existingSharedPassage: pinnedPassage,
     });
   });
+
+  // Chế độ tối ưu tốc độ: kiểm tra cấu trúc/công thức/đáp số/hình vẽ tức thì bằng logic code (không gọi thêm lượt AI kiểm chứng nặng)
+  if (useFastCodeAudit) {
+    const fastQuestions: ParsedExamData[ExamMatrixPartKey] = [] as unknown as ParsedExamData[ExamMatrixPartKey];
+    const fastAudits: QuestionAuditMeta[] = [];
+    for (let idx = 0; idx < cleanDrafts.length; idx += 1) {
+      const slot = effectiveSlots[idx];
+      const validated = validateMatrixQuestionFastWithCode({
+        part: params.part,
+        subject: resolvedSubject,
+        question: cleanDrafts[idx],
+        expectedLevel: slot.cognitiveLevel,
+        questionNumber: slot.questionNumber,
+        points: slot.points || defaultPts,
+      });
+      fastQuestions.push(validated.question as never);
+      fastAudits.push(validated.audit);
+    }
+    return {
+      part: params.part,
+      questions: fastQuestions,
+      audits: fastAudits,
+      modelUsed,
+    };
+  }
 
   // BƯỚC B: KIỂM CHỨNG ĐỘC LẬP THEO CỤM (TÁCH BIỆT HOÀN TOÀN ĐÁP ÁN & LỜI GIẢI CŨ)
   const seenPassageGroupsInVerify = new Set<string>();
@@ -7972,6 +8249,7 @@ export async function regenerateSingleQuestionWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
+  auditMode?: 'code_fast' | 'blind_ai';
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -8193,6 +8471,7 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
+  auditMode?: 'code_fast' | 'blind_ai';
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];

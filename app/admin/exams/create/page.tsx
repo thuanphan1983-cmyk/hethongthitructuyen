@@ -1409,8 +1409,8 @@ export default function CreateExamPage() {
         const singleSlot = batch.slots[0];
         setMatrixStatus(
           isSingleBatch && singleSlot
-            ? `Đang tạo từng câu ${singleSlot.code} (${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] kèm giải chi tiết & kiểm chứng...`
-            : `Đang tạo cụm ${batch.rangeLabel} (${batchStartPos}–${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] kèm giải chi tiết & kiểm chứng...`
+            ? `Đang tạo từng câu ${singleSlot.code} (${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] (giải gọn rõ & kiểm tra nhanh)...`
+            : `Đang tạo cụm ${batch.rangeLabel} (${batchStartPos}–${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}]...`
         );
         setMatrixProgress({
           currentStep: Math.min(totalCount, slotsBefore),
@@ -1484,6 +1484,7 @@ export default function CreateExamPage() {
                 extractedMatrixText: initialState.extractedMatrixText,
                 avoidTopics: generatedTopics.slice(-26),
                 ...(existingSharedPassage ? { existingSharedPassage } : {}),
+                auditMode: 'code_fast',
                 resumeNow: Boolean((forceResumeNow && b === resolvedStartBatchIndex) || attempt > 0),
                 geminiApiKey: savedKey || undefined,
               }),
@@ -2804,11 +2805,11 @@ export default function CreateExamPage() {
                   </span>
                   <span>→</span>
                   <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
-                    2. Giải chi tiết &amp; Đáp án chuẩn
+                    2. Đáp án chuẩn &amp; Lời giải gọn rõ
                   </span>
                   <span>→</span>
                   <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
-                    3. Kiểm chứng độc lập &amp; Thực tế
+                    3. Kiểm tra nhanh cấu trúc &amp; công thức
                   </span>
                 </div>
 
@@ -2878,14 +2879,14 @@ export default function CreateExamPage() {
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                     <span>
-                      Đã hoàn tất quy trình <strong>Tạo cụm TN/ĐS &amp; từng câu TLN/TL → Giải chi tiết → Kiểm chứng độc lập</strong> (
+                      Đã hoàn tất quy trình <strong>Tạo cụm TN/ĐS &amp; từng câu TLN/TL → Đáp án &amp; Lời giải rõ ràng → Kiểm tra nhanh hợp lệ</strong> (
                       <code className="font-mono font-semibold">{generatedModelInfo}</code>). Bạn có thể sửa tay trực tiếp, bấm <strong>Tạo lại câu</strong> hoặc xuất Word (.docx) bên dưới.
                     </span>
                   </div>
                   {matrixProgress?.slotStates && (
                     <span className="rounded-full bg-white border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
                       {Object.values(matrixProgress.slotStates).filter((s) => s !== 'warning').length}/
-                      {Object.keys(matrixProgress.slotStates).length} câu đạt kiểm duyệt
+                      {Object.keys(matrixProgress.slotStates).length} câu đạt kiểm tra hợp lệ
                     </span>
                   )}
                 </div>
