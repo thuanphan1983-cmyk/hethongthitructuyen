@@ -5,6 +5,7 @@ import {
   getSubjectExpertPersona,
 } from './gemini';
 import {
+  PERIODIC_FORMAT_COGNITIVE_RULES,
   SUBJECT_COMPETENCY_CODES,
   computeMatrix7991Totals,
   extractMatrix7991HintsFromPrompt,
@@ -14,6 +15,7 @@ import {
   type Matrix7991Document,
   type Matrix7991EnabledFormats,
   type Matrix7991PointsConfig,
+  type MatrixCognitiveCounts,
   type MatrixExamPeriodType,
   type MatrixRatioTarget,
 } from './matrix7991';
@@ -100,6 +102,230 @@ export interface GenerateMatrix7991Input {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+}
+
+/**
+ * Đảm bảo ma trận do AI sinh tuân thủ quy chuẩn phân bổ mức độ nhận thức theo từng dạng thức
+ * đối với đề kiểm tra định kì / thi thử (vẫn giữ nguyên khả năng chỉnh tay từng ô sau khi sinh).
+ */
+export function enforceAiFormatCognitiveRules(doc: Matrix7991Document): Matrix7991Document {
+  if (doc.subject === 'Ngữ văn' || doc.durationMinutes < 35) {
+    return doc;
+  }
+  const promptLower = (doc.promptText || '').toLowerCase();
+  if (/phần\s*(1|i)\b[^\n.]*vận\s*dụng|mc[^\n.]*vận\s*dụng/.test(promptLower)) {
+    return doc;
+  }
+
+  const includeVdc = doc.targetRatios.vandungCao > 0;
+  const sumCount = (c: MatrixCognitiveCounts) =>
+    Math.max(0, c.biet) + Math.max(0, c.hieu) + Math.max(0, c.vandung) + Math.max(0, c.vandungCao);
+
+  const chapters = doc.chapters.map((ch) => ({
+    ...ch,
+    units: ch.units.map((u) => ({
+      ...u,
+      mc: { ...u.mc },
+      tf: { ...u.tf },
+      sa: { ...u.sa },
+      es: { ...u.es },
+      esPoints: u.esPoints ? { ...u.esPoints } : undefined,
+      spec: { ...u.spec },
+    })),
+  }));
+
+  const units = chapters.flatMap((ch) => ch.units);
+  if (units.length === 0) return doc;
+
+  // 1. MC: 100% Biết + Hiểu (0 VD, 0 VDC), tỉ lệ ~2:1 (8 Biết + 4 Hiểu với 12 câu)
+  if (doc.enabledFormats.mc) {
+    let totalMc = 0;
+    for (const u of units) {
+      const tot = sumCount(u.mc);
+      totalMc += tot;
+      if (u.mc.vandung > 0 || u.mc.vandungCao > 0) {
+        const nb = Math.min(tot, Math.max(u.mc.biet, Math.round((tot * 2) / 3)));
+        u.mc = { biet: nb, hieu: Math.max(0, tot - nb), vandung: 0, vandungCao: 0 };
+      } else {
+        u.mc = { biet: Math.max(0, u.mc.biet), hieu: Math.max(0, u.mc.hieu), vandung: 0, vandungCao: 0 };
+      }
+    }
+    if (totalMc > 0) {
+      const targetBiet = Math.round((totalMc * 2) / 3);
+      let curBiet = units.reduce((acc, u) => acc + u.mc.biet, 0);
+      while (curBiet < targetBiet) {
+        const candidate = units.find((u) => u.mc.hieu > 0);
+        if (!candidate) break;
+        candidate.mc.hieu -= 1;
+        candidate.mc.biet += 1;
+        curBiet += 1;
+      }
+      while (curBiet > targetBiet) {
+        const candidate = [...units].reverse().find((u) => u.mc.biet > 0);
+        if (!candidate) break;
+        candidate.mc.biet -= 1;
+        candidate.mc.hieu += 1;
+        curBiet -= 1;
+      }
+    }
+  }
+
+  // 2. TF: Mỗi câu 4 ý = 1 Biết + 2 Hiểu + 1 Vận dụng (0 VDC)
+  if (doc.enabledFormats.tf) {
+    let totalTfCmds = 0;
+    for (const u of units) {
+      const tot = sumCount(u.tf);
+      totalTfCmds += tot;
+      u.tf.vandungCao = 0;
+      if (tot > 0 && tot % 4 === 0) {
+        const q = tot / 4;
+        u.tf = { biet: q, hieu: 2 * q, vandung: q, vandungCao: 0 };
+      }
+    }
+    if (totalTfCmds > 0 && totalTfCmds % 4 === 0) {
+      const qTotal = totalTfCmds / 4;
+      const remainderUnits = units.filter((u) => {
+        const tot = sumCount(u.tf);
+        return tot > 0 && tot % 4 !== 0;
+      });
+      if (remainderUnits.length > 0) {
+        let remB = qTotal - units.filter((u) => sumCount(u.tf) % 4 === 0).reduce((s, u) => s + u.tf.biet, 0);
+        let remH = 2 * qTotal - units.filter((u) => sumCount(u.tf) % 4 === 0).reduce((s, u) => s + u.tf.hieu, 0);
+        for (const ru of remainderUnits) {
+          const tot = sumCount(ru.tf);
+          const b = Math.max(0, Math.min(tot, remB));
+          const h = Math.max(0, Math.min(tot - b, remH));
+          const v = Math.max(0, tot - b - h);
+          ru.tf = { biet: b, hieu: h, vandung: v, vandungCao: 0 };
+          remB -= b;
+          remH -= h;
+        }
+      }
+    }
+  }
+
+  // 3. SA: Chỉ Vận dụng & Vận dụng cao (0 NB, 0 TH); 4 câu -> 3 VD + 1 VDC (nếu bật VDC)
+  if (doc.enabledFormats.sa) {
+    let totalSa = 0;
+    for (const u of units) {
+      const tot = sumCount(u.sa);
+      totalSa += tot;
+      const vdc = includeVdc ? Math.min(tot, Math.max(0, u.sa.vandungCao)) : 0;
+      u.sa = { biet: 0, hieu: 0, vandung: tot - vdc, vandungCao: vdc };
+    }
+    if (totalSa > 0) {
+      const targetVdc = includeVdc
+        ? totalSa <= 4
+          ? 1
+          : Math.max(1, Math.round(totalSa / 4))
+        : 0;
+      let curVdc = units.reduce((s, u) => s + u.sa.vandungCao, 0);
+      while (curVdc < targetVdc) {
+        const candidate = [...units].reverse().find((u) => u.sa.vandung > 0);
+        if (!candidate) break;
+        candidate.sa.vandung -= 1;
+        candidate.sa.vandungCao += 1;
+        curVdc += 1;
+      }
+      while (curVdc > targetVdc) {
+        const candidate = units.find((u) => u.sa.vandungCao > 0);
+        if (!candidate) break;
+        candidate.sa.vandungCao -= 1;
+        candidate.sa.vandung += 1;
+        curVdc -= 1;
+      }
+    }
+  }
+
+  // 4. ES (ngoài Ngữ văn): Chỉ Vận dụng & Vận dụng cao (0 NB, 0 TH); 3 câu -> 2 VD + 1 VDC (nếu bật VDC)
+  if (doc.enabledFormats.es) {
+    let totalEs = 0;
+    for (const u of units) {
+      const tot = sumCount(u.es);
+      totalEs += tot;
+      if (tot > 0) {
+        const vdcCount = includeVdc ? Math.min(tot, Math.max(0, u.es.vandungCao)) : 0;
+        const vdCount = tot - vdcCount;
+        const prevPts = u.esPoints;
+        const prevVdcPts = Number(prevPts?.vandungCao ?? 0) || 0;
+        const totalPts = prevPts
+          ? prevPts.biet + prevPts.hieu + prevPts.vandung + (includeVdc ? prevVdcPts : 0)
+          : tot;
+        const vdcPts: number =
+          vdcCount > 0 && prevVdcPts > 0
+            ? prevVdcPts
+            : vdcCount > 0
+            ? Math.round(((totalPts * vdcCount) / tot) * 4) / 4
+            : 0;
+        u.es = { biet: 0, hieu: 0, vandung: vdCount, vandungCao: vdcCount };
+        u.esPoints = {
+          biet: 0,
+          hieu: 0,
+          vandung: Math.max(0, Math.round((totalPts - vdcPts) * 100) / 100),
+          vandungCao: Math.round(vdcPts * 100) / 100,
+        };
+      } else {
+        u.es = { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 };
+        u.esPoints = undefined;
+      }
+    }
+    if (totalEs > 0) {
+      const targetEsVdc =
+        includeVdc && totalEs >= 2
+          ? totalEs <= 4
+            ? 1
+            : Math.max(1, Math.round(totalEs / 3))
+          : 0;
+      let curEsVdc = units.reduce((s, u) => s + u.es.vandungCao, 0);
+      while (curEsVdc < targetEsVdc) {
+        const candidate = [...units].reverse().find((u) => u.es.vandung > 0);
+        if (!candidate) break;
+        const tot = sumCount(candidate.es);
+        const curTotalPts = candidate.esPoints
+          ? candidate.esPoints.vandung + Number(candidate.esPoints.vandungCao ?? 0)
+          : tot;
+        candidate.es.vandung -= 1;
+        candidate.es.vandungCao += 1;
+        curEsVdc += 1;
+        const vdcPts = Math.min(
+          curTotalPts,
+          Math.max(0.25, Math.round(((curTotalPts * candidate.es.vandungCao) / tot) * 4) / 4)
+        );
+        candidate.esPoints = {
+          biet: 0,
+          hieu: 0,
+          vandung: Math.max(0, Math.round((curTotalPts - vdcPts) * 100) / 100),
+          vandungCao: vdcPts,
+        };
+      }
+      while (curEsVdc > targetEsVdc) {
+        const candidate = units.find((u) => u.es.vandungCao > 0);
+        if (!candidate) break;
+        const tot = sumCount(candidate.es);
+        const curTotalPts = candidate.esPoints
+          ? candidate.esPoints.vandung + Number(candidate.esPoints.vandungCao ?? 0)
+          : tot;
+        candidate.es.vandungCao -= 1;
+        candidate.es.vandung += 1;
+        curEsVdc -= 1;
+        const vdcPts =
+          candidate.es.vandungCao > 0
+            ? Math.min(curTotalPts, Math.round(((curTotalPts * candidate.es.vandungCao) / tot) * 4) / 4)
+            : 0;
+        candidate.esPoints = {
+          biet: 0,
+          hieu: 0,
+          vandung: Math.max(0, Math.round((curTotalPts - vdcPts) * 100) / 100),
+          vandungCao: vdcPts,
+        };
+      }
+    }
+  }
+
+  return {
+    ...doc,
+    chapters,
+  };
 }
 
 function balanceMatrixCountsIfNeeded(doc: Matrix7991Document): Matrix7991Document {
@@ -243,37 +469,47 @@ export async function generateMatrix7991WithGemini(
     .map((c) => `${c.code} (${c.name})`)
     .join(', ');
 
+  const isPeriodicStandard = subject !== 'Ngữ văn' && durationMinutes >= 35;
+
   const formatConstraintLines: string[] = [];
   if (enabledFormats.mc) {
     formatConstraintLines.push(
-      `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu): ĐIỀN SỐ CÂU vào biet/hieu/vandung.`
+      isPeriodicStandard
+        ? `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu): 100% câu hỏi CHỈ điền vào biet và hieu (ĐẶT vandung=0, vandungCao=0). Với 12 câu: mặc định 8 Biết + 4 Hiểu (tỉ lệ ~2:1).`
+        : `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu): ĐIỀN SỐ CÂU vào biet/hieu/vandung.`
     );
   } else {
-    formatConstraintLines.push('- "mc" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0.');
+    formatConstraintLines.push('- "mc" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
   }
 
   if (enabledFormats.tf) {
     formatConstraintLines.push(
-      `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh phải là BỘI SỐ CỦA 4 — VD 8 lệnh = 2 câu, 12 lệnh = 3 câu, 16 lệnh = 4 câu): ĐIỀN SỐ LỆNH HỎI (SỐ Ý) vào biet/hieu/vandung.`
+      isPeriodicStandard
+        ? `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh là BỘI SỐ CỦA 4): BẮT BUỘC MỖI CÂU gồm đúng 1 ý Biết + 2 ý Hiểu + 1 ý Vận dụng (đặt vandungCao=0). VD: 2 câu = 2 Biết, 4 Hiểu, 2 Vận dụng (mỗi đơn vị có 1 câu ghi biet=1, hieu=2, vandung=1); 3 câu = 3 Biết, 6 Hiểu, 3 Vận dụng; 4 câu = 4 Biết, 8 Hiểu, 4 Vận dụng.`
+        : `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh phải là BỘI SỐ CỦA 4 — VD 8 lệnh = 2 câu, 12 lệnh = 3 câu, 16 lệnh = 4 câu): ĐIỀN SỐ LỆNH HỎI (SỐ Ý) vào biet/hieu/vandung.`
     );
   } else {
-    formatConstraintLines.push('- "tf" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0.');
+    formatConstraintLines.push('- "tf" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
   }
 
   if (enabledFormats.sa) {
     formatConstraintLines.push(
-      `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu): ĐIỀN SỐ CÂU vào biet/hieu/vandung.`
+      isPeriodicStandard
+        ? `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu): CHỈ điền vào ${includeVdc ? 'vandung và vandungCao (mặc định 4 câu = 3 Vận dụng + 1 Vận dụng cao ở câu cuối)' : 'vandung (tất cả Vận dụng)'}; ĐẶT biet=0, hieu=0.`
+        : `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu): ĐIỀN SỐ CÂU vào biet/hieu/vandung.`
     );
   } else {
-    formatConstraintLines.push('- "sa" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0.');
+    formatConstraintLines.push('- "sa" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
   }
 
   if (enabledFormats.es) {
     formatConstraintLines.push(
-      `- "es" (Tự luận, tổng điểm tự luận mục tiêu khoảng ${enabledFormats.mc || enabledFormats.tf || enabledFormats.sa ? pointsConfig.esTotalTarget : 10}đ): ĐIỀN SỐ CÂU/Ý Tự luận vào biet/hieu/vandung VÀ ghi rõ điểm từng mức trong "esPoints" ({ "biet": ..., "hieu": ..., "vandung": ... }) sao cho TỔNG ĐIỂM TOÀN BÀI ĐẠT CHÍNH XÁC 10,00 ĐIỂM!`
+      isPeriodicStandard
+        ? `- "es" (Tự luận, tổng điểm mục tiêu khoảng ${enabledFormats.mc || enabledFormats.tf || enabledFormats.sa ? pointsConfig.esTotalTarget : 10}đ — khuyến nghị 3 câu): CHỈ điền vào ${includeVdc ? 'vandung và vandungCao (mặc định 3 câu = 2 Vận dụng + 1 Vận dụng cao ở cuối đề)' : 'vandung (tất cả Vận dụng)'}; ĐẶT biet=0, hieu=0. Ghi rõ điểm từng mức trong "esPoints" sao cho TỔNG ĐIỂM TOÀN BÀI ĐẠT CHÍNH XÁC 10,00 ĐIỂM!`
+        : `- "es" (Tự luận, tổng điểm tự luận mục tiêu khoảng ${enabledFormats.mc || enabledFormats.tf || enabledFormats.sa ? pointsConfig.esTotalTarget : 10}đ): ĐIỀN SỐ CÂU/Ý Tự luận vào biet/hieu/vandung VÀ ghi rõ điểm từng mức trong "esPoints" ({ "biet": ..., "hieu": ..., "vandung": ... }) sao cho TỔNG ĐIỂM TOÀN BÀI ĐẠT CHÍNH XÁC 10,00 ĐIỂM!`
     );
   } else {
-    formatConstraintLines.push('- "es" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0.');
+    formatConstraintLines.push('- "es" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
   }
 
   const subjectSpecificGuidance =
@@ -293,16 +529,20 @@ export async function generateMatrix7991WithGemini(
       : `ĐẶC THÙ MÔN ${subject.toUpperCase()} THEO CV 7991:
 - Chia rõ các Chủ đề / Chương và Đơn vị kiến thức chuẩn Chương trình GDPT 2018 (bộ sách giáo khoa thống nhất năm 2026) đúng lớp ${grade} và đúng kỳ "${examType}".`;
 
+  const periodicAllocationRuleBlock = isPeriodicStandard
+    ? `\nQUY TẮC PHÂN BỔ MỨC ĐỘ NHẬN THỨC CHUẨN THEO TỪNG DẠNG THỨC CÂU HỎI (BẮT BUỘC):\n${PERIODIC_FORMAT_COGNITIVE_RULES}`
+    : '';
+
   const systemInstruction = `Bạn là ${getSubjectExpertPersona(subject, 'matrix')} am hiểu tường tận Công văn số 7991/BGDĐT-GDTrH ngày 17/12/2024 của Bộ GD&ĐT và Chương trình GDPT 2018 (bộ SGK thống nhất từ năm 2026).
 
 NHIỆM VỤ: Xây dựng đồng thời KHUNG MA TRẬN & BẢN ĐẶC TẢ ĐỀ KIỂM TRA ĐỊNH KÌ cho:
 - Môn học: ${subject} · Khối lớp: ${grade}
 - Kỳ kiểm tra / Loại đề: ${examType} · Thời gian làm bài: ${durationMinutes} phút
-- Tỉ lệ mức độ nhận thức mục tiêu: ${
+- Chế độ mức độ nhận thức: ${
     includeVdc
-      ? `Biết ${targetRatios.biet}% – Hiểu ${targetRatios.hieu}% – Vận dụng ${targetRatios.vandung}% – Vận dụng cao ${targetRatios.vandungCao}% (CHIA ĐỦ 4 MỨC: biet, hieu, vandung, vandungCao; các câu Vận dụng cao tập trung vào câu hỏi phân hóa ở cuối phần Trả lời ngắn / Tự luận và ghi rõ YCCĐ vào "vandungCaoYccd").`
-      : `Biết ${targetRatios.biet}% – Hiểu ${targetRatios.hieu}% – Vận dụng ${targetRatios.vandung}% (THEO CV 7991 CHỈ CÓ ĐÚNG 3 MỨC: Biết, Hiểu, Vận dụng -> ĐẶT TẤT CẢ vandungCao = 0 và vandungCaoYccd = "").`
-  }
+      ? `4 mức (Biết – Hiểu – Vận dụng – Vận dụng cao, mục tiêu tham khảo ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}; câu Vận dụng cao tập trung ở cuối phần Trả lời ngắn / Tự luận và ghi rõ YCCĐ vào "vandungCaoYccd").`
+      : `3 mức chuẩn CV 7991 (Biết – Hiểu – Vận dụng -> ĐẶT TẤT CẢ vandungCao = 0 và vandungCaoYccd = "").`
+  }${periodicAllocationRuleBlock}
 - Mã năng lực đặc thù môn ${subject} hợp lệ để điền vào Bản đặc tả: ${nlList}.
 
 RÀNG BUỘC CẤU TRÚC DẠNG THỨC & TỔNG ĐIỂM 10,00:
@@ -319,10 +559,10 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
 
   const userPrompt = [
     `MÔ TẢ / YÊU CẦU TỪ GIÁO VIÊN:\n${params.promptText.trim() || `Lập khung ma trận và bản đặc tả đề ${examType} môn ${subject} lớp ${grade} (${durationMinutes} phút) theo Công văn 7991/BGDĐT-GDTrH.`}`,
-    `THÔNG SỐ CỐ ĐỊNH BẮT BUỘC:\n- Môn: ${subject}\n- Lớp: ${grade}\n- Kỳ: ${examType}\n- Thời gian: ${durationMinutes} phút\n- Tỉ lệ mục tiêu: ${
+    `THÔNG SỐ CỐ ĐỊNH BẮT BUỘC:\n- Môn: ${subject}\n- Lớp: ${grade}\n- Kỳ: ${examType}\n- Thời gian: ${durationMinutes} phút\n- Mức độ bật: ${
       includeVdc
-        ? `Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}% - Vận dụng cao ${targetRatios.vandungCao}%`
-        : `Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}%`
+        ? `4 mức có Vận dụng cao (Biết - Hiểu - Vận dụng - Vận dụng cao)`
+        : `3 mức chuẩn CV 7991 (Biết - Hiểu - Vận dụng, KHÔNG dùng Vận dụng cao)`
     }\n- Dạng thức bật: mc=${enabledFormats.mc}, tf=${enabledFormats.tf}, sa=${enabledFormats.sa}, es=${enabledFormats.es}.`,
   ].join('\n\n');
 
@@ -354,7 +594,8 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     modelUsed,
   });
 
-  const balanced = balanceMatrixCountsIfNeeded(merged);
+  const normalizedByFormat = enforceAiFormatCognitiveRules(merged);
+  const balanced = balanceMatrixCountsIfNeeded(normalizedByFormat);
   return {
     matrix: balanced,
     modelUsed,

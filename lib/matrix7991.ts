@@ -270,7 +270,7 @@ export function getDefaultMatrix7991Profile(
     enabledFormats: { mc: true, tf: true, sa: true, es: true },
     pointsConfig: { mcPerItem: 0.25, tfPerCommand: 0.25, saPerItem: 0.5, esTotalTarget: 3.0 },
     defaultDurationMinutes: subject === 'Toán học' ? 90 : 45,
-    structureLabel: 'Chuẩn định kì 7/3: 12 Nhiều lựa chọn (3,0đ) + 2 Đúng-Sai (2,0đ) + 4 Trả lời ngắn (2,0đ) + Tự luận (3,0đ)',
+    structureLabel: 'Chuẩn định kì 7/3: 12 Nhiều lựa chọn (8 NB + 4 TH = 3,0đ) + 2 Đúng-Sai (mỗi câu 1 NB-2 TH-1 VD = 2,0đ) + 4 Trả lời ngắn (3 VD + 1 VDC = 2,0đ) + 3 Tự luận (2 VD + 1 VDC = 3,0đ)',
   };
 }
 
@@ -691,6 +691,43 @@ export function computeMatrix7991Totals(doc: Matrix7991Document): Matrix7991Comp
   };
 }
 
+export const PERIODIC_FORMAT_COGNITIVE_RULES = [
+  '- Phần I — Trắc nghiệm nhiều lựa chọn (mc): 100% câu hỏi chỉ thuộc mức Biết (NB) và Hiểu (TH), KHÔNG xếp Vận dụng / Vận dụng cao. Với đề 12 câu: mặc định 8 Biết + 4 Hiểu (tỉ lệ ~2:1).',
+  '- Phần II — Trắc nghiệm Đúng – Sai (tf, 4 ý/câu): BẮT BUỘC mỗi câu Đúng – Sai gồm đúng 1 ý Biết + 2 ý Hiểu + 1 ý Vận dụng (tức ĐS_a: Biết; ĐS_b,c: Hiểu; ĐS_d: Vận dụng; 0 ý Vận dụng cao). VD: 2 câu = 2 Biết – 4 Hiểu – 2 Vận dụng; 4 câu = 4 Biết – 8 Hiểu – 4 Vận dụng.',
+  '- Phần III — Trắc nghiệm Trả lời ngắn (sa): Chỉ gồm mức Vận dụng (VD) và Vận dụng cao (VDC), KHÔNG xếp Biết hay Hiểu. Với đề 4 câu: 3 Vận dụng + 1 Vận dụng cao (nếu tắt Vận dụng cao thì 4 Vận dụng).',
+  '- Phần IV — Tự luận (es, trừ môn Ngữ văn): Chỉ gồm mức Vận dụng (VD) và Vận dụng cao (VDC), KHÔNG xếp Biết hay Hiểu. Với đề 3 câu (3,0đ): 2 Vận dụng + 1 Vận dụng cao (nếu tắt Vận dụng cao thì 3 Vận dụng).',
+].join('\n');
+
+export function buildUnitTfCommandSequence(
+  tf: MatrixCognitiveCounts,
+  includeVdc: boolean
+): Array<{ level: CognitiveLevel; levelLabel: string }> {
+  let b = Math.max(0, Math.round(Number(tf.biet) || 0));
+  let h = Math.max(0, Math.round(Number(tf.hieu) || 0));
+  let v = Math.max(0, Math.round(Number(tf.vandung) || 0));
+  const vc = includeVdc ? Math.max(0, Math.round(Number(tf.vandungCao) || 0)) : 0;
+
+  const seq: Array<{ level: CognitiveLevel; levelLabel: string }> = [];
+  // Ưu tiên ghép trọn vẹn từng câu Đúng-Sai chuẩn 4 ý: (1 Biết, 2 Hiểu, 1 Vận dụng)
+  while (b >= 1 && h >= 2 && v >= 1) {
+    seq.push(
+      { level: 'NB', levelLabel: 'Biết' },
+      { level: 'TH', levelLabel: 'Hiểu' },
+      { level: 'TH', levelLabel: 'Hiểu' },
+      { level: 'VD', levelLabel: 'Vận dụng' }
+    );
+    b -= 1;
+    h -= 2;
+    v -= 1;
+  }
+  // Phần dư (khi giáo viên tự chỉnh tay số lệnh khác tỉ lệ 1-2-1) xếp tuần tự NB -> TH -> VD -> VDC
+  for (let i = 0; i < b; i += 1) seq.push({ level: 'NB', levelLabel: 'Biết' });
+  for (let i = 0; i < h; i += 1) seq.push({ level: 'TH', levelLabel: 'Hiểu' });
+  for (let i = 0; i < v; i += 1) seq.push({ level: 'VD', levelLabel: 'Vận dụng' });
+  for (let i = 0; i < vc; i += 1) seq.push({ level: 'VDC', levelLabel: 'Vận dụng cao' });
+  return seq;
+}
+
 /**
  * Tự động đánh số thứ tự mã câu hỏi trong Bản đặc tả (TN1.., ĐS1a-d.., TLN1.., TL1..)
  * khớp 100% với số lượng ở từng ô Biết / Hiểu / Vận dụng trên Bảng 1 (Ma trận).
@@ -715,19 +752,17 @@ export function syncMatrix7991QuestionCodes(doc: Matrix7991Document): Matrix7991
     return `${prefix}${start}–${prefix}${start + count - 1}`;
   };
 
-  const nextTfRange = (count: number): string => {
-    if (count <= 0) return '';
+  const formatTfIndices = (indices: number[]): string => {
+    if (indices.length === 0) return '';
     const labels = ['a', 'b', 'c', 'd'];
     const byQ = new Map<number, string[]>();
-    for (let k = 0; k < count; k += 1) {
-      const idx = tfCmdCounter + k;
+    for (const idx of indices) {
       const qNum = Math.floor(idx / 4) + 1;
       const letter = labels[idx % 4];
       const arr = byQ.get(qNum) || [];
       arr.push(letter);
       byQ.set(qNum, arr);
     }
-    tfCmdCounter += count;
     return Array.from(byQ.entries())
       .map(([qNum, letters]) => `ĐS${qNum}${letters.join(',')}`)
       .join('; ');
@@ -767,14 +802,23 @@ export function syncMatrix7991QuestionCodes(doc: Matrix7991Document): Matrix7991
       }
 
       if (enabledFormats.tf) {
-        const b = nonNegInt(u.tf.biet);
-        if (b > 0) bietCodes.push(`${nextTfRange(b)} (${nlBiet})`);
-        const h = nonNegInt(u.tf.hieu);
-        if (h > 0) hieuCodes.push(`${nextTfRange(h)} (${nlHieu})`);
-        const v = nonNegInt(u.tf.vandung);
-        if (v > 0) vdCodes.push(`${nextTfRange(v)} (${nlVd})`);
-        const vc = includeVdc ? nonNegInt(u.tf.vandungCao) : 0;
-        if (vc > 0) vdcCodes.push(`${nextTfRange(vc)} (${nlVdc})`);
+        const tfSeq = buildUnitTfCommandSequence(u.tf, includeVdc);
+        const nbIdx: number[] = [];
+        const thIdx: number[] = [];
+        const vdIdx: number[] = [];
+        const vdcIdx: number[] = [];
+        tfSeq.forEach((item, offset) => {
+          const absIdx = tfCmdCounter + offset;
+          if (item.level === 'NB') nbIdx.push(absIdx);
+          else if (item.level === 'TH') thIdx.push(absIdx);
+          else if (item.level === 'VD') vdIdx.push(absIdx);
+          else vdcIdx.push(absIdx);
+        });
+        tfCmdCounter += tfSeq.length;
+        if (nbIdx.length > 0) bietCodes.push(`${formatTfIndices(nbIdx)} (${nlBiet})`);
+        if (thIdx.length > 0) hieuCodes.push(`${formatTfIndices(thIdx)} (${nlHieu})`);
+        if (vdIdx.length > 0) vdCodes.push(`${formatTfIndices(vdIdx)} (${nlVd})`);
+        if (vdcIdx.length > 0) vdcCodes.push(`${formatTfIndices(vdcIdx)} (${nlVdc})`);
       }
 
       if (enabledFormats.sa) {
@@ -983,10 +1027,8 @@ export function createStarterMatrix7991Template(params: {
             id: 'u-1-1',
             unitName: 'Phát âm, Trọng âm & Ngữ pháp - Từ vựng theo chủ điểm',
             mc: isMock
-              ? { biet: 8, hieu: 4, vandung: 2, vandungCao: 0 }
-              : includeVdc
-              ? { biet: 8, hieu: 2, vandung: 2, vandungCao: 0 }
-              : { biet: 6, hieu: 4, vandung: 2, vandungCao: 0 },
+              ? { biet: 10, hieu: 4, vandung: 0, vandungCao: 0 }
+              : { biet: 8, hieu: 4, vandung: 0, vandungCao: 0 },
             tf: { ...zeroRow },
             sa: { ...zeroRow },
             es: { ...zeroRow },
@@ -1013,12 +1055,8 @@ export function createStarterMatrix7991Template(params: {
             id: 'u-2-1',
             unitName: 'Đọc điền khuyết (Cloze) & Đọc hiểu đoạn văn (Reading Comprehension)',
             mc: isMock
-              ? includeVdc
-                ? { biet: 8, hieu: 8, vandung: 6, vandungCao: 4 }
-                : { biet: 8, hieu: 8, vandung: 10, vandungCao: 0 }
-              : includeVdc
-              ? { biet: 6, hieu: 8, vandung: 2, vandungCao: 0 }
-              : { biet: 6, hieu: 6, vandung: 4, vandungCao: 0 },
+              ? { biet: 16, hieu: 10, vandung: 0, vandungCao: 0 }
+              : { biet: 10, hieu: 6, vandung: 0, vandungCao: 0 },
             tf: { ...zeroRow },
             sa: { ...zeroRow },
             es: { ...zeroRow },
@@ -1053,11 +1091,11 @@ export function createStarterMatrix7991Template(params: {
                   tf: { ...zeroRow },
                   sa: { ...zeroRow },
                   es: includeVdc
-                    ? { biet: 1, hieu: 1, vandung: 0, vandungCao: 1 }
-                    : { biet: 1, hieu: 1, vandung: 1, vandungCao: 0 },
+                    ? { biet: 0, hieu: 0, vandung: 2, vandungCao: 1 }
+                    : { biet: 0, hieu: 0, vandung: 3, vandungCao: 0 },
                   esPoints: includeVdc
-                    ? { biet: 0.5, hieu: 0.5, vandung: 1.0, vandungCao: 1.0 }
-                    : { biet: 1.0, hieu: 0.5, vandung: 1.5, vandungCao: 0 },
+                    ? { biet: 0, hieu: 0, vandung: 2.0, vandungCao: 1.0 }
+                    : { biet: 0, hieu: 0, vandung: 3.0, vandungCao: 0 },
                   spec: {
                     bietYccd: 'Sử dụng cấu trúc câu tương đương chính xác về thì và trật tự từ.',
                     hieuYccd: 'Biết kết nối câu bằng từ nối mạch lạc và từ vựng đúng chủ đề.',
@@ -1076,7 +1114,11 @@ export function createStarterMatrix7991Template(params: {
             },
           ]),
     ];
-  } else if (subject === 'Lịch sử' || subject === 'GDKT & PL') {
+  } else if (
+    subject === 'Lịch sử' ||
+    subject === 'GDKT & PL' ||
+    (subject === 'Tin học' && examType === 'Ôn tập / Thi thử')
+  ) {
     const isMock = examType === 'Ôn tập / Thi thử';
     chapters = [
       {
@@ -1089,13 +1131,13 @@ export function createStarterMatrix7991Template(params: {
             unitName: 'Đơn vị kiến thức trọng tâm 1 theo chương trình GDPT 2018',
             mc: isMock
               ? { biet: 8, hieu: 4, vandung: 0, vandungCao: 0 }
-              : { biet: 8, hieu: 2, vandung: 0, vandungCao: 0 },
+              : { biet: 6, hieu: 2, vandung: 0, vandungCao: 0 },
             tf: isMock
-              ? { biet: 4, hieu: 2, vandung: 2, vandungCao: 0 }
-              : { biet: 2, hieu: 2, vandung: 0, vandungCao: 0 },
+              ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
+              : { biet: 1, hieu: 2, vandung: 1, vandungCao: 0 },
             sa: { ...zeroRow },
-            es: isMock ? { ...zeroRow } : { biet: 0, hieu: 1, vandung: 0, vandungCao: 0 },
-            esPoints: isMock ? undefined : { biet: 0, hieu: 1.0, vandung: 0, vandungCao: 0 },
+            es: isMock ? { ...zeroRow } : { biet: 0, hieu: 0, vandung: 1, vandungCao: 0 },
+            esPoints: isMock ? undefined : { biet: 0, hieu: 0, vandung: 1.0, vandungCao: 0 },
             spec: {
               bietYccd: 'Nhận biết chính xác khái niệm, sự kiện, văn kiện / quy định cơ bản.',
               hieuYccd: 'Giải thích được nguyên nhân, ý nghĩa hoặc bản chất từ đoạn tư liệu / tình huống.',
@@ -1119,21 +1161,17 @@ export function createStarterMatrix7991Template(params: {
             id: 'u-2-1',
             unitName: 'Phân tích tư liệu / Xử lý tình huống liên hệ thực tiễn',
             mc: isMock
-              ? includeVdc
-                ? { biet: 4, hieu: 4, vandung: 2, vandungCao: 2 }
-                : { biet: 4, hieu: 4, vandung: 4, vandungCao: 0 }
-              : { biet: 4, hieu: 2, vandung: 0, vandungCao: 0 },
+              ? { biet: 8, hieu: 4, vandung: 0, vandungCao: 0 }
+              : { biet: 5, hieu: 3, vandung: 0, vandungCao: 0 },
             tf: isMock
-              ? includeVdc
-                ? { biet: 0, hieu: 2, vandung: 4, vandungCao: 2 }
-                : { biet: 2, hieu: 2, vandung: 4, vandungCao: 0 }
-              : { biet: 2, hieu: 2, vandung: 4, vandungCao: 0 },
+              ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
+              : { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 },
             sa: { ...zeroRow },
             es: isMock
               ? { ...zeroRow }
               : includeVdc
               ? { biet: 0, hieu: 0, vandung: 1, vandungCao: 1 }
-              : { biet: 0, hieu: 0, vandung: 1, vandungCao: 0 },
+              : { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 },
             esPoints: isMock
               ? undefined
               : includeVdc
@@ -1169,33 +1207,23 @@ export function createStarterMatrix7991Template(params: {
             id: 'u-1-1',
             unitName: `Đơn vị kiến thức 1.1 (${examType})`,
             mc: isMock
-              ? { biet: 6, hieu: 2, vandung: 0, vandungCao: 0 }
-              : includeVdc
-              ? { biet: 6, hieu: 2, vandung: 0, vandungCao: 0 }
-              : { biet: 4, hieu: 2, vandung: 0, vandungCao: 0 },
+              ? subject === 'Toán học'
+                ? { biet: 5, hieu: 2, vandung: 0, vandungCao: 0 }
+                : { biet: 6, hieu: 3, vandung: 0, vandungCao: 0 }
+              : { biet: 5, hieu: 2, vandung: 0, vandungCao: 0 },
             tf: isMock
-              ? subject === 'Toán học'
-                ? includeVdc
-                  ? { biet: 4, hieu: 2, vandung: 2, vandungCao: 0 }
-                  : { biet: 2, hieu: 1, vandung: 1, vandungCao: 0 }
-                : { biet: 2, hieu: 2, vandung: 4, vandungCao: 0 }
-              : { biet: 2, hieu: 2, vandung: 0, vandungCao: 0 },
+              ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
+              : { biet: 1, hieu: 2, vandung: 1, vandungCao: 0 },
             sa: isMock
-              ? subject === 'Toán học'
-                ? { biet: 0, hieu: 1, vandung: 1, vandungCao: 0 }
-                : { biet: 0, hieu: 0, vandung: 1, vandungCao: 1 }
-              : includeVdc
-              ? { biet: 1, hieu: 1, vandung: 0, vandungCao: 0 }
-              : { biet: 0, hieu: 2, vandung: 0, vandungCao: 0 },
-            es: isMock ? { ...zeroRow } : { biet: 0, hieu: 1, vandung: 0, vandungCao: 0 },
-            esPoints: isMock ? undefined : { biet: 0, hieu: 1.0, vandung: 0, vandungCao: 0 },
+              ? { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 }
+              : { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 },
+            es: isMock ? { ...zeroRow } : { biet: 0, hieu: 0, vandung: 1, vandungCao: 0 },
+            esPoints: isMock ? undefined : { biet: 0, hieu: 0, vandung: 1.0, vandungCao: 0 },
             spec: {
               bietYccd: `Nhận biết được khái niệm, định nghĩa, công thức cơ bản thuộc phần 1 (${subject} ${grade}).`,
               hieuYccd: 'Giải thích, biến đổi và tính toán trực tiếp các đại lượng từ dữ kiện cho trước.',
               vandungYccd: 'Vận dụng giải quyết bài toán tổng hợp thuộc phần 1.',
-              vandungCaoYccd: includeVdc && isMock && subject !== 'Toán học'
-                ? 'Giải bài toán thực nghiệm/định lượng phức hợp nhiều giai đoạn.'
-                : '',
+              vandungCaoYccd: '',
               bietQuestionCodes: '',
               hieuQuestionCodes: '',
               vandungQuestionCodes: '',
@@ -1215,32 +1243,18 @@ export function createStarterMatrix7991Template(params: {
             unitName: `Đơn vị kiến thức 2.1 (${examType})`,
             mc: isMock
               ? subject === 'Toán học'
-                ? { biet: 4, hieu: 0, vandung: 0, vandungCao: 0 }
-                : { biet: 6, hieu: 4, vandung: 0, vandungCao: 0 }
-              : includeVdc
-              ? { biet: 4, hieu: 0, vandung: 0, vandungCao: 0 }
-              : { biet: 4, hieu: 2, vandung: 0, vandungCao: 0 },
+                ? { biet: 3, hieu: 2, vandung: 0, vandungCao: 0 }
+                : { biet: 6, hieu: 3, vandung: 0, vandungCao: 0 }
+              : { biet: 3, hieu: 2, vandung: 0, vandungCao: 0 },
             tf: isMock
-              ? subject === 'Toán học'
-                ? includeVdc
-                  ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
-                  : { biet: 4, hieu: 4, vandung: 4, vandungCao: 0 }
-                : { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
-              : includeVdc
-              ? { biet: 2, hieu: 2, vandung: 0, vandungCao: 0 }
-              : { biet: 2, hieu: 1, vandung: 1, vandungCao: 0 },
+              ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
+              : { biet: 1, hieu: 2, vandung: 1, vandungCao: 0 },
             sa: isMock
-              ? subject === 'Toán học'
-                ? includeVdc
-                  ? { biet: 0, hieu: 1, vandung: 1, vandungCao: 2 }
-                  : { biet: 0, hieu: 1, vandung: 2, vandungCao: 0 }
-                : includeVdc
-                ? { biet: 0, hieu: 0, vandung: 1, vandungCao: 3 }
-                : { biet: 0, hieu: 1, vandung: 2, vandungCao: 0 }
+              ? includeVdc
+                ? { biet: 0, hieu: 0, vandung: 2, vandungCao: 2 }
+                : { biet: 0, hieu: 0, vandung: 4, vandungCao: 0 }
               : includeVdc
               ? { biet: 0, hieu: 0, vandung: 1, vandungCao: 1 }
-              : subject === 'Tin học'
-              ? { biet: 0, hieu: 1, vandung: 1, vandungCao: 0 }
               : { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 },
             es: isMock
               ? { ...zeroRow }
@@ -1250,7 +1264,7 @@ export function createStarterMatrix7991Template(params: {
             esPoints: isMock
               ? undefined
               : includeVdc
-              ? { biet: 0, hieu: 0, vandung: 1.5, vandungCao: 0.5 }
+              ? { biet: 0, hieu: 0, vandung: 1.0, vandungCao: 1.0 }
               : { biet: 0, hieu: 0, vandung: 2.0, vandungCao: 0 },
             spec: {
               bietYccd: `Nhận dạng đúng biểu thức, quy luật hoặc tính chất đặc trưng phần 2 (${subject} ${grade}).`,
@@ -1599,29 +1613,30 @@ export function serializeMatrix7991ForExamCreation(
       }
 
       if (doc.enabledFormats.tf) {
-        const vdcTf = includeVdc ? u.tf.vandungCao : 0;
-        const totCmds = u.tf.biet + u.tf.hieu + u.tf.vandung + vdcTf;
+        const tfSeq = buildUnitTfCommandSequence(u.tf, includeVdc);
+        const totCmds = tfSeq.length;
         if (totCmds > 0) {
+          const vdcTf = includeVdc ? u.tf.vandungCao : 0;
           const avgWeight: CognitiveLevel =
-            vdcTf >= 2 ? 'VDC' : u.tf.vandung >= 2 ? 'VD' : u.tf.hieu >= 2 ? 'TH' : 'NB';
+            vdcTf >= 2 ? 'VDC' : u.tf.vandung >= 1 ? 'VD' : u.tf.hieu >= 2 ? 'TH' : 'NB';
           const approxQ = Math.max(1, Math.round(totCmds / 4));
           for (let i = 0; i < approxQ; i += 1) tfSlots.push(avgWeight);
-          const pushTfCmds = (n: number, level: CognitiveLevel, levelLabel: string, yccd: string) => {
-            for (let i = 0; i < n; i += 1) {
-              tfCommandItems.push({
-                level,
-                levelLabel,
-                chapterName: ch.chapterName,
-                unitName: u.unitName,
-                yccd: yccd || u.unitName,
-              });
-            }
-          };
-          pushTfCmds(u.tf.biet, 'NB', 'Biết', u.spec.bietYccd);
-          pushTfCmds(u.tf.hieu, 'TH', 'Hiểu', u.spec.hieuYccd);
-          pushTfCmds(u.tf.vandung, 'VD', 'Vận dụng', u.spec.vandungYccd);
-          if (includeVdc) {
-            pushTfCmds(u.tf.vandungCao, 'VDC', 'Vận dụng cao', u.spec.vandungCaoYccd || u.spec.vandungYccd);
+          for (const cmd of tfSeq) {
+            const yccd =
+              cmd.level === 'NB'
+                ? u.spec.bietYccd
+                : cmd.level === 'TH'
+                ? u.spec.hieuYccd
+                : cmd.level === 'VD'
+                ? u.spec.vandungYccd
+                : u.spec.vandungCaoYccd || u.spec.vandungYccd;
+            tfCommandItems.push({
+              level: cmd.level,
+              levelLabel: cmd.levelLabel,
+              chapterName: ch.chapterName,
+              unitName: u.unitName,
+              yccd: yccd || u.unitName,
+            });
           }
           tfInstructions.push(
             `- ${u.unitName}: phân bổ ${totCmds} ý/lệnh Đúng-Sai (${formatLevelCountsDesc(u.tf)}) · YCCĐ: ${formatUnitSpecYccd(u, u.tf)}`

@@ -3516,39 +3516,37 @@ export function normalizeSectionLevelSlots(
   }
 
   if (part === 'multiple_choice') {
-    const nbCount = Math.max(1, Math.round(safeCount * 0.45));
-    const thCount = Math.max(1, Math.round(safeCount * 0.35));
-    const vdcCount = safeCount >= 8 ? Math.max(1, Math.floor(safeCount * 0.1)) : 0;
-    const vdCount = Math.max(0, safeCount - nbCount - thCount - vdcCount);
+    // Phần I — Trắc nghiệm nhiều lựa chọn: 100% Biết + Hiểu (mặc định ~2:1, VD 12 câu = 8 NB + 4 TH)
+    const nbCount = Math.min(safeCount, Math.max(1, Math.round((safeCount * 2) / 3)));
+    const thCount = Math.max(0, safeCount - nbCount);
     return [
       ...Array<CognitiveLevel>(nbCount).fill('NB'),
       ...Array<CognitiveLevel>(thCount).fill('TH'),
+    ].slice(0, safeCount);
+  }
+
+  if (part === 'true_false') {
+    // Mỗi câu Đúng – Sai 4 ý có cố định: 1 Biết (a) + 2 Hiểu (b, c) + 1 Vận dụng (d)
+    return Array<CognitiveLevel>(safeCount).fill('VD');
+  }
+
+  if (part === 'short_answer') {
+    // Phần III — Trả lời ngắn: chỉ Vận dụng & Vận dụng cao (4 câu = 3 VD + 1 VDC)
+    const vdcCount = safeCount >= 2 ? Math.max(1, Math.round(safeCount / 4)) : 0;
+    const vdCount = Math.max(0, safeCount - vdcCount);
+    return [
       ...Array<CognitiveLevel>(vdCount).fill('VD'),
       ...Array<CognitiveLevel>(vdcCount).fill('VDC'),
     ].slice(0, safeCount);
   }
 
-  if (part === 'true_false') {
-    return Array.from({ length: safeCount }, (_, idx) =>
-      idx === safeCount - 1 && safeCount >= 2 ? 'VD' : 'TH'
-    );
-  }
-
-  if (part === 'short_answer') {
-    return Array.from({ length: safeCount }, (_, idx) => {
-      if (safeCount === 1) return 'VD';
-      if (idx === safeCount - 1) return 'VDC';
-      if (idx === 0) return 'TH';
-      return 'VD';
-    });
-  }
-
-  // essay
-  return Array.from({ length: safeCount }, (_, idx) => {
-    if (idx === safeCount - 1) return safeCount >= 2 ? 'VDC' : 'VD';
-    if (idx === 0) return 'TH';
-    return 'VD';
-  });
+  // Phần IV — Tự luận (ngoài Ngữ văn): chỉ Vận dụng & Vận dụng cao (3 câu = 2 VD + 1 VDC)
+  const vdcCount = safeCount >= 2 ? Math.max(1, Math.round(safeCount / 3)) : 0;
+  const vdCount = Math.max(0, safeCount - vdcCount);
+  return [
+    ...Array<CognitiveLevel>(vdCount).fill('VD'),
+    ...Array<CognitiveLevel>(vdcCount).fill('VDC'),
+  ].slice(0, safeCount);
 }
 
 export const VIETNAMESE_LIMIT_SUM_LATEX_RULE = `- Mọi ký hiệu giới hạn trong câu hỏi và lời giải BẮT BUỘC viết dưới dạng \`\\\\lim\\\\limits_{x \\\\to ...}\` (ví dụ: \`\\\\lim\\\\limits_{x \\\\to -3} f(x)\`, \`\\\\lim\\\\limits_{n \\\\to +\\\\infty} u_n\`), tuyệt đối không viết \`\\\\lim_{...}\`; tương tự ký hiệu tổng xích-ma viết \`\\\\sum\\\\limits_{...}^{...}\` để cận nằm đúng chuẩn SGK Việt Nam.`;
@@ -3917,15 +3915,15 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
 {
   "title": "Tên đề thi phù hợp",
   "description": "Mô tả ngắn gọn (môn ${resolvedSubject}, khối lớp, bộ sách Kết nối tri thức, thời gian, tổng điểm)",
-  "matrix_summary": "Tóm tắt phạm vi chương/bài học đúng học kỳ và tỷ lệ Nhận biết - Thông hiểu - Vận dụng - Vận dụng cao",
+  "matrix_summary": "Tóm tắt phạm vi chương/bài học đúng học kỳ và phân bổ mức độ Biết - Hiểu - Vận dụng - Vận dụng cao",
   "sections": [
     {
       "part": "multiple_choice",
       "count": 12,
       "points_per_question": 0.25,
-      "level_slots": ["NB", "NB", "NB", "NB", "NB", "NB", "TH", "TH", "TH", "TH", "VD", "VD"],
+      "level_slots": ["NB", "NB", "NB", "NB", "NB", "NB", "NB", "NB", "TH", "TH", "TH", "TH"],
       "unit_allocations": [
-        { "unit_name": "Tên bài học / chủ đề 1", "count": 6, "levels": ["NB", "NB", "NB", "TH", "TH", "VD"], "points_each": 0.25, "yccd": "Yêu cầu cần đạt ngắn gọn" }
+        { "unit_name": "Tên bài học / chủ đề 1", "count": 6, "levels": ["NB", "NB", "NB", "NB", "TH", "TH"], "points_each": 0.25, "yccd": "Yêu cầu cần đạt ngắn gọn" }
       ],
       "section_instruction": "Chi tiết chủ đề & mức độ từng câu theo đúng level_slots (ghi rõ câu nào cần vẽ đồ thị/BBT/hình học, bảng số liệu, hoặc dùng chung shared_passage)"
     }
@@ -3933,7 +3931,12 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
 }
 QUY TẮC:
 - Trường "part" chỉ nhận 1 trong 4 giá trị: "multiple_choice", "true_false", "short_answer", "essay".
-- Trường "level_slots" BẮT BUỘC có độ dài bằng ĐÚNG "count", chỉ dùng 4 mã "NB" (Nhận biết), "TH" (Thông hiểu), "VD" (Vận dụng), "VDC" (Vận dụng cao), phản ánh CHÍNH XÁC số lượng/tỷ lệ NB-TH-VD-VDC trong ma trận/mô tả của giáo viên!
+- Trường "level_slots" BẮT BUỘC có độ dài bằng ĐÚNG "count", chỉ dùng 4 mã "NB" (Nhận biết), "TH" (Thông hiểu), "VD" (Vận dụng), "VDC" (Vận dụng cao).
+- QUY TẮC PHÂN BỔ MỨC ĐỘ MẶC ĐỊNH CHO ĐỀ ĐỊNH KÌ (trừ môn Ngữ văn hoặc khi giáo viên dán ma trận tự chọn có yêu cầu khác):
+  + "multiple_choice" (Phần I): 100% câu hỏi CHỈ gồm "NB" và "TH" (tuyệt đối KHÔNG đặt "VD"/"VDC" vào Phần I; với 12 câu = 8 NB + 4 TH).
+  + "true_false" (Phần II, 4 ý/câu): BẮT BUỘC MỖI CÂU gồm đúng 1 ý Nhận biết (a) + 2 ý Thông hiểu (b, c) + 1 ý Vận dụng (d) -> ghi "VD" trong level_slots và nêu rõ "Mỗi câu ĐS gồm: ý a Biết; ý b, c Hiểu; ý d Vận dụng" trong section_instruction.
+  + "short_answer" (Phần III): CHỈ gồm "VD" và "VDC" (KHÔNG đặt "NB"/"TH"; với 4 câu = 3 VD + 1 VDC ở cuối).
+  + "essay" (Phần IV, trừ Ngữ văn): CHỈ gồm "VD" và "VDC" (KHÔNG đặt "NB"/"TH"; với 3 câu = 2 VD + 1 VDC ở cuối).
 - Trường "unit_allocations" liệt kê các đơn vị kiến thức của phần đó (tổng count các unit bằng đúng count của phần) giúp hệ thống sinh chuẩn từng câu một theo thứ tự.
 - Nếu đề KHÔNG có phần nào (VD: Đề Ngữ văn 100% Tự luận -> multiple_choice=0, true_false=0, short_answer=0; Đề Tiếng Anh THPT 40 câu TNKQ -> essay=0; Đề Tốt nghiệp Toán/Lý/Hóa/Sinh/Tin/Sử/Địa/GDKT không có Tự luận -> essay=0), đặt count = 0 và level_slots = [] cho phần đó (chỉ trả những phần có count > 0).
 - Với môn Ngữ văn hoặc đề có nhiều câu Tự luận điểm số khác nhau (VD: Đọc hiểu 4 câu 0.5-1.5đ + Viết NLXH 2.0đ + NLVH 4.0đ): đưa tất cả vào phần "essay", ghi rõ điểm từng câu trong "section_instruction" và "unit_allocations" ("points_each").
@@ -3968,6 +3971,16 @@ QUY TẮC:
     essay: 'TL',
   };
 
+  const hasCustomOverrideInPrompt =
+    resolvedSubject === 'Ngữ văn' ||
+    /15\s*phút|phần\s*(1|i)\b[^\n.]*vận\s*dụng|trả\s*lời\s*ngắn[^\n.]*(biết|hiểu)|tự\s*luận[^\n.]*(biết|hiểu)/i.test(
+      inputSnippet
+    );
+  const disableVdcInPrompt =
+    /3\s*mức|không\s*vận\s*dụng\s*cao|40\s*[-/]\s*30\s*[-/]\s*30|khung\s*7991\s*3\s*mức/i.test(
+      inputSnippet
+    );
+
   const normalizedSections: MatrixSectionPlan[] = order
     .map((partKey) => {
       const found = Array.isArray(rawPlan?.sections)
@@ -3988,7 +4001,23 @@ QUY TẮC:
         Number(found?.points_per_question) > 0
           ? Math.round(Number(found?.points_per_question) * 100) / 100
           : defaults[partKey];
-      const levelSlots = normalizeSectionLevelSlots(found?.level_slots, count, partKey);
+
+      let levelSlots = normalizeSectionLevelSlots(found?.level_slots, count, partKey);
+      if (!hasCustomOverrideInPrompt && count > 0) {
+        if (partKey === 'multiple_choice' && levelSlots.some((lv) => lv === 'VD' || lv === 'VDC')) {
+          levelSlots = normalizeSectionLevelSlots(undefined, count, 'multiple_choice');
+        } else if (partKey === 'true_false') {
+          levelSlots = Array<CognitiveLevel>(count).fill('VD');
+        } else if (
+          (partKey === 'short_answer' || partKey === 'essay') &&
+          levelSlots.some((lv) => lv === 'NB' || lv === 'TH')
+        ) {
+          levelSlots = normalizeSectionLevelSlots(undefined, count, partKey);
+        }
+        if (disableVdcInPrompt && (partKey === 'short_answer' || partKey === 'essay')) {
+          levelSlots = levelSlots.map((lv) => (lv === 'VDC' ? 'VD' : lv));
+        }
+      }
 
       let derivedSlots: MatrixQuestionSpecSlot[] | undefined;
       if (count > 0 && Array.isArray(found?.unit_allocations) && found.unit_allocations.length > 0) {
@@ -4004,8 +4033,17 @@ QUY TẮC:
           for (let j = 0; j < uCount && expanded.length < count; j += 1) {
             const qNum = expanded.length + 1;
             const rawLv = Array.isArray(ua?.levels) ? ua.levels[j] : undefined;
-            const cog =
-              normalizeCognitiveLevel(rawLv) || levelSlots[qNum - 1] || 'TH';
+            const candidateCog = normalizeCognitiveLevel(rawLv) || levelSlots[qNum - 1] || 'TH';
+            const cog: CognitiveLevel =
+              !hasCustomOverrideInPrompt &&
+              ((partKey === 'multiple_choice' && (candidateCog === 'VD' || candidateCog === 'VDC')) ||
+                (partKey === 'true_false' && candidateCog !== 'VD') ||
+                ((partKey === 'short_answer' || partKey === 'essay') &&
+                  (candidateCog === 'NB' || candidateCog === 'TH')))
+                ? levelSlots[qNum - 1]
+                : disableVdcInPrompt && candidateCog === 'VDC'
+                ? 'VD'
+                : candidateCog;
             expanded.push({
               code: `${codePrefixByPart[partKey]}${qNum}`,
               questionNumber: qNum,
@@ -4014,6 +4052,9 @@ QUY TẮC:
               chapterName: uName || `Chủ đề ${expanded.length + 1}`,
               unitName: uName || `Đơn vị kiến thức ${expanded.length + 1}`,
               yccd: uYccd || uName,
+              ...(partKey === 'true_false' && !hasCustomOverrideInPrompt
+                ? { tfLevelBreakdown: 'ý a: Nhận biết; ý b: Thông hiểu; ý c: Thông hiểu; ý d: Vận dụng' }
+                : {}),
             });
           }
         }
@@ -4028,17 +4069,28 @@ QUY TẮC:
               chapterName: expanded[expanded.length - 1].chapterName,
               unitName: expanded[expanded.length - 1].unitName,
               yccd: expanded[expanded.length - 1].yccd,
+              ...(partKey === 'true_false' && !hasCustomOverrideInPrompt
+                ? { tfLevelBreakdown: 'ý a: Nhận biết; ý b: Thông hiểu; ý c: Thông hiểu; ý d: Vận dụng' }
+                : {}),
             });
           }
           derivedSlots = expanded.slice(0, count);
         }
       }
 
+      const rawSectionInstr = String(found?.section_instruction || '').trim();
+      const tfInstructionWithBreakdown =
+        partKey === 'true_false' && count > 0 && !hasCustomOverrideInPrompt && !/1\s*(ý\s*)?biết.*2.*hiểu/i.test(rawSectionInstr)
+          ? [rawSectionInstr, 'Bắt buộc mỗi câu Đúng – Sai gồm: ý a) Nhận biết; ý b) và ý c) Thông hiểu; ý d) Vận dụng.']
+              .filter(Boolean)
+              .join(' ')
+          : rawSectionInstr;
+
       return {
         part: partKey,
         count,
         points_per_question: pts,
-        section_instruction: String(found?.section_instruction || '').trim(),
+        section_instruction: tfInstructionWithBreakdown,
         level_slots: derivedSlots ? derivedSlots.map((s) => s.cognitiveLevel) : levelSlots,
         ...(derivedSlots ? { question_slots: derivedSlots } : {}),
       };
@@ -4489,6 +4541,9 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode, res
     `MÔN HỌC BẮT BUỘC: ${resolvedSubject}`,
     `CẦN BIÊN SOẠN ĐÚNG ${params.count} CÂU CHO: ${EXAM_PART_NAME_MAP[params.part]} (question_number từ ${startNum} đến ${startNum + params.count - 1}, points mặc định ${params.pointsPerQuestion}).`,
     `PHÂN CÔNG MỨC ĐỘ TƯ DUY TỪNG CÂU BẮT BUỘC (KHỚP 100% MA TRẬN — điền đúng mã NB/TH/VD/VDC vào trường "cognitive_level"):\n${levelAssignmentText}`,
+    params.part === 'true_false'
+      ? 'QUY TẮC MẶC ĐỊNH MỖI CÂU ĐÚNG – SAI 4 Ý: ý a) Nhận biết trực tiếp; ý b) và ý c) Thông hiểu; ý d) Vận dụng (trừ khi mô tả chi tiết bên dưới yêu cầu phân bổ khác).'
+      : '',
     params.sectionInstruction ? `PHÂN BỔ CHUYÊN ĐỀ & MỨC ĐỘ PHẦN NÀY:\n${params.sectionInstruction}` : '',
     params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary}` : '',
     params.promptText ? `YÊU CẦU GỐC TỪ GIÁO VIÊN:\n${params.promptText}` : '',
@@ -5912,6 +5967,7 @@ NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI 
      + TH: 1–2 bước hiểu bản chất/suy luận vừa phải.
      + VD: kết hợp nhiều bước biến đổi hoặc bài toán thực tế vừa phải — KHÔNG quá dễ ngang NB/TH.
      + VDC: phân hóa sâu, tối ưu thực tế/tham số/tổng hợp — KHÔNG quá tầm thường.
+   - Nếu là câu Đúng/Sai 4 ý: kiểm tra phân tầng 4 ý đúng theo phân bổ ma trận (mặc định ý a Nhận biết; ý b và c Thông hiểu; ý d Vận dụng).
    - Nếu câu hỏi bị lỗi giả thiết, phi thực tế, thiếu dữ kiện hình vẽ, hoặc lệch hẳn mức [${expectedLevel}] -> đặt "question_has_flaw": true, giải thích rõ ở "flaw_reason" và trả về "revised_question" hoàn chỉnh đã sửa lại đề + lời giải + đáp án.
    - Nếu đề bài HỢP LÝ THỰC TẾ, ĐÚNG MỨC [${expectedLevel}] và ĐÚNG ĐẶC TẢ -> đặt "question_has_flaw": false, "revised_question": null (hệ thống sẽ tự đối chiếu đáp án bạn vừa giải độc lập với đáp án của người soạn!).
 
@@ -5928,7 +5984,11 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       ? `CHỦ ĐỀ / ĐƠN VỊ KIẾN THỨC: ${[params.chapterName, params.unitName].filter(Boolean).join(' — ')}`
       : '',
     params.yccd ? `YÊU CẦU CẦN ĐẠT (BẢN ĐẶC TẢ): ${params.yccd}` : '',
-    params.tfLevelBreakdown ? `PHÂN BỔ Ý ĐÚNG/SAI THEO MA TRẬN: ${params.tfLevelBreakdown}` : '',
+    params.tfLevelBreakdown
+      ? `PHÂN BỔ Ý ĐÚNG/SAI THEO MA TRẬN: ${params.tfLevelBreakdown}`
+      : params.part === 'true_false'
+      ? 'PHÂN BỔ Ý ĐÚNG/SAI CHUẨN: ý a) Nhận biết; ý b) và ý c) Thông hiểu; ý d) Vận dụng'
+      : '',
     params.matrixContext ? `NGỮ CẢNH MA TRẬN: ${params.matrixContext}` : '',
     params.existingSharedPassage?.text
       ? `NGỮ LIỆU ĐỌC HIỂU ĐÍNH KÈM:\n[${params.existingSharedPassage.title || 'Ngữ liệu chung'}]\n${params.existingSharedPassage.text}`
@@ -6267,13 +6327,13 @@ export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
 
   const formatSpecificSolveRules: Record<ExamMatrixPartKey, string> = {
     multiple_choice:
-      '- PHẦN I (TN NHIỀU LỰA CHỌN): Chỉ rõ 01 đáp án đúng duy nhất (`correct_answer`: A/B/C/D) và trình bày `explanation` rõ ràng giải thích vì sao đáp án đó đúng (nếu có bẫy sai phổ biến của phương án nhiễu hãy chỉ ngắn gọn).',
+      '- PHẦN I (TN NHIỀU LỰA CHỌN): Chỉ rõ 01 đáp án đúng duy nhất (`correct_answer`: A/B/C/D) và trình bày `explanation` rõ ràng giải thích vì sao đáp án đó đúng. Lưu ý độ khó: Nhận biết hỏi trực diện 1 bước; Thông hiểu suy luận/biến đổi 1–2 bước vừa phải, không biến thành câu Vận dụng phức tạp.',
     true_false:
-      '- PHẦN II (ĐÚNG – SAI): Với cả 4 ý `a, b, c, d`, xác định chính xác `is_true` (true/false) và trong `explanation` BẮT BUỘC phân tích + tính toán kiểm chứng rõ từng ý `a) Đúng/Sai — ...`, `b) Đúng/Sai — ...`, `c) Đúng/Sai — ...`, `d) Đúng/Sai — ...`.',
+      '- PHẦN II (ĐÚNG – SAI): Với cả 4 ý `a, b, c, d`, xác định chính xác `is_true` (true/false) và trong `explanation` BẮT BUỘC phân tích + tính toán kiểm chứng rõ từng ý `a) Đúng/Sai — ...`, `b) Đúng/Sai — ...`, `c) Đúng/Sai — ...`, `d) Đúng/Sai — ...`. Nếu phân bổ không quy định khác, BẮT BUỘC phân tầng chuẩn: ý a) Nhận biết trực tiếp; ý b) và c) Thông hiểu (tính/suy luận 1–2 bước); ý d) Vận dụng (tổng hợp/thực tiễn).',
     short_answer:
-      '- PHẦN III (TRẢ LỜI NGẮN): Trình bày đầy đủ các bước tính dẫn ra kết quả cuối cùng trong `explanation`; ghi rõ quy tắc làm tròn ngay cuối đề nếu thập phân; KHÔNG chèn dòng "Đáp số: ..." vào đề bài; `correct_answer` chỉ là 1 con số duy nhất không kèm đơn vị.',
+      '- PHẦN III (TRẢ LỜI NGẮN): Trình bày đầy đủ các bước tính dẫn ra kết quả cuối cùng trong `explanation`; ghi rõ quy tắc làm tròn ngay cuối đề nếu thập phân; KHÔNG chèn dòng "Đáp số: ..." vào đề bài; `correct_answer` chỉ là 1 con số duy nhất không kèm đơn vị. Câu Vận dụng thiết kế 2–3 bước tổng hợp/thực tiễn; câu Vận dụng cao phân hóa sâu sắc (tối ưu/tham số/nhiều giai đoạn).',
     essay:
-      `- PHẦN IV (TỰ LUẬN): Trình bày lời giải chi tiết đầy đủ các bước trong \`solution\` (có dòng kết luận in đậm \`**Vậy ...**\` nếu là môn KHTN) và lập bảng phân chia điểm thành phần \`rubric\` có tổng bằng ĐÚNG ${targetPoints} điểm.`,
+      `- PHẦN IV (TỰ LUẬN): Trình bày lời giải chi tiết đầy đủ các bước trong \`solution\` (có dòng kết luận in đậm \`**Vậy ...**\` nếu là môn KHTN) và lập bảng phân chia điểm thành phần \`rubric\` có tổng bằng ĐÚNG ${targetPoints} điểm. Câu Vận dụng đánh giá tổng hợp chuẩn; câu Vận dụng cao mang tính phân hóa sâu.`,
   };
 
   let passageGuidance = '';
@@ -6320,7 +6380,11 @@ ${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
       ? `CHỦ ĐỀ / ĐƠN VỊ KIẾN THỨC: ${[params.chapterName, params.unitName].filter(Boolean).join(' — ')}`
       : '',
     params.yccd ? `YÊU CẦU CẦN ĐẠT (BẢN ĐẶC TẢ): ${params.yccd}` : '',
-    params.tfLevelBreakdown ? `PHÂN BỔ MỨC ĐỘ CÁC Ý a, b, c, d: ${params.tfLevelBreakdown}` : '',
+    params.tfLevelBreakdown
+      ? `PHÂN BỔ MỨC ĐỘ CÁC Ý a, b, c, d: ${params.tfLevelBreakdown}`
+      : params.part === 'true_false'
+      ? 'PHÂN BỔ MỨC ĐỘ CÁC Ý a, b, c, d BẮT BUỘC: ý a: Nhận biết; ý b: Thông hiểu; ý c: Thông hiểu; ý d: Vận dụng'
+      : '',
     passageGuidance,
     params.sectionInstruction ? `HƯỚNG DẪN CHUNG CỦA PHẦN:\n${params.sectionInstruction}` : '',
     params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary}` : '',
@@ -6579,13 +6643,13 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
 
   const formatSpecificSolveRules: Record<ExamMatrixPartKey, string> = {
     multiple_choice:
-      '- PHẦN I (TN NHIỀU LỰA CHỌN): Mỗi câu chỉ có DUY NHẤT 01 đáp án đúng (`correct_answer`: A/B/C/D) và `explanation` nêu rõ cách tính/căn cứ đúng và bẫy sai thường gặp (3–5 dòng gọn rõ).',
+      '- PHẦN I (TN NHIỀU LỰA CHỌN): Mỗi câu chỉ có DUY NHẤT 01 đáp án đúng (`correct_answer`: A/B/C/D) và `explanation` nêu rõ cách tính/căn cứ đúng và bẫy sai thường gặp (3–5 dòng gọn rõ). Độ khó bám đúng Nhận biết (1 bước trực diện) / Thông hiểu (1–2 bước vừa phải), KHÔNG ra câu Vận dụng phức tạp.',
     true_false:
-      '- PHẦN II (ĐÚNG – SAI): Với cả 4 ý `a, b, c, d`, xác định chính xác `is_true` (true/false) và trong `explanation` BẮT BUỘC chốt lập luận/tính toán cho từng ý `a) Đúng/Sai — ...`, `b) ...`, `c) ...`, `d) ...`.',
+      '- PHẦN II (ĐÚNG – SAI): Với cả 4 ý `a, b, c, d`, xác định chính xác `is_true` (true/false) và trong `explanation` BẮT BUỘC chốt lập luận/tính toán cho từng ý `a) Đúng/Sai — ...`, `b) ...`, `c) ...`, `d) ...`. Nếu phân bổ không nêu khác, BẮT BUỘC mỗi câu có: ý a) Nhận biết trực tiếp; ý b) và c) Thông hiểu; ý d) Vận dụng.',
     short_answer:
-      '- PHẦN III (TRẢ LỜI NGẮN): `explanation` nêu đầy đủ bước tính ra đáp số cuối; ghi rõ quy tắc làm tròn ngay cuối đề nếu thập phân; KHÔNG chèn dòng "Đáp số: ..."; `correct_answer` chỉ gồm 1 con số duy nhất không kèm đơn vị.',
+      '- PHẦN III (TRẢ LỜI NGẮN): `explanation` nêu đầy đủ bước tính ra đáp số cuối; ghi rõ quy tắc làm tròn ngay cuối đề nếu thập phân; KHÔNG chèn dòng "Đáp số: ..."; `correct_answer` chỉ gồm 1 con số duy nhất không kèm đơn vị. Độ khó bám đúng Vận dụng (tổng hợp/thực tiễn) và Vận dụng cao (phân hóa sâu ở câu cuối).',
     essay:
-      '- PHẦN IV (TỰ LUẬN): `solution` trình bày đủ các bước giải chi tiết (kết thúc bằng `**Vậy ...**` với KHTN) và `rubric` chia điểm thành phần bằng ĐÚNG `points` của từng câu.',
+      '- PHẦN IV (TỰ LUẬN): `solution` trình bày đủ các bước giải chi tiết (kết thúc bằng `**Vậy ...**` với KHTN) và `rubric` chia điểm thành phần bằng ĐÚNG `points` của từng câu. Độ khó bám đúng Vận dụng / Vận dụng cao theo từng vị trí.',
   };
 
   const slotSpecList = slots
@@ -6595,7 +6659,11 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
         `${s.slotCode || `Câu ${s.questionNumber}`} (question_number=${s.questionNumber}, points=${s.points}, cognitive_level="${s.cognitiveLevel}" [${lvLabel}])`,
         s.unitName ? `Chủ đề: "${s.unitName}"` : '',
         s.yccd ? `YCCĐ: ${s.yccd}` : '',
-        s.tfLevelBreakdown ? `Phân bổ ý a,b,c,d: ${s.tfLevelBreakdown}` : '',
+        s.tfLevelBreakdown
+          ? `Phân bổ ý a,b,c,d: ${s.tfLevelBreakdown}`
+          : params.part === 'true_false'
+          ? 'Phân bổ ý a,b,c,d BẮT BUỘC: ý a: Nhận biết; ý b: Thông hiểu; ý c: Thông hiểu; ý d: Vận dụng'
+          : '',
         s.sharedPassageRole === 'create'
           ? `[MỞ ĐẦU NGỮ LIỆU CHUNG nhóm "${s.sharedPassageGroup}": tạo shared_passage_id="${s.sharedPassageGroup}", shared_passage_title, shared_passage]`
           : s.sharedPassageRole === 'reuse'

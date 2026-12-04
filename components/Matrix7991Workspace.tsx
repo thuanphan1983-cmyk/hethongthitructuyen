@@ -55,7 +55,7 @@ const LOCAL_MATRICES_KEY = 'exam_system_saved_matrices_7991_v1';
 const PROMPT_SAMPLE_CHIPS = [
   {
     label: 'Toán 12 · Cuối HK1',
-    prompt: 'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12 chuẩn CV 7991 (40% Biết - 30% Hiểu - 30% Vận dụng).',
+    prompt: 'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12 chuẩn định kì (MC Biết/Hiểu · Đúng-Sai 1-2-1 · Trả lời ngắn & Tự luận Vận dụng/Vận dụng cao).',
   },
   {
     label: 'Ngữ văn 12 · Đọc hiểu & Viết',
@@ -1102,6 +1102,12 @@ export function Matrix7991Workspace() {
                 Tổng 4 mức hiện tại là {targetRatioSum}% (phải bằng đúng 100%).
               </p>
             )}
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              Mặc định định kì: <strong>P.I Nhiều lựa chọn</strong> 100% Biết/Hiểu (8+4) ·{' '}
+              <strong>P.II Đúng-Sai</strong> 1 Biết – 2 Hiểu – 1 VD/câu ·{' '}
+              <strong>P.III &amp; P.IV</strong> Vận dụng{targetRatios.vandungCao > 0 ? '/VDC' : ''} (3+1 / 2+1).
+              Giáo viên vẫn chỉnh tay từng ô trên bảng bên dưới tự do.
+            </p>
           </div>
         </div>
 
