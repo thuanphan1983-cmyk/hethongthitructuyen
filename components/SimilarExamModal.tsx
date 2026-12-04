@@ -97,8 +97,9 @@ const PART_CONFIG: Array<{
 }> = [
   { part: 'multiple_choice', label: 'Phần Trắc nghiệm', maxBatchSize: 8 },
   { part: 'true_false', label: 'Phần Đúng/Sai', maxBatchSize: 2 },
-  { part: 'short_answer', label: 'Phần Trả lời ngắn', maxBatchSize: 2 },
-  { part: 'essay', label: 'Phần Tự luận', maxBatchSize: 2 },
+  // Trả lời ngắn (TLN) & Tự luận (TL): sinh từng câu một để tránh nghẽn và cập nhật tiến độ mượt
+  { part: 'short_answer', label: 'Phần Trả lời ngắn', maxBatchSize: 1 },
+  { part: 'essay', label: 'Phần Tự luận', maxBatchSize: 1 },
 ];
 
 export function SimilarExamModal({
@@ -350,7 +351,9 @@ export function SimilarExamModal({
           const job = initialCp.batchJobs[bIdx];
           const batchSuffix =
             job.totalBatchesInPart > 1
-              ? ` (${job.batchOrdinalInPart}/${job.totalBatchesInPart})`
+              ? job.questions.length === 1
+                ? ` (Câu ${job.batchOrdinalInPart}/${job.totalBatchesInPart})`
+                : ` (${job.batchOrdinalInPart}/${job.totalBatchesInPart})`
               : '';
           setProgressText(
             `Đang tạo Đề ${vIdx + 1}/${initialCp.variantCount} - ${job.partLabel}${batchSuffix}...`
@@ -455,6 +458,12 @@ export function SimilarExamModal({
               errorDetail: null,
             }
           );
+
+          if (bIdx < initialCp.batchJobs.length - 1 && !controller.signal.aborted) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, job.questions.length === 1 ? 450 : 200)
+            );
+          }
         }
 
         // Tự động lưu ngay đề vừa hoàn thành vào database (exams)

@@ -282,11 +282,12 @@ function buildSequentialMatrixJobs(
   return jobs;
 }
 
-function getMatrixBatchSize(part: QuestionPart, subject: ExamSubject): number {
+function getMatrixBatchSize(part: QuestionPart, _subject: ExamSubject): number {
   if (part === 'multiple_choice') return 5;
   if (part === 'true_false') return 4;
-  if (part === 'short_answer') return 5;
-  return subject === 'Ngữ văn' ? 2 : 3;
+  // Phần Trả lời ngắn (TLN1, TLN2...) và Tự luận (TL1, TL2...) BẮT BUỘC sinh từng câu riêng lẻ (1 câu/lượt)
+  if (part === 'short_answer' || part === 'essay') return 1;
+  return 1;
 }
 
 function buildMatrixBatches(
@@ -322,7 +323,8 @@ function buildMatrixBatches(
     const headGroup = head.sharedPassageGroup || '';
     const jobGroup = job.sharedPassageGroup || '';
     const sameGroup = headGroup === jobGroup;
-    const maxLen = jobGroup ? 6 : getMatrixBatchSize(job.part, subject);
+    const isSingleItemPart = job.part === 'short_answer' || job.part === 'essay';
+    const maxLen = isSingleItemPart ? 1 : jobGroup ? 6 : getMatrixBatchSize(job.part, subject);
 
     if (samePart && sameGroup && currentSlots.length < maxLen) {
       currentSlots.push(job);
@@ -1299,7 +1301,7 @@ export default function CreateExamPage() {
         const isTransientNetwork =
           err instanceof TypeError ||
           (err instanceof Error &&
-            /timeout|failed to fetch|network|econn|tạm hết hạn mức|quá tải|429|503|504/i.test(
+            /timeout|failed to fetch|network|econn|unavailable|high demand|overloaded|deadline|tạm hết hạn mức|quá tải|429|503|504/i.test(
               err.message
             ) &&
             !isDailyQuotaExhaustedError({ message: err.message }));
@@ -1403,11 +1405,15 @@ export default function CreateExamPage() {
           new Set(batch.slots.map((s) => s.cognitiveLevel))
         ).join('-');
 
+        const isSingleBatch = batch.slots.length === 1;
+        const singleSlot = batch.slots[0];
         setMatrixStatus(
-          `Đang tạo cụm ${batch.rangeLabel} (${batchStartPos}–${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] kèm giải chi tiết & kiểm chứng...`
+          isSingleBatch && singleSlot
+            ? `Đang tạo từng câu ${singleSlot.code} (${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] kèm giải chi tiết & kiểm chứng...`
+            : `Đang tạo cụm ${batch.rangeLabel} (${batchStartPos}–${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] kèm giải chi tiết & kiểm chứng...`
         );
         setMatrixProgress({
-          currentStep: Math.min(totalCount, batchEndPos),
+          currentStep: Math.min(totalCount, slotsBefore),
           totalSteps: totalCount,
           percent: Math.min(97, Math.max(6, Math.round((slotsBefore / totalCount) * 90) + 6)),
           completedLabels: [...completedLabels],
@@ -1482,7 +1488,9 @@ export default function CreateExamPage() {
                 geminiApiKey: savedKey || undefined,
               }),
             }),
-          `Đang xoay vòng Key & thử lại cụm ${batch.rangeLabel}`,
+          isSingleBatch && singleSlot
+            ? `Đang xoay vòng Key & thử lại câu ${singleSlot.code}`
+            : `Đang xoay vòng Key & thử lại cụm ${batch.rangeLabel}`,
           controller.signal
         );
 
@@ -1572,7 +1580,10 @@ export default function CreateExamPage() {
         });
 
         if (b < batches.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 120));
+          const nextBatch = batches[b + 1];
+          const isSingleTurn = batch.slots.length === 1 || nextBatch.slots.length === 1;
+          // Giãn nhịp hợp lý giữa các lượt gọi liên tiếp (đặc biệt khi sinh từng câu TLN/TL) để tránh chạm ngưỡng RPM
+          await new Promise((resolve) => setTimeout(resolve, isSingleTurn ? 550 : 250));
         }
       }
 
@@ -2786,10 +2797,10 @@ export default function CreateExamPage() {
                   </div>
                 </div>
 
-                {/* Thanh quy trình 3 bước cho mỗi cụm 4–5 câu */}
+                {/* Thanh quy trình 3 bước */}
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-indigo-800">
                   <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
-                    1. Tạo cụm 4–5 câu đúng Ma trận
+                    1. Sinh cụm TN/ĐS &amp; từng câu TLN/TL đúng Ma trận
                   </span>
                   <span>→</span>
                   <span className="rounded-md bg-white border border-indigo-200 px-2 py-0.5">
@@ -2867,7 +2878,7 @@ export default function CreateExamPage() {
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                     <span>
-                      Đã hoàn tất quy trình <strong>Tạo theo cụm 4–5 câu → Giải chi tiết → Kiểm chứng độc lập</strong> (
+                      Đã hoàn tất quy trình <strong>Tạo cụm TN/ĐS &amp; từng câu TLN/TL → Giải chi tiết → Kiểm chứng độc lập</strong> (
                       <code className="font-mono font-semibold">{generatedModelInfo}</code>). Bạn có thể sửa tay trực tiếp, bấm <strong>Tạo lại câu</strong> hoặc xuất Word (.docx) bên dưới.
                     </span>
                   </div>

@@ -5763,6 +5763,7 @@ export async function generateSimilarExamSectionWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   part: ExamMatrixPartKey;
   questions: ParsedExamData[ExamMatrixPartKey];
@@ -6334,6 +6335,7 @@ function getAuditModelChain(
       'gemini-2.5-flash-lite',
       'gemini-flash-lite-latest',
       'gemini-flash-latest',
+      'gemini-3.1-flash-lite',
     ];
   }
   if (isStem && (expectedLevel === 'VD' || part === 'short_answer' || part === 'true_false')) {
@@ -6342,6 +6344,7 @@ function getAuditModelChain(
       'gemini-2.5-flash-lite',
       'gemini-flash-lite-latest',
       'gemini-flash-latest',
+      'gemini-3.1-flash-lite',
     ];
   }
   return [
@@ -6349,6 +6352,7 @@ function getAuditModelChain(
     'gemini-2.5-flash-lite',
     'gemini-flash-lite-latest',
     'gemini-flash-latest',
+    'gemini-3.1-flash-lite',
   ];
 }
 
@@ -6499,6 +6503,7 @@ async function reconcileQuestionConflictWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   question: ParsedExamData[ExamMatrixPartKey][number];
   revisionReason: string;
@@ -6622,6 +6627,7 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   question: ParsedExamData[ExamMatrixPartKey][number];
   audit: QuestionAuditMeta;
@@ -6767,8 +6773,8 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       modelChain: auditChain,
       temperature: 0.1,
       maxOutputTokens: 8_192,
-      firstChunkTimeoutMs: expectedLevel === 'VDC' ? 18_000 : 14_000,
-      totalBudgetMs: expectedLevel === 'VDC' ? 32_000 : 25_000,
+      firstChunkTimeoutMs: Math.min(expectedLevel === 'VDC' ? 18_000 : 14_000, params.totalBudgetMs ?? 18_000),
+      totalBudgetMs: params.totalBudgetMs ?? (expectedLevel === 'VDC' ? 32_000 : 25_000),
     });
 
     const rawRealismOk = rawBlind?.realism_ok !== false;
@@ -7027,6 +7033,7 @@ export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -7038,6 +7045,7 @@ export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
   const expectedLevel = normalizeCognitiveLevel(params.cognitiveLevel) || 'TH';
   const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[expectedLevel] || 'Thông hiểu';
+  const singleDeadlineAt = Date.now() + 49_000;
 
   const resolvedSubject = normalizeExamSubject(
     params.subject,
@@ -7221,6 +7229,7 @@ ${getSectionJsonTemplate(params.part, true, false, resolvedSubject)}`;
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,
     allowSystemKeyFallback: params.allowSystemKeyFallback,
+    totalBudgetMs: Math.max(10_000, singleDeadlineAt - Date.now() - 2_000),
   });
 
   return {
@@ -7319,6 +7328,7 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   part: ExamMatrixPartKey;
   questions: ParsedExamData[ExamMatrixPartKey];
@@ -7935,6 +7945,7 @@ export async function regenerateSingleQuestionWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -8155,6 +8166,7 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
