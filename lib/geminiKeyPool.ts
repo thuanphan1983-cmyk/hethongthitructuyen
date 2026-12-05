@@ -49,6 +49,73 @@ if (!globalForKeyPool.__geminiDeprecatedKeyModels) {
   globalForKeyPool.__geminiDeprecatedKeyModels = deprecatedKeyModels;
 }
 
+const globalForKeyModelCooldowns = globalThis as unknown as {
+  __geminiCooldownKeyModels?: Map<string, CooldownKeyEntry>;
+};
+
+/** Cooldown riêng theo cặp (key, model) để không khóa oan các model dự phòng khác còn dùng được trên cùng Key. */
+export const cooldownKeyModels: Map<string, CooldownKeyEntry> =
+  globalForKeyModelCooldowns.__geminiCooldownKeyModels ?? new Map<string, CooldownKeyEntry>();
+
+if (!globalForKeyModelCooldowns.__geminiCooldownKeyModels) {
+  globalForKeyModelCooldowns.__geminiCooldownKeyModels = cooldownKeyModels;
+}
+
+export function markKeyModelCooldown(
+  apiKey: string,
+  model: string,
+  reason: KeyCooldownReason | 'zero_limit',
+  now = Date.now(),
+  lastErrorDetail?: string
+): void {
+  const k = (apiKey || '').trim();
+  const m = (model || '').trim();
+  if (!k || !m) return;
+  const ttlMs =
+    reason === 'per_day'
+      ? COOLDOWN_PER_DAY_MS
+      : reason === 'auth'
+      ? COOLDOWN_AUTH_MS
+      : reason === 'zero_limit'
+      ? DEPRECATED_KEY_MODEL_TTL_MS
+      : reason === 'overload'
+      ? 15 * 1000
+      : 35 * 1000;
+  cooldownKeyModels.set(`${k}::${m}`, {
+    reason: reason === 'zero_limit' ? 'per_day' : reason,
+    markedAt: now,
+    expiresAt: now + ttlMs,
+    statusLabel: `${model}: ${reason}`,
+    ...(lastErrorDetail ? { lastErrorDetail } : {}),
+  });
+}
+
+export function getActiveKeyModelCooldown(
+  apiKey: string,
+  model: string,
+  now = Date.now()
+): CooldownKeyEntry | null {
+  const k = (apiKey || '').trim();
+  const m = (model || '').trim();
+  if (!k || !m) return null;
+  const cacheKey = `${k}::${m}`;
+  const entry = cooldownKeyModels.get(cacheKey);
+  if (!entry) return null;
+  if (entry.expiresAt <= now) {
+    cooldownKeyModels.delete(cacheKey);
+    return null;
+  }
+  return entry;
+}
+
+export function clearKeyModelCooldown(apiKey: string, model: string): void {
+  const k = (apiKey || '').trim();
+  const m = (model || '').trim();
+  if (k && m) {
+    cooldownKeyModels.delete(`${k}::${m}`);
+  }
+}
+
 export function markKeyModelDeprecated(apiKey: string, model: string): void {
   const k = (apiKey || '').trim();
   const m = (model || '').trim();

@@ -673,6 +673,8 @@ interface ParseApiPayload {
   error?: string;
   code?: string;
   modelUsed?: string;
+  rateLimitedModels?: string[];
+  rateLimitedModelDetails?: Array<{ model: string; kind: string }>;
   skippedDeepSolve?: boolean;
   processedFiles?: string[];
   warnings?: string[];
@@ -942,6 +944,77 @@ export async function runQueuedExamFilesParse(params: {
         )
         .join('\n');
 
+    const modelCooldownUntil = new Map<string, { until: number; reason: string }>();
+    let stickyPreferredModel = 'gemini-2.5-flash';
+    let hasCompletedSlice = false;
+    let lastRateLimitOrFallbackAt = 0;
+
+    const getActiveAvoidModels = (): string[] => {
+      const now = Date.now();
+      const avoided: string[] = [];
+      for (const [m, info] of Array.from(modelCooldownUntil.entries())) {
+        if (info.until > now) avoided.push(m);
+        else modelCooldownUntil.delete(m);
+      }
+      return avoided;
+    };
+
+    const getEffectivePreferredModel = (): string => {
+      const now = Date.now();
+      const primaryCooldown = modelCooldownUntil.get('gemini-2.5-flash');
+      if (!primaryCooldown || primaryCooldown.until <= now) {
+        return 'gemini-2.5-flash';
+      }
+      const stickyCooldown = modelCooldownUntil.get(stickyPreferredModel);
+      if (stickyCooldown && stickyCooldown.until > now) {
+        return 'gemini-2.5-flash-lite';
+      }
+      return stickyPreferredModel || 'gemini-2.5-flash-lite';
+    };
+
+    const getActiveModelStatusTag = (): string => {
+      const activeModelHint = getEffectivePreferredModel();
+      return activeModelHint === 'gemini-2.5-flash'
+        ? 'ưu tiên gemini-2.5-flash'
+        : `tự chuyển nhanh ${activeModelHint}`;
+    };
+
+    const recordSliceModelOutcome = (payload: ParseApiPayload) => {
+      const now = Date.now();
+      let hitLimiter = false;
+      if (Array.isArray(payload.rateLimitedModelDetails)) {
+        for (const item of payload.rateLimitedModelDetails) {
+          if (!item?.model) continue;
+          const isDailyOrZero = item.kind === 'daily_quota' || item.kind === 'zero_limit';
+          const ttl = isDailyOrZero ? 600_000 : 45_000;
+          modelCooldownUntil.set(item.model, { until: now + ttl, reason: item.kind });
+          hitLimiter = true;
+        }
+      } else if (Array.isArray(payload.rateLimitedModels)) {
+        for (const m of payload.rateLimitedModels) {
+          if (!m) continue;
+          modelCooldownUntil.set(m, { until: now + 45_000, reason: 'rate_limit' });
+          hitLimiter = true;
+        }
+      }
+      if (payload.modelUsed) {
+        stickyPreferredModel = payload.modelUsed;
+        if (payload.modelUsed !== 'gemini-2.5-flash' && !modelCooldownUntil.has('gemini-2.5-flash')) {
+          modelCooldownUntil.set('gemini-2.5-flash', {
+            until: now + 45_000,
+            reason: 'fallback_downgrade',
+          });
+          hitLimiter = true;
+        } else if (payload.modelUsed === 'gemini-2.5-flash') {
+          modelCooldownUntil.delete('gemini-2.5-flash');
+        }
+      }
+      hasCompletedSlice = true;
+      if (hitLimiter) {
+        lastRateLimitOrFallbackAt = now;
+      }
+    };
+
     const sendSliceParseRequest = async (opts: {
       slicePages: RenderedExamPage[];
       sliceManifest: SliceManifestItem[];
@@ -956,6 +1029,17 @@ export async function runQueuedExamFilesParse(params: {
         formData.append('documentSourceHint', documentSourceHint);
         if (skipMissingSolve) {
           formData.append('skipMissingSolve', 'true');
+        }
+        const preferredModel = getEffectivePreferredModel();
+        if (preferredModel) {
+          formData.append('preferredModel', preferredModel);
+        }
+        const avoidModels = getActiveAvoidModels();
+        if (avoidModels.length > 0) {
+          formData.append('avoidModels', JSON.stringify(avoidModels));
+        }
+        if (hasCompletedSlice) {
+          formData.append('skipModelDiscovery', 'true');
         }
         formData.append('manifest', JSON.stringify(opts.sliceManifest));
         if (opts.chunkLabel) {
@@ -1025,6 +1109,7 @@ export async function runQueuedExamFilesParse(params: {
           const res = await execFetch();
           lastRes = res;
           if (res.response.ok && res.payload.exam) {
+            recordSliceModelOutcome(res.payload);
             return res.payload;
           }
 
@@ -1054,6 +1139,7 @@ export async function runQueuedExamFilesParse(params: {
             );
           }
 
+          lastRateLimitOrFallbackAt = Date.now();
           const waitMs = (attempt + 1) * 1400 + Math.round(Math.random() * 450);
           onStatus?.(
             `${opts.chunkLabel ? `${opts.chunkLabel}: ` : ''}AI đang xoay API Key / chuyển model dự phòng gemini-2.5-flash-lite (lần thử ${attempt + 2})...`
@@ -1076,6 +1162,7 @@ export async function runQueuedExamFilesParse(params: {
           if (!isTransient || attempt >= maxRetries) {
             throw err;
           }
+          lastRateLimitOrFallbackAt = Date.now();
           const waitMs = (attempt + 1) * 1400 + Math.round(Math.random() * 450);
           onStatus?.(
             `${opts.chunkLabel ? `${opts.chunkLabel}: ` : ''}Đang giãn nhịp & thử lại qua API Key / gemini-2.5-flash-lite...`
@@ -1287,7 +1374,7 @@ export async function runQueuedExamFilesParse(params: {
         }
 
         const singleLabel = `Trang ${singlePage.pageNumber}/${totalVisualPages}`;
-        const subMsg = `Đang xử lý ${singleLabel} (${modeDesc} · ưu tiên gemini-2.5-flash)...`;
+        const subMsg = `Đang xử lý ${singleLabel} (${modeDesc} · ${getActiveModelStatusTag()})...`;
         onStatus?.(subMsg);
         onProgress?.({
           currentPage: singlePage.pageNumber,
@@ -1415,7 +1502,7 @@ export async function runQueuedExamFilesParse(params: {
           return null;
         }
 
-        const aiMsg = `Đang xử lý ${rangeLabel} (${modeDesc} · ưu tiên gemini-2.5-flash)...`;
+        const aiMsg = `Đang xử lý ${rangeLabel} (${modeDesc} · ${getActiveModelStatusTag()})...`;
         onStatus?.(aiMsg);
         onProgress?.({
           currentPage: lastGlobal,
@@ -1506,9 +1593,21 @@ export async function runQueuedExamFilesParse(params: {
           return pausedResult;
         }
 
-        // Giãn nhịp nhẹ giữa các lượt khi xử lý PDF nhiều trang để giữ ổn định RPM & giải phóng event loop
+        // Giãn nhịp thích ứng theo trạng thái RPM: nhanh khi luồng thông suốt, giãn nhẹ khi vừa chạm ngưỡng 429
         if (endExclusive < totalVisualPages) {
-          const gapMs = totalVisualPages > 12 ? 550 : 320;
+          const msSinceLimit = lastRateLimitOrFallbackAt
+            ? Date.now() - lastRateLimitOrFallbackAt
+            : Number.POSITIVE_INFINITY;
+          const gapMs =
+            msSinceLimit <= 12_000
+              ? totalVisualPages > 6
+                ? 1100
+                : 700
+              : msSinceLimit <= 25_000
+              ? 480
+              : totalVisualPages > 12
+              ? 240
+              : 180;
           await new Promise((resolve) => setTimeout(resolve, gapMs));
         }
       }

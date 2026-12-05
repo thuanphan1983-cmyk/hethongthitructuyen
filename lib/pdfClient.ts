@@ -401,6 +401,16 @@ async function extractOrderedPdfPageTextAndLines(
       currentRowSpans = [];
     };
 
+    const rawParsedItems: Array<{
+      cleanStr: string;
+      xStart: number;
+      yBaseline: number;
+      fontH: number;
+      spanW: number;
+      hasEOL: boolean;
+      hasTr: boolean;
+    }> = [];
+
     for (const rawItem of tc.items || []) {
       const item = rawItem as {
         str?: string;
@@ -426,10 +436,33 @@ async function extractOrderedPdfPageTextAndLines(
         Number(item.width) || 0,
         cleanStr.length > 0 ? cleanStr.length * fontH * 0.45 : 2
       );
+      rawParsedItems.push({
+        cleanStr,
+        xStart,
+        yBaseline,
+        fontH,
+        spanW,
+        hasEOL: Boolean(item.hasEOL),
+        hasTr: Boolean(tr),
+      });
+    }
+
+    // Sắp xếp chuẩn trên-xuống, trái-phải nếu PDF xuất text box / công thức không theo thứ tự dòng
+    const orderedItems = [...rawParsedItems].sort((a, b) => {
+      const rowA = Math.round(a.yBaseline / 3);
+      const rowB = Math.round(b.yBaseline / 3);
+      if (Math.abs(a.yBaseline - b.yBaseline) > 3.5 && rowA !== rowB) {
+        return a.yBaseline - b.yBaseline;
+      }
+      return a.xStart - b.xStart;
+    });
+
+    for (const parsedItem of orderedItems) {
+      const { cleanStr, xStart, yBaseline, fontH, spanW, hasEOL, hasTr } = parsedItem;
 
       if (
         lastBaseY !== null &&
-        tr &&
+        hasTr &&
         Math.abs(yBaseline - lastBaseY) > Math.max(4.5, fontH * 0.55) &&
         currentRowSpans.length > 0
       ) {
@@ -439,18 +472,19 @@ async function extractOrderedPdfPageTextAndLines(
       if (cleanStr) {
         currentRowSpans.push({
           str: cleanStr,
-          ymin: ((yBaseline - fontH * 0.88) / pageH) * 1000,
+          // Bao trọn dấu thanh Tiếng Việt tầng cao & chân chữ g/p/q/y
+          ymin: ((yBaseline - fontH * 1.06) / pageH) * 1000,
           xmin: (xStart / pageW) * 1000,
-          ymax: ((yBaseline + fontH * 0.24) / pageH) * 1000,
+          ymax: ((yBaseline + fontH * 0.34) / pageH) * 1000,
           xmax: ((xStart + spanW) / pageW) * 1000,
           baseY: yBaseline,
         });
       }
 
-      if (item.hasEOL && currentRowSpans.length > 0) {
+      if (hasEOL && currentRowSpans.length > 0) {
         flushRowSpans();
       }
-      if (tr) {
+      if (hasTr) {
         lastBaseY = yBaseline;
       }
     }

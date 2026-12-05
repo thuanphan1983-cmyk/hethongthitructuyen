@@ -25,10 +25,13 @@ import {
   MAX_TEACHER_GEMINI_KEYS,
   buildAllKeysExhaustedMessage,
   clearKeyCooldown,
+  clearKeyModelCooldown,
   clearTransientRateLimitCooldowns,
   cooldownKeys,
+  getActiveKeyModelCooldown,
   isKeyModelDeprecated,
   markKeyCooldown,
+  markKeyModelCooldown,
   markKeyModelDeprecated,
   maskGeminiApiKey,
   normalizeGeminiApiKeysList,
@@ -405,8 +408,9 @@ function recordFailedAttemptCooldownAndTrace(params: {
     params.authFailedKeys.add(params.currentKey);
     markKeyCooldown(params.currentKey, 'auth', Date.now(), detail.displayText);
   } else if (kind === 'zero_limit') {
-    // Model không cấp hạn mức (limit: 0) -> KHÔNG khóa cả Key sang PerDay
+    // Model không cấp hạn mức (limit: 0) -> KHÔNG khóa cả Key sang PerDay, chỉ khóa đúng cặp (Key, Model)
     params.keyModelSkipSet.add(`${params.currentKey}::${params.model}`);
+    markKeyModelCooldown(params.currentKey, params.model, 'zero_limit', Date.now(), detail.displayText);
   } else if (kind === 'not_found') {
     params.keyModelSkipSet.add(`${params.currentKey}::${params.model}`);
     if (/no longer available|not found|is not supported/i.test(rawMsg)) {
@@ -414,13 +418,45 @@ function recordFailedAttemptCooldownAndTrace(params: {
     }
   } else if (kind === 'per_day') {
     markKeyCooldown(params.currentKey, 'per_day', Date.now(), detail.displayText);
+    markKeyModelCooldown(params.currentKey, params.model, 'per_day', Date.now(), detail.displayText);
   } else if (kind === 'overload') {
     markKeyCooldown(params.currentKey, 'overload', Date.now(), detail.displayText);
+    markKeyModelCooldown(params.currentKey, params.model, 'overload', Date.now(), detail.displayText);
   } else if (kind === 'rate_limit') {
     markKeyCooldown(params.currentKey, 'per_minute', Date.now(), detail.displayText);
+    markKeyModelCooldown(params.currentKey, params.model, 'per_minute', Date.now(), detail.displayText);
   }
 
   return { kind, detail, rawMsg };
+}
+
+function reorderModelChainWithHints(
+  models: GeminiModelCandidate[],
+  preferredModel?: string,
+  avoidModels?: string[]
+): GeminiModelCandidate[] {
+  const avoidSet = new Set(
+    (avoidModels || []).map((m) => (m || '').trim()).filter(Boolean)
+  );
+  const pref = (preferredModel || '').trim();
+  const modelNameOf = (c: GeminiModelCandidate) => (typeof c === 'string' ? c : c.model);
+
+  if (avoidSet.size === 0 && !pref) {
+    return models;
+  }
+
+  const nonAvoided = models.filter((c) => !avoidSet.has(modelNameOf(c)));
+  const avoided = models.filter((c) => avoidSet.has(modelNameOf(c)));
+
+  if (pref && avoidSet.size > 0 && !avoidSet.has(pref)) {
+    const prefIdx = nonAvoided.findIndex((c) => modelNameOf(c) === pref);
+    if (prefIdx > 0) {
+      const [picked] = nonAvoided.splice(prefIdx, 1);
+      nonAvoided.unshift(picked);
+    }
+  }
+
+  return [...nonAvoided, ...avoided];
 }
 
 function promoteSuggestedModelInPlace(
@@ -732,6 +768,10 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   firstChunkTimeoutMs?: number;
   totalBudgetMs?: number;
   overloadRetryDelayMs?: number;
+  preferredModel?: string;
+  avoidModels?: string[];
+  skipAutoDiscovery?: boolean;
+  onModelFailures?: (failures: Array<{ model: string; kind: string }>) => void;
 }): Promise<{ data: T; modelUsed: string }> {
   const cleanParts = sanitizeParts(params.parts);
   if (cleanParts.length === 0) {
@@ -785,10 +825,16 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     ? 'deep'
     : 'fast';
 
-  const { models, discoveredByKey } = await discoverModelsAcrossKeys(
+  const { models: discoveredModels, discoveredByKey } = await discoverModelsAcrossKeys(
     orderedActiveKeys,
     baseModels,
-    inferredTaskMode
+    inferredTaskMode,
+    params.skipAutoDiscovery
+  );
+  const models = reorderModelChainWithHints(
+    discoveredModels,
+    params.preferredModel,
+    params.avoidModels
   );
 
   const totalBudgetMs = params.totalBudgetMs ?? 52_000;
@@ -819,10 +865,27 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         ? Math.min(12_000, Math.floor(totalBudgetMs * 0.3), remainingModelsAfter * 6_000)
         : 0;
 
+    const hasRemainingAlternativeAfter = models.slice(i + 1).some((laterCand) => {
+      const laterName = typeof laterCand === 'string' ? laterCand : laterCand.model;
+      return orderedActiveKeys.some(
+        (ak) =>
+          !authFailedKeys.has(ak) &&
+          !keyModelSkipSet.has(`${ak}::${laterName}`) &&
+          (ak === DIRECT_AI_CLIENT_SENTINEL || !getActiveKeyModelCooldown(ak, laterName))
+      );
+    });
+
     const candidateKeys = orderedActiveKeys.filter((k) => {
       if (authFailedKeys.has(k)) return false;
       if (keyModelSkipSet.has(`${k}::${model}`)) return false;
       if (k !== DIRECT_AI_CLIENT_SENTINEL && isKeyModelDeprecated(k, model)) return false;
+      if (
+        k !== DIRECT_AI_CLIENT_SENTINEL &&
+        hasRemainingAlternativeAfter &&
+        getActiveKeyModelCooldown(k, model)
+      ) {
+        return false;
+      }
       const keyDiscovered = discoveredByKey.get(k);
       if (keyDiscovered && keyDiscovered.length > 0 && !keyDiscovered.includes(model)) {
         return false;
@@ -1028,6 +1091,12 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         const data = safeParseJson<T>(rawText);
         if (isRealKey) {
           clearKeyCooldown(currentKey);
+          clearKeyModelCooldown(currentKey, model);
+        }
+        if (attemptTrace.length > 0 && params.onModelFailures) {
+          params.onModelFailures(
+            attemptTrace.map((t) => ({ model: t.model, kind: t.kind }))
+          );
         }
         const usedLabel = thinkingConfig
           ? thinkingLevel
@@ -3182,6 +3251,10 @@ export async function parseExamWithGemini(params: {
   parseMode?: ExamParseMode;
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
+  preferredModel?: string;
+  avoidModels?: string[];
+  skipAutoDiscovery?: boolean;
+  onModelFailures?: (failures: Array<{ model: string; kind: string }>) => void;
 }): Promise<ParsedExamData> {
   const parseMode: ExamParseMode =
     params.parseMode === 'extract_and_solve' ? 'extract_and_solve' : 'extract_with_answers';
@@ -3297,6 +3370,11 @@ Nhiệm vụ của bạn:
     temperature: 0.05,
     firstChunkTimeoutMs: Math.min(routing.firstChunkTimeoutMs, 16_000),
     totalBudgetMs: pass1BudgetMs,
+    overloadRetryDelayMs: isLiteralFileAnswerMode ? 600 : undefined,
+    preferredModel: params.preferredModel,
+    avoidModels: params.avoidModels,
+    skipAutoDiscovery: params.skipAutoDiscovery,
+    onModelFailures: params.onModelFailures,
   });
 
   // Ghi nhận các câu bị khuyết đáp án ở Chế độ 1 (trước khi normalizeParsedExam ép 'MISSING' -> 'A')
@@ -3494,7 +3572,7 @@ Nhiệm vụ của bạn:
 
   // Bước 2a: Nếu đề có hình vẽ tay (figure_handwritten === true), dựng lại sang SVG chuẩn SGK trước trong ngân sách còn lại của route (< 60s Vercel)
   const remainingForHandwrittenMs = routeDeadlineAt - Date.now();
-  if (remainingForHandwrittenMs >= 8_000) {
+  if (documentSourceHint !== 'printed' && remainingForHandwrittenMs >= 8_000) {
     finalExam = await reconstructHandwrittenFiguresInExamWithGemini({
       exam: finalExam,
       sourceParts: params.parts,

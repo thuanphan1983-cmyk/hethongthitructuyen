@@ -257,7 +257,7 @@ export function refineFigureBboxOnRgba(
   }
 
   // Pha 2: Quét vùng halo xung quanh hộp AI trong ranh giới an toàn [limitYmin..limitYmax, limitXmin..limitXmax]
-  const halo = 46; // 4.6% mỗi chiều để cứu trọn chú giải biểu đồ, mũi tên, nhãn đỉnh, ±∞ bị cắt hụt nhẹ mà không vượt hành lang text
+  const halo = 64; // 6.4% mỗi chiều để cứu trọn chú giải biểu đồ, mũi tên, nhãn đỉnh, ±∞ bị cắt hụt nhẹ mà không vượt hành lang text
   const scanYmin = Math.max(limitYmin, ymin - halo);
   const scanXmin = Math.max(limitXmin, xmin - halo);
   const scanYmax = Math.min(limitYmax, ymax + halo);
@@ -410,10 +410,10 @@ export function refineFigureBboxOnRgba(
     }
   }
 
-  // Giữ toàn bộ thành phần chạm vùng lõi + cứu các nhãn/đỉnh/mũi tên nhỏ tách rời nhẹ ngay sát mép (<= rescueGapPx)
-  const rescueGapPx = Math.max(14, Math.round(Math.min(pageW, pageH) * 0.018));
-  const maxRescueLabelW = Math.min(scanW * 0.28, Math.round(78 * scaleFactor));
-  const maxRescueLabelH = Math.min(scanH * 0.24, Math.round(56 * scaleFactor));
+  // Giữ toàn bộ thành phần chạm vùng lõi + cứu các nhãn/đỉnh/mũi tên/chú giải tách rời nhẹ sát mép (scale chuẩn 300 DPI)
+  const rescueGapPx = Math.max(16, Math.round(Math.min(pageW, pageH) * 0.028));
+  const maxRescueLabelW = Math.max(180, Math.round(scanW * 0.45));
+  const maxRescueLabelH = Math.max(120, Math.round(scanH * 0.35));
 
   let inkLeft = scanW;
   let inkRight = -1;
@@ -647,9 +647,14 @@ export function cleanEdgeArtifactsOnRgba(
   }
 
   // Xác định các thành phần cấu thành hình vẽ chính (khung bảng, trục tọa độ, đồ thị, hình khối...)
+  // Lưu ý: đường kẻ phân cách mảnh 1–4px nằm sát rìa ngoài không được xếp vào main để tránh tự bảo vệ ở Bước 4
   const minMainPixels = Math.max(85, Math.round(totalPixels * 0.0022));
   const minMainSpanW = width * 0.16;
   const minMainSpanH = height * 0.16;
+  const preScaleFactor = Math.max(1, Math.min(2.6, Math.max(width, height) / 420));
+  const thinDividerWidthLimit = Math.max(3, Math.round(3.5 * preScaleFactor));
+  const outerDividerBandX = Math.max(8, Math.round(Math.min(width * 0.045, 18 * preScaleFactor)));
+  const outerDividerBandY = Math.max(8, Math.round(Math.min(height * 0.045, 18 * preScaleFactor)));
 
   let mainCount = 0;
   let largestComp = components[0];
@@ -659,10 +664,18 @@ export function cleanEdgeArtifactsOnRgba(
     }
     const bw = c.maxX - c.minX + 1;
     const bh = c.maxY - c.minY + 1;
+    const isOuterThinVertDivider =
+      bw <= thinDividerWidthLimit &&
+      bh >= height * 0.35 &&
+      (c.maxX <= outerDividerBandX || c.minX >= width - 1 - outerDividerBandX);
+    const isOuterThinHorizDivider =
+      bh <= thinDividerWidthLimit &&
+      bw >= width * 0.35 &&
+      (c.maxY <= outerDividerBandY || c.minY >= height - 1 - outerDividerBandY);
     if (
-      c.pixelCount >= minMainPixels ||
-      bw >= minMainSpanW ||
-      bh >= minMainSpanH
+      !isOuterThinVertDivider &&
+      !isOuterThinHorizDivider &&
+      (c.pixelCount >= minMainPixels || bw >= minMainSpanW || bh >= minMainSpanH)
     ) {
       c.isMain = true;
       mainCount += 1;
@@ -855,6 +868,27 @@ export function cleanEdgeArtifactsOnRgba(
 
   checkVerticalWrapColumn(leftStripCandidates, true);
   checkVerticalWrapColumn(rightStripCandidates, false);
+
+  // 4. Xóa các vạch kẻ mảnh 1–4px trơ trọi sát hẳn lề ngoài (đường phân cách trang/cột tách biệt hoàn toàn hình chính)
+  const lineGutterPx = Math.max(12, Math.round(14 * scaleFactor));
+  for (const c of components) {
+    if (c.isMain) continue;
+    const bw = c.maxX - c.minX + 1;
+    const bh = c.maxY - c.minY + 1;
+    const isVertDivider =
+      bw <= thinDividerWidthLimit &&
+      bh >= height * 0.35 &&
+      (c.maxX <= outerDividerBandX || c.minX >= width - 1 - outerDividerBandX);
+    const isHorizDivider =
+      bh <= thinDividerWidthLimit &&
+      bw >= width * 0.35 &&
+      (c.maxY <= outerDividerBandY || c.minY >= height - 1 - outerDividerBandY);
+    if (!isVertDivider && !isHorizDivider) continue;
+    const dist = distanceToMaskWithinRadius(c, isMainMask, width, height, lineGutterPx + 2);
+    if (dist > lineGutterPx) {
+      toErase.add(c.id);
+    }
+  }
 
   let removedPixels = 0;
   for (const c of components) {
@@ -1098,36 +1132,42 @@ export function detectGraphicRegionInCorridorOnRgba(
 
   if (realGraphics.length === 0) return null;
 
-  // Chọn khối đồ họa chính lớn nhất trong hành lang và mở rộng ôm kèm các chú giải / nhãn sát bên
+  // Chọn khối đồ họa chính lớn nhất trong hành lang và mở rộng ôm kèm các khối phụ / chú giải sát bên (theo khoảng hở biên thực tế)
   const primary = realGraphics[0];
   let outY0 = primary.y0;
   let outX0 = primary.x0;
   let outY1 = primary.y1;
   let outX1 = primary.x1;
 
-  for (const g of realGraphics.slice(1)) {
-    if (Math.abs(g.y0 - primary.y0) <= 65 && Math.abs(g.x0 - primary.x0) <= 320) {
-      outY0 = Math.min(outY0, g.y0);
-      outX0 = Math.min(outX0, g.x0);
-      outY1 = Math.max(outY1, g.y1);
-      outX1 = Math.max(outX1, g.x1);
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const g of realGraphics.slice(1)) {
+      const dx = g.x1 < outX0 ? outX0 - g.x1 : g.x0 > outX1 ? g.x0 - outX1 : 0;
+      const dy = g.y1 < outY0 ? outY0 - g.y1 : g.y0 > outY1 ? g.y0 - outY1 : 0;
+      if (dx <= 190 && dy <= 95) {
+        outY0 = Math.min(outY0, g.y0);
+        outX0 = Math.min(outX0, g.x0);
+        outY1 = Math.max(outY1, g.y1);
+        outX1 = Math.max(outX1, g.x1);
+      }
     }
   }
 
-  // Quét thêm nhãn nhỏ (chú giải hình tròn, số % trên biểu đồ...) trong phạm vi lân cận của hình
-  for (const c of clusters) {
-    if (c.count < 2) continue;
-    const x0 = ((sx + c.minGx * step) / pageW) * 1000;
-    const x1 = ((sx + c.maxGx * step) / pageW) * 1000;
-    const y0 = ((sy + c.minGy * step) / pageH) * 1000;
-    const y1 = ((sy + c.maxGy * step) / pageH) * 1000;
-    const dx = x1 < outX0 ? outX0 - x1 : x0 > outX1 ? x0 - outX1 : 0;
-    const dy = y1 < outY0 ? outY0 - y1 : y0 > outY1 ? y0 - outY1 : 0;
-    if (dy <= 55 && dx <= 160 && y1 - y0 <= 60) {
-      outY0 = Math.min(outY0, y0);
-      outX0 = Math.min(outX0, x0);
-      outY1 = Math.max(outY1, y1);
-      outX1 = Math.max(outX1, x1);
+  // Quét thêm nhãn nhỏ (chú giải hình tròn, số % trên biểu đồ...) trong phạm vi lân cận của hình (2 vòng lan truyền ôm hết nhãn bên cạnh)
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const c of clusters) {
+      if (c.count < 2) continue;
+      const x0 = ((sx + c.minGx * step) / pageW) * 1000;
+      const x1 = ((sx + c.maxGx * step) / pageW) * 1000;
+      const y0 = ((sy + c.minGy * step) / pageH) * 1000;
+      const y1 = ((sy + c.maxGy * step) / pageH) * 1000;
+      const dx = x1 < outX0 ? outX0 - x1 : x0 > outX1 ? x0 - outX1 : 0;
+      const dy = y1 < outY0 ? outY0 - y1 : y0 > outY1 ? y0 - outY1 : 0;
+      if (dy <= 65 && dx <= 190 && y1 - y0 <= 90) {
+        outY0 = Math.min(outY0, y0);
+        outX0 = Math.min(outX0, x0);
+        outY1 = Math.max(outY1, y1);
+        outX1 = Math.max(outX1, x1);
+      }
     }
   }
 
@@ -1234,6 +1274,44 @@ export function refineOrRecoverFigureBboxOnCanvas(
     } else if (trappedOnProseLine && rawH <= 55) {
       // Hộp chỉ cắt đúng 1 dòng chữ và phía dưới hành lang không có đồ họa -> hủy bỏ ảnh rác
       return null;
+    }
+  } else if (corridorContext?.stemBottomY != null || corridorContext?.nextBarrierTopY != null) {
+    // Mở rộng khéo léo trong đúng hành lang câu hiện tại khi model yếu (như Flash-Lite) cắt hụt một phần biểu đồ hoặc chú giải bên cạnh
+    const corTop =
+      corridorContext?.stemBottomY != null
+        ? Math.max(0, corridorContext.stemBottomY + 2)
+        : Math.max(0, Math.min(rY0, rY1) - 80);
+    const corBot =
+      corridorContext?.nextBarrierTopY != null && corridorContext.nextBarrierTopY > corTop + 40
+        ? corridorContext.nextBarrierTopY - 2
+        : Math.min(1000, Math.max(rY0, rY1) + 120);
+    const corGraphic = detectGraphicRegionInCorridorOnRgba(
+      imgData.data,
+      pageW,
+      pageH,
+      [corTop, 40, corBot, 960],
+      peerBboxes,
+      textBarriers
+    );
+    if (corGraphic) {
+      const cMinY = Math.min(rY0, rY1);
+      const cMaxY = Math.max(rY0, rY1);
+      const cMinX = Math.min(rX0, rX1);
+      const cMaxX = Math.max(rX0, rX1);
+      const gXOv = Math.min(cMaxX, corGraphic[3]) - Math.max(cMinX, corGraphic[1]);
+      const gYOv = Math.min(cMaxY, corGraphic[2]) - Math.max(cMinY, corGraphic[0]);
+      const xGap = cMaxX < corGraphic[1] ? corGraphic[1] - cMaxX : cMinX > corGraphic[3] ? cMinX - corGraphic[3] : 0;
+      const yGap = cMaxY < corGraphic[0] ? corGraphic[0] - cMaxY : cMinY > corGraphic[2] ? cMinY - corGraphic[2] : 0;
+      if ((gXOv > 20 || xGap <= 150) && (gYOv > 20 || yGap <= 95)) {
+        const uY0 = Math.max(corTop, Math.min(cMinY, corGraphic[0]));
+        const uX0 = Math.max(30, Math.min(cMinX, corGraphic[1]));
+        const uY1 = Math.min(corBot, Math.max(cMaxY, corGraphic[2]));
+        const uX1 = Math.min(970, Math.max(cMaxX, corGraphic[3]));
+        // Tránh phình vô lý sang cột khác (> 760/1000 chiều rộng nếu hộp gốc hẹp < 360)
+        if (!(uX1 - uX0 > 740 && cMaxX - cMinX < 360)) {
+          candidate = [uY0, uX0, uY1, uX1];
+        }
+      }
     }
   }
 

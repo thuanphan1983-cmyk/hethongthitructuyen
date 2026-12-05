@@ -106,6 +106,30 @@ export async function POST(request: NextRequest) {
         ? String(formData.get('knownExamLabels')).trim().slice(0, 600)
         : '';
     const isAnswerSectionPage = formData.get('isAnswerSectionPage') === 'true';
+    const preferredModelRaw =
+      typeof formData.get('preferredModel') === 'string'
+        ? String(formData.get('preferredModel')).trim().slice(0, 80)
+        : '';
+    const avoidModelsRaw = formData.get('avoidModels');
+    let avoidModels: string[] = [];
+    if (typeof avoidModelsRaw === 'string' && avoidModelsRaw.trim()) {
+      try {
+        const parsed = JSON.parse(avoidModelsRaw);
+        if (Array.isArray(parsed)) {
+          avoidModels = parsed
+            .map((m) => String(m || '').trim())
+            .filter(Boolean)
+            .slice(0, 12);
+        }
+      } catch {
+        avoidModels = avoidModelsRaw
+          .split(',')
+          .map((m) => m.trim())
+          .filter(Boolean)
+          .slice(0, 12);
+      }
+    }
+    const skipModelDiscovery = formData.get('skipModelDiscovery') === 'true';
     const rawManifest = formData.get('manifest');
     let manifestItems: UploadManifestEntry[] = [];
     if (typeof rawManifest === 'string' && rawManifest.trim()) {
@@ -439,6 +463,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const modelFailureKinds = new Map<string, string>();
     const rawParsedExam = await parseExamWithGemini({
       parts,
       fallbackTitle: titleHint,
@@ -449,6 +474,16 @@ export async function POST(request: NextRequest) {
       parseMode,
       documentSourceHint,
       skipMissingSolve,
+      preferredModel: preferredModelRaw || undefined,
+      avoidModels,
+      skipAutoDiscovery: skipModelDiscovery,
+      onModelFailures: (failures) => {
+        for (const f of failures) {
+          if (f?.model) {
+            modelFailureKinds.set(f.model, f.kind || 'rate_limit');
+          }
+        }
+      },
     });
 
     const parsedExam = await attachDocxEmbeddedFigures(
@@ -457,11 +492,21 @@ export async function POST(request: NextRequest) {
       titleHint
     );
 
+    const usedModel = rawParsedExam.model_used || 'gemini-2.5-flash';
+    const rateLimitedModels = Array.from(modelFailureKinds.keys()).filter(
+      (m) => m && m !== usedModel
+    );
+    const rateLimitedModelDetails = Array.from(modelFailureKinds.entries())
+      .filter(([m]) => m && m !== usedModel)
+      .map(([model, kind]) => ({ model, kind }));
+
     return NextResponse.json({
       success: true,
       exam: parsedExam,
       parseMode,
-      modelUsed: parsedExam.model_used || 'gemini-2.5-flash',
+      modelUsed: usedModel,
+      ...(rateLimitedModels.length > 0 ? { rateLimitedModels } : {}),
+      ...(rateLimitedModelDetails.length > 0 ? { rateLimitedModelDetails } : {}),
       skippedDeepSolve: Boolean(parsedExam.skipped_deep_solve),
       processedFiles,
       ...(warnings.length > 0 ? { warnings } : {}),
