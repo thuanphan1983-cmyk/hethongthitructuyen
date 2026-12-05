@@ -3327,9 +3327,9 @@ export async function parseExamWithGemini(params: {
         useDeepReasoning: false,
         reasons: [] as string[],
         modelChain: GEMINI_CONVERT_MODEL_CHAIN,
-        firstChunkTimeoutMs: documentSourceHint === 'handwritten' ? 11_000 : 7_000,
-        attemptTimeoutMs: documentSourceHint === 'handwritten' ? 15_000 : 11_000,
-        totalBudgetMs: documentSourceHint === 'handwritten' ? 32_000 : 24_000,
+        firstChunkTimeoutMs: documentSourceHint === 'handwritten' ? 16_000 : 8_500,
+        attemptTimeoutMs: documentSourceHint === 'handwritten' ? 22_000 : 11_500,
+        totalBudgetMs: documentSourceHint === 'handwritten' ? 35_000 : 24_000,
       }
     : {
         ...detectSmartDifficultyRouting({
