@@ -987,8 +987,11 @@ export async function runQueuedExamFilesParse(params: {
       if (Array.isArray(payload.rateLimitedModelDetails)) {
         for (const item of payload.rateLimitedModelDetails) {
           if (!item?.model) continue;
-          const isDailyOrZero = item.kind === 'daily_quota' || item.kind === 'zero_limit';
-          const ttl = isDailyOrZero ? 600_000 : 45_000;
+          const isLongCooldown =
+            item.kind === 'daily_quota' ||
+            item.kind === 'zero_limit' ||
+            item.kind === 'not_found';
+          const ttl = isLongCooldown ? 600_000 : 45_000;
           modelCooldownUntil.set(item.model, { until: now + ttl, reason: item.kind });
           hitLimiter = true;
         }

@@ -110,10 +110,11 @@ export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-3.1-flash-lite',
 ] as const;
 
-// Chuỗi Model tinh gọn chuyên dùng cho Chuyển PDF / Ảnh sang Word: chỉ dùng đúng cặp gemini-2.5-flash & dự phòng gemini-2.5-flash-lite
+// Chuỗi Model tinh gọn chuyên dùng cho Chuyển PDF / Ảnh sang Word: ưu tiên gemini-2.5-flash -> gemini-2.5-flash-lite (chỉ mở gemini-flash-lite-latest làm chốt an toàn cuối khi key mới trả 404 không hỗ trợ 2.5)
 export const GEMINI_CONVERT_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-flash-lite-latest',
 ] as const;
 
 export const GEMINI_MATRIX_MODEL_CHAIN = [
