@@ -162,6 +162,10 @@ export interface MultipleChoiceQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  /** Nhãn đề trong file nhiều đề (VD "ĐỀ SỐ 3"); rỗng nếu file chỉ có 1 đề. */
+  exam_label?: string;
+  /** Tiêu đề đầy đủ của đề chứa câu này (file nhiều đề). */
+  exam_title?: string;
   /** Hình vẽ tay đã được AI nhận diện (true = đã/đang dựng lại thành hình chuẩn SGK; ảnh gốc giữ ở figure_original_url). */
   figure_handwritten?: boolean;
   /** Ảnh cắt từ nét vẽ tay gốc (chỉ để đối chiếu / chuyển sang dùng ảnh gốc khi xem trước). */
@@ -193,6 +197,10 @@ export interface TrueFalseQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  /** Nhãn đề trong file nhiều đề (VD "ĐỀ SỐ 3"); rỗng nếu file chỉ có 1 đề. */
+  exam_label?: string;
+  /** Tiêu đề đầy đủ của đề chứa câu này (file nhiều đề). */
+  exam_title?: string;
   /** Hình vẽ tay đã được AI nhận diện (true = đã/đang dựng lại thành hình chuẩn SGK; ảnh gốc giữ ở figure_original_url). */
   figure_handwritten?: boolean;
   /** Ảnh cắt từ nét vẽ tay gốc (chỉ để đối chiếu / chuyển sang dùng ảnh gốc khi xem trước). */
@@ -223,6 +231,10 @@ export interface ShortAnswerQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  /** Nhãn đề trong file nhiều đề (VD "ĐỀ SỐ 3"); rỗng nếu file chỉ có 1 đề. */
+  exam_label?: string;
+  /** Tiêu đề đầy đủ của đề chứa câu này (file nhiều đề). */
+  exam_title?: string;
   /** Hình vẽ tay đã được AI nhận diện (true = đã/đang dựng lại thành hình chuẩn SGK; ảnh gốc giữ ở figure_original_url). */
   figure_handwritten?: boolean;
   /** Ảnh cắt từ nét vẽ tay gốc (chỉ để đối chiếu / chuyển sang dùng ảnh gốc khi xem trước). */
@@ -254,6 +266,10 @@ export interface EssayQuestionInput {
   source_image_ref?: string;
   figure_page?: number;
   figure_bbox?: number[];
+  /** Nhãn đề trong file nhiều đề (VD "ĐỀ SỐ 3"); rỗng nếu file chỉ có 1 đề. */
+  exam_label?: string;
+  /** Tiêu đề đầy đủ của đề chứa câu này (file nhiều đề). */
+  exam_title?: string;
   /** Hình vẽ tay đã được AI nhận diện (true = đã/đang dựng lại thành hình chuẩn SGK; ảnh gốc giữ ở figure_original_url). */
   figure_handwritten?: boolean;
   /** Ảnh cắt từ nét vẽ tay gốc (chỉ để đối chiếu / chuyển sang dùng ảnh gốc khi xem trước). */

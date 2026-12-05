@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertCircle,
@@ -21,6 +21,7 @@ import { ExamUploadDropzone } from '@/components/ExamUploadDropzone';
 import { ExportWordButton } from '@/components/ExportWordButton';
 import { useSupabase } from '@/components/SupabaseProvider';
 import { saveExamWithQuestions } from '@/lib/db';
+import { splitExamByLabel, summarizeExamGroups } from '@/lib/examGroups';
 import {
   runQueuedExamFilesParse,
   type ExamFileParseProgress,
@@ -87,10 +88,16 @@ export default function ConvertToWordPage() {
 
   const [saving, setSaving] = useState(false);
   const [savedExamId, setSavedExamId] = useState<string | null>(null);
+  const [savedExamIds, setSavedExamIds] = useState<string[]>([]);
   const [saveMessage, setSaveMessage] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  const examGroups = useMemo(
+    () => (convertedExam ? summarizeExamGroups(convertedExam) : []),
+    [convertedExam]
+  );
 
   const handleConvert = async () => {
     if (queuedFiles.length === 0) {
@@ -119,6 +126,7 @@ export default function ConvertToWordPage() {
     setSourcePages([]);
     setSaveMessage(null);
     setSavedExamId(null);
+    setSavedExamIds([]);
 
     try {
       const result = await runQueuedExamFilesParse({
@@ -179,17 +187,43 @@ export default function ConvertToWordPage() {
           `${convertedExam.title} ${convertedExam.description}`
         ),
       };
-      const { examId, questionCount } = await saveExamWithQuestions(db, {
-        editingExamId: savedExamId,
-        examData: normalizedExam,
-        sourceFilename:
-          summary?.processedFiles?.[0] || queuedFiles[0]?.name || 'pdf-image-to-word',
-      });
-      setSavedExamId(examId);
-      setSaveMessage({
-        type: 'success',
-        text: `Đã lưu "${convertedExam.title}" (${questionCount} câu) vào Kho đề thi.`,
-      });
+      const splitExams = splitExamByLabel(normalizedExam);
+      const sourceFilename =
+        summary?.processedFiles?.[0] || queuedFiles[0]?.name || 'pdf-image-to-word';
+
+      if (splitExams.length <= 1) {
+        const singleExam = splitExams[0] || normalizedExam;
+        const { examId, questionCount } = await saveExamWithQuestions(db, {
+          editingExamId: savedExamId,
+          examData: singleExam,
+          sourceFilename,
+        });
+        setSavedExamId(examId);
+        setSavedExamIds([examId]);
+        setSaveMessage({
+          type: 'success',
+          text: `Đã lưu "${singleExam.title}" (${questionCount} câu) vào Kho đề thi.`,
+        });
+      } else {
+        const nextIds: string[] = [];
+        let totalQuestionsSaved = 0;
+        for (let idx = 0; idx < splitExams.length; idx += 1) {
+          const subExam = splitExams[idx];
+          const { examId, questionCount } = await saveExamWithQuestions(db, {
+            editingExamId: savedExamIds[idx] || null,
+            examData: subExam,
+            sourceFilename: `${sourceFilename} [${subExam.title}]`,
+          });
+          nextIds.push(examId);
+          totalQuestionsSaved += questionCount;
+        }
+        setSavedExamId(nextIds[0] || null);
+        setSavedExamIds(nextIds);
+        setSaveMessage({
+          type: 'success',
+          text: `Đã tách và lưu ${splitExams.length} đề độc lập (tổng ${totalQuestionsSaved} câu) vào Kho đề thi.`,
+        });
+      }
     } catch (err) {
       setSaveMessage({
         type: 'error',
@@ -483,7 +517,13 @@ export default function ConvertToWordPage() {
                           converting ? 'text-blue-900' : 'text-emerald-900'
                         }`}
                       >
-                        Đã trích xuất <strong>{summary.totalCount} câu / mục</strong> từ{' '}
+                        Đã trích xuất{' '}
+                        {examGroups.length >= 2 && (
+                          <>
+                            <strong>{examGroups.length} đề độc lập</strong> ·{' '}
+                          </>
+                        )}
+                        <strong>{summary.totalCount} câu / mục</strong> từ{' '}
                         <strong>{summary.processedFiles.join(', ')}</strong> (model{' '}
                         <code className="font-mono font-semibold">{summary.modelUsed}</code>)
                         {summary.printedOriginalFigureCount > 0 && (
@@ -501,6 +541,27 @@ export default function ConvertToWordPage() {
                         )}
                         .
                       </p>
+                    )}
+                    {examGroups.length >= 2 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {examGroups.map((grp) => {
+                          const grpTotal =
+                            grp.counts.multiple_choice +
+                            grp.counts.true_false +
+                            grp.counts.short_answer +
+                            grp.counts.essay;
+                          return (
+                            <span
+                              key={grp.key}
+                              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-800"
+                              title={grp.title}
+                            >
+                              <span>{grp.label}</span>
+                              <span className="text-indigo-500">({grpTotal} câu)</span>
+                            </span>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 </div>

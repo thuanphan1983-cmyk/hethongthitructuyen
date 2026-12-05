@@ -33,7 +33,7 @@ function isInkPixel(
   const maxC = Math.max(r, g, b);
   const minC = Math.min(r, g, b);
   const satDelta = maxC - minC;
-  return luma < 234 || satDelta > 20;
+  return luma < 240 || satDelta > 16;
 }
 
 export interface RefinedBboxResult {
@@ -86,6 +86,12 @@ export function refineFigureBboxOnRgba(
     return clampDefault();
   }
 
+  // Giới hạn cứng (hành lang giữa các dòng văn bản & các hình khác cùng trang)
+  let limitYmin = 0;
+  let limitYmax = 1000;
+  let limitXmin = 0;
+  let limitXmax = 1000;
+
   // Pha 1a: Nếu AI khoanh hơi lẹm vào (hoặc cắt ngang qua) dòng chữ "Câu k:", đáp án A/B/C/D hoặc đoạn văn câu lân cận ở mép hộp, gọt gọn biên trước
   const activeBarriers = (textBarriers || []).filter(
     (b) => b && Array.isArray(b.bbox) && b.bbox.length === 4 && (b.isStrictQuestionOrOption || b.isProseBoundary)
@@ -106,11 +112,12 @@ export function refineFigureBboxOnRgba(
     if (
       hasHorizOverlap &&
       by1 > ymin - 4 &&
-      by1 <= ymin + Math.min(95, curH * 0.28) &&
+      by1 <= ymin + Math.min(220, curH * 0.5) &&
       by1 - by0 <= 60 &&
-      ymax - (by1 + 2) >= 48
+      ymax - (by1 + 2) >= 40
     ) {
       ymin = Math.max(ymin, by1 + 2);
+      limitYmin = Math.max(limitYmin, Math.ceil(by1) + 1);
     }
   }
 
@@ -123,15 +130,16 @@ export function refineFigureBboxOnRgba(
     if (
       hasHorizOverlap &&
       by0 < ymax + 4 &&
-      by0 >= ymax - Math.min(95, curH * 0.28) &&
+      by0 >= ymax - Math.min(220, curH * 0.5) &&
       by1 - by0 <= 60 &&
-      by0 - 2 - ymin >= 48
+      by0 - 2 - ymin >= 40
     ) {
       ymax = Math.min(ymax, by0 - 2);
+      limitYmax = Math.min(limitYmax, Math.floor(by0) - 1);
     }
   }
 
-  // Gọt biên trái / phải (Wrap Text hoặc cột bên cạnh)
+  // Gọt biên trái / phải (Wrap Text hoặc cột bên cạnh) và khóa chặt ranh giới
   for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => a.bx1 - b.bx1)) {
     const curH = ymax - ymin;
     const curW = xmax - xmin;
@@ -140,10 +148,12 @@ export function refineFigureBboxOnRgba(
     if (
       hasVertOverlap &&
       bx1 > xmin - 4 &&
-      bx1 <= xmin + Math.min(95, curW * 0.28) &&
+      bx1 <= xmin + Math.min(180, curW * 0.42) &&
+      by1 - by0 <= 55 &&
       xmax - (bx1 + 2) >= 48
     ) {
       xmin = Math.max(xmin, bx1 + 2);
+      limitXmin = Math.max(limitXmin, Math.ceil(bx1) + 1);
     }
   }
   for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => b.bx0 - a.bx0)) {
@@ -154,18 +164,16 @@ export function refineFigureBboxOnRgba(
     if (
       hasVertOverlap &&
       bx0 < xmax + 4 &&
-      bx0 >= xmax - Math.min(95, curW * 0.28) &&
+      bx0 >= xmax - Math.min(180, curW * 0.42) &&
+      by1 - by0 <= 55 &&
       bx0 - 2 - xmin >= 48
     ) {
       xmax = Math.min(xmax, bx0 - 2);
+      limitXmax = Math.min(limitXmax, Math.floor(bx0) - 1);
     }
   }
 
   // Pha 1b: Giới hạn cứng theo các hình khác cùng trang và các dòng văn bản đề bài bên ngoài
-  let limitYmin = 0;
-  let limitYmax = 1000;
-  let limitXmin = 0;
-  let limitXmax = 1000;
 
   for (const peer of peerBboxes) {
     const [py0, px0, py1, px1] = peer;
@@ -434,7 +442,8 @@ export function refineFigureBboxOnRgba(
   const absBottom = keptAny ? scanSy + inkBottom : coreEy;
 
   // Thêm vùng đệm trắng cân đối quanh biên nét mực thật, nhưng tuyệt đối tôn trọng ranh giới đề/hình khác
-  const padPx = Math.max(12, Math.round(Math.min(pageW, pageH) * 0.009));
+  // Đệm trắng an toàn nhỏ 6–10px (thực tế 8–10px) quanh biên nét mực thật, tuyệt đối không vượt hành lang văn bản
+  const padPx = Math.max(8, Math.min(10, Math.round(Math.min(pageW, pageH) * 0.004)));
   const minBoundSx = Math.floor((limitXmin / 1000) * pageW);
   const minBoundSy = Math.floor((limitYmin / 1000) * pageH);
   const maxBoundEx = Math.min(pageW, Math.ceil((limitXmax / 1000) * pageW));
@@ -831,7 +840,7 @@ export function cleanEdgeArtifactsOnRgba(
     }
   }
 
-  const trimPad = Math.max(10, Math.round(10 * scaleFactor));
+  const trimPad = Math.max(6, Math.min(10, Math.round(6 * scaleFactor)));
   let trimmedBox = { sx: 0, sy: 0, sw: width, sh: height };
   if (remMaxX > remMinX && remMaxY > remMinY) {
     const sx = Math.max(0, remMinX - trimPad);

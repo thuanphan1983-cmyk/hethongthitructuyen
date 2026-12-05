@@ -1556,6 +1556,16 @@ const FIGURE_SCHEMA_FIELDS: Record<string, Schema> = {
     description:
       'Đặt true CHỈ KHI hình minh họa của câu hỏi này là HÌNH VẼ TAY (nét bút mực, bút chì, bút stylus, phấn bảng run/nguệch ngoạc trên giấy viết tay hoặc phác tay vào đề) để hệ thống dựng lại thành hình chuẩn SGK. BẮT BUỘC đặt false nếu hình minh họa là hình in máy tính / đồ thị / bảng vẽ bằng phần mềm (Word, GeoGebra, TikZ...) trong đề in PDF hoặc ảnh đề in.',
   },
+  exam_label: {
+    type: Type.STRING,
+    description:
+      'CHỈ DÙNG khi tài liệu chứa NHIỀU ĐỀ liên tiếp (ĐỀ SỐ 1, ĐỀ SỐ 2..., Mã đề...): nhãn ngắn của đề chứa câu này, đúng như in trong file (VD "ĐỀ SỐ 3"). Điền cho MỌI câu. Để rỗng "" nếu file chỉ có 1 đề.',
+  },
+  exam_title: {
+    type: Type.STRING,
+    description:
+      'CHỈ DÙNG khi tài liệu có nhiều đề: tiêu đề đầy đủ của đề chứa câu này (VD "ĐỀ SỐ 3 - ĐỀ ÔN TẬP KIỂM TRA HỌC KÌ I"). Để rỗng nếu file chỉ có 1 đề.',
+  },
 };
 
 function buildExamSchema(includeFigures: boolean): Schema {
@@ -1574,6 +1584,8 @@ function buildExamSchema(includeFigures: boolean): Schema {
           'figure_page',
           'figure_bbox',
           'figure_handwritten',
+          'exam_label',
+          'exam_title',
           ...after,
         ]
       : [...before, 'shared_passage_id', 'shared_passage_title', 'shared_passage', ...after];
@@ -1885,6 +1897,8 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'figure_page',
           'figure_bbox',
           'figure_handwritten',
+          'exam_label',
+          'exam_title',
           'options',
           'answer_source',
           'correct_answer',
@@ -1954,6 +1968,8 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'figure_page',
           'figure_bbox',
           'figure_handwritten',
+          'exam_label',
+          'exam_title',
           'statements',
           'answer_source',
           'step_by_step_solution',
@@ -2014,6 +2030,8 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'figure_page',
           'figure_bbox',
           'figure_handwritten',
+          'exam_label',
+          'exam_title',
           'answer_source',
           'correct_answer',
           'accepted_variants',
@@ -2069,6 +2087,8 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
           'figure_page',
           'figure_bbox',
           'figure_handwritten',
+          'exam_label',
+          'exam_title',
           'answer_source',
           'solution',
           'rubric',
@@ -2689,6 +2709,8 @@ export function normalizeParsedExam(
       source_image_ref?: unknown;
       figure_page?: unknown;
       figure_bbox?: unknown;
+      exam_label?: unknown;
+      exam_title?: unknown;
     },
     cleanedPrompt: string,
     fallbackContext?: {
@@ -2712,6 +2734,8 @@ export function normalizeParsedExam(
       Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.trunc(parsedPage) : undefined;
     const rawBbox = normalizeBboxArray(q.figure_bbox);
     const figure_handwritten = Boolean(q.figure_handwritten);
+    const exam_label = normalizeOptionalString(q.exam_label)?.slice(0, 80);
+    const exam_title = normalizeOptionalString(q.exam_title)?.slice(0, 200);
 
     // Đề in sẵn PDF/ảnh/Word (có rawBbox hoặc source_image_ref và figure_handwritten=false):
     // giữ nguyên 100% ảnh gốc từ tài liệu, tuyệt đối không ghi đè bằng hình AI.
@@ -2779,6 +2803,8 @@ export function normalizeParsedExam(
         ...(source_image_ref ? { source_image_ref } : {}),
         ...(figure_page && figure_bbox ? { figure_page } : {}),
         ...(figure_bbox ? { figure_bbox } : {}),
+        ...(exam_label ? { exam_label } : {}),
+        ...(exam_title ? { exam_title } : {}),
       },
     };
   };
@@ -3206,7 +3232,8 @@ export async function parseExamWithGemini(params: {
    - Mọi ký hiệu giới hạn trong câu hỏi và lời giải BẮT BUỘC viết dưới dạng \`\\\\lim\\\\limits_{x \\\\to ...}\` (ví dụ: \`\\\\lim\\\\limits_{x \\\\to -3} f(x)\`, \`\\\\lim\\\\limits_{n \\\\to +\\\\infty} u_n\`), tuyệt đối KHÔNG viết \`\\\\lim_{...}\`; tổng xích-ma viết \`\\\\sum\\\\limits_{...}^{...}\`.
    - Giữ nguyên toàn bộ 4 phương án A, B, C, D, 4 ý Đúng/Sai a, b, c, d và mọi bảng số liệu từ file gốc.${subjectSpecificParseNote}
    - TUYỆT ĐỐI KHÔNG tự ý sửa số liệu, KHÔNG thay đổi cách diễn đạt, KHÔNG viết lại đề và KHÔNG cắt bớt dữ kiện của đề gốc.
-   - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về [].`;
+   - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về [].
+   - TÀI LIỆU NHIỀU ĐỀ (BẮT BUỘC TÁCH ĐÚNG RANH GIỚI TỪNG ĐỀ): Nếu file chứa nhiều đề/phiếu liên tiếp (ĐỀ SỐ 1, ĐỀ SỐ 2, ..., ĐỀ SỐ 10 hoặc có Mã đề), thì với MỌI câu hãy điền \`exam_label\` (nhãn ngắn đúng như file, VD "ĐỀ SỐ 3") và \`exam_title\` (tiêu đề đầy đủ của đề đó). \`question_number\` GIỮ ĐÚNG SỐ CÂU IN TRONG TỪNG ĐỀ: mỗi đề đánh số lại từ 1 trong từng phần (Phần II: Câu 1 → Câu 4 của MỖI đề), TUYỆT ĐỐI KHÔNG đánh số nối tiếp xuyên nhiều đề (không được ra Câu 1 → Câu 120). Câu thuộc đề nào thì mang nhãn của đề đó theo đúng thứ tự xuất hiện; nếu trang bắt đầu giữa một đề (không thấy tiêu đề) hãy dùng "NHÃN ĐỀ ĐANG DỞ" được cung cấp. Trang bìa/mục lục/tiêu đề tổng của cả bộ KHÔNG phải là câu hỏi. Nếu file chỉ có đúng 1 đề thì để \`exam_label\` và \`exam_title\` rỗng.`;
 
   const sourceTypeRule =
     documentSourceHint === 'printed'

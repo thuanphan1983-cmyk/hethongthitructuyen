@@ -4,6 +4,7 @@ import {
   Document,
   ImageRun,
   LineRuleType,
+  PageBreak,
   Packer,
   Paragraph,
   Table,
@@ -37,6 +38,7 @@ import {
   normalizeExamSubject,
 } from './subjects';
 import type { ParsedExamData } from './types';
+import { splitExamByLabel } from './examGroups';
 
 export type DocxExportMode = 'full' | 'exam_only' | 'answers_only';
 type DocxFigureDisplayKind = SvgFigureKind | 'raster';
@@ -1371,19 +1373,11 @@ export function buildSafeDocxFilename(title: string, mode: DocxExportMode): stri
  * Xuất toàn bộ đề thi (`ParsedExamData`) ra file Word `.docx` chuẩn in ấn A4 (Times New Roman 12pt),
  * tự động chuyển đổi công thức Toán LaTeX sang Word Equation (OMML) và nhúng trực tiếp hình minh họa + bảng số liệu.
  */
-export async function generateExamDocxBuffer(
+function buildSingleExamDocxChildren(
   exam: ParsedExamData,
-  mode: DocxExportMode = 'full'
-): Promise<Buffer> {
-  const imageSources = collectQuestionImageSources(exam, mode);
-  const imageCache = new Map<string, LoadedDocxImage | null>();
-  await Promise.all(
-    Array.from(imageSources).map(async (src) => {
-      const loaded = await loadImageFromSource(src);
-      imageCache.set(src, loaded);
-    })
-  );
-
+  mode: DocxExportMode,
+  imageCache: Map<string, LoadedDocxImage | null>
+): Array<Paragraph | Table> {
   const totalQuestions =
     exam.multiple_choice.length +
     exam.true_false.length +
@@ -1685,6 +1679,37 @@ export async function generateExamDocxBuffer(
       ...buildAnswersAndSolutionsChildren(exam, imageCache, mode === 'full')
     );
   }
+
+  return docChildren;
+}
+
+/**
+ * Xuất file Word. Nếu tài liệu chứa nhiều đề (câu có `exam_label` khác nhau), mỗi đề được xuất độc lập
+ * với tiêu đề riêng, đánh số câu riêng theo từng phần và ngắt trang rõ ràng giữa các đề.
+ */
+export async function generateExamDocxBuffer(
+  exam: ParsedExamData,
+  mode: DocxExportMode = 'full'
+): Promise<Buffer> {
+  const groups = splitExamByLabel(exam);
+
+  const imageSources = new Set<string>();
+  groups.forEach((g) => collectQuestionImageSources(g, mode).forEach((s) => imageSources.add(s)));
+  const imageCache = new Map<string, LoadedDocxImage | null>();
+  await Promise.all(
+    Array.from(imageSources).map(async (src) => {
+      const loaded = await loadImageFromSource(src);
+      imageCache.set(src, loaded);
+    })
+  );
+
+  const docChildren: Array<Paragraph | Table> = [];
+  groups.forEach((group, idx) => {
+    if (idx > 0) {
+      docChildren.push(new Paragraph({ children: [new PageBreak()] }));
+    }
+    docChildren.push(...buildSingleExamDocxChildren(group, mode, imageCache));
+  });
 
   const marginTwips = convertMillimetersToTwip(MARGIN_MM);
 

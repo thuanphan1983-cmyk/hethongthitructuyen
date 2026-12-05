@@ -10,6 +10,7 @@ import {
   type RenderedExamPage,
 } from '@/lib/pdfClient';
 import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
+import { normalizeExamLabelKey } from '@/lib/examGroups';
 import type { DocumentSourceHint, ExamParseMode, ParsedExamData } from '@/lib/types';
 
 export interface QueuedExamFile {
@@ -197,13 +198,200 @@ function mergeExamPartItems<T extends ChunkQuestionBase>(
   return ordered.map((item, idx) => ({ ...item, question_number: idx + 1 }));
 }
 
-function mergeParsedExamChunks(
+const PART_KEYS = ['multiple_choice', 'true_false', 'short_answer', 'essay'] as const;
+
+interface ExamLabelState {
+  lastKey: string;
+  lastTitle: string;
+  lastLabel: string;
+  lastNumByPart: Record<string, number>;
+  seenKeys: string[];
+  autoCounter: number;
+}
+
+export function createExamLabelState(): ExamLabelState {
+  return {
+    lastKey: '',
+    lastTitle: '',
+    lastLabel: '',
+    lastNumByPart: {},
+    seenKeys: [],
+    autoCounter: 1,
+  };
+}
+
+/**
+ * Gán nhãn đề cho từng câu của 1 lượt trang theo đúng thứ tự tài liệu:
+ * - Ưu tiên `exam_label` AI trả về (đã chuẩn hóa).
+ * - Dự phòng từ lớp văn bản PDF (`pageHeadings` phát hiện "ĐỀ SỐ k") và phát hiện quay vòng số câu (Câu 1..2 sau Câu >= 3)
+ *   TRƯỚC KHI kế thừa nhãn đề đang dở.
+ * - Khi trang vừa kết thúc đề cũ (phần cuối) vừa mở đề mới (Phần I có nhãn mới), không gắn nhầm đề mới cho câu cuối đề cũ.
+ */
+export function assignExamLabelsToChunk(
+  exam: ParsedExamData,
+  state: ExamLabelState,
+  pageHeadings: Array<{ label: string; y: number }> = []
+): ParsedExamData {
+  const prevKeyBeforeChunk = state.lastKey;
+  const prevLabelBeforeChunk = state.lastLabel;
+  const prevTitleBeforeChunk = state.lastTitle;
+  const next: ParsedExamData = { ...exam };
+
+  const sortedHeadings = [...(pageHeadings || [])].sort((a, b) => a.y - b.y);
+  const topHeading = sortedHeadings.find((h) => h.y <= 260);
+  const midHeading = sortedHeadings.find((h) => h.y > 260);
+
+  // Kiểm tra xem trong lượt này AI đã tự trả về nhãn mới nào chưa
+  let chunkHasAnyExplicitLabel = false;
+  let newKeyInEarlyPart = '';
+  for (let pIdx = 0; pIdx < PART_KEYS.length; pIdx += 1) {
+    const part = PART_KEYS[pIdx];
+    const arr = (exam[part] || []) as Array<{ exam_label?: string }>;
+    for (const q of arr) {
+      const k = normalizeExamLabelKey(q.exam_label);
+      if (k) {
+        chunkHasAnyExplicitLabel = true;
+        if (k !== prevKeyBeforeChunk && pIdx <= 1 && !newKeyInEarlyPart) {
+          newKeyInEarlyPart = k;
+        }
+      }
+    }
+  }
+
+  // Nếu đầu trang có tiêu đề "ĐỀ SỐ k" rõ ràng nhưng AI quên gắn nhãn -> kích hoạt đề mới theo tiêu đề trang
+  if (!chunkHasAnyExplicitLabel && topHeading) {
+    const hKey = normalizeExamLabelKey(topHeading.label);
+    if (hKey && hKey !== state.lastKey) {
+      state.lastKey = hKey;
+      state.lastLabel = topHeading.label.trim();
+      state.lastTitle = topHeading.label.trim();
+      state.lastNumByPart = {};
+    }
+  }
+
+  let maxSeenIdxInChunk = -1;
+
+  for (let pIdx = 0; pIdx < PART_KEYS.length; pIdx += 1) {
+    const part = PART_KEYS[pIdx];
+    const list = (exam[part] || []) as Array<{
+      question_number: number;
+      exam_label?: string;
+      exam_title?: string;
+      figure_bbox?: number[];
+    }>;
+
+    next[part] = list.map((q) => {
+      const num = Number(q.question_number) || 0;
+      const aiKey = normalizeExamLabelKey(q.exam_label);
+      let key = aiKey;
+      let label = q.exam_label?.trim() || '';
+      let title = q.exam_title?.trim() || '';
+
+      if (aiKey) {
+        if (aiKey !== state.lastKey) {
+          state.lastNumByPart = {};
+        }
+        state.lastKey = aiKey;
+        if (label) state.lastLabel = label;
+        if (title) state.lastTitle = title;
+      } else {
+        // 1. Nếu câu khuyết nhãn nhưng nằm phía trên tiêu đề đề mới giữa trang (hoặc thuộc phần sau khi Phần I mở đề mới), giữ thuộc đề cũ
+        const sitsAboveMidHeading =
+          Boolean(prevKeyBeforeChunk && midHeading) &&
+          Array.isArray(q.figure_bbox) &&
+          q.figure_bbox.length === 4 &&
+          q.figure_bbox[0] < midHeading!.y;
+        const leftoverTailOfPrevExam =
+          Boolean(prevKeyBeforeChunk && newKeyInEarlyPart) && pIdx >= 2;
+
+        if (sitsAboveMidHeading || leftoverTailOfPrevExam) {
+          key = prevKeyBeforeChunk;
+          label = prevLabelBeforeChunk || prevKeyBeforeChunk;
+          title = prevTitleBeforeChunk;
+        } else {
+          // 2. Nếu câu nằm hẳn dưới tiêu đề đề mới giữa trang HOẶC số câu quay vòng về 1..2 sau Câu >= 3 -> bắt đầu đề mới (chạy TRƯỚC khi kế thừa lastKey!)
+          const midHeadingKey = midHeading ? normalizeExamLabelKey(midHeading.label) : '';
+          const sitsBelowNewMidHeading =
+            Boolean(midHeading && midHeadingKey && midHeadingKey !== state.lastKey) &&
+            Array.isArray(q.figure_bbox) &&
+            q.figure_bbox.length === 4 &&
+            q.figure_bbox[0] >= midHeading!.y;
+          const lastNum = state.lastNumByPart[part] || 0;
+          if (
+            sitsBelowNewMidHeading ||
+            (lastNum >= 3 && num > 0 && num < lastNum && num <= 2)
+          ) {
+            const candidateHeading = sitsBelowNewMidHeading
+              ? midHeading
+              : midHeading || topHeading;
+            const headingKey = candidateHeading ? normalizeExamLabelKey(candidateHeading.label) : '';
+            if (headingKey && headingKey !== state.lastKey) {
+              key = headingKey;
+              label = candidateHeading!.label.trim();
+              title = candidateHeading!.label.trim();
+            } else {
+              state.autoCounter += 1;
+              key = `ĐỀ ${state.autoCounter}`;
+              label = `ĐỀ SỐ ${state.autoCounter}`;
+              title = '';
+            }
+            state.lastKey = key;
+            state.lastLabel = label;
+            state.lastTitle = title;
+            state.lastNumByPart = {};
+          } else if (state.lastKey) {
+            key = state.lastKey;
+            label = state.lastLabel || state.lastKey;
+            title = state.lastTitle;
+          }
+        }
+      }
+
+      if (key && !state.seenKeys.includes(key)) state.seenKeys.push(key);
+      if (key) maxSeenIdxInChunk = Math.max(maxSeenIdxInChunk, state.seenKeys.indexOf(key));
+      if (num > 0) state.lastNumByPart[part] = num;
+
+      return key
+        ? ({
+            ...q,
+            exam_label: label || key,
+            ...(title ? { exam_title: title } : {}),
+          } as typeof q)
+        : q;
+    }) as never;
+  }
+
+  // Đề đang dở sau lượt này = đề xuất hiện muộn nhất theo thứ tự tài liệu trong lượt
+  if (maxSeenIdxInChunk >= 0) {
+    state.lastKey = state.seenKeys[maxSeenIdxInChunk];
+  }
+  return next;
+}
+
+export function mergeParsedExamChunks(
   chunks: ParsedExamData[],
   fallbackSubject: string,
   allowSameNumberDedup: boolean
 ): ParsedExamData {
   const first = chunks[0];
-  return {
+  const keyOf = (q: { exam_label?: string }) => normalizeExamLabelKey(q.exam_label);
+
+  const order: string[] = [];
+  const displayLabels = new Map<string, string>();
+  const titles = new Map<string, string>();
+  for (const chunk of chunks) {
+    for (const part of PART_KEYS) {
+      for (const q of (chunk[part] || []) as Array<{ exam_label?: string; exam_title?: string }>) {
+        const k = keyOf(q);
+        if (!k) continue;
+        if (!order.includes(k)) order.push(k);
+        if (!displayLabels.has(k) && q.exam_label) displayLabels.set(k, q.exam_label.trim());
+        if (!titles.has(k) && q.exam_title?.trim()) titles.set(k, q.exam_title.trim());
+      }
+    }
+  }
+
+  const base = {
     title: first.title || 'Đề thi',
     description: first.description || '',
     subject: first.subject || fallbackSubject,
@@ -212,6 +400,42 @@ function mergeParsedExamChunks(
       Array.from(new Set(chunks.map((c) => c.model_used).filter(Boolean))).join(' / ') ||
       'gemini-2.5-flash',
     skipped_deep_solve: chunks.every((c) => c.skipped_deep_solve !== false),
+  };
+
+  // Tài liệu có từ 2 đề trở lên: gộp RIÊNG từng đề (không dồn câu của các đề vào cùng một dãy số)
+  if (order.length >= 2) {
+    const result: ParsedExamData = {
+      ...base,
+      multiple_choice: [],
+      true_false: [],
+      short_answer: [],
+      essay: [],
+    };
+    // Câu chưa gắn nhãn (đề đầu tiên khi AI bỏ sót) thuộc đề đầu tiên
+    const firstKey = order[0];
+    for (const k of order) {
+      for (const part of PART_KEYS) {
+        const lists = chunks.map((c) =>
+          ((c[part] || []) as Array<{
+            question_number: number;
+            answer_source?: string;
+            prompt: string;
+            exam_label?: string;
+          }>).filter((q) => (keyOf(q) || firstKey) === k)
+        );
+        const merged = mergeExamPartItems(lists, true).map((q) => ({
+          ...q,
+          exam_label: displayLabels.get(k) || k,
+          ...(titles.get(k) ? { exam_title: titles.get(k) } : {}),
+        }));
+        (result[part] as unknown as typeof merged).push(...merged);
+      }
+    }
+    return result;
+  }
+
+  return {
+    ...base,
     multiple_choice: mergeExamPartItems(
       chunks.map((c) => c.multiple_choice || []),
       allowSameNumberDedup
@@ -445,6 +669,16 @@ export async function runQueuedExamFilesParse(params: {
           })`;
 
     const trailingAnswerKeyHint = trailingHints.join('\n\n').slice(0, 3200);
+    const examLabelState = createExamLabelState();
+
+    const buildExamHeadingHints = (pages: RenderedExamPage[]): string =>
+      pages
+        .flatMap((p) =>
+          (p.examHeadings || []).map(
+            (h) => `- Trang ${p.pageNumber}: "${h.label}" (y≈${h.y}/1000)`
+          )
+        )
+        .join('\n');
 
     const sendSliceParseRequest = async (opts: {
       slicePages: RenderedExamPage[];
@@ -464,6 +698,13 @@ export async function runQueuedExamFilesParse(params: {
         formData.append('manifest', JSON.stringify(opts.sliceManifest));
         if (opts.chunkLabel) {
           formData.append('chunkLabel', opts.chunkLabel);
+        }
+        if (examLabelState.lastLabel) {
+          formData.append('examContextLabel', examLabelState.lastLabel);
+        }
+        const headingHints = buildExamHeadingHints(opts.slicePages);
+        if (headingHints) {
+          formData.append('examHeadingHints', headingHints);
         }
         if (trailingAnswerKeyHint && parseMode === 'extract_with_answers') {
           formData.append('trailingAnswerKeyText', trailingAnswerKeyHint);
@@ -626,7 +867,7 @@ export async function runQueuedExamFilesParse(params: {
         sliceManifest: docxManifest,
         sliceDocxFiles: docxFiles,
       });
-      chunkPayloads.push({ payload: docxPayload, exam: docxPayload.exam! });
+      chunkPayloads.push({ payload: docxPayload, exam: assignExamLabelsToChunk(docxPayload.exam!, examLabelState) });
       emitPartialSnapshot();
     }
 
@@ -736,7 +977,14 @@ export async function runQueuedExamFilesParse(params: {
             if (shouldFreeCanvasPerChunk) {
               releaseRenderedPageMemory(singlePage);
             }
-            chunkPayloads.push({ payload: subPayload, exam: croppedSub });
+            chunkPayloads.push({
+              payload: subPayload,
+              exam: assignExamLabelsToChunk(
+                croppedSub,
+                examLabelState,
+                singlePage.examHeadings || []
+              ),
+            });
             emitPartialSnapshot();
             if (subIdx + 1 < slicePages.length) {
               await new Promise((r) => setTimeout(r, 420));
@@ -770,7 +1018,14 @@ export async function runQueuedExamFilesParse(params: {
           if (shouldFreeCanvasPerChunk) {
             slicePages.forEach(releaseRenderedPageMemory);
           }
-          chunkPayloads.push({ payload, exam: croppedExam });
+          chunkPayloads.push({
+            payload,
+            exam: assignExamLabelsToChunk(
+              croppedExam,
+              examLabelState,
+              slicePages.flatMap((p) => p.examHeadings || [])
+            ),
+          });
           emitPartialSnapshot();
         } catch (sliceErr) {
           const errMsg = sliceErr instanceof Error ? sliceErr.message : '';
@@ -801,7 +1056,14 @@ export async function runQueuedExamFilesParse(params: {
               if (shouldFreeCanvasPerChunk) {
                 releaseRenderedPageMemory(singlePage);
               }
-              chunkPayloads.push({ payload: singlePayload, exam: croppedSingle });
+              chunkPayloads.push({
+                payload: singlePayload,
+                exam: assignExamLabelsToChunk(
+                  croppedSingle,
+                  examLabelState,
+                  singlePage.examHeadings || []
+                ),
+              });
               emitPartialSnapshot();
             }
             return;

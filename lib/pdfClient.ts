@@ -16,8 +16,31 @@ export interface RenderedExamPage {
   extractedText?: string;
   hasTextLayer?: boolean;
   textLines?: FigureTextLineBarrier[];
+  /** Tiêu đề từng đề (ĐỀ SỐ k / Mã đề) phát hiện từ lớp văn bản PDF; y là vị trí dọc thang 0..1000. */
+  examHeadings?: Array<{ label: string; y: number }>;
   sourceName?: string;
   loadHiResCanvas?: () => Promise<HTMLCanvasElement>;
+}
+
+const EXAM_HEADING_RE =
+  /^(?:ĐỀ|ĐỀ\s*THI|MÃ\s*ĐỀ|ĐỀ\s*KIỂM\s*TRA|PHIẾU)\s*(?:SỐ|SO|NO\.?|:|-)?\s*[:\-]?\s*(\d{1,3}|[IVX]{1,5})\b/i;
+
+/**
+ * Nhận diện dòng tiêu đề từng đề (ĐỀ SỐ 1, ĐỀ 02, MÃ ĐỀ 101...) từ các dòng văn bản thực tế của trang PDF.
+ * Chỉ nhận dòng ngắn (≤ 70 ký tự) bắt đầu bằng tiêu đề đề kèm số để không nhầm với câu hỏi.
+ */
+export function detectExamHeadingsFromTextLines(
+  lines: FigureTextLineBarrier[] | undefined
+): Array<{ label: string; y: number }> {
+  const out: Array<{ label: string; y: number }> = [];
+  for (const line of lines || []) {
+    const text = (line.text || '').replace(/\s+/g, ' ').trim();
+    if (!text || text.length > 70) continue;
+    const m = text.match(EXAM_HEADING_RE);
+    if (!m) continue;
+    out.push({ label: text.slice(0, 60), y: Math.round(line.bbox[0]) });
+  }
+  return out.sort((a, b) => a.y - b.y);
 }
 
 /**
@@ -136,7 +159,10 @@ async function encodeCanvasForUpload(
   return new File([blob], filename, { type: 'image/jpeg' });
 }
 
-function classifyPdfTextLineBarrier(rawText: string): {
+export function classifyPdfTextLineBarrier(
+  rawText: string,
+  posHint?: { ymin: number; ymax: number }
+): {
   isProseBoundary: boolean;
   isStrictQuestionOrOption: boolean;
 } {
@@ -148,11 +174,21 @@ function classifyPdfTextLineBarrier(rawText: string): {
     /^(?:Câu|Bài|Phần|Mục|Ví\s*dụ|Lời\s*giải|Hướng\s*dẫn|Đáp\s*án|Chứng\s*minh)\s*\d*\s*(?:[:.]|\(|$)/i.test(
       text
     ) ||
-    /^[A-D]\s*\.\s+\S/.test(text) ||
-    /^[a-d]\s*\)\s+\S/.test(text) ||
+    /^[A-D]\s*\.\s*(?:\S|$)/.test(text) ||
+    /^[a-d]\s*\)\s*(?:\S|$)/.test(text) ||
     /(?:^|\s)[A-D]\s*\.\s+\S.*?\s+[B-D]\s*\.\s+\S/.test(text);
+
+  const isTrailingStemPhrase =
+    (alphaWords >= 3 && noSpaceLen >= 9) ||
+    (alphaWords >= 2 && /[?:.!]$/.test(text));
+
+  const isRunningHeaderFooter =
+    Boolean(posHint && (posHint.ymin <= 48 || posHint.ymax >= 948)) &&
+    (/(?:trang|page|bộ\s*\d+\s*đề|ôn\s*tập|kiểm\s*tra|học\s*k[ìi]|^\d{1,3}$)/i.test(text) ||
+      alphaWords >= 2);
+
   const isProseBoundary =
-    isStrictQuestionOrOption || (noSpaceLen >= 16 && alphaWords >= 3);
+    isStrictQuestionOrOption || isTrailingStemPhrase || isRunningHeaderFooter;
   return { isProseBoundary, isStrictQuestionOrOption };
 }
 
@@ -222,7 +258,7 @@ async function extractOrderedPdfPageTextAndLines(
         const xmin = Math.max(0, Math.min(1000, Math.round(Math.min(...seg.map((s) => s.xmin)))));
         const ymax = Math.max(0, Math.min(1000, Math.round(Math.max(...seg.map((s) => s.ymax)))));
         const xmax = Math.max(0, Math.min(1000, Math.round(Math.max(...seg.map((s) => s.xmax)))));
-        const flags = classifyPdfTextLineBarrier(segText);
+        const flags = classifyPdfTextLineBarrier(segText, { ymin, ymax });
         if (xmax > xmin && ymax > ymin) {
           textLines.push({
             text: segText,
@@ -289,6 +325,27 @@ async function extractOrderedPdfPageTextAndLines(
     }
 
     flushRowSpans();
+
+    // Pha mở rộng bao dọc cho tử/mẫu số hoặc số mũ nằm sát các dòng văn bản đề bài/đáp án
+    for (const prose of textLines) {
+      if (!prose.isProseBoundary && !prose.isStrictQuestionOrOption) continue;
+      for (const frag of textLines) {
+        if (frag === prose || frag.isProseBoundary || frag.isStrictQuestionOrOption) continue;
+        if (frag.text.replace(/\s+/g, '').length > 10) continue;
+        const horizOverlap =
+          frag.bbox[3] >= prose.bbox[1] - 12 && frag.bbox[1] <= prose.bbox[3] + 12;
+        const nearBaselineY =
+          frag.bbox[2] >= prose.bbox[0] - 11 && frag.bbox[0] <= prose.bbox[2] + 11;
+        if (horizOverlap && nearBaselineY) {
+          prose.bbox = [
+            Math.min(prose.bbox[0], frag.bbox[0]),
+            prose.bbox[1],
+            Math.max(prose.bbox[2], frag.bbox[2]),
+            prose.bbox[3],
+          ];
+        }
+      }
+    }
 
     return {
       text: lines.filter(Boolean).join('\n').trim(),
@@ -369,9 +426,10 @@ async function renderSinglePdfPageToCanvasAndData(params: {
       params.cachedText ?? (await extractOrderedPdfPageTextAndLines(page, baseViewport));
     const hasTextLayer = textInfo.text.replace(/\s+/g, '').length >= 40;
 
-    // Giữ Canvas gốc độ phân giải cao (tới ~2400px ngang) để khi cắt hình đồ thị/BBT sắc nét không vỡ nét
-    const maxDimSafe = 2800;
-    const rawScale = Math.max(2.5, Math.min(3.6, 2400 / Math.max(1, baseViewport.width)));
+    // Render chuẩn ~250–300 DPI (A4 595x842pt -> ~2480x3508px) để cắt hình gốc sắc nét tuyệt đối
+    const maxDimSafe = 3510;
+    const minScaleFor200Dpi = 200 / 72;
+    const rawScale = Math.max(minScaleFor200Dpi, Math.min(4.17, 2480 / Math.max(1, baseViewport.width)));
     const hiResScale = Math.min(
       rawScale,
       maxDimSafe / Math.max(1, baseViewport.width),
@@ -408,6 +466,7 @@ async function renderSinglePdfPageToCanvasAndData(params: {
       extractedText: textInfo.text,
       hasTextLayer,
       textLines: textInfo.textLines,
+      examHeadings: detectExamHeadingsFromTextLines(textInfo.textLines),
       sourceName: params.sourceName,
       ...(params.lazyCanvasFactory ? { loadHiResCanvas: params.lazyCanvasFactory } : {}),
     };
@@ -757,6 +816,63 @@ export async function uploadOrInlineCroppedFile(file: File): Promise<string> {
   return blobToDataUrl(file);
 }
 
+function normalizeAnchorText(s: string | undefined): string {
+  return (s || '')
+    .replace(/\$\$?/g, ' ')
+    .replace(/\\[a-zA-Z]+/g, ' ')
+    .replace(/[{}()[\].,;:!?'"`]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function enrichTextBarriersForQuestion(
+  textLines: FigureTextLineBarrier[] | undefined,
+  qContext: {
+    prompt?: string;
+    firstOptionText?: string;
+    nextPrompt?: string;
+  }
+): FigureTextLineBarrier[] {
+  const base = textLines || [];
+  if (base.length === 0) return base;
+
+  const normStem = normalizeAnchorText(qContext.prompt);
+  const normStemTail = normStem.slice(-80);
+  const normFirstOpt = normalizeAnchorText(qContext.firstOptionText).slice(0, 70);
+  const normNextHead = normalizeAnchorText(qContext.nextPrompt).slice(0, 80);
+
+  return base.map((line) => {
+    if (line.isProseBoundary && line.isStrictQuestionOrOption) return line;
+    const normLine = normalizeAnchorText(line.text);
+    const words = normLine.split(' ').filter((w) => w.length >= 2);
+    if (normLine.length < 6 && words.length < 2) return line;
+
+    const twoWordNeedle = words.length >= 2 ? words.slice(0, 2).join(' ') : normLine;
+    const matchesStemTail =
+      Boolean(normStemTail) &&
+      (normStemTail.includes(normLine) ||
+        (words.length >= 2 && normStemTail.includes(twoWordNeedle)));
+    const matchesFirstOpt =
+      Boolean(normFirstOpt) &&
+      (normFirstOpt.includes(normLine) ||
+        (words.length >= 2 && normFirstOpt.includes(twoWordNeedle)));
+    const matchesNextHead =
+      Boolean(normNextHead) &&
+      (normNextHead.includes(normLine) ||
+        (words.length >= 2 && normNextHead.includes(twoWordNeedle)));
+
+    if (matchesStemTail || matchesFirstOpt || matchesNextHead) {
+      return {
+        ...line,
+        isProseBoundary: true,
+        ...(matchesFirstOpt || matchesNextHead ? { isStrictQuestionOrOption: true } : {}),
+      };
+    }
+    return line;
+  });
+}
+
 /**
  * Tự động cắt toàn bộ hình minh họa theo tọa độ Gemini trả về từ ảnh trang PDF/Ảnh gốc độ phân giải cao.
  */
@@ -770,6 +886,8 @@ export async function attachCroppedFiguresFromPages(
   type CropTarget = {
     question_number?: number;
     prompt?: string;
+    options?: Array<{ label?: string; text?: string }>;
+    statements?: Array<{ label?: string; text?: string }>;
     figure_url?: string;
     figure_svg?: string;
     figure_handwritten?: boolean;
@@ -787,12 +905,20 @@ export async function attachCroppedFiguresFromPages(
     q.figure_bbox.length === 4 &&
     (q.figure_handwritten ? !q.figure_original_url && !q.figure_url : !q.figure_url);
 
-  const targets: CropTarget[] = [
+  const orderedAll: CropTarget[] = [
     ...exam.multiple_choice,
     ...exam.true_false,
     ...exam.short_answer,
     ...exam.essay,
-  ].filter(needsCrop);
+  ];
+  const nextPromptMap = new Map<CropTarget, string>();
+  for (let i = 0; i < orderedAll.length; i += 1) {
+    if (i + 1 < orderedAll.length) {
+      nextPromptMap.set(orderedAll[i], orderedAll[i + 1]?.prompt || '');
+    }
+  }
+
+  const targets: CropTarget[] = orderedAll.filter(needsCrop);
 
   if (targets.length === 0) return exam;
 
@@ -847,11 +973,19 @@ export async function attachCroppedFiguresFromPages(
       .filter((entry) => entry.ref !== (q as CropTarget))
       .map((entry) => entry.box);
 
+    const firstOpt =
+      q.options?.[0]?.text || q.statements?.[0]?.text || '';
+    const enrichedBarriers = enrichTextBarriersForQuestion(pageObj.textLines, {
+      prompt: q.prompt,
+      firstOptionText: firstOpt,
+      nextPrompt: nextPromptMap.get(q),
+    });
+
     const refinedBbox = refineFigureBboxOnCanvas(
       pageCanvas,
       rawNormalized,
       peersOnPage,
-      pageObj.textLines || []
+      enrichedBarriers
     );
 
     const croppedFile = await cropFigureFromCanvas(

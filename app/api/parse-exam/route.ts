@@ -93,6 +93,14 @@ export async function POST(request: NextRequest) {
       typeof formData.get('chunkLabel') === 'string'
         ? String(formData.get('chunkLabel')).trim()
         : '';
+    const examContextLabel =
+      typeof formData.get('examContextLabel') === 'string'
+        ? String(formData.get('examContextLabel')).trim().slice(0, 160)
+        : '';
+    const examHeadingHints =
+      typeof formData.get('examHeadingHints') === 'string'
+        ? String(formData.get('examHeadingHints')).trim().slice(0, 1200)
+        : '';
     const rawManifest = formData.get('manifest');
     let manifestItems: UploadManifestEntry[] = [];
     if (typeof rawManifest === 'string' && rawManifest.trim()) {
@@ -169,6 +177,21 @@ export async function POST(request: NextRequest) {
           ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ NHIỀU TỆP/ẢNH GỐC THEO ĐÚNG THỨ TỰ${chunkNote}] Xử lý tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Chỉ xuất các câu hỏi xuất hiện trong các trang được gửi ở lượt này, bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét kỹ bảng đáp án / hướng dẫn giải (kể cả trong mục tham chiếu trang cuối nếu được đính kèm) để khớp vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG giải lại câu đã có đáp án sẵn; chỉ đặt "missing" nếu hoàn toàn khuyết đáp án). Với đề in sẵn (PDF/ảnh in/Word): đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page + figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại hình chuẩn SGK (bảng số liệu trích Markdown với figure_page=0).`
           : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ TỪ NHIỀU TỆP/ẢNH THEO ĐÚNG THỨ TỰ${chunkNote}] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Chỉ xuất các câu hỏi xuất hiện trong các trang được gửi ở lượt này, bảo toàn nguyên văn đề bài & công thức LaTeX, tự giải chi tiết và kiểm chứng đáp án (lập Rubric Tự luận). Với đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại thành hình chuẩn SGK. Bảng số liệu trích Markdown, cấm tự vẽ SVG/ASCII trong lượt này.`,
       });
+
+      if (examContextLabel || examHeadingHints) {
+        parts.push({
+          text: [
+            examContextLabel
+              ? `[NHÃN ĐỀ ĐANG DỞ — đề cuối cùng của các trang đã xử lý trước đó là "${examContextLabel}". Các câu ở đầu trang này nếu chưa thấy tiêu đề đề mới thì vẫn thuộc đề này.]`
+              : '',
+            examHeadingHints
+              ? `[TIÊU ĐỀ TỪNG ĐỀ PHÁT HIỆN TỪ LỚP VĂN BẢN PDF — dùng để xác định ranh giới đề; y là vị trí dọc 0..1000 trên trang, câu nằm dưới tiêu đề nào (theo y) thì thuộc đề đó]:\n${examHeadingHints}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        });
+      }
 
       for (const item of manifestItems) {
         if (item.kind === 'docx') {
