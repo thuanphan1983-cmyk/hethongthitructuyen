@@ -9,12 +9,17 @@ import {
   type PdfStreamingDocumentHandle,
   type RenderedExamPage,
 } from '@/lib/pdfClient';
+import {
+  classifyPdfPageExtractionStrategy,
+  formatPdfFigureCandidatesHint,
+} from '@/lib/pdfDirectParser';
 import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
 import type { FigureTextLineBarrier } from '@/lib/figureCleanup';
 import {
   isAnswerSectionHeadingText,
   normalizeExamLabelKey,
 } from '@/lib/examGroups';
+import { normalizeExamSubject } from '@/lib/subjects';
 import type { DocumentSourceHint, ExamParseMode, ParsedExamData } from '@/lib/types';
 
 export interface QueuedExamFile {
@@ -34,6 +39,8 @@ export interface ExamFileParseSummary {
   handwrittenRebuiltCount: number;
   printedOriginalFigureCount: number;
   skippedDeepSolve: boolean;
+  directPagesCount?: number;
+  textOnlyPagesCount?: number;
   modelUsed: string;
   mode: ExamParseMode;
   processedFiles: string[];
@@ -676,6 +683,7 @@ interface ParseApiPayload {
   rateLimitedModels?: string[];
   rateLimitedModelDetails?: Array<{ model: string; kind: string }>;
   skippedDeepSolve?: boolean;
+  textOnlyPage?: boolean;
   processedFiles?: string[];
   warnings?: string[];
 }
@@ -717,6 +725,9 @@ function buildExamSummarySnapshot(params: {
     )
   );
 
+  const directPagesCount = chunkPayloads.filter((c) => c.payload.modelUsed === 'pdf-direct').length;
+  const textOnlyPagesCount = chunkPayloads.filter((c) => c.payload.textOnlyPage).length;
+
   return {
     fileCount,
     totalCount: allQs.length,
@@ -725,6 +736,8 @@ function buildExamSummarySnapshot(params: {
     skippedDeepSolve: chunkPayloads.every((c) =>
       Boolean(c.payload.skippedDeepSolve ?? c.exam.skipped_deep_solve)
     ),
+    ...(directPagesCount > 0 ? { directPagesCount } : {}),
+    ...(textOnlyPagesCount > 0 ? { textOnlyPagesCount } : {}),
     modelUsed: usedModels.join(' / ') || 'gemini-2.5-flash',
     mode: parseMode,
     processedFiles: processedNames,
@@ -1040,6 +1053,7 @@ export async function runQueuedExamFilesParse(params: {
       keyOffset?: number;
       contextLabelOverride?: string;
       requestTimeoutMs?: number;
+      textOnlyMode?: boolean;
     }): Promise<ParseApiPayload> => {
       const execFetch = async (attempt: number) => {
         const formData = new FormData();
@@ -1049,6 +1063,9 @@ export async function runQueuedExamFilesParse(params: {
         formData.append('documentSourceHint', documentSourceHint);
         if (skipMissingSolve) {
           formData.append('skipMissingSolve', 'true');
+        }
+        if (opts.textOnlyMode) {
+          formData.append('textOnlyMode', 'true');
         }
         const preferredModel = getEffectivePreferredModel();
         if (preferredModel) {
@@ -1091,9 +1108,15 @@ export async function runQueuedExamFilesParse(params: {
         }
 
         opts.slicePages.forEach((p) => {
-          if (p.uploadFile) {
+          if (opts.textOnlyMode) {
+            formData.append('pageTexts', p.extractedText || '');
+          } else if (p.uploadFile) {
             formData.append('pages', p.uploadFile);
             formData.append('pageTexts', p.extractedText || '');
+            formData.append(
+              'pageFigureHints',
+              formatPdfFigureCandidatesHint(p.operatorMeta?.detectedFigureBoxes)
+            );
           }
         });
         opts.sliceDocxFiles.forEach((docxFile) => {
@@ -1105,7 +1128,13 @@ export async function runQueuedExamFilesParse(params: {
 
         const timeoutMs =
           opts.requestTimeoutMs ??
-          (isFastConvertMode ? (attempt === 0 ? 12_500 : 15_000) : 45_000);
+          (isFastConvertMode
+            ? opts.textOnlyMode
+              ? 18_000
+              : attempt === 0
+              ? 24_000
+              : 28_000
+            : 45_000);
         const fetchAbortCtrl = new AbortController();
         const timeoutTimer = setTimeout(() => {
           fetchAbortCtrl.abort(
@@ -1376,7 +1405,7 @@ export async function runQueuedExamFilesParse(params: {
       }
     }
 
-    // Bước B: Render & chuyển đổi tuần tự từng 1–2 trang PDF/Ảnh -> cắt hình ngay -> giải phóng RAM ngay -> ghép nối liên tục
+    // Bước B: Ưu tiên kiểm tra & bóc tách trực tiếp trang PDF (0 gọi AI) -> trang cần AI chạy gọn từng trang / cụm nhỏ
     if (totalVisualPages > 0) {
       const modeDesc =
         parseMode === 'extract_with_answers'
@@ -1385,22 +1414,62 @@ export async function runQueuedExamFilesParse(params: {
             : 'bảo toàn nội dung & hình gốc'
           : 'tự giải chi tiết';
 
+      const resolvedSubjectForPdf = normalizeExamSubject(subject, summaryTitleName);
       const effectiveKeyCount = Math.max(1, Math.min(5, Math.floor(availableKeyCount || 1)));
       const parallelBatchSize =
         totalVisualPages > 1 && isFastConvertMode
           ? effectiveKeyCount >= 3
             ? 3
-            : 2
+            : effectiveKeyCount === 2
+            ? 2
+            : 1
           : 1;
 
-      const defaultChunkSize =
-        parallelBatchSize > 1 ||
-        totalVisualPages === 1 ||
-        totalVisualPages > 12 ||
-        parseMode === 'extract_and_solve' ||
-        documentSourceHint === 'handwritten'
-          ? 1
-          : 2;
+      // Luôn gửi 1 trang/request để giảm tối đa dung lượng ảnh gửi đi & tránh timeout trên mỗi lượt AI
+      const defaultChunkSize = 1;
+
+      type SlotInspectionEntry =
+        | {
+            mode: 'pdf_inspected';
+            page: RenderedExamPage;
+            strategyRes: ReturnType<typeof classifyPdfPageExtractionStrategy>;
+          }
+        | { mode: 'vision_required' };
+
+      const inspectedCache = new Map<number, SlotInspectionEntry>();
+
+      const inspectSlotEntry = async (slotIdx: number): Promise<SlotInspectionEntry> => {
+        const cached = inspectedCache.get(slotIdx);
+        if (cached) return cached;
+
+        const slot = visualSlots[slotIdx];
+        if (!slot || slot.kind !== 'pdf' || typeof slot.handle.inspectSinglePage !== 'function') {
+          const entry: SlotInspectionEntry = { mode: 'vision_required' };
+          inspectedCache.set(slotIdx, entry);
+          return entry;
+        }
+
+        const page = await slot.handle.inspectSinglePage(slot.localPage, slot.globalPage);
+        const strategyRes = classifyPdfPageExtractionStrategy({
+          pageNumber: page.pageNumber,
+          extractedText: page.extractedText || '',
+          hasTextLayer: Boolean(page.hasTextLayer),
+          textLines: page.textLines || [],
+          examHeadings: page.examHeadings || [],
+          isAnswerSectionPage: Boolean(page.isAnswerSectionPage),
+          operatorMeta: page.operatorMeta,
+          textQualityMeta: page.textQualityMeta,
+          parseMode,
+          documentSourceHint,
+          subject: resolvedSubjectForPdf,
+          skipMissingSolve,
+          hasTrailingAnswerKey: Boolean(trailingAnswerKeyHint),
+          fallbackTitle: summaryTitleName,
+        });
+        const entry: SlotInspectionEntry = { mode: 'pdf_inspected', page, strategyRes };
+        inspectedCache.set(slotIdx, entry);
+        return entry;
+      };
 
       const materializeSlicePages = async (
         sliceSlots: VisualSlot[],
@@ -1435,9 +1504,78 @@ export async function runQueuedExamFilesParse(params: {
         }
       };
 
+      const commitDirectPdfPage = async (
+        slotIdx: number,
+        page: RenderedExamPage,
+        strategyRes: ReturnType<typeof classifyPdfPageExtractionStrategy>
+      ): Promise<void> => {
+        pushRenderedSourcePages([page]);
+        const singleLabel = `Trang ${page.pageNumber}/${totalVisualPages}`;
+        const directMsg =
+          strategyRes.strategy === 'skip_empty_or_cover'
+            ? `${singleLabel}: bỏ qua trang trống / bìa (0 gọi AI)`
+            : strategyRes.strategy === 'direct_local_answer_key'
+            ? `${singleLabel}: bóc tách trực tiếp Bảng đáp án PDF (0 gọi AI)...`
+            : `${singleLabel}: bóc tách trực tiếp văn bản & hình PDF (0 gọi AI)...`;
+        onStatus?.(directMsg);
+
+        let directExam = strategyRes.directExam!;
+        const hasAnyFigureToCrop = [
+          ...directExam.multiple_choice,
+          ...directExam.true_false,
+          ...directExam.short_answer,
+          ...directExam.essay,
+        ].some((q) => Array.isArray(q.figure_bbox) && q.figure_bbox.length === 4);
+
+        if (hasAnyFigureToCrop) {
+          directExam = await attachCroppedFiguresFromPages(
+            directExam,
+            [page],
+            (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
+          );
+          if (shouldFreeCanvasPerChunk) {
+            releaseRenderedPageMemory(page);
+          }
+        }
+
+        const labeled =
+          strategyRes.strategy === 'skip_empty_or_cover'
+            ? directExam
+            : assignExamLabelsToChunk(
+                directExam,
+                examLabelState,
+                page.examHeadings || [],
+                {
+                  pageLines: page.textLines,
+                  isAnswerSectionPage: Boolean(page.isAnswerSectionPage),
+                }
+              );
+
+        chunkPayloads.push({
+          payload: {
+            modelUsed: 'pdf-direct',
+            skippedDeepSolve: true,
+            processedFiles: [page.sourceName || summaryTitleName],
+          },
+          exam: labeled,
+        });
+
+        onProgress?.({
+          currentPage: page.pageNumber,
+          totalPages: totalVisualPages,
+          percent: Math.min(
+            99,
+            Math.max(1, Math.round(((slotIdx + 1) / totalVisualPages) * 100))
+          ),
+          message: directMsg,
+        });
+        emitPartialSnapshot();
+      };
+
       const processSingleSlicePage = async (
         singlePage: RenderedExamPage,
-        slotIndex: number
+        slotIndex: number,
+        textOnlyMode = false
       ): Promise<ExamParseResumeCheckpoint | null> => {
         if (shouldPause?.()) {
           return buildPausedReturn({
@@ -1448,7 +1586,9 @@ export async function runQueuedExamFilesParse(params: {
         }
 
         const singleLabel = `Trang ${singlePage.pageNumber}/${totalVisualPages}`;
-        const subMsg = `Đang xử lý ${singleLabel} (${modeDesc} · ${getActiveModelStatusTag()})...`;
+        const subMsg = textOnlyMode
+          ? `Đang chuẩn hóa văn bản thuần ${singleLabel} (không gửi ảnh · ${getActiveModelStatusTag()})...`
+          : `Đang xử lý ${singleLabel} (${modeDesc} · ${getActiveModelStatusTag()})...`;
         onStatus?.(subMsg);
         onProgress?.({
           currentPage: singlePage.pageNumber,
@@ -1466,18 +1606,24 @@ export async function runQueuedExamFilesParse(params: {
             sliceManifest: buildRelativeSliceManifest([singlePage], summaryTitleName),
             sliceDocxFiles: [],
             chunkLabel: singleLabel,
+            textOnlyMode,
           });
+          if (textOnlyMode) {
+            subPayload.textOnlyPage = true;
+          }
           const shiftedSub = shiftSliceFigures(
             subPayload.exam!,
             singlePage.pageNumber - 1,
             1
           );
-          const croppedSub = await attachCroppedFiguresFromPages(
-            shiftedSub,
-            [singlePage],
-            (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
-          );
-          if (shouldFreeCanvasPerChunk) {
+          const croppedSub = textOnlyMode
+            ? shiftedSub
+            : await attachCroppedFiguresFromPages(
+                shiftedSub,
+                [singlePage],
+                (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
+              );
+          if (shouldFreeCanvasPerChunk && !textOnlyMode) {
             releaseRenderedPageMemory(singlePage);
           }
           chunkPayloads.push({
@@ -1495,7 +1641,7 @@ export async function runQueuedExamFilesParse(params: {
           emitPartialSnapshot();
           return null;
         } catch (err) {
-          if (shouldFreeCanvasPerChunk) {
+          if (shouldFreeCanvasPerChunk && !textOnlyMode) {
             releaseRenderedPageMemory(singlePage);
           }
           if (isQuotaOrRateLimitPauseError(err)) {
@@ -1658,7 +1804,8 @@ export async function runQueuedExamFilesParse(params: {
 
       const processParallelBatch = async (
         startIdx: number,
-        batchSlots: VisualSlot[]
+        batchSlots: VisualSlot[],
+        textOnlyFlags?: boolean[]
       ): Promise<ReturnType<typeof buildPausedReturn> | null> => {
         if (shouldPause?.()) {
           return buildPausedReturn({
@@ -1675,7 +1822,12 @@ export async function runQueuedExamFilesParse(params: {
             ? `Trang ${firstPageNum}–${lastPageNum}/${totalVisualPages}`
             : `Trang ${firstPageNum}/${totalVisualPages}`;
         const startPct = Math.min(99, Math.max(1, Math.round((startIdx / totalVisualPages) * 100)));
-        const readMsg = `Đang đọc ${batchLabel} (${batchSlots.length} trang/lượt · ${getActiveModelStatusTag()})...`;
+        const allTextOnly =
+          Boolean(textOnlyFlags?.length) && textOnlyFlags!.every(Boolean);
+
+        const readMsg = allTextOnly
+          ? `Đang chuẩn hóa văn bản ${batchLabel} (0 gửi ảnh · ${getActiveModelStatusTag()})...`
+          : `Đang đọc ${batchLabel} (${batchSlots.length} trang/lượt · ảnh nén gọn ~155 DPI · ${getActiveModelStatusTag()})...`;
         onStatus?.(readMsg);
         onProgress?.({
           currentPage: firstPageNum,
@@ -1684,7 +1836,21 @@ export async function runQueuedExamFilesParse(params: {
           message: readMsg,
         });
 
-        const batchPages = await materializeSlicePages(batchSlots, 'scan');
+        let batchPages: RenderedExamPage[];
+        if (allTextOnly) {
+          batchPages = [];
+          for (let k = 0; k < batchSlots.length; k += 1) {
+            const inspected = inspectedCache.get(startIdx + k);
+            if (inspected && inspected.mode === 'pdf_inspected') {
+              batchPages.push(inspected.page);
+            } else {
+              const mat = await materializeSlicePages([batchSlots[k]], 'scan');
+              if (mat[0]) batchPages.push(mat[0]);
+            }
+          }
+        } else {
+          batchPages = await materializeSlicePages(batchSlots, 'scan');
+        }
         pushRenderedSourcePages(batchPages);
 
         const expectedContextByPage: string[] = [];
@@ -1697,7 +1863,9 @@ export async function runQueuedExamFilesParse(params: {
           }
         }
 
-        const aiBatchMsg = `Đang xử lý song song ${batchLabel} (${modeDesc} · ${getActiveModelStatusTag()})...`;
+        const aiBatchMsg = allTextOnly
+          ? `Đang chuẩn hóa song song văn bản ${batchLabel} (${getActiveModelStatusTag()})...`
+          : `Đang xử lý song song ${batchLabel} (${modeDesc} · ${getActiveModelStatusTag()})...`;
         onStatus?.(aiBatchMsg);
 
         type PageWorkerOutcome =
@@ -1716,6 +1884,7 @@ export async function runQueuedExamFilesParse(params: {
         const outcomes: PageWorkerOutcome[] = await Promise.all(
           batchPages.map(async (page, idx): Promise<PageWorkerOutcome> => {
             const singleLabel = `Trang ${page.pageNumber}/${totalVisualPages}`;
+            const isTextOnly = Boolean(textOnlyFlags?.[idx]);
             try {
               const payload = await sendSliceParseRequest({
                 slicePages: [page],
@@ -1724,20 +1893,26 @@ export async function runQueuedExamFilesParse(params: {
                 chunkLabel: singleLabel,
                 keyOffset: idx,
                 contextLabelOverride: expectedContextByPage[idx],
-                requestTimeoutMs: 12_500,
+                textOnlyMode: isTextOnly,
+                requestTimeoutMs: isTextOnly ? 18_000 : 25_000,
               });
+              if (isTextOnly) {
+                payload.textOnlyPage = true;
+              }
               const shifted = shiftSliceFigures(payload.exam!, page.pageNumber - 1, 1);
-              const cropped = await attachCroppedFiguresFromPages(
-                shifted,
-                [page],
-                (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
-              );
-              if (shouldFreeCanvasPerChunk) {
+              const cropped = isTextOnly
+                ? shifted
+                : await attachCroppedFiguresFromPages(
+                    shifted,
+                    [page],
+                    (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
+                  );
+              if (shouldFreeCanvasPerChunk && !isTextOnly) {
                 releaseRenderedPageMemory(page);
               }
               return { ok: true, page, payload, croppedExam: cropped };
             } catch (err) {
-              if (shouldFreeCanvasPerChunk) {
+              if (shouldFreeCanvasPerChunk && !isTextOnly) {
                 releaseRenderedPageMemory(page);
               }
               return { ok: false, page, error: err };
@@ -1797,55 +1972,103 @@ export async function runQueuedExamFilesParse(params: {
         0,
         Math.min(totalVisualPages, resumeCheckpoint?.nextSlotIndex ?? 0)
       );
-      if (parallelBatchSize > 1) {
-        for (let i = startSlotIndex; i < totalVisualPages; i += parallelBatchSize) {
-          const batchSlots = visualSlots.slice(i, Math.min(totalVisualPages, i + parallelBatchSize));
-          const pausedResult = await processParallelBatch(i, batchSlots);
-          if (pausedResult) {
-            return pausedResult;
-          }
 
-          const endExclusive = i + batchSlots.length;
-          if (endExclusive < totalVisualPages) {
-            const msSinceLimit = lastRateLimitOrFallbackAt
-              ? Date.now() - lastRateLimitOrFallbackAt
-              : Number.POSITIVE_INFINITY;
-            const gapMs =
-              msSinceLimit <= 12_000
-                ? totalVisualPages > 6
-                  ? 900
-                  : 550
-                : msSinceLimit <= 25_000
-                ? 360
-                : 150;
-            await new Promise((resolve) => setTimeout(resolve, gapMs));
+      for (let i = startSlotIndex; i < totalVisualPages; ) {
+        if (shouldPause?.()) {
+          return buildPausedReturn({
+            nextSlotIndex: i,
+            pauseReason: 'user_paused',
+            pauseMessage: `Đã tạm dừng theo yêu cầu tại Trang ${i + 1}/${totalVisualPages}.`,
+          });
+        }
+
+        const firstEntry = await inspectSlotEntry(i);
+        if (firstEntry.mode === 'pdf_inspected') {
+          const kind = firstEntry.strategyRes.strategy;
+          if (
+            kind === 'skip_empty_or_cover' ||
+            kind === 'direct_local_answer_key' ||
+            kind === 'direct_local_questions'
+          ) {
+            await commitDirectPdfPage(i, firstEntry.page, firstEntry.strategyRes);
+            i += 1;
+            continue;
+          }
+          if (kind === 'text_only_ai') {
+            const batchLen = parallelBatchSize > 1 ? parallelBatchSize : 1;
+            const batchSlots: VisualSlot[] = [visualSlots[i]];
+            const flags: boolean[] = [true];
+            for (let off = 1; off < batchLen && i + off < totalVisualPages; off += 1) {
+              const nextEntry = await inspectSlotEntry(i + off);
+              if (
+                nextEntry.mode === 'pdf_inspected' &&
+                nextEntry.strategyRes.strategy === 'text_only_ai'
+              ) {
+                batchSlots.push(visualSlots[i + off]);
+                flags.push(true);
+              } else {
+                break;
+              }
+            }
+            if (batchSlots.length > 1) {
+              const pausedRes = await processParallelBatch(i, batchSlots, flags);
+              if (pausedRes) return pausedRes;
+            } else {
+              const pausedCkpt = await processSingleSlicePage(firstEntry.page, i, true);
+              if (pausedCkpt) {
+                return buildPausedReturn({
+                  nextSlotIndex: pausedCkpt.nextSlotIndex,
+                  pauseReason: pausedCkpt.pauseReason,
+                  pauseMessage: pausedCkpt.pauseMessage,
+                });
+              }
+            }
+            i += batchSlots.length;
+            if (i < totalVisualPages) {
+              await new Promise((r) => setTimeout(r, 150));
+            }
+            continue;
           }
         }
-      } else {
-        for (let i = startSlotIndex; i < totalVisualPages; i += defaultChunkSize) {
-          const endExclusive = Math.min(totalVisualPages, i + defaultChunkSize);
-          const pausedResult = await processVisualRange(i, endExclusive);
-          if (pausedResult) {
-            return pausedResult;
-          }
 
-          // Giãn nhịp thích ứng theo trạng thái RPM: nhanh khi luồng thông suốt, giãn nhẹ khi vừa chạm ngưỡng 429
-          if (endExclusive < totalVisualPages) {
-            const msSinceLimit = lastRateLimitOrFallbackAt
-              ? Date.now() - lastRateLimitOrFallbackAt
-              : Number.POSITIVE_INFINITY;
-            const gapMs =
-              msSinceLimit <= 12_000
-                ? totalVisualPages > 6
-                  ? 1100
-                  : 700
-                : msSinceLimit <= 25_000
-                ? 480
-                : totalVisualPages > 12
-                ? 240
-                : 180;
-            await new Promise((resolve) => setTimeout(resolve, gapMs));
+        // Lượt Vision AI (ảnh nén gọn ~155 DPI): gom nhóm gọn <= parallelBatchSize / defaultChunkSize
+        const targetLen = parallelBatchSize > 1 ? parallelBatchSize : defaultChunkSize;
+        const visionSlots: VisualSlot[] = [visualSlots[i]];
+        for (let off = 1; off < targetLen && i + off < totalVisualPages; off += 1) {
+          const nextEntry = await inspectSlotEntry(i + off);
+          if (
+            nextEntry.mode === 'pdf_inspected' &&
+            nextEntry.strategyRes.strategy !== 'compact_vision_ai'
+          ) {
+            break;
           }
+          visionSlots.push(visualSlots[i + off]);
+        }
+
+        if (parallelBatchSize > 1 && visionSlots.length > 1) {
+          const pausedRes = await processParallelBatch(i, visionSlots);
+          if (pausedRes) return pausedRes;
+        } else {
+          const pausedRes = await processVisualRange(i, i + visionSlots.length);
+          if (pausedRes) return pausedRes;
+        }
+
+        i += visionSlots.length;
+        if (i < totalVisualPages) {
+          const msSinceLimit = lastRateLimitOrFallbackAt
+            ? Date.now() - lastRateLimitOrFallbackAt
+            : Number.POSITIVE_INFINITY;
+          const gapMs =
+            msSinceLimit <= 12_000
+              ? totalVisualPages > 6
+                ? 950
+                : 600
+              : msSinceLimit <= 25_000
+              ? 400
+              : totalVisualPages > 12
+              ? 200
+              : 150;
+          await new Promise((resolve) => setTimeout(resolve, gapMs));
         }
       }
     }

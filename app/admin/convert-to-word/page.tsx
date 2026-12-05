@@ -474,7 +474,7 @@ export default function ConvertToWordPage() {
             onChangeFiles={setQueuedFiles}
             disabled={converting}
             headlineText="Nhấn để chọn hoặc kéo thả file PDF (không giới hạn số trang), ảnh tài liệu hoặc ảnh viết tay"
-            subNoteText="PDF nhiều trang (20, 30, 50+ trang) được quét nhanh ở 165 DPI và chạy nhóm song song 2–3 trang/lượt tùy số Key (timeout gọn 10–12s); chỉ render 250–300 DPI cho đúng trang có hình gốc để cắt sắc nét không thiếu nét, không lẹm chữ."
+            subNoteText="PDF có lớp văn bản/ảnh nhúng được ưu tiên bóc tách trực tiếp trước (giảm tối đa gọi AI); trang công thức phức tạp/scan/viết tay dùng ảnh nén gọn ~155 DPI (chỉ render 250–300 DPI khi cắt hình) và hỗ trợ Tạm dừng / Chạy tiếp."
             itemTypeImageLabel={
               sourceHint === 'handwritten' ? 'Ảnh bài viết tay' : 'Ảnh trang tài liệu'
             }
@@ -686,6 +686,20 @@ export default function ConvertToWordPage() {
                         <strong>{summary.totalCount} câu / mục</strong> từ{' '}
                         <strong>{summary.processedFiles.join(', ')}</strong> (model{' '}
                         <code className="font-mono font-semibold">{summary.modelUsed}</code>)
+                        {(summary.directPagesCount || 0) > 0 && (
+                          <>
+                            {' '}
+                            · Bóc tách trực tiếp{' '}
+                            <strong>{summary.directPagesCount} trang PDF</strong> (0 gọi AI)
+                          </>
+                        )}
+                        {(summary.textOnlyPagesCount || 0) > 0 && (
+                          <>
+                            {' '}
+                            · Chuyển gọn text thuần{' '}
+                            <strong>{summary.textOnlyPagesCount} trang</strong>
+                          </>
+                        )}
                         {summary.printedOriginalFigureCount > 0 && (
                           <>
                             {' '}

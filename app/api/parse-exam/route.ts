@@ -85,6 +85,11 @@ export async function POST(request: NextRequest) {
     const pageTexts = formData
       .getAll('pageTexts')
       .map((entry) => (typeof entry === 'string' ? entry.trim() : ''));
+    const pageFigureHints = formData
+      .getAll('pageFigureHints')
+      .map((entry) => (typeof entry === 'string' ? entry.trim() : ''));
+    const isTextOnlyMode =
+      formData.get('textOnlyMode') === 'true' && pageTexts.some((t) => t.length > 0);
     const trailingAnswerKeyText =
       typeof formData.get('trailingAnswerKeyText') === 'string'
         ? String(formData.get('trailingAnswerKeyText')).trim()
@@ -177,6 +182,7 @@ export async function POST(request: NextRequest) {
       manifestItems.length === 0 &&
       directFiles.length === 0 &&
       pageFiles.length === 0 &&
+      !isTextOnlyMode &&
       !(file instanceof File)
     ) {
       return NextResponse.json(
@@ -265,6 +271,26 @@ export async function POST(request: NextRequest) {
               `${item.name}: ${docxErr instanceof Error ? docxErr.message : 'không thể đọc tệp .docx.'}`
             );
           }
+        } else if (isTextOnlyMode && pageFiles.length === 0) {
+          const startIdx = Math.max(1, Number(item.pageStart) || 1);
+          const endIdx = Math.max(startIdx, Number(item.pageEnd) || startIdx);
+          const textSlice = pageTexts.slice(startIdx - 1, endIdx);
+          if (textSlice.every((t) => !t)) {
+            warnings.push(`${item.name}: không có nội dung văn bản hợp lệ.`);
+            continue;
+          }
+          parts.push({
+            text: `[Tệp #${item.order}: Văn bản PDF sạch "${item.name}" — Trang ${startIdx}..${startIdx + textSlice.length - 1} (KHÔNG có hình ảnh minh họa, giữ figure_page=0 và figure_bbox=[])]`,
+          });
+          for (let j = 0; j < textSlice.length; j += 1) {
+            const globalPage = startIdx + j;
+            const txt = textSlice[j];
+            if (!txt) continue;
+            parts.push({
+              text: `[Trang ${globalPage} (từ "${item.name}") — Bóc tách trực tiếp từ văn bản PDF sạch]:\n${txt.slice(0, 7500)}`,
+            });
+          }
+          processedFiles.push(item.name);
         } else {
           const startIdx = Math.max(1, Number(item.pageStart) || 1);
           const endIdx = Math.max(startIdx, Number(item.pageEnd) || startIdx);
@@ -282,8 +308,9 @@ export async function POST(request: NextRequest) {
             const pageBuf = Buffer.from(await pageFile.arrayBuffer());
             const mimeType = pageFile.type || 'image/jpeg';
             const textHint = buildPageTextHint(pageTexts[globalPage - 1]);
+            const figHint = pageFigureHints[globalPage - 1] || '';
             parts.push({
-              text: `[Trang ${globalPage} (từ "${item.name}") — Hệ quy chiếu tọa độ riêng của trang ${globalPage}: 0..1000]${textHint}`,
+              text: `[Trang ${globalPage} (từ "${item.name}") — Hệ quy chiếu tọa độ riêng của trang ${globalPage}: 0..1000]${textHint}${figHint}`,
             });
             parts.push({
               inlineData: {

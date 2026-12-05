@@ -13,6 +13,11 @@ import {
   isAnswerSectionHeadingText,
   normalizeExamLabelKey,
 } from './examGroups';
+import type {
+  PdfNormBox,
+  PdfOperatorSummary,
+  PdfTextQualityMeta,
+} from './pdfDirectParser';
 
 export interface RenderedExamPage {
   pageNumber: number; // 1-indexed
@@ -21,6 +26,8 @@ export interface RenderedExamPage {
   extractedText?: string;
   hasTextLayer?: boolean;
   textLines?: FigureTextLineBarrier[];
+  operatorMeta?: PdfOperatorSummary;
+  textQualityMeta?: PdfTextQualityMeta;
   /** Tiêu đề từng đề (ĐỀ SỐ k / Mã đề) phát hiện từ lớp văn bản PDF; y là vị trí dọc thang 0..1000. */
   examHeadings?: Array<{
     label: string;
@@ -323,12 +330,269 @@ export function classifyPdfTextLineBarrier(
   return { isProseBoundary, isStrictQuestionOrOption };
 }
 
+const PDF_OPS_DEFAULT = {
+  save: 10,
+  restore: 11,
+  transform: 12,
+  stroke: 20,
+  closeStroke: 21,
+  fill: 22,
+  eoFill: 23,
+  fillStroke: 24,
+  eoFillStroke: 25,
+  closeFillStroke: 26,
+  closeEOFillStroke: 27,
+  endPath: 28,
+  clip: 29,
+  eoClip: 30,
+  paintImageMaskXObject: 83,
+  paintImageXObject: 85,
+  paintInlineImageXObject: 86,
+  constructPath: 91,
+};
+
+function emptyPdfOperatorSummary(): PdfOperatorSummary {
+  return {
+    inspected: false,
+    isFullPageScanImage: false,
+    hasInlineEquationImages: false,
+    fractionBarCount: 0,
+    imageBoxes: [],
+    vectorBoxes: [],
+    detectedFigureBoxes: [],
+  };
+}
+
+function mulPdfCtm(m: number[], t: number[]): number[] {
+  return [
+    m[0] * t[0] + m[2] * t[1],
+    m[1] * t[0] + m[3] * t[1],
+    m[0] * t[2] + m[2] * t[3],
+    m[1] * t[2] + m[3] * t[3],
+    m[0] * t[4] + m[2] * t[5] + m[4],
+    m[1] * t[4] + m[3] * t[5] + m[5],
+  ];
+}
+
+function mergeNearbyPdfBoxes(boxes: PdfNormBox[], gap = 28): PdfNormBox[] {
+  const list = boxes.map((b) => [...b] as PdfNormBox);
+  let merged = true;
+  while (merged && list.length > 1) {
+    merged = false;
+    for (let i = 0; i < list.length && !merged; i += 1) {
+      for (let j = i + 1; j < list.length; j += 1) {
+        const a = list[i];
+        const b = list[j];
+        if (
+          a[0] - gap <= b[2] &&
+          a[2] + gap >= b[0] &&
+          a[1] - gap <= b[3] &&
+          a[3] + gap >= b[1]
+        ) {
+          list[i] = [
+            Math.min(a[0], b[0]),
+            Math.min(a[1], b[1]),
+            Math.max(a[2], b[2]),
+            Math.max(a[3], b[3]),
+          ];
+          list.splice(j, 1);
+          merged = true;
+          break;
+        }
+      }
+    }
+  }
+  return list;
+}
+
+async function extractPdfPageOperators(
+  page: PdfPageLike,
+  baseViewport: { width: number; height: number; transform?: number[] },
+  opsMap: Record<string, number> = PDF_OPS_DEFAULT
+): Promise<PdfOperatorSummary> {
+  if (typeof page.getOperatorList !== 'function') {
+    return emptyPdfOperatorSummary();
+  }
+  try {
+    const opList = await page.getOperatorList();
+    if (!opList || !Array.isArray(opList.fnArray)) {
+      return emptyPdfOperatorSummary();
+    }
+
+    const pageW = Math.max(1, Number(baseViewport?.width) || 595);
+    const pageH = Math.max(1, Number(baseViewport?.height) || 842);
+    const vt =
+      Array.isArray(baseViewport?.transform) && baseViewport.transform.length >= 6
+        ? baseViewport.transform.map(Number)
+        : [1, 0, 0, -1, 0, pageH];
+
+    const toNormBox = (ctm: number[], x0: number, y0: number, x1: number, y1: number): PdfNormBox | null => {
+      const corners = [
+        [x0, y0],
+        [x1, y0],
+        [x0, y1],
+        [x1, y1],
+      ].map(([px, py]) => {
+        const ux = ctm[0] * px + ctm[2] * py + ctm[4];
+        const uy = ctm[1] * px + ctm[3] * py + ctm[5];
+        const sx = vt[0] * ux + vt[2] * uy + vt[4];
+        const sy = vt[1] * ux + vt[3] * uy + vt[5];
+        return [
+          Math.max(0, Math.min(1000, (sx / pageW) * 1000)),
+          Math.max(0, Math.min(1000, (sy / pageH) * 1000)),
+        ];
+      });
+      const ymin = Math.round(Math.min(...corners.map((c) => c[1])));
+      const xmin = Math.round(Math.min(...corners.map((c) => c[0])));
+      const ymax = Math.round(Math.max(...corners.map((c) => c[1])));
+      const xmax = Math.round(Math.max(...corners.map((c) => c[0])));
+      if (xmax <= xmin || ymax <= ymin) return null;
+      return [ymin, xmin, ymax, xmax];
+    };
+
+    const saveOp = opsMap.save ?? PDF_OPS_DEFAULT.save;
+    const restoreOp = opsMap.restore ?? PDF_OPS_DEFAULT.restore;
+    const transformOp = opsMap.transform ?? PDF_OPS_DEFAULT.transform;
+    const constructOp = opsMap.constructPath ?? PDF_OPS_DEFAULT.constructPath;
+    const paintImgOp = opsMap.paintImageXObject ?? PDF_OPS_DEFAULT.paintImageXObject;
+    const paintInlineImgOp = opsMap.paintInlineImageXObject ?? PDF_OPS_DEFAULT.paintInlineImageXObject;
+    const paintMaskOp = opsMap.paintImageMaskXObject ?? PDF_OPS_DEFAULT.paintImageMaskXObject;
+    const paintPathOps = new Set<number>([
+      opsMap.stroke ?? PDF_OPS_DEFAULT.stroke,
+      opsMap.closeStroke ?? PDF_OPS_DEFAULT.closeStroke,
+      opsMap.fill ?? PDF_OPS_DEFAULT.fill,
+      opsMap.eoFill ?? PDF_OPS_DEFAULT.eoFill,
+      opsMap.fillStroke ?? PDF_OPS_DEFAULT.fillStroke,
+      opsMap.eoFillStroke ?? PDF_OPS_DEFAULT.eoFillStroke,
+      opsMap.closeFillStroke ?? PDF_OPS_DEFAULT.closeFillStroke,
+      opsMap.closeEOFillStroke ?? PDF_OPS_DEFAULT.closeEOFillStroke,
+    ]);
+    const clearPathOps = new Set<number>([
+      opsMap.endPath ?? PDF_OPS_DEFAULT.endPath,
+      opsMap.clip ?? PDF_OPS_DEFAULT.clip,
+      opsMap.eoClip ?? PDF_OPS_DEFAULT.eoClip,
+    ]);
+
+    const ctmStack: number[][] = [];
+    let ctm: number[] = [1, 0, 0, 1, 0, 0];
+    let pendingPathBox: PdfNormBox | null = null;
+
+    let isFullPageScanImage = false;
+    let hasInlineEquationImages = false;
+    let fractionBarCount = 0;
+    const imageBoxes: PdfNormBox[] = [];
+    const rawVectorPrimitives: PdfNormBox[] = [];
+
+    const fnArray = opList.fnArray;
+    const argsArray = opList.argsArray || [];
+
+    for (let i = 0; i < fnArray.length; i += 1) {
+      const fn = fnArray[i];
+      const args = argsArray[i];
+
+      if (fn === saveOp) {
+        ctmStack.push([...ctm]);
+      } else if (fn === restoreOp) {
+        ctm = ctmStack.pop() || [1, 0, 0, 1, 0, 0];
+      } else if (fn === transformOp && Array.isArray(args) && args.length >= 6) {
+        ctm = mulPdfCtm(ctm, args.slice(0, 6).map(Number));
+      } else if (fn === paintImgOp || fn === paintInlineImgOp || fn === paintMaskOp) {
+        const box = toNormBox(ctm, 0, 0, 1, 1);
+        if (!box) continue;
+        const bw = box[3] - box[1];
+        const bh = box[2] - box[0];
+        const area = bw * bh;
+        if (area > 520_000 || (bw >= 720 && bh >= 680)) {
+          isFullPageScanImage = true;
+        } else if (bh <= 34 && bw <= 220 && bh >= 5 && bw >= 6) {
+          hasInlineEquationImages = true;
+        } else if (bw >= 48 && bh >= 40) {
+          imageBoxes.push(box);
+        }
+      } else if (fn === constructOp && Array.isArray(args)) {
+        const minMax = Array.isArray(args[2]) && args[2].length >= 4 ? args[2].map(Number) : null;
+        if (minMax && Number.isFinite(minMax[0]) && Number.isFinite(minMax[3])) {
+          pendingPathBox = toNormBox(ctm, minMax[0], minMax[1], minMax[2], minMax[3]);
+        } else if (Array.isArray(args[1]) && args[1].length >= 4) {
+          const coords = args[1] as number[];
+          let x0 = Infinity;
+          let y0 = Infinity;
+          let x1 = -Infinity;
+          let y1 = -Infinity;
+          for (let k = 0; k + 1 < coords.length; k += 2) {
+            const cx = Number(coords[k]);
+            const cy = Number(coords[k + 1]);
+            if (Number.isFinite(cx) && Number.isFinite(cy)) {
+              if (cx < x0) x0 = cx;
+              if (cy < y0) y0 = cy;
+              if (cx > x1) x1 = cx;
+              if (cy > y1) y1 = cy;
+            }
+          }
+          pendingPathBox = x1 > x0 || y1 > y0 ? toNormBox(ctm, x0, y0, x1, y1) : null;
+        }
+      } else if (paintPathOps.has(fn)) {
+        if (pendingPathBox) {
+          const bw = pendingPathBox[3] - pendingPathBox[1];
+          const bh = pendingPathBox[2] - pendingPathBox[0];
+          const midY = (pendingPathBox[0] + pendingPathBox[2]) / 2;
+          // Gạch ngang phân số / căn ngắn nằm giữa trang
+          if (bh <= 5 && bw >= 10 && bw <= 130 && midY > 90 && midY < 910) {
+            fractionBarCount += 1;
+          }
+          // Loại trừ viền khung trang & đường kẻ ngang header/footer
+          const isPageFrame = bw >= 820 && bh >= 820;
+          const isHeaderFooterRule = bh <= 6 && bw >= 420;
+          if (!isPageFrame && !isHeaderFooterRule && (bw >= 12 || bh >= 12)) {
+            rawVectorPrimitives.push(pendingPathBox);
+          }
+        }
+        pendingPathBox = null;
+      } else if (clearPathOps.has(fn)) {
+        pendingPathBox = null;
+      }
+    }
+
+    const clusteredVectors = mergeNearbyPdfBoxes(rawVectorPrimitives, 28).filter((b) => {
+      const w = b[3] - b[1];
+      const h = b[2] - b[0];
+      return w >= 68 && h >= 50 && w < 860 && h < 860;
+    });
+
+    const detectedFigureBoxes = mergeNearbyPdfBoxes([...imageBoxes, ...clusteredVectors], 18);
+
+    return {
+      inspected: true,
+      isFullPageScanImage,
+      hasInlineEquationImages,
+      fractionBarCount,
+      imageBoxes,
+      vectorBoxes: clusteredVectors,
+      detectedFigureBoxes,
+    };
+  } catch {
+    return emptyPdfOperatorSummary();
+  }
+}
+
 async function extractOrderedPdfPageTextAndLines(
   page: {
     getTextContent: () => Promise<{ items: unknown[] }>;
   },
-  baseViewport?: { width: number; height: number; transform?: number[] }
-): Promise<{ text: string; textLines: FigureTextLineBarrier[] }> {
+  baseViewport?: { width: number; height: number; transform?: number[] },
+  figureBoxes: PdfNormBox[] = []
+): Promise<{
+  text: string;
+  textLines: FigureTextLineBarrier[];
+  textQualityMeta: PdfTextQualityMeta;
+}> {
+  const emptyQuality: PdfTextQualityMeta = {
+    nonSpaceChars: 0,
+    puaGlyphCount: 0,
+    verticalStackCount: 0,
+    hasAlignedTableGrid: false,
+    baseFontHeight: 12,
+  };
   try {
     const tc = await page.getTextContent();
     const lines: string[] = [];
@@ -352,6 +616,7 @@ async function extractOrderedPdfPageTextAndLines(
 
     let currentRowSpans: SpanToken[] = [];
     let lastBaseY: number | null = null;
+    let alignedMultiColumnRows = 0;
 
     const flushRowSpans = () => {
       if (currentRowSpans.length === 0) return;
@@ -376,6 +641,14 @@ async function extractOrderedPdfPageTextAndLines(
         } else {
           curSeg.push(span);
         }
+      }
+
+      if (
+        segments.length >= 3 &&
+        !/^(?:A|B|C|D)\s*\./.test(lineStr) &&
+        !/^[a-d]\s*\)/.test(lineStr)
+      ) {
+        alignedMultiColumnRows += 1;
       }
 
       for (const seg of segments) {
@@ -411,6 +684,8 @@ async function extractOrderedPdfPageTextAndLines(
       hasTr: boolean;
     }> = [];
 
+    let puaGlyphCount = 0;
+
     for (const rawItem of tc.items || []) {
       const item = rawItem as {
         str?: string;
@@ -420,6 +695,10 @@ async function extractOrderedPdfPageTextAndLines(
         hasEOL?: boolean;
       };
       if (typeof item?.str !== 'string') continue;
+      const puaHits = item.str.match(/[\uFFFD\uE000-\uF8FF]/g);
+      if (puaHits) {
+        puaGlyphCount += puaHits.length;
+      }
       const cleanStr = item.str.trim();
       const tr =
         Array.isArray(item.transform) && item.transform.length >= 6
@@ -445,6 +724,45 @@ async function extractOrderedPdfPageTextAndLines(
         hasEOL: Boolean(item.hasEOL),
         hasTr: Boolean(tr),
       });
+    }
+
+    const fontHeights = rawParsedItems.map((it) => it.fontH).filter((h) => h > 0).sort((a, b) => a - b);
+    const baseFontHeight =
+      fontHeights.length > 0 ? fontHeights[Math.floor(fontHeights.length * 0.5)] : 12;
+
+    // Kiểm tra ký tự xếp tầng 2D (số mũ, chỉ số dưới, tử/mẫu số đứng dọc ngoài vùng hình)
+    let verticalStackCount = 0;
+    for (let i = 0; i < rawParsedItems.length; i += 1) {
+      const a = rawParsedItems[i];
+      if (!a.cleanStr || !a.hasTr) continue;
+      const normY = (a.yBaseline / pageH) * 1000;
+      const normX = (a.xStart / pageW) * 1000;
+      const insideFig = figureBoxes.some(
+        (b) => normY >= b[0] - 8 && normY <= b[2] + 8 && normX >= b[1] - 8 && normX <= b[3] + 8
+      );
+      if (insideFig) continue;
+
+      if (a.fontH <= baseFontHeight * 0.78 && a.cleanStr.length <= 8 && !/^Trang/i.test(a.cleanStr)) {
+        verticalStackCount += 1;
+        continue;
+      }
+
+      for (let j = i + 1; j < Math.min(rawParsedItems.length, i + 8); j += 1) {
+        const b = rawParsedItems[j];
+        if (!b.cleanStr || !b.hasTr) continue;
+        const dy = Math.abs(a.yBaseline - b.yBaseline);
+        const horizOverlap =
+          a.xStart <= b.xStart + b.spanW + 2 && b.xStart <= a.xStart + a.spanW + 2;
+        if (
+          horizOverlap &&
+          dy >= 2.2 &&
+          dy <= baseFontHeight * 0.96 &&
+          (a.cleanStr.length <= 12 || b.cleanStr.length <= 12)
+        ) {
+          verticalStackCount += 1;
+          break;
+        }
+      }
     }
 
     // Sắp xếp chuẩn trên-xuống, trái-phải nếu PDF xuất text box / công thức không theo thứ tự dòng
@@ -512,12 +830,20 @@ async function extractOrderedPdfPageTextAndLines(
       }
     }
 
+    const joinedText = lines.filter(Boolean).join('\n').trim();
     return {
-      text: lines.filter(Boolean).join('\n').trim(),
+      text: joinedText,
       textLines,
+      textQualityMeta: {
+        nonSpaceChars: joinedText.replace(/\s+/g, '').length,
+        puaGlyphCount,
+        verticalStackCount,
+        hasAlignedTableGrid: alignedMultiColumnRows >= 3,
+        baseFontHeight,
+      },
     };
   } catch {
-    return { text: '', textLines: [] };
+    return { text: '', textLines: [], textQualityMeta: emptyQuality };
   }
 }
 
@@ -552,6 +878,10 @@ export interface PdfStreamingDocumentHandle {
   fileName: string;
   numPages: number;
   trailingAnswerKeyHint: string;
+  inspectSinglePage?: (
+    localPageNumber: number,
+    globalPageNumber: number
+  ) => Promise<RenderedExamPage>;
   renderPageRange: (
     startLocalPage: number,
     endLocalPage: number,
@@ -565,6 +895,7 @@ export interface PdfStreamingDocumentHandle {
 
 interface PdfPageLike {
   getTextContent: () => Promise<{ items: unknown[] }>;
+  getOperatorList?: () => Promise<{ fnArray: number[]; argsArray: unknown[] }>;
   getViewport: (opts: { scale: number }) => {
     width: number;
     height: number;
@@ -576,33 +907,54 @@ interface PdfPageLike {
   cleanup?: (resetStats?: boolean) => void;
 }
 
+interface CachedPdfPageTextMeta {
+  text: string;
+  textLines: FigureTextLineBarrier[];
+  textQualityMeta: PdfTextQualityMeta;
+  operatorMeta: PdfOperatorSummary;
+}
+
 async function renderSinglePdfPageToCanvasAndData(params: {
   pdf: { getPage: (n: number) => Promise<PdfPageLike> };
   localPageNumber: number;
   globalPageNumber: number;
   sourceName: string;
   withUploadFile: boolean;
-  cachedText?: { text: string; textLines: FigureTextLineBarrier[] };
+  cachedText?: CachedPdfPageTextMeta;
+  opsMap?: Record<string, number>;
   lazyCanvasFactory?: () => Promise<HTMLCanvasElement>;
   renderTier?: 'scan' | 'hires';
 }): Promise<RenderedExamPage> {
   const page = await params.pdf.getPage(params.localPageNumber);
   try {
     const baseViewport = page.getViewport({ scale: 1.0 });
-    const textInfo =
-      params.cachedText ?? (await extractOrderedPdfPageTextAndLines(page, baseViewport));
-    const hasTextLayer = textInfo.text.replace(/\s+/g, '').length >= 40;
+    let textInfo: CachedPdfPageTextMeta;
+    if (params.cachedText) {
+      textInfo = params.cachedText;
+    } else {
+      const opMeta = await extractPdfPageOperators(page, baseViewport, params.opsMap);
+      const tRes = await extractOrderedPdfPageTextAndLines(
+        page,
+        baseViewport,
+        opMeta.detectedFigureBoxes
+      );
+      textInfo = { ...tRes, operatorMeta: opMeta };
+    }
+    const detectedHeadings = detectExamHeadingsFromTextLines(textInfo.textLines);
+    const isAnswerSectionPage = detectAnswerSectionPage(textInfo.text, detectedHeadings);
+    const nonSpaceLen = textInfo.text.replace(/\s+/g, '').length;
+    const hasTextLayer = nonSpaceLen >= 40 || (isAnswerSectionPage && nonSpaceLen >= 16);
 
-    // Hai tầng phân giải:
-    // - 'scan' (~165 DPI, tối đa 1360x1924px): đủ sắc nét cho OCR/LaTeX/dò bbox nhưng nhẹ hơn ~3.5x khi tải & gọi AI
-    // - 'hires' (~250–300 DPI, 2480x3510px): chỉ render cho đúng trang có hình gốc cần cắt
+    // Hai tầng phân giải tối ưu dung lượng:
+    // - 'scan' (~155 DPI, tối đa 1180px, JPEG 0.74): gọn nhẹ (~80-140KB) giảm tải & tránh timeout nhưng vẫn sắc nét chữ & LaTeX
+    // - 'hires' (~250–300 DPI, 2480x3510px): chỉ render khi trang có hình cần cắt sắc nét
     const isScanTier = params.renderTier === 'scan';
-    const maxWTarget = isScanTier ? 1360 : 2480;
-    const maxDimSafe = isScanTier ? 1940 : 3510;
-    const targetDpiScale = (isScanTier ? 165 : 200) / 72;
+    const maxWTarget = isScanTier ? 1180 : 2480;
+    const maxDimSafe = isScanTier ? 1700 : 3510;
+    const targetDpiScale = (isScanTier ? 155 : 200) / 72;
     const rawScale = Math.max(
       targetDpiScale,
-      Math.min(isScanTier ? 2.45 : 4.17, maxWTarget / Math.max(1, baseViewport.width))
+      Math.min(isScanTier ? 2.25 : 4.17, maxWTarget / Math.max(1, baseViewport.width))
     );
     const renderScale = Math.min(
       rawScale,
@@ -628,13 +980,10 @@ async function renderSinglePdfPageToCanvasAndData(params: {
       ? await encodeCanvasForUpload(
           pageCanvas,
           `page-${params.globalPageNumber}.jpg`,
-          1360,
-          0.78
+          1180,
+          0.74
         )
       : null;
-
-    const detectedHeadings = detectExamHeadingsFromTextLines(textInfo.textLines);
-    const isAnswerSectionPage = detectAnswerSectionPage(textInfo.text, detectedHeadings);
 
     return {
       pageNumber: params.globalPageNumber,
@@ -643,6 +992,8 @@ async function renderSinglePdfPageToCanvasAndData(params: {
       extractedText: textInfo.text,
       hasTextLayer,
       textLines: textInfo.textLines,
+      operatorMeta: textInfo.operatorMeta,
+      textQualityMeta: textInfo.textQualityMeta,
       examHeadings: detectedHeadings,
       ...(isAnswerSectionPage ? { isAnswerSectionPage: true } : {}),
       sourceName: params.sourceName,
@@ -660,6 +1011,7 @@ async function renderSinglePdfPageToCanvasAndData(params: {
 /**
  * Mở tệp PDF một lần ở chế độ truyền phát (streaming theo từng 1–2 trang):
  * - KHÔNG giới hạn 16 trang (xử lý toàn bộ 20, 30, 50+ trang).
+ * - Hỗ trợ bóc tách lớp văn bản & cấu trúc hình/vector trực tiếp trước khi quyết định có gọi AI hay không.
  * - Đọc nhẹ lớp văn bản + Bảng đáp án cuối đề mà không cấp phát hàng chục Canvas tốn RAM.
  * - Cho phép render từng trang/nhóm nhỏ và giải phóng Canvas ngay sau khi cắt hình.
  */
@@ -669,6 +1021,7 @@ export async function openPdfDocumentForStreaming(
 ): Promise<PdfStreamingDocumentHandle> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+  const opsMap = (pdfjs.OPS as unknown as Record<string, number>) || PDF_OPS_DEFAULT;
 
   const arrayBuffer = await pdfFile.arrayBuffer();
   const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
@@ -679,7 +1032,7 @@ export async function openPdfDocumentForStreaming(
   };
 
   const numPages = Math.max(0, Number(pdf.numPages) || 0);
-  const textCache = new Map<number, { text: string; textLines: FigureTextLineBarrier[] }>();
+  const textCache = new Map<number, CachedPdfPageTextMeta>();
   const trailingTextScanEntries: Array<{ pageNumber: number; extractedText: string }> = [];
 
   // Đọc nhẹ text layer ở tối đa 24 trang nửa sau (không render Canvas) để lập chỉ mục Bảng đáp án nhiều đề
@@ -693,10 +1046,15 @@ export async function openPdfDocumentForStreaming(
       const page = await pdf.getPage(p);
       try {
         const baseViewport = page.getViewport({ scale: 1.0 });
-        const textInfo = await extractOrderedPdfPageTextAndLines(page, baseViewport);
-        textCache.set(p, textInfo);
-        if (textInfo.text) {
-          trailingTextScanEntries.push({ pageNumber: p, extractedText: textInfo.text });
+        const opMeta = await extractPdfPageOperators(page, baseViewport, opsMap);
+        const tRes = await extractOrderedPdfPageTextAndLines(
+          page,
+          baseViewport,
+          opMeta.detectedFigureBoxes
+        );
+        textCache.set(p, { ...tRes, operatorMeta: opMeta });
+        if (tRes.text) {
+          trailingTextScanEntries.push({ pageNumber: p, extractedText: tRes.text });
         }
       } finally {
         try {
@@ -729,6 +1087,7 @@ export async function openPdfDocumentForStreaming(
       sourceName: pdfFile.name,
       withUploadFile: false,
       cachedText: textCache.get(localPageNumber),
+      opsMap,
     });
     if (destroyed) {
       await activePdf.destroy?.().catch(() => {});
@@ -737,6 +1096,53 @@ export async function openPdfDocumentForStreaming(
       throw new Error(`Không thể render lại trang ${localPageNumber}.`);
     }
     return rendered.hiResCanvas;
+  };
+
+  const inspectSinglePage = async (
+    localPageNumber: number,
+    globalPageNumber: number
+  ): Promise<RenderedExamPage> => {
+    let cached = textCache.get(localPageNumber);
+    if (!cached) {
+      const page = await pdf.getPage(localPageNumber);
+      try {
+        const baseViewport = page.getViewport({ scale: 1.0 });
+        const opMeta = await extractPdfPageOperators(page, baseViewport, opsMap);
+        const tRes = await extractOrderedPdfPageTextAndLines(
+          page,
+          baseViewport,
+          opMeta.detectedFigureBoxes
+        );
+        cached = { ...tRes, operatorMeta: opMeta };
+        textCache.set(localPageNumber, cached);
+      } finally {
+        try {
+          page.cleanup?.(true);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const detectedHeadings = detectExamHeadingsFromTextLines(cached.textLines);
+    const isAnswerSectionPage = detectAnswerSectionPage(cached.text, detectedHeadings);
+    const nonSpaceLen = cached.text.replace(/\s+/g, '').length;
+    const hasTextLayer = nonSpaceLen >= 40 || (isAnswerSectionPage && nonSpaceLen >= 16);
+
+    return {
+      pageNumber: globalPageNumber,
+      hiResCanvas: null,
+      uploadFile: null,
+      extractedText: cached.text,
+      hasTextLayer,
+      textLines: cached.textLines,
+      operatorMeta: cached.operatorMeta,
+      textQualityMeta: cached.textQualityMeta,
+      examHeadings: detectedHeadings,
+      ...(isAnswerSectionPage ? { isAnswerSectionPage: true } : {}),
+      sourceName: pdfFile.name,
+      loadHiResCanvas: () => renderSingleCanvas(localPageNumber),
+    };
   };
 
   const renderPageRange = async (
@@ -762,6 +1168,7 @@ export async function openPdfDocumentForStreaming(
         sourceName: pdfFile.name,
         withUploadFile: true,
         cachedText: textCache.get(localP),
+        opsMap,
         lazyCanvasFactory: () => renderSingleCanvas(localP),
         renderTier: options?.renderTier ?? 'hires',
       });
@@ -776,6 +1183,7 @@ export async function openPdfDocumentForStreaming(
     fileName: pdfFile.name,
     numPages,
     trailingAnswerKeyHint: extractTrailingAnswerKeyHintFromTexts(trailingTextScanEntries),
+    inspectSinglePage,
     renderPageRange,
     renderSingleCanvas,
     destroy: async () => {

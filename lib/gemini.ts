@@ -924,6 +924,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
 
     let nonFallbackableCount = 0;
     let consecutiveTimeoutsOnModel = 0;
+    let consecutiveNotFoundOnModel = 0;
     const hasInlineMedia = cleanParts.some((p) => 'inlineData' in p);
 
     for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
@@ -1166,6 +1167,12 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         );
         if (kind === 'not_found') {
           promoteSuggestedModelInPlace(models, i, detail.rawMessage);
+          consecutiveNotFoundOnModel += 1;
+          if (consecutiveNotFoundOnModel >= 2 && !isLastModel) {
+            break;
+          }
+        } else {
+          consecutiveNotFoundOnModel = 0;
         }
 
         if (!shouldFallbackModel(error) && kind !== 'auth') {
@@ -1364,6 +1371,7 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     if (candidateKeys.length === 0) continue;
 
     let nonFallbackableCount = 0;
+    let consecutiveNotFoundOnModel = 0;
 
     for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
       const currentKey = candidateKeys[kIdx];
@@ -1527,6 +1535,12 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
         );
         if (kind === 'not_found') {
           promoteSuggestedModelInPlace(models, i, detail.rawMessage);
+          consecutiveNotFoundOnModel += 1;
+          if (consecutiveNotFoundOnModel >= 2 && !isLastModel) {
+            break;
+          }
+        } else {
+          consecutiveNotFoundOnModel = 0;
         }
 
         if (!shouldFallbackModel(err) && kind !== 'auth') {
@@ -3322,14 +3336,30 @@ export async function parseExamWithGemini(params: {
     `${params.fallbackTitle || ''} ${textSnippet.slice(0, 1200)}`
   );
 
+  const hasInlineMediaInParts = params.parts.some((p) => 'inlineData' in p);
   const routing = isLiteralFileAnswerMode
     ? {
         useDeepReasoning: false,
         reasons: [] as string[],
         modelChain: GEMINI_CONVERT_MODEL_CHAIN,
-        firstChunkTimeoutMs: documentSourceHint === 'handwritten' ? 16_000 : 8_500,
-        attemptTimeoutMs: documentSourceHint === 'handwritten' ? 22_000 : 11_500,
-        totalBudgetMs: documentSourceHint === 'handwritten' ? 35_000 : 24_000,
+        firstChunkTimeoutMs:
+          documentSourceHint === 'handwritten'
+            ? 16_000
+            : hasInlineMediaInParts
+            ? 12_500
+            : 9_500,
+        attemptTimeoutMs:
+          documentSourceHint === 'handwritten'
+            ? 22_000
+            : hasInlineMediaInParts
+            ? 16_500
+            : 14_000,
+        totalBudgetMs:
+          documentSourceHint === 'handwritten'
+            ? 38_000
+            : hasInlineMediaInParts
+            ? 34_000
+            : 28_000,
       }
     : {
         ...detectSmartDifficultyRouting({
