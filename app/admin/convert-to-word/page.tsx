@@ -1,17 +1,22 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertCircle,
   CheckCircle2,
+  Clock,
   FileCheck2,
   FilePlus2,
   FileType2,
   FolderKanban,
+  KeyRound,
   Loader2,
+  PauseCircle,
   PenTool,
+  Play,
   Printer,
+  RotateCcw,
   Send,
   Sparkles,
 } from 'lucide-react';
@@ -26,6 +31,7 @@ import {
   runQueuedExamFilesParse,
   type ExamFileParseProgress,
   type ExamFileParseSummary,
+  type ExamParseResumeCheckpoint,
   type QueuedExamFile,
 } from '@/lib/examFileParseClient';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
@@ -78,10 +84,36 @@ export default function ConvertToWordPage() {
   const [queuedFiles, setQueuedFiles] = useState<QueuedExamFile[]>([]);
 
   const [converting, setConverting] = useState(false);
+  const pauseRequestedRef = useRef(false);
+  const [pauseRequestedUi, setPauseRequestedUi] = useState(false);
+  const [resumeCheckpoint, setResumeCheckpoint] =
+    useState<ExamParseResumeCheckpoint | null>(null);
+  const [pauseElapsedSec, setPauseElapsedSec] = useState(0);
   const [statusText, setStatusText] = useState('');
   const [progressInfo, setProgressInfo] = useState<ExamFileParseProgress | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [summary, setSummary] = useState<ExamFileParseSummary | null>(null);
+
+  useEffect(() => {
+    if (!resumeCheckpoint || converting) {
+      setPauseElapsedSec(0);
+      return;
+    }
+    const updateElapsed = () => {
+      setPauseElapsedSec(
+        Math.max(0, Math.floor((Date.now() - resumeCheckpoint.pausedAtTimestamp) / 1000))
+      );
+    };
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 1000);
+    return () => window.clearInterval(timer);
+  }, [resumeCheckpoint, converting]);
+
+  const handleRequestPause = () => {
+    pauseRequestedRef.current = true;
+    setPauseRequestedUi(true);
+    setStatusText('Đang hoàn tất trang hiện tại rồi tạm dừng (giữ nguyên phần đã chạy)...');
+  };
 
   const [convertedExam, setConvertedExam] = useState<ParsedExamData | null>(null);
   const [sourcePages, setSourcePages] = useState<RenderedExamPage[]>([]);
@@ -99,7 +131,7 @@ export default function ConvertToWordPage() {
     [convertedExam]
   );
 
-  const handleConvert = async () => {
+  const handleConvert = async (resumeMode = false) => {
     if (queuedFiles.length === 0) {
       setErrorText('Vui lòng chọn hoặc kéo thả ít nhất 1 file PDF, ảnh hoặc bài viết tay.');
       return;
@@ -117,16 +149,27 @@ export default function ConvertToWordPage() {
       return;
     }
 
+    const activeCheckpoint = resumeMode ? resumeCheckpoint : null;
+    pauseRequestedRef.current = false;
+    setPauseRequestedUi(false);
     setConverting(true);
-    setStatusText('Đang khởi tạo tiến trình chuyển đổi (ưu tiên gemini-2.5-flash)...');
-    setProgressInfo(null);
     setErrorText(null);
-    setSummary(null);
-    setConvertedExam(null);
-    setSourcePages([]);
     setSaveMessage(null);
-    setSavedExamId(null);
-    setSavedExamIds([]);
+
+    if (activeCheckpoint) {
+      setStatusText(
+        `Đang chạy tiếp tục phần còn lại từ Trang ${activeCheckpoint.pausedAtPage}/${activeCheckpoint.totalVisualPages}...`
+      );
+    } else {
+      setResumeCheckpoint(null);
+      setStatusText('Đang khởi tạo tiến trình chuyển đổi (ưu tiên gemini-2.5-flash)...');
+      setProgressInfo(null);
+      setSummary(null);
+      setConvertedExam(null);
+      setSourcePages([]);
+      setSavedExamId(null);
+      setSavedExamIds([]);
+    }
 
     try {
       const result = await runQueuedExamFilesParse({
@@ -136,6 +179,9 @@ export default function ConvertToWordPage() {
         documentSourceHint: sourceHint,
         skipMissingSolve: parseMode === 'extract_with_answers' && preserveFileOnly,
         savedKey,
+        resumeCheckpoint: activeCheckpoint,
+        existingSourcePages: activeCheckpoint ? sourcePages : [],
+        shouldPause: () => pauseRequestedRef.current,
         onStatus: setStatusText,
         onProgress: setProgressInfo,
         onPartialExam: ({ exam: partialExam, summary: partialSummary }) => {
@@ -148,6 +194,11 @@ export default function ConvertToWordPage() {
       setSourcePages(result.sourcePages);
       setConvertedExam(result.exam);
       setSummary(result.summary);
+      if (result.paused && result.checkpoint) {
+        setResumeCheckpoint(result.checkpoint);
+      } else {
+        setResumeCheckpoint(null);
+      }
     } catch (err) {
       setErrorText(
         sanitizeFriendlyErrorMessage(
@@ -156,6 +207,8 @@ export default function ConvertToWordPage() {
         )
       );
     } finally {
+      pauseRequestedRef.current = false;
+      setPauseRequestedUi(false);
       setConverting(false);
       setStatusText('');
       setProgressInfo(null);
@@ -419,34 +472,73 @@ export default function ConvertToWordPage() {
             }
             onFilesMutated={() => {
               setErrorText(null);
+              setResumeCheckpoint(null);
             }}
           />
 
-          {/* Convert Trigger + Progress */}
+          {/* Convert Trigger + Pause / Resume + Progress */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <p className="text-xs text-slate-500">
               Ưu tiên model <code className="font-mono font-semibold text-slate-700">gemini-2.5-flash</code>{' '}
-              (tự động xoay API Key &amp; dự phòng <code className="font-mono">gemini-2.5-flash-lite</code>).
+              (tự động xoay API Key, dự phòng <code className="font-mono">gemini-2.5-flash-lite</code>, hỗ trợ Tạm dừng &amp; Chạy tiếp phần còn lại).
             </p>
 
-            <button
-              type="button"
-              disabled={converting || queuedFiles.length === 0}
-              onClick={handleConvert}
-              className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 transition-colors"
-            >
-              {converting ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {converting && (
+                <button
+                  type="button"
+                  disabled={pauseRequestedUi}
+                  onClick={handleRequestPause}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-60 transition-colors"
+                >
+                  <PauseCircle className="h-4 w-4 text-amber-700" />
+                  <span>{pauseRequestedUi ? 'Đang tạm dừng...' : 'Tạm dừng'}</span>
+                </button>
+              )}
+
+              {resumeCheckpoint && !converting ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Đang chuyển đổi...</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleConvert(true)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-emerald-700 transition-colors"
+                  >
+                    <Play className="h-4 w-4" />
+                    <span>
+                      Tiếp tục phần còn lại (Từ trang {resumeCheckpoint.pausedAtPage}/
+                      {resumeCheckpoint.totalVisualPages})
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleConvert(false)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Chạy lại từ đầu</span>
+                  </button>
                 </>
               ) : (
-                <>
-                  <FileCheck2 className="h-4 w-4" />
-                  <span>Chuyển đổi sang Word (.docx)</span>
-                </>
+                <button
+                  type="button"
+                  disabled={converting || queuedFiles.length === 0}
+                  onClick={() => void handleConvert(false)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-300 transition-colors"
+                >
+                  {converting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Đang chuyển đổi...</span>
+                    </>
+                  ) : (
+                    <>
+                      <FileCheck2 className="h-4 w-4" />
+                      <span>Chuyển đổi sang Word (.docx)</span>
+                    </>
+                  )}
+                </button>
               )}
-            </button>
+            </div>
           </div>
 
           {converting && (statusText || progressInfo) && (
@@ -456,14 +548,16 @@ export default function ConvertToWordPage() {
                   <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" />
                   <span className="truncate">{progressInfo?.message || statusText}</span>
                 </div>
-                {progressInfo && progressInfo.totalPages > 0 && (
-                  <span className="shrink-0 font-mono font-bold text-blue-700">
-                    {progressInfo.currentPage > 0
-                      ? `Trang ${progressInfo.currentPage}/${progressInfo.totalPages} · `
-                      : ''}
-                    {progressInfo.percent}%
-                  </span>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {progressInfo && progressInfo.totalPages > 0 && (
+                    <span className="font-mono font-bold text-blue-700">
+                      {progressInfo.currentPage > 0
+                        ? `Trang ${progressInfo.currentPage}/${progressInfo.totalPages} · `
+                        : ''}
+                      {progressInfo.percent}%
+                    </span>
+                  )}
+                </div>
               </div>
               {progressInfo && progressInfo.totalPages > 0 && (
                 <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100">
@@ -473,6 +567,62 @@ export default function ConvertToWordPage() {
                   />
                 </div>
               )}
+            </div>
+          )}
+
+          {resumeCheckpoint && !converting && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-4 py-3.5 text-xs text-amber-950 space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="font-bold text-sm flex items-center gap-1.5 text-amber-950">
+                    <PauseCircle className="h-4 w-4 text-amber-700 shrink-0" />
+                    <span>
+                      {resumeCheckpoint.pauseReason === 'quota_exhausted'
+                        ? `Tạm dừng do Key API tạm quá hạn mức ở Trang ${resumeCheckpoint.pausedAtPage}/${resumeCheckpoint.totalVisualPages}`
+                        : `Đã tạm dừng ở Trang ${resumeCheckpoint.pausedAtPage}/${resumeCheckpoint.totalVisualPages}`}
+                    </span>
+                  </p>
+                  <p className="text-amber-900 leading-relaxed">
+                    {resumeCheckpoint.pauseMessage} Toàn bộ dữ liệu các trang trước đó đã được giữ nguyên — bạn có thể chờ thêm ít phút (để hồi hạn mức RPM) hoặc đổi API Key khác, sau đó bấm{' '}
+                    <strong>Tiếp tục phần còn lại</strong> để chạy nối tiếp ngay từ trang{' '}
+                    <strong>{resumeCheckpoint.pausedAtPage}</strong>.
+                  </p>
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-2.5 py-1.5 font-mono font-bold text-amber-800 shrink-0">
+                  <Clock className="h-3.5 w-3.5" />
+                  <span>
+                    Đã nghỉ {String(Math.floor(pauseElapsedSec / 60)).padStart(2, '0')}:
+                    {String(pauseElapsedSec % 60).padStart(2, '0')}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => void handleConvert(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  <span>
+                    Tiếp tục từ Trang {resumeCheckpoint.pausedAtPage}/
+                    {resumeCheckpoint.totalVisualPages}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    openGeminiKeyModal(
+                      'Bạn có thể thêm hoặc chuyển sang Google Gemini API Key khác rồi bấm "Tiếp tục" để chạy tiếp phần còn lại.'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>Đổi / Thêm API Key</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -509,6 +659,8 @@ export default function ConvertToWordPage() {
                     >
                       {converting
                         ? `Đang ghép nối trực tiếp từng trang: ${convertedExam.title}`
+                        : resumeCheckpoint
+                        ? `Đang tạm dừng ở Trang ${resumeCheckpoint.pausedAtPage}/${resumeCheckpoint.totalVisualPages}: ${convertedExam.title}`
                         : `Chuyển đổi hoàn tất: ${convertedExam.title}`}
                     </h2>
                     {summary && (

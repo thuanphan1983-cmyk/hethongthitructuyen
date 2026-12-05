@@ -103,48 +103,75 @@ export function refineFigureBboxOnRgba(
     return { barrier, by0, bx0, by1, bx1 };
   });
 
-  // Gọt biên trên theo thứ tự từ trên xuống để loại bỏ cả các dòng đề liên tiếp bị lẹm
-  for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => a.by1 - b.by1)) {
+  // Gọt biên trên theo thứ tự từ trên xuống để loại bỏ cả các dòng đề liên tiếp bị lẹm (kể cả nhãn ngắn như "D.", "A.")
+  const isVerticalBarrierEligible = (
+    barrier: FigureTextLineBarrier,
+    bx0: number,
+    bx1: number,
+    xOverlap: number,
+    curW: number
+  ) =>
+    barrier.isStrictQuestionOrOption
+      ? xOverlap >= 4
+      : xOverlap > 0 && (bx1 - bx0 >= 220 || xOverlap / Math.max(1, curW) >= 0.34);
+
+  const trimmedTopBands: Array<[number, number]> = [];
+  for (const { barrier, by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => a.by1 - b.by1)) {
     const curH = ymax - ymin;
     const curW = xmax - xmin;
     const xOverlap = Math.min(xmax, bx1) - Math.max(xmin, bx0);
-    const hasHorizOverlap = xOverlap > 0 && (xOverlap / Math.max(1, curW) >= 0.14 || xOverlap >= 45);
+    const sameBandAsTrimmed = trimmedTopBands.some(
+      ([ty0, ty1]) => by0 <= ty1 + 4 && by1 >= ty0 - 4 && xOverlap >= 4
+    );
+    const eligible =
+      sameBandAsTrimmed || isVerticalBarrierEligible(barrier, bx0, bx1, xOverlap, curW);
+    const minRemH = barrier.isStrictQuestionOrOption ? 22 : 40;
     if (
-      hasHorizOverlap &&
+      eligible &&
       by1 > ymin - 4 &&
       by1 <= ymin + Math.min(220, curH * 0.5) &&
       by1 - by0 <= 60 &&
-      ymax - (by1 + 2) >= 40
+      ymax - (by1 + 2) >= minRemH
     ) {
-      ymin = Math.max(ymin, by1 + 2);
-      limitYmin = Math.max(limitYmin, Math.ceil(by1) + 1);
+      ymin = Math.max(ymin, by1 + 3);
+      limitYmin = Math.max(limitYmin, Math.ceil(by1) + 2);
+      trimmedTopBands.push([by0, by1]);
     }
   }
 
-  // Gọt biên dưới theo thứ tự từ dưới lên
-  for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => b.by0 - a.by0)) {
+  // Gọt biên dưới theo thứ tự từ dưới lên (chỉ gọt theo dòng câu/phương án hoặc văn bản rộng, không gọt nhãn chú giải hẹp cạnh biểu đồ)
+  const trimmedBottomBands: Array<[number, number]> = [];
+  for (const { barrier, by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => b.by0 - a.by0)) {
     const curH = ymax - ymin;
     const curW = xmax - xmin;
     const xOverlap = Math.min(xmax, bx1) - Math.max(xmin, bx0);
-    const hasHorizOverlap = xOverlap > 0 && (xOverlap / Math.max(1, curW) >= 0.14 || xOverlap >= 45);
+    const sameBandAsTrimmed = trimmedBottomBands.some(
+      ([ty0, ty1]) => by0 <= ty1 + 4 && by1 >= ty0 - 4 && xOverlap >= 4
+    );
+    const eligible =
+      sameBandAsTrimmed || isVerticalBarrierEligible(barrier, bx0, bx1, xOverlap, curW);
+    const minRemH = barrier.isStrictQuestionOrOption ? 22 : 40;
     if (
-      hasHorizOverlap &&
+      eligible &&
       by0 < ymax + 4 &&
       by0 >= ymax - Math.min(220, curH * 0.5) &&
       by1 - by0 <= 60 &&
-      by0 - 2 - ymin >= 40
+      by0 - 2 - ymin >= minRemH
     ) {
-      ymax = Math.min(ymax, by0 - 2);
-      limitYmax = Math.min(limitYmax, Math.floor(by0) - 1);
+      ymax = Math.min(ymax, by0 - 3);
+      limitYmax = Math.min(limitYmax, Math.floor(by0) - 2);
+      trimmedBottomBands.push([by0, by1]);
     }
   }
 
   // Gọt biên trái / phải (Wrap Text hoặc cột bên cạnh) và khóa chặt ranh giới
-  for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => a.bx1 - b.bx1)) {
+  for (const { barrier, by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => a.bx1 - b.bx1)) {
     const curH = ymax - ymin;
     const curW = xmax - xmin;
     const yOverlap = Math.min(ymax, by1) - Math.max(ymin, by0);
-    const hasVertOverlap = yOverlap > 0 && (yOverlap / Math.max(1, curH) >= 0.14 || yOverlap >= 30);
+    const hasVertOverlap =
+      yOverlap > 0 &&
+      (barrier.isStrictQuestionOrOption ? yOverlap >= 5 : yOverlap / Math.max(1, curH) >= 0.14 || yOverlap >= 30);
     if (
       hasVertOverlap &&
       bx1 > xmin - 4 &&
@@ -152,15 +179,17 @@ export function refineFigureBboxOnRgba(
       by1 - by0 <= 55 &&
       xmax - (bx1 + 2) >= 48
     ) {
-      xmin = Math.max(xmin, bx1 + 2);
-      limitXmin = Math.max(limitXmin, Math.ceil(bx1) + 1);
+      xmin = Math.max(xmin, bx1 + 3);
+      limitXmin = Math.max(limitXmin, Math.ceil(bx1) + 2);
     }
   }
-  for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => b.bx0 - a.bx0)) {
+  for (const { barrier, by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => b.bx0 - a.bx0)) {
     const curH = ymax - ymin;
     const curW = xmax - xmin;
     const yOverlap = Math.min(ymax, by1) - Math.max(ymin, by0);
-    const hasVertOverlap = yOverlap > 0 && (yOverlap / Math.max(1, curH) >= 0.14 || yOverlap >= 30);
+    const hasVertOverlap =
+      yOverlap > 0 &&
+      (barrier.isStrictQuestionOrOption ? yOverlap >= 5 : yOverlap / Math.max(1, curH) >= 0.14 || yOverlap >= 30);
     if (
       hasVertOverlap &&
       bx0 < xmax + 4 &&
@@ -168,8 +197,8 @@ export function refineFigureBboxOnRgba(
       by1 - by0 <= 55 &&
       bx0 - 2 - xmin >= 48
     ) {
-      xmax = Math.min(xmax, bx0 - 2);
-      limitXmax = Math.min(limitXmax, Math.floor(bx0) - 1);
+      xmax = Math.min(xmax, bx0 - 3);
+      limitXmax = Math.min(limitXmax, Math.floor(bx0) - 2);
     }
   }
 
@@ -204,27 +233,31 @@ export function refineFigureBboxOnRgba(
     if (bx0 > bx1) [bx0, bx1] = [bx1, bx0];
     const xOverlap = Math.min(xmax + 24, bx1) - Math.max(xmin - 24, bx0);
     const yOverlap = Math.min(ymax + 24, by1) - Math.max(ymin - 24, by0);
-    const hasHorizOverlap = xOverlap > 0 && (xOverlap / Math.max(1, xmax - xmin) >= 0.14 || xOverlap >= 45);
+    const hasHorizOverlap =
+      xOverlap > 0 &&
+      (barrier.isStrictQuestionOrOption
+        ? xOverlap >= 4
+        : bx1 - bx0 >= 220 || xOverlap / Math.max(1, xmax - xmin) >= 0.34);
     const hasVertOverlap = yOverlap > 0 && (yOverlap / Math.max(1, ymax - ymin) >= 0.14 || yOverlap >= 30);
 
     if (hasHorizOverlap) {
-      if (by1 <= ymin + 10) {
+      if (by1 <= ymin + 12) {
         limitYmin = Math.max(limitYmin, Math.min(ymin, Math.ceil(by1) + 2));
-      } else if (by0 >= ymax - 10) {
+      } else if (by0 >= ymax - 12) {
         limitYmax = Math.min(limitYmax, Math.max(ymax, Math.floor(by0) - 2));
       }
     }
     if (hasVertOverlap) {
-      if (bx1 <= xmin + 10) {
+      if (bx1 <= xmin + 12) {
         limitXmin = Math.max(limitXmin, Math.min(xmin, Math.ceil(bx1) + 2));
-      } else if (bx0 >= xmax - 10) {
+      } else if (bx0 >= xmax - 12) {
         limitXmax = Math.min(limitXmax, Math.max(xmax, Math.floor(bx0) - 2));
       }
     }
   }
 
   // Pha 2: Quét vùng halo xung quanh hộp AI trong ranh giới an toàn [limitYmin..limitYmax, limitXmin..limitXmax]
-  const halo = 34; // 3.4% mỗi chiều để cứu trọn mũi tên, nhãn đỉnh, giá trị ±∞ bị cắt hụt nhẹ
+  const halo = 46; // 4.6% mỗi chiều để cứu trọn chú giải biểu đồ, mũi tên, nhãn đỉnh, ±∞ bị cắt hụt nhẹ mà không vượt hành lang text
   const scanYmin = Math.max(limitYmin, ymin - halo);
   const scanXmin = Math.max(limitXmin, xmin - halo);
   const scanYmax = Math.min(limitYmax, ymax + halo);
@@ -765,6 +798,19 @@ export function cleanEdgeArtifactsOnRgba(
       }
       if (hasClearGap) {
         for (const c of row) toErase.add(c.id);
+        // Xóa nốt ký tự đơn cùng hàng ngang (như "D." hoặc "A." đứng tách khỏi phần chữ bên phải) nếu cũng cách biệt với hình chính
+        const avgRowCy =
+          row.reduce((acc, c) => acc + (c.minY + c.maxY) / 2, 0) / Math.max(1, row.length);
+        for (const cand of list) {
+          if (toErase.has(cand.id)) continue;
+          const cy = (cand.minY + cand.maxY) / 2;
+          if (Math.abs(cy - avgRowCy) <= maxCenterDiff * 1.45) {
+            const dMain = distanceToMaskWithinRadius(cand, isMainMask, width, height, Math.max(4, minClearRows));
+            if (dMain >= minClearRows) {
+              toErase.add(cand.id);
+            }
+          }
+        }
       }
     }
   };
@@ -822,6 +868,26 @@ export function cleanEdgeArtifactsOnRgba(
       inkMask[pIdx] = 0;
       removedPixels += 1;
     }
+    // Tẩy nốt viền mờ anti-alias quanh các chữ rìa vừa xóa để không còn bóng chữ ("Vì ... nên ...")
+    const hx0 = Math.max(0, c.minX - 1);
+    const hx1 = Math.min(width - 1, c.maxX + 1);
+    const hy0 = Math.max(0, c.minY - 1);
+    const hy1 = Math.min(height - 1, c.maxY + 1);
+    for (let hy = hy0; hy <= hy1; hy += 1) {
+      const rowOff = hy * width;
+      for (let hx = hx0; hx <= hx1; hx += 1) {
+        const pIdx = rowOff + hx;
+        if (isMainMask[pIdx]) continue;
+        const o = pIdx * 4;
+        const luma = (77 * data[o] + 150 * data[o + 1] + 29 * data[o + 2]) >> 8;
+        if (luma < 252) {
+          data[o] = 255;
+          data[o + 1] = 255;
+          data[o + 2] = 255;
+          data[o + 3] = 255;
+        }
+      }
+    }
   }
 
   // Tính khung cắt gọn sau khi đã tẩy sạch chữ rìa (chừa vùng đệm trắng cân đối >= 10px * scale)
@@ -840,7 +906,7 @@ export function cleanEdgeArtifactsOnRgba(
     }
   }
 
-  const trimPad = Math.max(6, Math.min(10, Math.round(6 * scaleFactor)));
+  const trimPad = Math.max(8, Math.min(12, Math.round(7 * scaleFactor)));
   let trimmedBox = { sx: 0, sy: 0, sw: width, sh: height };
   if (remMaxX > remMinX && remMaxY > remMinY) {
     const sx = Math.max(0, remMinX - trimPad);
@@ -904,6 +970,175 @@ export function cleanEdgeArtifactsOnCanvas(
   return sourceCanvas;
 }
 
+export function detectGraphicRegionInCorridorOnRgba(
+  data: Uint8ClampedArray,
+  pageW: number,
+  pageH: number,
+  corridorNorm: [number, number, number, number],
+  peerBboxes: Array<[number, number, number, number]> = [],
+  textBarriers: FigureTextLineBarrier[] = []
+): [number, number, number, number] | null {
+  if (pageW < 40 || pageH < 40 || data.length < pageW * pageH * 4) return null;
+
+  const cY0 = Math.max(0, Math.min(990, corridorNorm[0]));
+  const cX0 = Math.max(0, Math.min(990, corridorNorm[1]));
+  const cY1 = Math.max(cY0 + 25, Math.min(1000, corridorNorm[2]));
+  const cX1 = Math.max(cX0 + 40, Math.min(1000, corridorNorm[3]));
+
+  const step = Math.max(1, Math.round(Math.min(pageW, pageH) / 560));
+  const sx = Math.floor((cX0 / 1000) * pageW);
+  const sy = Math.floor((cY0 / 1000) * pageH);
+  const ex = Math.min(pageW - 1, Math.ceil((cX1 / 1000) * pageW));
+  const ey = Math.min(pageH - 1, Math.ceil((cY1 / 1000) * pageH));
+
+  const gw = Math.max(1, Math.floor((ex - sx) / step));
+  const gh = Math.max(1, Math.floor((ey - sy) / step));
+  if (gw < 16 || gh < 12) return null;
+
+  const activeBarriers = (textBarriers || []).filter(
+    (b) =>
+      b &&
+      Array.isArray(b.bbox) &&
+      b.bbox.length === 4 &&
+      (b.isStrictQuestionOrOption || b.isProseBoundary)
+  );
+  const maskedRects = [
+    ...activeBarriers.map((b) => b.bbox),
+    ...peerBboxes,
+  ].map((b) => {
+    const [r0, c0, r1, c1] = b;
+    return [
+      Math.floor((Math.min(r0, r1) / 1000) * pageH),
+      Math.floor((Math.min(c0, c1) / 1000) * pageW),
+      Math.ceil((Math.max(r0, r1) / 1000) * pageH),
+      Math.ceil((Math.max(c0, c1) / 1000) * pageW),
+    ] as const;
+  });
+
+  const grid = new Uint8Array(gw * gh);
+  for (let gy = 0; gy < gh; gy += 1) {
+    const py = sy + gy * step;
+    const rowOff = py * pageW;
+    for (let gx = 0; gx < gw; gx += 1) {
+      const px = sx + gx * step;
+      let blocked = false;
+      for (const [ry0, rx0, ry1, rx1] of maskedRects) {
+        if (py >= ry0 && py <= ry1 && px >= rx0 && px <= rx1) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+      const o = (rowOff + px) * 4;
+      if (isInkPixel(data[o], data[o + 1], data[o + 2], data[o + 3])) {
+        grid[gy * gw + gx] = 1;
+      }
+    }
+  }
+
+  const visited = new Uint8Array(gw * gh);
+  const queue = new Int32Array(gw * gh);
+  interface GraphicCluster {
+    minGx: number;
+    maxGx: number;
+    minGy: number;
+    maxGy: number;
+    count: number;
+  }
+  const clusters: GraphicCluster[] = [];
+
+  for (let idx = 0; idx < gw * gh; idx += 1) {
+    if (!grid[idx] || visited[idx]) continue;
+    let qH = 0;
+    let qT = 0;
+    queue[qT++] = idx;
+    visited[idx] = 1;
+    let minGx = gw;
+    let maxGx = -1;
+    let minGy = gh;
+    let maxGy = -1;
+    let count = 0;
+    while (qH < qT) {
+      const cur = queue[qH++];
+      count += 1;
+      const gx = cur % gw;
+      const gy = (cur - gx) / gw;
+      if (gx < minGx) minGx = gx;
+      if (gx > maxGx) maxGx = gx;
+      if (gy < minGy) minGy = gy;
+      if (gy > maxGy) maxGy = gy;
+      for (let dy = -2; dy <= 2; dy += 1) {
+        const ny = gy + dy;
+        if (ny < 0 || ny >= gh) continue;
+        const nRow = ny * gw;
+        for (let dx = -2; dx <= 2; dx += 1) {
+          const nx = gx + dx;
+          if (nx < 0 || nx >= gw) continue;
+          const nIdx = nRow + nx;
+          if (grid[nIdx] && !visited[nIdx]) {
+            visited[nIdx] = 1;
+            queue[qT++] = nIdx;
+          }
+        }
+      }
+    }
+    clusters.push({ minGx, maxGx, minGy, maxGy, count });
+  }
+
+  const realGraphics = clusters
+    .map((c) => {
+      const x0 = ((sx + c.minGx * step) / pageW) * 1000;
+      const x1 = ((sx + c.maxGx * step) / pageW) * 1000;
+      const y0 = ((sy + c.minGy * step) / pageH) * 1000;
+      const y1 = ((sy + c.maxGy * step) / pageH) * 1000;
+      return { y0, x0, y1, x1, bw: x1 - x0, bh: y1 - y0, count: c.count };
+    })
+    .filter((g) => g.bh >= 38 && g.bw >= 48 && g.count >= 16)
+    .sort((a, b) => b.bw * b.bh - a.bw * a.bh);
+
+  if (realGraphics.length === 0) return null;
+
+  // Chọn khối đồ họa chính lớn nhất trong hành lang và mở rộng ôm kèm các chú giải / nhãn sát bên
+  const primary = realGraphics[0];
+  let outY0 = primary.y0;
+  let outX0 = primary.x0;
+  let outY1 = primary.y1;
+  let outX1 = primary.x1;
+
+  for (const g of realGraphics.slice(1)) {
+    if (Math.abs(g.y0 - primary.y0) <= 65 && Math.abs(g.x0 - primary.x0) <= 320) {
+      outY0 = Math.min(outY0, g.y0);
+      outX0 = Math.min(outX0, g.x0);
+      outY1 = Math.max(outY1, g.y1);
+      outX1 = Math.max(outX1, g.x1);
+    }
+  }
+
+  // Quét thêm nhãn nhỏ (chú giải hình tròn, số % trên biểu đồ...) trong phạm vi lân cận của hình
+  for (const c of clusters) {
+    if (c.count < 2) continue;
+    const x0 = ((sx + c.minGx * step) / pageW) * 1000;
+    const x1 = ((sx + c.maxGx * step) / pageW) * 1000;
+    const y0 = ((sy + c.minGy * step) / pageH) * 1000;
+    const y1 = ((sy + c.maxGy * step) / pageH) * 1000;
+    const dx = x1 < outX0 ? outX0 - x1 : x0 > outX1 ? x0 - outX1 : 0;
+    const dy = y1 < outY0 ? outY0 - y1 : y0 > outY1 ? y0 - outY1 : 0;
+    if (dy <= 55 && dx <= 160 && y1 - y0 <= 60) {
+      outY0 = Math.min(outY0, y0);
+      outX0 = Math.min(outX0, x0);
+      outY1 = Math.max(outY1, y1);
+      outX1 = Math.max(outX1, x1);
+    }
+  }
+
+  return [
+    Math.max(cY0, Math.round(outY0 - 6)),
+    Math.max(cX0, Math.round(outX0 - 6)),
+    Math.min(cY1, Math.round(outY1 + 6)),
+    Math.min(cX1, Math.round(outX1 + 6)),
+  ];
+}
+
 export function refineFigureBboxOnCanvas(
   hiResCanvas: HTMLCanvasElement,
   rawBbox: [number, number, number, number],
@@ -923,4 +1158,107 @@ export function refineFigureBboxOnCanvas(
     peerBboxes,
     textBarriers
   ).bbox;
+}
+
+export interface FigureCorridorContext {
+  stemBottomY?: number | null;
+  nextBarrierTopY?: number | null;
+}
+
+/**
+ * Phiên bản nâng cao: vừa tinh chỉnh hộp cắt theo pixel vừa tự giải cứu khi hộp AI khoanh nhầm lên dòng chữ đề bài
+ * (như cắt mỗi câu chữ "ọc sinh tại một trường") bằng cách dò lại vùng đồ họa thực sự ngay trong hành lang bên dưới đề bài.
+ */
+export function refineOrRecoverFigureBboxOnCanvas(
+  hiResCanvas: HTMLCanvasElement,
+  rawBbox: [number, number, number, number],
+  peerBboxes: Array<[number, number, number, number]> = [],
+  textBarriers: FigureTextLineBarrier[] = [],
+  corridorContext?: FigureCorridorContext
+): [number, number, number, number] | null {
+  const ctx = hiResCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx || hiResCanvas.width < 40 || hiResCanvas.height < 40) {
+    return rawBbox;
+  }
+  const pageW = hiResCanvas.width;
+  const pageH = hiResCanvas.height;
+  const imgData = ctx.getImageData(0, 0, pageW, pageH);
+
+  let candidate = rawBbox;
+  const [rY0, rX0, rY1, rX1] = rawBbox;
+  const rawH = Math.abs(rY1 - rY0);
+
+  // Kiểm tra hộp thô có bị kẹt trên các dòng văn bản đề bài hay không
+  const activeProse = (textBarriers || []).filter(
+    (b) =>
+      b &&
+      Array.isArray(b.bbox) &&
+      b.bbox.length === 4 &&
+      (b.isStrictQuestionOrOption || b.isProseBoundary)
+  );
+  let coveredLinesY = 0;
+  for (const b of activeProse) {
+    const [by0, bx0, by1, bx1] = b.bbox;
+    const xOv = Math.min(rX1, bx1) - Math.max(rX0, bx0);
+    const yOv = Math.min(rY1, by1) - Math.max(rY0, by0);
+    if (xOv > 10 && yOv > 0) {
+      coveredLinesY += yOv;
+    }
+  }
+  const uncoveredHeight = rawH - coveredLinesY;
+  const trappedOnStem =
+    corridorContext?.stemBottomY != null &&
+    rY0 <= corridorContext.stemBottomY + 4 &&
+    rY1 <= corridorContext.stemBottomY + 24;
+  const trappedOnProseLine = rawH <= 85 && uncoveredHeight < 22 && coveredLinesY >= rawH * 0.45;
+
+  if (trappedOnStem || trappedOnProseLine) {
+    const searchTop =
+      corridorContext?.stemBottomY != null
+        ? Math.max(0, corridorContext.stemBottomY + 2)
+        : Math.max(0, Math.min(rY0, rY1));
+    const searchBot =
+      corridorContext?.nextBarrierTopY != null && corridorContext.nextBarrierTopY > searchTop + 40
+        ? corridorContext.nextBarrierTopY - 2
+        : Math.min(1000, searchTop + 560);
+    const recovered = detectGraphicRegionInCorridorOnRgba(
+      imgData.data,
+      pageW,
+      pageH,
+      [searchTop, 40, searchBot, 960],
+      peerBboxes,
+      textBarriers
+    );
+    if (recovered) {
+      candidate = recovered;
+    } else if (trappedOnProseLine && rawH <= 55) {
+      // Hộp chỉ cắt đúng 1 dòng chữ và phía dưới hành lang không có đồ họa -> hủy bỏ ảnh rác
+      return null;
+    }
+  }
+
+  const refined = refineFigureBboxOnRgba(
+    imgData.data,
+    pageW,
+    pageH,
+    candidate,
+    peerBboxes,
+    textBarriers
+  ).bbox;
+
+  // Chốt an toàn cuối: nếu kết quả tinh chỉnh vẫn cực dẹt (< 34/1000) và trùng >= 60% lên một dòng chữ prose
+  const refH = refined[2] - refined[0];
+  if (refH < 34) {
+    let refCovered = 0;
+    for (const b of activeProse) {
+      const xOv = Math.min(refined[3], b.bbox[3]) - Math.max(refined[1], b.bbox[1]);
+      const yOv = Math.min(refined[2], b.bbox[2]) - Math.max(refined[0], b.bbox[0]);
+      if (xOv > 15 && yOv > 0) refCovered += yOv;
+    }
+    if (refCovered >= refH * 0.6) {
+      return null;
+    }
+  }
+
+  return refined;
 }

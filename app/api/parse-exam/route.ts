@@ -49,8 +49,8 @@ function buildDocxLeadInstructions(
 function buildPageTextHint(rawText: string | undefined): string {
   const cleaned = (rawText || '').trim();
   if (!cleaned) return '';
-  const limited = cleaned.slice(0, 3500);
-  return `\n[Lớp văn bản PDF trích xuất sẵn tại trang này — đối chiếu cùng ảnh để đọc chính xác câu chữ, số liệu và đáp án]:\n${limited}`;
+  const limited = cleaned.slice(0, 6000);
+  return `\n[Lớp văn bản PDF trích xuất sẵn tại trang này — đối chiếu 100% cùng ảnh để KHÔNG BỎ SÓT chữ trước và SAU hình/biểu đồ (nhất là phần tiếp theo sau "như sau:"), số liệu và đáp án]:\n${limited}`;
 }
 
 export async function POST(request: NextRequest) {

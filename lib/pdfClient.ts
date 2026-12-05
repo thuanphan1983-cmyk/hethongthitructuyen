@@ -2,6 +2,7 @@ import type { ParsedExamData } from './types';
 import {
   cleanEdgeArtifactsOnCanvas,
   refineFigureBboxOnCanvas,
+  refineOrRecoverFigureBboxOnCanvas,
   type FigureTextLineBarrier,
 } from './figureCleanup';
 import {
@@ -283,7 +284,7 @@ async function encodeCanvasForUpload(
 
 export function classifyPdfTextLineBarrier(
   rawText: string,
-  posHint?: { ymin: number; ymax: number }
+  posHint?: { ymin: number; ymax: number; xmin?: number; xmax?: number }
 ): {
   isProseBoundary: boolean;
   isStrictQuestionOrOption: boolean;
@@ -292,6 +293,11 @@ export function classifyPdfTextLineBarrier(
   if (!text) return { isProseBoundary: false, isStrictQuestionOrOption: false };
   const noSpaceLen = text.replace(/\s+/g, '').length;
   const alphaWords = (text.match(/[A-Za-zÀ-ỹ]{2,}/g) || []).length;
+  const widthNorm =
+    posHint?.xmin != null && posHint?.xmax != null
+      ? Math.max(0, posHint.xmax - posHint.xmin)
+      : 260;
+
   const isStrictQuestionOrOption =
     /^(?:Câu|Bài|Phần|Mục|Ví\s*dụ|Lời\s*giải|Hướng\s*dẫn|Đáp\s*án|Chứng\s*minh)\s*\d*\s*(?:[:.]|\(|$)/i.test(
       text
@@ -300,9 +306,12 @@ export function classifyPdfTextLineBarrier(
     /^[a-d]\s*\)\s*(?:\S|$)/.test(text) ||
     /(?:^|\s)[A-D]\s*\.\s+\S.*?\s+[B-D]\s*\.\s+\S/.test(text);
 
+  // Bảo vệ nhãn chú giải / tiêu đề hẹp bên trong biểu đồ ("Nitrogen", "Hydrogen", "Các nguyên tố khác", "Số học sinh")
+  // Chỉ xem là cụm văn bản đề bài nếu dòng đủ rộng, hoặc nhiều chữ (>= 5 từ), hoặc kết câu văn bản rõ ràng (. ? ! :)
   const isTrailingStemPhrase =
-    (alphaWords >= 3 && noSpaceLen >= 9) ||
-    (alphaWords >= 2 && /[?:.!]$/.test(text));
+    (alphaWords >= 5 && noSpaceLen >= 18) ||
+    (widthNorm >= 220 && alphaWords >= 3 && noSpaceLen >= 12) ||
+    (alphaWords >= 3 && /[?:.!]$/.test(text) && !/%$/.test(text));
 
   const isRunningHeaderFooter =
     Boolean(posHint && (posHint.ymin <= 48 || posHint.ymax >= 948)) &&
@@ -380,7 +389,7 @@ async function extractOrderedPdfPageTextAndLines(
         const xmin = Math.max(0, Math.min(1000, Math.round(Math.min(...seg.map((s) => s.xmin)))));
         const ymax = Math.max(0, Math.min(1000, Math.round(Math.max(...seg.map((s) => s.ymax)))));
         const xmax = Math.max(0, Math.min(1000, Math.round(Math.max(...seg.map((s) => s.xmax)))));
-        const flags = classifyPdfTextLineBarrier(segText, { ymin, ymax });
+        const flags = classifyPdfTextLineBarrier(segText, { ymin, ymax, xmin, xmax });
         if (xmax > xmin && ymax > ymin) {
           textLines.push({
             text: segText,
@@ -576,8 +585,8 @@ async function renderSinglePdfPageToCanvasAndData(params: {
       ? await encodeCanvasForUpload(
           hiResCanvas,
           `page-${params.globalPageNumber}.jpg`,
-          1560,
-          0.86
+          1760,
+          0.89
         )
       : null;
 
@@ -913,7 +922,7 @@ export async function cropFigureFromCanvas(
     autoRefine?: boolean;
   }
 ): Promise<File | null> {
-  const cropCanvas = renderCroppedFigureCanvas(hiResCanvas, bbox, options);
+    const cropCanvas = renderCroppedFigureCanvas(hiResCanvas, bbox, options);
   if (!cropCanvas) return null;
 
   let blob = await canvasToBlob(cropCanvas, 'image/png');
@@ -965,29 +974,34 @@ export function enrichTextBarriersForQuestion(
   if (base.length === 0) return base;
 
   const normStem = normalizeAnchorText(qContext.prompt);
-  const normStemTail = normStem.slice(-80);
-  const normFirstOpt = normalizeAnchorText(qContext.firstOptionText).slice(0, 70);
-  const normNextHead = normalizeAnchorText(qContext.nextPrompt).slice(0, 80);
+  const normStemTail = normStem.slice(-110);
+  const normFirstOpt = normalizeAnchorText(qContext.firstOptionText).slice(0, 75);
+  const normNextHead = normalizeAnchorText(qContext.nextPrompt).slice(0, 95);
 
   return base.map((line) => {
     if (line.isProseBoundary && line.isStrictQuestionOrOption) return line;
     const normLine = normalizeAnchorText(line.text);
     const words = normLine.split(' ').filter((w) => w.length >= 2);
-    if (normLine.length < 6 && words.length < 2) return line;
+    const boxW = Math.abs((line.bbox?.[3] ?? 0) - (line.bbox?.[1] ?? 0));
+    if (normLine.length < 8 || words.length < 2) return line;
 
-    const twoWordNeedle = words.length >= 2 ? words.slice(0, 2).join(' ') : normLine;
+    // Không dùng twoWordNeedle ngắn dễ trùng với nhãn bên trong biểu đồ ("tỉ lệ", "học sinh")
+    const fourWordNeedle = words.length >= 4 ? words.slice(0, 4).join(' ') : '';
+    const longEnoughForStem = (normLine.length >= 16 && boxW >= 150) || words.length >= 4;
+
     const matchesStemTail =
       Boolean(normStemTail) &&
+      longEnoughForStem &&
       (normStemTail.includes(normLine) ||
-        (words.length >= 2 && normStemTail.includes(twoWordNeedle)));
+        (Boolean(fourWordNeedle) && normStemTail.includes(fourWordNeedle)));
     const matchesFirstOpt =
       Boolean(normFirstOpt) &&
       (normFirstOpt.includes(normLine) ||
-        (words.length >= 2 && normFirstOpt.includes(twoWordNeedle)));
+        (Boolean(fourWordNeedle) && normFirstOpt.includes(fourWordNeedle)));
     const matchesNextHead =
       Boolean(normNextHead) &&
       (normNextHead.includes(normLine) ||
-        (words.length >= 2 && normNextHead.includes(twoWordNeedle)));
+        (Boolean(fourWordNeedle) && normNextHead.includes(fourWordNeedle)));
 
     if (matchesStemTail || matchesFirstOpt || matchesNextHead) {
       return {
@@ -1000,15 +1014,238 @@ export function enrichTextBarriersForQuestion(
   });
 }
 
+function deriveCorridorContextForQuestion(
+  textLines: FigureTextLineBarrier[],
+  rawBbox: [number, number, number, number],
+  qContext: {
+    question_number?: number;
+    prompt?: string;
+    firstOptionText?: string;
+    nextPrompt?: string;
+  }
+): { stemBottomY: number | null; nextBarrierTopY: number | null } {
+  if (textLines.length === 0) return { stemBottomY: null, nextBarrierTopY: null };
+  const normStem = normalizeAnchorText(qContext.prompt);
+  const stemSlices = [normStem.slice(0, 45), normStem.slice(-55)].filter((s) => s.length >= 10);
+  const normNextHead = normalizeAnchorText(qContext.nextPrompt).slice(0, 45);
+  const normFirstOpt = normalizeAnchorText(qContext.firstOptionText).slice(0, 45);
+
+  const sortedLines = [...textLines].sort((a, b) => a.bbox[0] - b.bbox[0]);
+  const centerY = (rawBbox[0] + rawBbox[2]) / 2;
+
+  let stemBottomY: number | null = null;
+  for (const line of sortedLines) {
+    const normL = normalizeAnchorText(line.text);
+    const words = normL.split(' ').filter((w) => w.length >= 2);
+    const needle = words.slice(0, Math.min(4, words.length)).join(' ');
+    const isQNumLine =
+      qContext.question_number != null &&
+      new RegExp(`^(?:câu|bài)\\s*${qContext.question_number}\\b`, 'i').test(line.text.trim());
+    const matchesStem =
+      isQNumLine ||
+      (needle.length >= 10 && stemSlices.some((sl) => sl.includes(needle) || normL.includes(sl.slice(0, 22))));
+    if (matchesStem && line.bbox[0] <= Math.max(centerY + 65, rawBbox[2] + 15)) {
+      if (stemBottomY === null || line.bbox[2] > stemBottomY) {
+        stemBottomY = line.bbox[2];
+      }
+    }
+  }
+
+  let nextBarrierTopY: number | null = null;
+  if (stemBottomY !== null) {
+    for (const line of sortedLines) {
+      if (line.bbox[0] <= stemBottomY + 32) continue;
+      const normL = normalizeAnchorText(line.text);
+      const isNextAnchor =
+        line.isStrictQuestionOrOption ||
+        (normNextHead.length >= 10 && normL.includes(normNextHead.slice(0, 20))) ||
+        (normFirstOpt.length >= 8 && normL.includes(normFirstOpt.slice(0, 18)));
+      if (isNextAnchor) {
+        nextBarrierTopY = line.bbox[0];
+        break;
+      }
+    }
+  }
+
+  return { stemBottomY, nextBarrierTopY };
+}
+
+/**
+ * Đối chiếu lớp văn bản PDF gốc để vá phần câu hỏi / các ý a), b), c) đứng sau hình/biểu đồ
+ * trong trường hợp AI dừng trích xuất ngay ở chữ "như sau:" trước hình minh họa.
+ */
+export function repairTruncatedPromptsFromPageText(
+  exam: ParsedExamData,
+  pages: RenderedExamPage[]
+): ParsedExamData {
+  if (pages.length === 0) return exam;
+
+  const isTruncatedLeadIn = (prompt: string): boolean => {
+    const clean = (prompt || '').trim();
+    if (!clean) return false;
+    return /(?:như\s+sau|dưới\s+đây|hình\s*(?:vẽ\s*)?bên|như\s+hình|biểu\s+đồ\s*(?:bên|dưới\s+đây|sau)|bảng\s+sau)\s*[:.]?\s*$/i.test(
+      clean
+    );
+  };
+
+  const resolveTextPageForQuestion = <
+    T extends { question_number?: number; prompt?: string; figure_page?: number }
+  >(
+    q: T
+  ): RenderedExamPage | null => {
+    const fp = Number(q.figure_page) || 0;
+    if (fp >= 1) {
+      const byExact = pages.find((p) => p.pageNumber === fp);
+      if (byExact?.extractedText) return byExact;
+    }
+    const anchor = normalizeAnchorText(q.prompt).slice(0, 28);
+    if (anchor.length >= 12) {
+      const found = pages.find((p) => normalizeAnchorText(p.extractedText).includes(anchor));
+      if (found) return found;
+    }
+    return pages.length === 1 && pages[0].extractedText ? pages[0] : null;
+  };
+
+  const isInsideBboxText = (
+    lineText: string,
+    pageLines: FigureTextLineBarrier[] | undefined,
+    bbox: number[] | undefined
+  ): boolean => {
+    if (!pageLines || !Array.isArray(bbox) || bbox.length !== 4) return false;
+    const normT = normalizeAnchorText(lineText);
+    if (!normT) return false;
+    const [bY0, bX0, bY1, bX1] = bbox;
+    return pageLines.some((pl) => {
+      if (pl.isStrictQuestionOrOption) return false;
+      const pNorm = normalizeAnchorText(pl.text);
+      if (!pNorm || (!pNorm.includes(normT.slice(0, 20)) && !normT.includes(pNorm.slice(0, 20)))) {
+        return false;
+      }
+      const cy = (pl.bbox[0] + pl.bbox[2]) / 2;
+      const cx = (pl.bbox[1] + pl.bbox[3]) / 2;
+      const w = pl.bbox[3] - pl.bbox[1];
+      return cy >= bY0 - 8 && cy <= bY1 + 8 && cx >= bX0 - 8 && cx <= bX1 + 8 && w < 250;
+    });
+  };
+
+  const patchList = <
+    T extends {
+      question_number?: number;
+      prompt?: string;
+      figure_page?: number;
+      figure_bbox?: number[];
+    }
+  >(
+    list: T[],
+    partType: 'multiple_choice' | 'true_false' | 'short_answer' | 'essay',
+    nextPartFirstPrompt?: string
+  ): T[] =>
+    list.map((q, idx) => {
+      const origPrompt = (q.prompt || '').trim();
+      if (!isTruncatedLeadIn(origPrompt)) return q;
+
+      const pageObj = resolveTextPageForQuestion(q);
+      if (!pageObj?.extractedText) return q;
+
+      const rawLines = pageObj.extractedText
+        .split(/\r?\n/)
+        .map((l) => l.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      if (rawLines.length === 0) return q;
+
+      const promptTailAnchor = normalizeAnchorText(origPrompt.slice(-55));
+      const promptHeadAnchor = normalizeAnchorText(origPrompt.slice(0, 55));
+      let startIdx = -1;
+      for (let i = 0; i < rawLines.length; i += 1) {
+        const nl = normalizeAnchorText(rawLines[i]);
+        if (
+          nl.length >= 10 &&
+          ((promptTailAnchor && (nl.includes(promptTailAnchor.slice(-18)) || promptTailAnchor.includes(nl))) ||
+            (promptHeadAnchor && nl.includes(promptHeadAnchor.slice(0, 24))))
+        ) {
+          startIdx = i;
+        }
+      }
+      if (startIdx < 0) return q;
+
+      const nextQPrompt = list[idx + 1]?.prompt || nextPartFirstPrompt || '';
+      const nextQAnchor = normalizeAnchorText(nextQPrompt).slice(0, 26);
+
+      const recoveredLines: string[] = [];
+      for (let j = startIdx + 1; j < rawLines.length && recoveredLines.length < 14; j += 1) {
+        const line = rawLines[j];
+        const nl = normalizeAnchorText(line);
+        if (
+          /^(?:Câu|Bài)\s*\d+\s*[:.]|^(?:PHẦN|Phần)\s+[IVX0-9]|^(?:ĐỀ|MÃ\s*ĐỀ)\s*(?:SỐ)?\s*\d+/i.test(
+            line
+          ) ||
+          /^(?:HẾT|---+\s*HẾT)/i.test(line)
+        ) {
+          break;
+        }
+        if (nextQAnchor.length >= 12 && nl.includes(nextQAnchor)) {
+          break;
+        }
+        if (partType === 'multiple_choice' && /^[A-D]\s*\./.test(line)) {
+          break;
+        }
+        if (partType === 'true_false' && /^[a-d]\s*\)/.test(line)) {
+          break;
+        }
+        if (isInsideBboxText(line, pageObj.textLines, q.figure_bbox)) {
+          continue;
+        }
+        // Bỏ qua mảnh nhãn ngắn chỉ có số/%/1 từ rời rạc nằm trong hình
+        const isChartTickOrLegend =
+          /^(?:[\d.,]+\s*%?|[A-Z]|O|x|y)$/i.test(line) ||
+          (line.length <= 24 &&
+            !/[?:.!]$/.test(line) &&
+            !/^(?:[a-d]\)|Hãy|Tính|Tìm|Hỏi|Biết|Chứng\s*minh|Giải|Lập|Viết)/i.test(line) &&
+            (line.match(/[A-Za-zÀ-ỹ]{2,}/g) || []).length <= 3);
+        if (isChartTickOrLegend) continue;
+
+        if (!normalizeAnchorText(origPrompt).includes(nl)) {
+          recoveredLines.push(line);
+        }
+      }
+
+      if (recoveredLines.length === 0) return q;
+      const addition = recoveredLines.join('\n').trim();
+      if (addition.length < 8) return q;
+      return {
+        ...q,
+        prompt: `${origPrompt}\n${addition}`,
+      };
+    });
+
+  return {
+    ...exam,
+    multiple_choice: patchList(
+      exam.multiple_choice,
+      'multiple_choice',
+      exam.true_false[0]?.prompt || exam.short_answer[0]?.prompt || exam.essay[0]?.prompt
+    ),
+    true_false: patchList(
+      exam.true_false,
+      'true_false',
+      exam.short_answer[0]?.prompt || exam.essay[0]?.prompt
+    ),
+    short_answer: patchList(exam.short_answer, 'short_answer', exam.essay[0]?.prompt),
+    essay: patchList(exam.essay, 'essay'),
+  };
+}
+
 /**
  * Tự động cắt toàn bộ hình minh họa theo tọa độ Gemini trả về từ ảnh trang PDF/Ảnh gốc độ phân giải cao.
  */
 export async function attachCroppedFiguresFromPages(
-  exam: ParsedExamData,
+  rawExam: ParsedExamData,
   pages: RenderedExamPage[],
   onProgress?: (msg: string) => void
 ): Promise<ParsedExamData> {
-  if (pages.length === 0) return exam;
+  if (pages.length === 0) return rawExam;
+
+  const exam = repairTruncatedPromptsFromPageText(rawExam, pages);
 
   type CropTarget = {
     question_number?: number;
@@ -1107,13 +1344,31 @@ export async function attachCroppedFiguresFromPages(
       firstOptionText: firstOpt,
       nextPrompt: nextPromptMap.get(q),
     });
+    const corridorCtx = deriveCorridorContextForQuestion(
+      enrichedBarriers,
+      rawNormalized,
+      {
+        question_number: q.question_number,
+        prompt: q.prompt,
+        firstOptionText: firstOpt,
+        nextPrompt: nextPromptMap.get(q),
+      }
+    );
 
-    const refinedBbox = refineFigureBboxOnCanvas(
+    const refinedBbox = refineOrRecoverFigureBboxOnCanvas(
       pageCanvas,
       rawNormalized,
       peersOnPage,
-      enrichedBarriers
+      enrichedBarriers,
+      corridorCtx
     );
+    if (!refinedBbox) {
+      // AI khoanh nhầm đúng dòng văn bản chữ (VD: "ọc sinh tại một trường") mà không có đồ thị -> bỏ hộp cắt lỗi
+      const copy = { ...q };
+      delete copy.figure_bbox;
+      delete copy.figure_page;
+      return copy;
+    }
 
     const croppedFile = await cropFigureFromCanvas(
       pageCanvas,

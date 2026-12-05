@@ -730,6 +730,33 @@ function buildExamSummarySnapshot(params: {
   };
 }
 
+export interface ExamParseResumeCheckpoint {
+  nextSlotIndex: number;
+  totalVisualPages: number;
+  docxDone: boolean;
+  chunkPayloads: Array<{ payload: ParseApiPayload; exam: ParsedExamData }>;
+  examLabelState: ExamLabelState;
+  pausedAtPage: number;
+  pauseReason: 'quota_exhausted' | 'user_paused';
+  pauseMessage: string;
+  pausedAtTimestamp: number;
+}
+
+export function isQuotaOrRateLimitPauseError(err: unknown): boolean {
+  const status =
+    err && typeof err === 'object' && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : NaN;
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    status === 429 ||
+    status === 503 ||
+    /429|resource_exhausted|rate[_\s-]*limit|quota|hết hạn mức|quá hạn mức|vượt giới hạn|vượt hạn mức|limit:\s*0|tạm quá tải|overloaded|high demand|503|504|unavailable/i.test(
+      msg
+    )
+  );
+}
+
 export async function runQueuedExamFilesParse(params: {
   queuedFiles: QueuedExamFile[];
   subject: string;
@@ -737,6 +764,9 @@ export async function runQueuedExamFilesParse(params: {
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
   savedKey?: string;
+  resumeCheckpoint?: ExamParseResumeCheckpoint | null;
+  existingSourcePages?: RenderedExamPage[];
+  shouldPause?: () => boolean;
   onStatus?: (status: string) => void;
   onProgress?: (progress: ExamFileParseProgress) => void;
   onPartialExam?: (partial: {
@@ -748,6 +778,10 @@ export async function runQueuedExamFilesParse(params: {
   exam: ParsedExamData;
   sourcePages: RenderedExamPage[];
   summary: ExamFileParseSummary;
+  paused?: boolean;
+  pauseReason?: 'quota_exhausted' | 'user_paused';
+  pauseMessage?: string;
+  checkpoint?: ExamParseResumeCheckpoint;
 }> {
   const {
     queuedFiles,
@@ -756,6 +790,9 @@ export async function runQueuedExamFilesParse(params: {
     documentSourceHint = 'auto',
     skipMissingSolve = false,
     savedKey = '',
+    resumeCheckpoint = null,
+    existingSourcePages = [],
+    shouldPause,
     onStatus,
     onProgress,
     onPartialExam,
@@ -766,7 +803,11 @@ export async function runQueuedExamFilesParse(params: {
     throw new Error('Vui lòng chọn hoặc kéo thả ít nhất 1 file PDF, ảnh hoặc bài viết tay.');
   }
 
-  onStatus?.(`Đang chuẩn bị ${queuedFiles.length} tệp đính kèm...`);
+  onStatus?.(
+    resumeCheckpoint
+      ? `Đang khôi phục tiến trình từ Trang ${resumeCheckpoint.pausedAtPage}...`
+      : `Đang chuẩn bị ${queuedFiles.length} tệp đính kèm...`
+  );
 
   const warnings: string[] = [];
   const pdfHandles: PdfStreamingDocumentHandle[] = [];
@@ -881,8 +922,14 @@ export async function runQueuedExamFilesParse(params: {
             processedSourceNames.length > 2 ? ', ...' : ''
           })`;
 
-    const trailingAnswerKeyHint = trailingHints.join('\n\n').slice(0, 3200);
-    const examLabelState = createExamLabelState();
+    const trailingAnswerKeyHint = trailingHints.join('\n\n').slice(0, 5200);
+    const examLabelState: ExamLabelState = resumeCheckpoint?.examLabelState
+      ? {
+          ...resumeCheckpoint.examLabelState,
+          lastNumByPart: { ...resumeCheckpoint.examLabelState.lastNumByPart },
+          seenKeys: [...resumeCheckpoint.examLabelState.seenKeys],
+        }
+      : createExamLabelState();
 
     const buildExamHeadingHints = (pages: RenderedExamPage[]): string =>
       pages
@@ -1045,15 +1092,42 @@ export async function runQueuedExamFilesParse(params: {
       );
     };
 
-    const chunkPayloads: Array<{ payload: ParseApiPayload; exam: ParsedExamData }> = [];
-    const allSourcePages: RenderedExamPage[] = [];
+    const chunkPayloads: Array<{ payload: ParseApiPayload; exam: ParsedExamData }> =
+      resumeCheckpoint?.chunkPayloads ? [...resumeCheckpoint.chunkPayloads] : [];
+    const allSourcePages: RenderedExamPage[] =
+      existingSourcePages.length > 0
+        ? existingSourcePages.map((p) => {
+            const slot = visualSlots.find((s) => s.globalPage === p.pageNumber);
+            if (slot && slot.kind === 'pdf') {
+              return {
+                ...p,
+                loadHiResCanvas: () => slot.handle.renderSingleCanvas(slot.localPage),
+              };
+            }
+            return p;
+          })
+        : [];
     const shouldFreeCanvasPerChunk = totalVisualPages > 8;
     const isSingleSourceDoc = processedSourceNames.length === 1;
+    let docxDone = Boolean(resumeCheckpoint?.docxDone);
 
-    const emitPartialSnapshot = () => {
-      if (chunkPayloads.length === 0) return;
-      const merged =
-        chunkPayloads.length === 1
+    const buildCurrentMergedAndSummary = (): {
+      exam: ParsedExamData;
+      summary: ExamFileParseSummary;
+    } => {
+      const merged: ParsedExamData =
+        chunkPayloads.length === 0
+          ? {
+              title: summaryTitleName || 'Tài liệu chuyển đổi',
+              description: '',
+              subject,
+              parse_mode: parseMode,
+              multiple_choice: [],
+              true_false: [],
+              short_answer: [],
+              essay: [],
+            }
+          : chunkPayloads.length === 1
           ? {
               ...chunkPayloads[0].exam,
               subject: chunkPayloads[0].exam.subject || subject,
@@ -1070,11 +1144,53 @@ export async function runQueuedExamFilesParse(params: {
         fallbackFileNames: processedSourceNames,
         parseMode,
       });
-      onPartialExam?.({ exam: merged, summary: summarySnapshot });
+      return { exam: merged, summary: summarySnapshot };
     };
 
-    // Bước A: Nếu có file Word (.docx) kèm theo, xử lý DOCX gọn trước
-    if (docxFiles.length > 0) {
+    const emitPartialSnapshot = () => {
+      if (chunkPayloads.length === 0) return;
+      onPartialExam?.(buildCurrentMergedAndSummary());
+    };
+
+    const buildPausedReturn = (opts: {
+      nextSlotIndex: number;
+      pauseReason: 'quota_exhausted' | 'user_paused';
+      pauseMessage: string;
+    }) => {
+      const snap = buildCurrentMergedAndSummary();
+      const pausedAtPage = Math.min(
+        Math.max(1, totalVisualPages),
+        opts.nextSlotIndex + 1
+      );
+      const checkpoint: ExamParseResumeCheckpoint = {
+        nextSlotIndex: opts.nextSlotIndex,
+        totalVisualPages,
+        docxDone,
+        chunkPayloads: [...chunkPayloads],
+        examLabelState: {
+          ...examLabelState,
+          lastNumByPart: { ...examLabelState.lastNumByPart },
+          seenKeys: [...examLabelState.seenKeys],
+        },
+        pausedAtPage,
+        pauseReason: opts.pauseReason,
+        pauseMessage: opts.pauseMessage,
+        pausedAtTimestamp: Date.now(),
+      };
+      onPartialExam?.(snap);
+      return {
+        exam: snap.exam,
+        sourcePages: allSourcePages,
+        summary: snap.summary,
+        paused: true,
+        pauseReason: opts.pauseReason,
+        pauseMessage: opts.pauseMessage,
+        checkpoint,
+      };
+    };
+
+    // Bước A: Nếu có file Word (.docx) kèm theo (chưa chạy ở lượt trước), xử lý DOCX gọn trước
+    if (docxFiles.length > 0 && !docxDone) {
       const docxMsg = `Đang xử lý ${docxFiles.length} tệp Word (.docx) — ưu tiên gemini-2.5-flash...`;
       onStatus?.(docxMsg);
       onProgress?.({
@@ -1083,13 +1199,32 @@ export async function runQueuedExamFilesParse(params: {
         percent: totalVisualPages > 0 ? 5 : 50,
         message: docxMsg,
       });
-      const docxPayload = await sendSliceParseRequest({
-        slicePages: [],
-        sliceManifest: docxManifest,
-        sliceDocxFiles: docxFiles,
-      });
-      chunkPayloads.push({ payload: docxPayload, exam: assignExamLabelsToChunk(docxPayload.exam!, examLabelState) });
-      emitPartialSnapshot();
+      try {
+        const docxPayload = await sendSliceParseRequest({
+          slicePages: [],
+          sliceManifest: docxManifest,
+          sliceDocxFiles: docxFiles,
+        });
+        chunkPayloads.push({
+          payload: docxPayload,
+          exam: assignExamLabelsToChunk(docxPayload.exam!, examLabelState),
+        });
+        docxDone = true;
+        emitPartialSnapshot();
+      } catch (docxErr) {
+        if (isQuotaOrRateLimitPauseError(docxErr)) {
+          const msg = sanitizeFriendlyErrorMessage(
+            docxErr,
+            'API Key tạm quá hạn mức. Vui lòng tạm dừng ít phút hoặc đổi Key rồi bấm Tiếp tục.'
+          );
+          return buildPausedReturn({
+            nextSlotIndex: 0,
+            pauseReason: 'quota_exhausted',
+            pauseMessage: msg,
+          });
+        }
+        throw docxErr;
+      }
     }
 
     // Bước B: Render & chuyển đổi tuần tự từng 1–2 trang PDF/Ảnh -> cắt hình ngay -> giải phóng RAM ngay -> ghép nối liên tục
@@ -1101,8 +1236,6 @@ export async function runQueuedExamFilesParse(params: {
             : 'bảo toàn nội dung & hình gốc'
           : 'tự giải chi tiết';
 
-      // Tài liệu nhiều trang (>12 trang) hoặc chế độ tự giải/viết tay: chạy tuần tự 1 trang/lượt để không quá tải RAM & timeout;
-      // Tài liệu ngắn (2–12 trang) chế độ giữ nguyên: có thể gộp tối đa 2 trang/lượt và tự động hạ về 1 trang nếu trang nặng hoặc timeout.
       const defaultChunkSize =
         totalVisualPages === 1 ||
         totalVisualPages > 12 ||
@@ -1133,9 +1266,106 @@ export async function runQueuedExamFilesParse(params: {
         return renderedSlice;
       };
 
-      const processVisualRange = async (startIdx: number, endExclusive: number) => {
+      const pushRenderedSourcePages = (rendered: RenderedExamPage[]) => {
+        for (const p of rendered) {
+          const idxExisting = allSourcePages.findIndex((ex) => ex.pageNumber === p.pageNumber);
+          if (idxExisting >= 0) allSourcePages[idxExisting] = p;
+          else allSourcePages.push(p);
+        }
+      };
+
+      const processSingleSlicePage = async (
+        singlePage: RenderedExamPage,
+        slotIndex: number
+      ): Promise<ExamParseResumeCheckpoint | null> => {
+        if (shouldPause?.()) {
+          return buildPausedReturn({
+            nextSlotIndex: slotIndex,
+            pauseReason: 'user_paused',
+            pauseMessage: `Đã tạm dừng theo yêu cầu tại Trang ${slotIndex + 1}/${totalVisualPages}.`,
+          }).checkpoint!;
+        }
+
+        const singleLabel = `Trang ${singlePage.pageNumber}/${totalVisualPages}`;
+        const subMsg = `Đang xử lý ${singleLabel} (${modeDesc} · ưu tiên gemini-2.5-flash)...`;
+        onStatus?.(subMsg);
+        onProgress?.({
+          currentPage: singlePage.pageNumber,
+          totalPages: totalVisualPages,
+          percent: Math.min(
+            99,
+            Math.max(1, Math.round(((singlePage.pageNumber - 1) / totalVisualPages) * 100))
+          ),
+          message: subMsg,
+        });
+
+        try {
+          const subPayload = await sendSliceParseRequest({
+            slicePages: [singlePage],
+            sliceManifest: buildRelativeSliceManifest([singlePage], summaryTitleName),
+            sliceDocxFiles: [],
+            chunkLabel: singleLabel,
+          });
+          const shiftedSub = shiftSliceFigures(
+            subPayload.exam!,
+            singlePage.pageNumber - 1,
+            1
+          );
+          const croppedSub = await attachCroppedFiguresFromPages(
+            shiftedSub,
+            [singlePage],
+            (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
+          );
+          if (shouldFreeCanvasPerChunk) {
+            releaseRenderedPageMemory(singlePage);
+          }
+          chunkPayloads.push({
+            payload: subPayload,
+            exam: assignExamLabelsToChunk(
+              croppedSub,
+              examLabelState,
+              singlePage.examHeadings || [],
+              {
+                pageLines: singlePage.textLines,
+                isAnswerSectionPage: singlePage.isAnswerSectionPage,
+              }
+            ),
+          });
+          emitPartialSnapshot();
+          return null;
+        } catch (err) {
+          if (shouldFreeCanvasPerChunk) {
+            releaseRenderedPageMemory(singlePage);
+          }
+          if (isQuotaOrRateLimitPauseError(err)) {
+            const msg = sanitizeFriendlyErrorMessage(
+              err,
+              `API Key tạm quá hạn mức tại ${singleLabel}. Đã lưu toàn bộ kết quả trước đó — hãy nghỉ ít phút hoặc đổi Key rồi bấm Tiếp tục.`
+            );
+            return buildPausedReturn({
+              nextSlotIndex: slotIndex,
+              pauseReason: 'quota_exhausted',
+              pauseMessage: msg,
+            }).checkpoint!;
+          }
+          throw err;
+        }
+      };
+
+      const processVisualRange = async (
+        startIdx: number,
+        endExclusive: number
+      ): Promise<ReturnType<typeof buildPausedReturn> | null> => {
+        if (shouldPause?.()) {
+          return buildPausedReturn({
+            nextSlotIndex: startIdx,
+            pauseReason: 'user_paused',
+            pauseMessage: `Đã tạm dừng theo yêu cầu tại Trang ${startIdx + 1}/${totalVisualPages}.`,
+          });
+        }
+
         const sliceSlots = visualSlots.slice(startIdx, endExclusive);
-        if (sliceSlots.length === 0) return;
+        if (sliceSlots.length === 0) return null;
 
         const firstGlobal = sliceSlots[0].globalPage;
         const lastGlobal = sliceSlots[sliceSlots.length - 1].globalPage;
@@ -1157,9 +1387,9 @@ export async function runQueuedExamFilesParse(params: {
         });
 
         const slicePages = await materializeSlicePages(sliceSlots);
-        allSourcePages.push(...slicePages);
+        pushRenderedSourcePages(slicePages);
 
-        // Nếu gộp 2 trang mà tổng dung lượng nặng (> 950 KB), tự chia thành từng trang đơn để đảm bảo AI trả về nhanh & chuẩn tọa độ hình
+        // Nếu gộp 2 trang mà tổng dung lượng nặng (> 950 KB), tự chia thành từng trang đơn
         const sliceUploadBytes = slicePages.reduce(
           (sum, p) => sum + (p.uploadFile?.size || 0),
           0
@@ -1167,55 +1397,22 @@ export async function runQueuedExamFilesParse(params: {
         if (slicePages.length > 1 && sliceUploadBytes > 950 * 1024) {
           for (let subIdx = 0; subIdx < slicePages.length; subIdx += 1) {
             const singlePage = slicePages[subIdx];
-            const singleLabel = `Trang ${singlePage.pageNumber}/${totalVisualPages}`;
-            const subMsg = `Đang xử lý ${singleLabel} (${modeDesc} · ưu tiên gemini-2.5-flash)...`;
-            onStatus?.(subMsg);
-            onProgress?.({
-              currentPage: singlePage.pageNumber,
-              totalPages: totalVisualPages,
-              percent: Math.min(
-                99,
-                Math.max(1, Math.round(((singlePage.pageNumber - 1) / totalVisualPages) * 100))
-              ),
-              message: subMsg,
-            });
-            const subPayload = await sendSliceParseRequest({
-              slicePages: [singlePage],
-              sliceManifest: buildRelativeSliceManifest([singlePage], summaryTitleName),
-              sliceDocxFiles: [],
-              chunkLabel: singleLabel,
-            });
-            const shiftedSub = shiftSliceFigures(
-              subPayload.exam!,
-              singlePage.pageNumber - 1,
-              1
-            );
-            const croppedSub = await attachCroppedFiguresFromPages(
-              shiftedSub,
-              [singlePage],
-              (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
-            );
-            if (shouldFreeCanvasPerChunk) {
-              releaseRenderedPageMemory(singlePage);
+            const pausedCkpt = await processSingleSlicePage(singlePage, startIdx + subIdx);
+            if (pausedCkpt) {
+              for (let k = subIdx + 1; k < slicePages.length; k += 1) {
+                if (shouldFreeCanvasPerChunk) releaseRenderedPageMemory(slicePages[k]);
+              }
+              return buildPausedReturn({
+                nextSlotIndex: pausedCkpt.nextSlotIndex,
+                pauseReason: pausedCkpt.pauseReason,
+                pauseMessage: pausedCkpt.pauseMessage,
+              });
             }
-            chunkPayloads.push({
-              payload: subPayload,
-              exam: assignExamLabelsToChunk(
-                croppedSub,
-                examLabelState,
-                singlePage.examHeadings || [],
-                {
-                  pageLines: singlePage.textLines,
-                  isAnswerSectionPage: singlePage.isAnswerSectionPage,
-                }
-              ),
-            });
-            emitPartialSnapshot();
             if (subIdx + 1 < slicePages.length) {
               await new Promise((r) => setTimeout(r, 420));
             }
           }
-          return;
+          return null;
         }
 
         const aiMsg = `Đang xử lý ${rangeLabel} (${modeDesc} · ưu tiên gemini-2.5-flash)...`;
@@ -1257,6 +1454,7 @@ export async function runQueuedExamFilesParse(params: {
             ),
           });
           emitPartialSnapshot();
+          return null;
         } catch (sliceErr) {
           const errMsg = sliceErr instanceof Error ? sliceErr.message : '';
           if (
@@ -1265,53 +1463,48 @@ export async function runQueuedExamFilesParse(params: {
           ) {
             for (let singleIdx = 0; singleIdx < slicePages.length; singleIdx += 1) {
               const singlePage = slicePages[singleIdx];
-              const singleLabel = `Trang ${singlePage.pageNumber}/${totalVisualPages}`;
-              onStatus?.(`Chia nhỏ xử lý ${singleLabel}...`);
-              const singlePayload = await sendSliceParseRequest({
-                slicePages: [singlePage],
-                sliceManifest: buildRelativeSliceManifest([singlePage], summaryTitleName),
-                sliceDocxFiles: [],
-                chunkLabel: singleLabel,
-              });
-              const shiftedSingle = shiftSliceFigures(
-                singlePayload.exam!,
-                singlePage.pageNumber - 1,
-                1
-              );
-              const croppedSingle = await attachCroppedFiguresFromPages(
-                shiftedSingle,
-                [singlePage],
-                (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
-              );
-              if (shouldFreeCanvasPerChunk) {
-                releaseRenderedPageMemory(singlePage);
+              const pausedCkpt = await processSingleSlicePage(singlePage, startIdx + singleIdx);
+              if (pausedCkpt) {
+                for (let k = singleIdx + 1; k < slicePages.length; k += 1) {
+                  if (shouldFreeCanvasPerChunk) releaseRenderedPageMemory(slicePages[k]);
+                }
+                return buildPausedReturn({
+                  nextSlotIndex: pausedCkpt.nextSlotIndex,
+                  pauseReason: pausedCkpt.pauseReason,
+                  pauseMessage: pausedCkpt.pauseMessage,
+                });
               }
-              chunkPayloads.push({
-                payload: singlePayload,
-                exam: assignExamLabelsToChunk(
-                  croppedSingle,
-                  examLabelState,
-                  singlePage.examHeadings || [],
-                  {
-                    pageLines: singlePage.textLines,
-                    isAnswerSectionPage: singlePage.isAnswerSectionPage,
-                  }
-                ),
-              });
-              emitPartialSnapshot();
             }
-            return;
+            return null;
           }
           if (shouldFreeCanvasPerChunk) {
             slicePages.forEach(releaseRenderedPageMemory);
+          }
+          if (isQuotaOrRateLimitPauseError(sliceErr)) {
+            const msg = sanitizeFriendlyErrorMessage(
+              sliceErr,
+              `API Key tạm quá hạn mức tại ${rangeLabel}. Đã lưu toàn bộ kết quả trước đó — hãy nghỉ ít phút hoặc đổi Key rồi bấm Tiếp tục.`
+            );
+            return buildPausedReturn({
+              nextSlotIndex: startIdx,
+              pauseReason: 'quota_exhausted',
+              pauseMessage: msg,
+            });
           }
           throw sliceErr;
         }
       };
 
-      for (let i = 0; i < totalVisualPages; i += defaultChunkSize) {
+      const startSlotIndex = Math.max(
+        0,
+        Math.min(totalVisualPages, resumeCheckpoint?.nextSlotIndex ?? 0)
+      );
+      for (let i = startSlotIndex; i < totalVisualPages; i += defaultChunkSize) {
         const endExclusive = Math.min(totalVisualPages, i + defaultChunkSize);
-        await processVisualRange(i, endExclusive);
+        const pausedResult = await processVisualRange(i, endExclusive);
+        if (pausedResult) {
+          return pausedResult;
+        }
 
         // Giãn nhịp nhẹ giữa các lượt khi xử lý PDF nhiều trang để giữ ổn định RPM & giải phóng event loop
         if (endExclusive < totalVisualPages) {
@@ -1331,30 +1524,12 @@ export async function runQueuedExamFilesParse(params: {
           : 'Đã hoàn tất chuyển đổi tài liệu.',
     });
 
-    const finalExam: ParsedExamData =
-      chunkPayloads.length === 1
-        ? {
-            ...chunkPayloads[0].exam,
-            subject: chunkPayloads[0].exam.subject || subject,
-          }
-        : mergeParsedExamChunks(
-            chunkPayloads.map((c) => c.exam),
-            subject,
-            isSingleSourceDoc
-          );
-
-    const summary = buildExamSummarySnapshot({
-      exam: finalExam,
-      chunkPayloads,
-      warnings,
-      fallbackFileNames: processedSourceNames,
-      parseMode,
-    });
-
+    const finalSnap = buildCurrentMergedAndSummary();
     return {
-      exam: finalExam,
+      exam: finalSnap.exam,
       sourcePages: allSourcePages,
-      summary,
+      summary: finalSnap.summary,
+      paused: false,
     };
   } finally {
     await Promise.all(pdfHandles.map((h) => h.destroy().catch(() => {})));
