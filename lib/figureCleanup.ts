@@ -41,10 +41,18 @@ export interface RefinedBboxResult {
   pixelBox: { sx: number; sy: number; sw: number; sh: number };
 }
 
+export interface FigureTextLineBarrier {
+  text: string;
+  bbox: [number, number, number, number]; // [ymin, xmin, ymax, xmax] thang 0..1000
+  isProseBoundary?: boolean;
+  isStrictQuestionOrOption?: boolean;
+}
+
 /**
  * Hiệu chỉnh thông minh tọa độ khung bao [ymin, xmin, ymax, xmax] (thang 0..1000) trực tiếp trên pixel gốc:
- * - Cứu các nét mảnh, đầu mũi tên, nhãn trục (x, y, O), số hoặc đỉnh ló nhẹ ra sát viền bbox AI.
- * - Kẹp ranh giới không lẹm sang vùng hình/câu hỏi lân cận trên cùng trang.
+ * - Cắt bỏ các dòng đề/đáp án/câu khác nếu AI khoanh hơi lẹm vào biên trên/dưới/trái/phải (dựa trên ranh giới chữ PDF + cụm chữ pixel).
+ * - Kẹp ranh giới cứng theo textBarriers (ranh giới câu hỏi PDF) & peerBboxes (các hình khác cùng trang).
+ * - Dùng flood-fill vùng lân cận để cứu trọn vẹn nét vẽ, mũi tên, nhãn đỉnh (S, A, B, C...), nhãn trục (x, y, O), số đo, ±∞ sát viền.
  * - Tự động chừa vùng đệm trắng (padding) cân đối để không bao giờ mất nét biên.
  */
 export function refineFigureBboxOnRgba(
@@ -52,7 +60,8 @@ export function refineFigureBboxOnRgba(
   pageW: number,
   pageH: number,
   rawBbox: [number, number, number, number],
-  peerBboxes: Array<[number, number, number, number]> = []
+  peerBboxes: Array<[number, number, number, number]> = [],
+  textBarriers: FigureTextLineBarrier[] = []
 ): RefinedBboxResult {
   let [ymin, xmin, ymax, xmax] = rawBbox;
   if (ymin > ymax) [ymin, ymax] = [ymax, ymin];
@@ -77,7 +86,82 @@ export function refineFigureBboxOnRgba(
     return clampDefault();
   }
 
-  // Giới hạn cứng theo các hình khác cùng trang để tránh mở rộng lẹm sang câu trên/dưới/bên cạnh
+  // Pha 1a: Nếu AI khoanh hơi lẹm vào (hoặc cắt ngang qua) dòng chữ "Câu k:", đáp án A/B/C/D hoặc đoạn văn câu lân cận ở mép hộp, gọt gọn biên trước
+  const activeBarriers = (textBarriers || []).filter(
+    (b) => b && Array.isArray(b.bbox) && b.bbox.length === 4 && (b.isStrictQuestionOrOption || b.isProseBoundary)
+  );
+  const normBarriers = activeBarriers.map((barrier) => {
+    let [by0, bx0, by1, bx1] = barrier.bbox;
+    if (by0 > by1) [by0, by1] = [by1, by0];
+    if (bx0 > bx1) [bx0, bx1] = [bx1, bx0];
+    return { barrier, by0, bx0, by1, bx1 };
+  });
+
+  // Gọt biên trên theo thứ tự từ trên xuống để loại bỏ cả các dòng đề liên tiếp bị lẹm
+  for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => a.by1 - b.by1)) {
+    const curH = ymax - ymin;
+    const curW = xmax - xmin;
+    const xOverlap = Math.min(xmax, bx1) - Math.max(xmin, bx0);
+    const hasHorizOverlap = xOverlap > 0 && (xOverlap / Math.max(1, curW) >= 0.14 || xOverlap >= 45);
+    if (
+      hasHorizOverlap &&
+      by1 > ymin - 4 &&
+      by1 <= ymin + Math.min(95, curH * 0.28) &&
+      by1 - by0 <= 60 &&
+      ymax - (by1 + 2) >= 48
+    ) {
+      ymin = Math.max(ymin, by1 + 2);
+    }
+  }
+
+  // Gọt biên dưới theo thứ tự từ dưới lên
+  for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => b.by0 - a.by0)) {
+    const curH = ymax - ymin;
+    const curW = xmax - xmin;
+    const xOverlap = Math.min(xmax, bx1) - Math.max(xmin, bx0);
+    const hasHorizOverlap = xOverlap > 0 && (xOverlap / Math.max(1, curW) >= 0.14 || xOverlap >= 45);
+    if (
+      hasHorizOverlap &&
+      by0 < ymax + 4 &&
+      by0 >= ymax - Math.min(95, curH * 0.28) &&
+      by1 - by0 <= 60 &&
+      by0 - 2 - ymin >= 48
+    ) {
+      ymax = Math.min(ymax, by0 - 2);
+    }
+  }
+
+  // Gọt biên trái / phải (Wrap Text hoặc cột bên cạnh)
+  for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => a.bx1 - b.bx1)) {
+    const curH = ymax - ymin;
+    const curW = xmax - xmin;
+    const yOverlap = Math.min(ymax, by1) - Math.max(ymin, by0);
+    const hasVertOverlap = yOverlap > 0 && (yOverlap / Math.max(1, curH) >= 0.14 || yOverlap >= 30);
+    if (
+      hasVertOverlap &&
+      bx1 > xmin - 4 &&
+      bx1 <= xmin + Math.min(95, curW * 0.28) &&
+      xmax - (bx1 + 2) >= 48
+    ) {
+      xmin = Math.max(xmin, bx1 + 2);
+    }
+  }
+  for (const { by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => b.bx0 - a.bx0)) {
+    const curH = ymax - ymin;
+    const curW = xmax - xmin;
+    const yOverlap = Math.min(ymax, by1) - Math.max(ymin, by0);
+    const hasVertOverlap = yOverlap > 0 && (yOverlap / Math.max(1, curH) >= 0.14 || yOverlap >= 30);
+    if (
+      hasVertOverlap &&
+      bx0 < xmax + 4 &&
+      bx0 >= xmax - Math.min(95, curW * 0.28) &&
+      bx0 - 2 - xmin >= 48
+    ) {
+      xmax = Math.min(xmax, bx0 - 2);
+    }
+  }
+
+  // Pha 1b: Giới hạn cứng theo các hình khác cùng trang và các dòng văn bản đề bài bên ngoài
   let limitYmin = 0;
   let limitYmax = 1000;
   let limitXmin = 0;
@@ -106,7 +190,33 @@ export function refineFigureBboxOnRgba(
     }
   }
 
-  const halo = 16; // Quét mở rộng 1.6% quanh hộp AI để cứu mũi tên & nhãn sát viền
+  for (const barrier of activeBarriers) {
+    let [by0, bx0, by1, bx1] = barrier.bbox;
+    if (by0 > by1) [by0, by1] = [by1, by0];
+    if (bx0 > bx1) [bx0, bx1] = [bx1, bx0];
+    const xOverlap = Math.min(xmax + 24, bx1) - Math.max(xmin - 24, bx0);
+    const yOverlap = Math.min(ymax + 24, by1) - Math.max(ymin - 24, by0);
+    const hasHorizOverlap = xOverlap > 0 && (xOverlap / Math.max(1, xmax - xmin) >= 0.14 || xOverlap >= 45);
+    const hasVertOverlap = yOverlap > 0 && (yOverlap / Math.max(1, ymax - ymin) >= 0.14 || yOverlap >= 30);
+
+    if (hasHorizOverlap) {
+      if (by1 <= ymin + 10) {
+        limitYmin = Math.max(limitYmin, Math.min(ymin, Math.ceil(by1) + 2));
+      } else if (by0 >= ymax - 10) {
+        limitYmax = Math.min(limitYmax, Math.max(ymax, Math.floor(by0) - 2));
+      }
+    }
+    if (hasVertOverlap) {
+      if (bx1 <= xmin + 10) {
+        limitXmin = Math.max(limitXmin, Math.min(xmin, Math.ceil(bx1) + 2));
+      } else if (bx0 >= xmax - 10) {
+        limitXmax = Math.min(limitXmax, Math.max(xmax, Math.floor(bx0) - 2));
+      }
+    }
+  }
+
+  // Pha 2: Quét vùng halo xung quanh hộp AI trong ranh giới an toàn [limitYmin..limitYmax, limitXmin..limitXmax]
+  const halo = 34; // 3.4% mỗi chiều để cứu trọn mũi tên, nhãn đỉnh, giá trị ±∞ bị cắt hụt nhẹ
   const scanYmin = Math.max(limitYmin, ymin - halo);
   const scanXmin = Math.max(limitXmin, xmin - halo);
   const scanYmax = Math.min(limitYmax, ymax + halo);
@@ -122,120 +232,218 @@ export function refineFigureBboxOnRgba(
   const scanEx = Math.min(pageW - 1, Math.ceil((scanXmax / 1000) * pageW));
   const scanEy = Math.min(pageH - 1, Math.ceil((scanYmax / 1000) * pageH));
 
-  const hasInkAtPixel = (x: number, y: number): boolean => {
-    const o = (y * pageW + x) * 4;
-    return isInkPixel(data[o], data[o + 1], data[o + 2], data[o + 3]);
-  };
+  const scanW = scanEx - scanSx + 1;
+  const scanH = scanEy - scanSy + 1;
+  if (scanW < 16 || scanH < 16) {
+    return clampDefault();
+  }
 
-  const rowHasInk = (y: number, xStart: number, xEnd: number): boolean => {
-    for (let x = xStart; x <= xEnd; x += 1) {
-      if (hasInkAtPixel(x, y)) return true;
-    }
-    return false;
-  };
-
-  const colHasInk = (x: number, yStart: number, yEnd: number): boolean => {
-    for (let y = yStart; y <= yEnd; y += 1) {
-      if (hasInkAtPixel(x, y)) return true;
-    }
-    return false;
-  };
-
-  // Mở rộng nhẹ từng cạnh chỉ khi đường nét hình thật sự chạm/sát biên, và dừng ngay tại rãnh trắng
-  const gutterStopPx = Math.max(5, Math.round(Math.min(pageW, pageH) * 0.004));
-
-  const scanOutwardTop = (): number => {
-    let curY = coreSy;
-    const bandTouch = rowHasInk(Math.max(0, coreSy), coreSx, coreEx) || rowHasInk(Math.min(pageH - 1, coreSy + 2), coreSx, coreEx);
-    if (!bandTouch) return coreSy;
-    let cleanStreak = 0;
-    let lastInkY = coreSy;
-    for (let y = coreSy - 1; y >= scanSy; y -= 1) {
-      if (rowHasInk(y, Math.max(scanSx, coreSx - 6), Math.min(scanEx, coreEx + 6))) {
-        lastInkY = y;
-        cleanStreak = 0;
-      } else {
-        cleanStreak += 1;
-        if (cleanStreak >= gutterStopPx) break;
+  const totalScanPx = scanW * scanH;
+  const inkMask = new Uint8Array(totalScanPx);
+  for (let ly = 0; ly < scanH; ly += 1) {
+    const py = scanSy + ly;
+    const pageRow = py * pageW;
+    const scanRow = ly * scanW;
+    for (let lx = 0; lx < scanW; lx += 1) {
+      const px = scanSx + lx;
+      const o = (pageRow + px) * 4;
+      if (isInkPixel(data[o], data[o + 1], data[o + 2], data[o + 3])) {
+        inkMask[scanRow + lx] = 1;
       }
     }
-    curY = lastInkY;
-    return curY;
-  };
+  }
 
-  const scanOutwardBottom = (): number => {
-    let curY = coreEy;
-    const bandTouch = rowHasInk(Math.min(pageH - 1, coreEy), coreSx, coreEx) || rowHasInk(Math.max(0, coreEy - 2), coreSx, coreEx);
-    if (!bandTouch) return coreEy;
-    let cleanStreak = 0;
-    let lastInkY = coreEy;
-    for (let y = coreEy + 1; y <= scanEy; y += 1) {
-      if (rowHasInk(y, Math.max(scanSx, coreSx - 6), Math.min(scanEx, coreEx + 6))) {
-        lastInkY = y;
-        cleanStreak = 0;
-      } else {
-        cleanStreak += 1;
-        if (cleanStreak >= gutterStopPx) break;
+  const labels = new Int32Array(totalScanPx);
+  const queue = new Int32Array(totalScanPx);
+  interface LocalComp {
+    id: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    pixelCount: number;
+    touchesCore: boolean;
+  }
+  const comps: LocalComp[] = [];
+  const locCoreSx = Math.max(0, coreSx - scanSx);
+  const locCoreSy = Math.max(0, coreSy - scanSy);
+  const locCoreEx = Math.min(scanW - 1, coreEx - scanSx);
+  const locCoreEy = Math.min(scanH - 1, coreEy - scanSy);
+
+  for (let idx = 0; idx < totalScanPx; idx += 1) {
+    if (!inkMask[idx] || labels[idx] !== 0) continue;
+    const compId = comps.length + 1;
+    let qHead = 0;
+    let qTail = 0;
+    queue[qTail++] = idx;
+    labels[idx] = compId;
+
+    let minX = scanW;
+    let maxX = -1;
+    let minY = scanH;
+    let maxY = -1;
+    let count = 0;
+    let touchesCore = false;
+
+    while (qHead < qTail) {
+      const curr = queue[qHead++];
+      count += 1;
+      const cx = curr % scanW;
+      const cy = (curr - cx) / scanW;
+      if (cx < minX) minX = cx;
+      if (cx > maxX) maxX = cx;
+      if (cy < minY) minY = cy;
+      if (cy > maxY) maxY = cy;
+      if (cx >= locCoreSx && cx <= locCoreEx && cy >= locCoreSy && cy <= locCoreEy) {
+        touchesCore = true;
+      }
+
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const ny = cy + dy;
+        if (ny < 0 || ny >= scanH) continue;
+        const rowOff = ny * scanW;
+        for (let dx = -1; dx <= 1; dx += 1) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = cx + dx;
+          if (nx < 0 || nx >= scanW) continue;
+          const nIdx = rowOff + nx;
+          if (inkMask[nIdx] && labels[nIdx] === 0) {
+            labels[nIdx] = compId;
+            queue[qTail++] = nIdx;
+          }
+        }
       }
     }
-    curY = lastInkY;
-    return curY;
-  };
 
-  const scanOutwardLeft = (): number => {
-    let curX = coreSx;
-    const bandTouch = colHasInk(Math.max(0, coreSx), coreSy, coreEy) || colHasInk(Math.min(pageW - 1, coreSx + 2), coreSy, coreEy);
-    if (!bandTouch) return coreSx;
-    let cleanStreak = 0;
-    let lastInkX = coreSx;
-    for (let x = coreSx - 1; x >= scanSx; x -= 1) {
-      if (colHasInk(x, Math.max(scanSy, coreSy - 6), Math.min(scanEy, coreEy + 6))) {
-        lastInkX = x;
-        cleanStreak = 0;
-      } else {
-        cleanStreak += 1;
-        if (cleanStreak >= gutterStopPx) break;
+    comps.push({ id: compId, minX, maxX, minY, maxY, pixelCount: count, touchesCore });
+  }
+
+  // Xác định khung mực cốt lõi bên trong vùng AI khoanh
+  const scaleFactor = Math.max(1, Math.min(2.6, Math.max(scanW, scanH) / 420));
+  const maxGlyphW = Math.min(scanW * 0.25, Math.round(36 * scaleFactor));
+  const maxGlyphH = Math.min(scanH * 0.22, Math.round(28 * scaleFactor));
+
+  // Phát hiện dải chữ câu khác ở ngoài vùng lõi (quan trọng cho PDF scan không có text layer)
+  const coreTouchComps = comps.filter((c) => c.touchesCore);
+  let coreInkMinX = locCoreEx;
+  let coreInkMaxX = locCoreSx;
+  let coreInkMinY = locCoreEy;
+  let coreInkMaxY = locCoreSy;
+  if (coreTouchComps.length > 0) {
+    coreInkMinX = scanW;
+    coreInkMaxX = -1;
+    coreInkMinY = scanH;
+    coreInkMaxY = -1;
+    for (const c of coreTouchComps) {
+      if (c.minX < coreInkMinX) coreInkMinX = c.minX;
+      if (c.maxX > coreInkMaxX) coreInkMaxX = c.maxX;
+      if (c.minY < coreInkMinY) coreInkMinY = c.minY;
+      if (c.maxY > coreInkMaxY) coreInkMaxY = c.maxY;
+    }
+  }
+
+  // Gom các glyph hoàn toàn nằm ngoài vùng lõi theo hàng ngang để loại bỏ dòng chữ đề bài câu khác
+  const outerSmallComps = comps.filter((c) => {
+    if (c.touchesCore) return false;
+    const bw = c.maxX - c.minX + 1;
+    const bh = c.maxY - c.minY + 1;
+    return bw <= maxGlyphW && bh <= maxGlyphH;
+  });
+  const proseRowBuckets: LocalComp[][] = [];
+  const maxCenterDiff = Math.max(10, Math.round(9 * scaleFactor));
+  for (const c of [...outerSmallComps].sort((a, b) => (a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2)) {
+    const cy = (c.minY + c.maxY) / 2;
+    const bucket = proseRowBuckets.find((b) => {
+      const ref = b[0];
+      return Math.abs(cy - (ref.minY + ref.maxY) / 2) <= maxCenterDiff;
+    });
+    if (bucket) bucket.push(c);
+    else proseRowBuckets.push([c]);
+  }
+  const outerProseCompIds = new Set<number>();
+  for (const row of proseRowBuckets) {
+    if (row.length < 4) continue;
+    const spanW = Math.max(...row.map((c) => c.maxX)) - Math.min(...row.map((c) => c.minX));
+    if (spanW >= scanW * 0.16) {
+      for (const c of row) outerProseCompIds.add(c.id);
+    }
+  }
+
+  // Giữ toàn bộ thành phần chạm vùng lõi + cứu các nhãn/đỉnh/mũi tên nhỏ tách rời nhẹ ngay sát mép (<= rescueGapPx)
+  const rescueGapPx = Math.max(14, Math.round(Math.min(pageW, pageH) * 0.018));
+  const maxRescueLabelW = Math.min(scanW * 0.28, Math.round(78 * scaleFactor));
+  const maxRescueLabelH = Math.min(scanH * 0.24, Math.round(56 * scaleFactor));
+
+  let inkLeft = scanW;
+  let inkRight = -1;
+  let inkTop = scanH;
+  let inkBottom = -1;
+  let keptAny = false;
+
+  for (const c of comps) {
+    if (outerProseCompIds.has(c.id)) continue;
+    let keep = c.touchesCore;
+    if (!keep && coreTouchComps.length > 0) {
+      const bw = c.maxX - c.minX + 1;
+      const bh = c.maxY - c.minY + 1;
+      if (bw <= maxRescueLabelW && bh <= maxRescueLabelH && c.pixelCount >= 3) {
+        const dx =
+          c.maxX < locCoreSx
+            ? locCoreSx - c.maxX
+            : c.minX > locCoreEx
+            ? c.minX - locCoreEx
+            : 0;
+        const dy =
+          c.maxY < locCoreSy
+            ? locCoreSy - c.maxY
+            : c.minY > locCoreEy
+            ? c.minY - locCoreEy
+            : 0;
+        const distToCoreBox = Math.hypot(dx, dy);
+        // Khoảng cách đến hình mực thật sự bên trong
+        const dxInk =
+          c.maxX < coreInkMinX
+            ? coreInkMinX - c.maxX
+            : c.minX > coreInkMaxX
+            ? c.minX - coreInkMaxX
+            : 0;
+        const dyInk =
+          c.maxY < coreInkMinY
+            ? coreInkMinY - c.maxY
+            : c.minY > coreInkMaxY
+            ? c.minY - coreInkMaxY
+            : 0;
+        const distToCoreInk = Math.hypot(dxInk, dyInk);
+        if (distToCoreBox <= rescueGapPx && distToCoreInk <= rescueGapPx * 1.45) {
+          keep = true;
+        }
       }
     }
-    curX = lastInkX;
-    return curX;
-  };
-
-  const scanOutwardRight = (): number => {
-    let curX = coreEx;
-    const bandTouch = colHasInk(Math.min(pageW - 1, coreEx), coreSy, coreEy) || colHasInk(Math.max(0, coreEx - 2), coreSy, coreEy);
-    if (!bandTouch) return coreEx;
-    let cleanStreak = 0;
-    let lastInkX = coreEx;
-    for (let x = coreEx + 1; x <= scanEx; x += 1) {
-      if (colHasInk(x, Math.max(scanSy, coreSy - 6), Math.min(scanEy, coreEy + 6))) {
-        lastInkX = x;
-        cleanStreak = 0;
-      } else {
-        cleanStreak += 1;
-        if (cleanStreak >= gutterStopPx) break;
-      }
+    if (keep) {
+      keptAny = true;
+      if (c.minX < inkLeft) inkLeft = c.minX;
+      if (c.maxX > inkRight) inkRight = c.maxX;
+      if (c.minY < inkTop) inkTop = c.minY;
+      if (c.maxY > inkBottom) inkBottom = c.maxY;
     }
-    curX = lastInkX;
-    return curX;
-  };
+  }
 
-  const inkTop = scanOutwardTop();
-  const inkBottom = scanOutwardBottom();
-  const inkLeft = scanOutwardLeft();
-  const inkRight = scanOutwardRight();
+  const absLeft = keptAny ? scanSx + inkLeft : coreSx;
+  const absRight = keptAny ? scanSx + inkRight : coreEx;
+  const absTop = keptAny ? scanSy + inkTop : coreSy;
+  const absBottom = keptAny ? scanSy + inkBottom : coreEy;
 
-  // Thêm vùng đệm trắng cân đối quanh biên nét mực thật, nhưng vẫn tôn trọng giới hạn giữa các câu
-  const padPx = Math.max(10, Math.round(Math.min(pageW, pageH) * 0.008));
+  // Thêm vùng đệm trắng cân đối quanh biên nét mực thật, nhưng tuyệt đối tôn trọng ranh giới đề/hình khác
+  const padPx = Math.max(12, Math.round(Math.min(pageW, pageH) * 0.009));
   const minBoundSx = Math.floor((limitXmin / 1000) * pageW);
   const minBoundSy = Math.floor((limitYmin / 1000) * pageH);
   const maxBoundEx = Math.min(pageW, Math.ceil((limitXmax / 1000) * pageW));
   const maxBoundEy = Math.min(pageH, Math.ceil((limitYmax / 1000) * pageH));
 
-  const finalSx = Math.max(minBoundSx, inkLeft - padPx);
-  const finalSy = Math.max(minBoundSy, inkTop - padPx);
-  const finalEx = Math.min(maxBoundEx, inkRight + 1 + padPx);
-  const finalEy = Math.min(maxBoundEy, inkBottom + 1 + padPx);
+  const finalSx = Math.max(minBoundSx, absLeft - padPx);
+  const finalSy = Math.max(minBoundSy, absTop - padPx);
+  const finalEx = Math.min(maxBoundEx, absRight + 1 + padPx);
+  const finalEy = Math.min(maxBoundEy, absBottom + 1 + padPx);
 
   if (finalEx - finalSx < 12 || finalEy - finalSy < 12) {
     return clampDefault();
@@ -520,7 +728,8 @@ export function cleanEdgeArtifactsOnRgba(
         if (c.minX < spanMinX) spanMinX = c.minX;
         if (c.maxX > spanMaxX) spanMaxX = c.maxX;
       }
-      if (spanMaxX - spanMinX < width * 0.26) continue;
+      const spanW = spanMaxX - spanMinX;
+      if (!(spanW >= width * 0.24 || (row.length >= 5 && spanW >= width * 0.16))) continue;
 
       const bandBorderY = isTop
         ? Math.max(...row.map((c) => c.maxY))
@@ -689,7 +898,8 @@ export function cleanEdgeArtifactsOnCanvas(
 export function refineFigureBboxOnCanvas(
   hiResCanvas: HTMLCanvasElement,
   rawBbox: [number, number, number, number],
-  peerBboxes: Array<[number, number, number, number]> = []
+  peerBboxes: Array<[number, number, number, number]> = [],
+  textBarriers: FigureTextLineBarrier[] = []
 ): [number, number, number, number] {
   const ctx = hiResCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx || hiResCanvas.width < 40 || hiResCanvas.height < 40) {
@@ -701,6 +911,7 @@ export function refineFigureBboxOnCanvas(
     hiResCanvas.width,
     hiResCanvas.height,
     rawBbox,
-    peerBboxes
+    peerBboxes,
+    textBarriers
   ).bbox;
 }

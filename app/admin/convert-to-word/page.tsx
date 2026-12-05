@@ -23,6 +23,7 @@ import { useSupabase } from '@/components/SupabaseProvider';
 import { saveExamWithQuestions } from '@/lib/db';
 import {
   runQueuedExamFilesParse,
+  type ExamFileParseProgress,
   type ExamFileParseSummary,
   type QueuedExamFile,
 } from '@/lib/examFileParseClient';
@@ -77,6 +78,7 @@ export default function ConvertToWordPage() {
 
   const [converting, setConverting] = useState(false);
   const [statusText, setStatusText] = useState('');
+  const [progressInfo, setProgressInfo] = useState<ExamFileParseProgress | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [summary, setSummary] = useState<ExamFileParseSummary | null>(null);
 
@@ -110,8 +112,11 @@ export default function ConvertToWordPage() {
 
     setConverting(true);
     setStatusText('Đang khởi tạo tiến trình chuyển đổi (ưu tiên gemini-2.5-flash)...');
+    setProgressInfo(null);
     setErrorText(null);
     setSummary(null);
+    setConvertedExam(null);
+    setSourcePages([]);
     setSaveMessage(null);
     setSavedExamId(null);
 
@@ -124,6 +129,11 @@ export default function ConvertToWordPage() {
         skipMissingSolve: parseMode === 'extract_with_answers' && preserveFileOnly,
         savedKey,
         onStatus: setStatusText,
+        onProgress: setProgressInfo,
+        onPartialExam: ({ exam: partialExam, summary: partialSummary }) => {
+          setConvertedExam(partialExam);
+          setSummary(partialSummary);
+        },
         onNeedGeminiKey: (msg) => openGeminiKeyModal(msg),
       });
 
@@ -140,6 +150,7 @@ export default function ConvertToWordPage() {
     } finally {
       setConverting(false);
       setStatusText('');
+      setProgressInfo(null);
     }
   };
 
@@ -367,8 +378,8 @@ export default function ConvertToWordPage() {
             files={queuedFiles}
             onChangeFiles={setQueuedFiles}
             disabled={converting}
-            headlineText="Nhấn để chọn hoặc kéo thả file PDF, ảnh tài liệu hoặc ảnh viết tay (.pdf, .jpg, .png, .webp, .docx)"
-            subNoteText="PDF & ảnh in sẵn giữ nguyên 100% nội dung và hình gốc; ảnh/bài viết tay được nhận diện công thức OMML và tự động vẽ lại hình chuẩn SGK."
+            headlineText="Nhấn để chọn hoặc kéo thả file PDF (không giới hạn số trang), ảnh tài liệu hoặc ảnh viết tay"
+            subNoteText="PDF nhiều trang (20, 30, 50+ trang) được xử lý tuần tự từng 1–2 trang để không quá tải; giữ nguyên hình in gốc (tự căn cắt không mất nét, không lẹm câu) và vẽ lại hình viết tay chuẩn SGK."
             itemTypeImageLabel={
               sourceHint === 'handwritten' ? 'Ảnh bài viết tay' : 'Ảnh trang tài liệu'
             }
@@ -404,10 +415,30 @@ export default function ConvertToWordPage() {
             </button>
           </div>
 
-          {converting && statusText && (
-            <div className="flex items-center gap-2.5 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900">
-              <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" />
-              <span>{statusText}</span>
+          {converting && (statusText || progressInfo) && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-900 space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" />
+                  <span className="truncate">{progressInfo?.message || statusText}</span>
+                </div>
+                {progressInfo && progressInfo.totalPages > 0 && (
+                  <span className="shrink-0 font-mono font-bold text-blue-700">
+                    {progressInfo.currentPage > 0
+                      ? `Trang ${progressInfo.currentPage}/${progressInfo.totalPages} · `
+                      : ''}
+                    {progressInfo.percent}%
+                  </span>
+                )}
+              </div>
+              {progressInfo && progressInfo.totalPages > 0 && (
+                <div className="h-2 w-full overflow-hidden rounded-full bg-blue-100">
+                  <div
+                    className="h-full rounded-full bg-blue-600 transition-all duration-300"
+                    style={{ width: `${Math.max(4, progressInfo.percent)}%` }}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -422,16 +453,36 @@ export default function ConvertToWordPage() {
         {/* Step 2: Conversion Summary + Immediate Word Download + Live Editor */}
         {convertedExam && (
           <section className="space-y-4">
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/80 p-4 sm:p-5 shadow-xs space-y-3">
+            <div
+              className={`rounded-2xl border p-4 sm:p-5 shadow-xs space-y-3 ${
+                converting
+                  ? 'border-blue-200 bg-blue-50/70'
+                  : 'border-emerald-200 bg-emerald-50/80'
+              }`}
+            >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                  <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                  {converting ? (
+                    <Loader2 className="h-5 w-5 animate-spin text-blue-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
+                  )}
                   <div className="space-y-1">
-                    <h2 className="text-sm sm:text-base font-bold text-emerald-950">
-                      Chuyển đổi hoàn tất: {convertedExam.title}
+                    <h2
+                      className={`text-sm sm:text-base font-bold ${
+                        converting ? 'text-blue-950' : 'text-emerald-950'
+                      }`}
+                    >
+                      {converting
+                        ? `Đang ghép nối trực tiếp từng trang: ${convertedExam.title}`
+                        : `Chuyển đổi hoàn tất: ${convertedExam.title}`}
                     </h2>
                     {summary && (
-                      <p className="text-xs text-emerald-900 leading-relaxed">
+                      <p
+                        className={`text-xs leading-relaxed ${
+                          converting ? 'text-blue-900' : 'text-emerald-900'
+                        }`}
+                      >
                         Đã trích xuất <strong>{summary.totalCount} câu / mục</strong> từ{' '}
                         <strong>{summary.processedFiles.join(', ')}</strong> (model{' '}
                         <code className="font-mono font-semibold">{summary.modelUsed}</code>)
@@ -454,24 +505,31 @@ export default function ConvertToWordPage() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <ExportWordButton
-                    exam={convertedExam}
-                    db={db}
-                    size="md"
-                    defaultMode="exam_only"
-                    buttonLabel="Tải Word nội dung gốc (.docx)"
-                    onError={(msg) => setErrorText(msg)}
-                  />
-                  <ExportWordButton
-                    exam={convertedExam}
-                    db={db}
-                    size="md"
-                    defaultMode="full"
-                    buttonLabel="Tải Word kèm Đáp án (.docx)"
-                    onError={(msg) => setErrorText(msg)}
-                  />
-                </div>
+                {!converting ? (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <ExportWordButton
+                      exam={convertedExam}
+                      db={db}
+                      size="md"
+                      defaultMode="exam_only"
+                      buttonLabel="Tải Word nội dung gốc (.docx)"
+                      onError={(msg) => setErrorText(msg)}
+                    />
+                    <ExportWordButton
+                      exam={convertedExam}
+                      db={db}
+                      size="md"
+                      defaultMode="full"
+                      buttonLabel="Tải Word kèm Đáp án (.docx)"
+                      onError={(msg) => setErrorText(msg)}
+                    />
+                  </div>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3.5 py-2 text-xs font-semibold text-blue-700 shrink-0">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Đang tiếp tục xử lý các trang còn lại...</span>
+                  </span>
+                )}
               </div>
 
               {summary && summary.warnings.length > 0 && (

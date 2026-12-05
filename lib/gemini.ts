@@ -188,6 +188,7 @@ export function shouldFallbackModel(error: unknown): boolean {
     isModelNotFoundOrDeprecatedError(msg, error) ||
     status === 429 ||
     status === 503 ||
+    status === 504 ||
     status === 500 ||
     status === 400 ||
     /\b(?:500|400)\b/.test(msg) ||

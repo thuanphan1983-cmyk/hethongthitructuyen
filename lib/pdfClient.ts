@@ -1,5 +1,9 @@
 import type { ParsedExamData } from './types';
-import { cleanEdgeArtifactsOnCanvas, refineFigureBboxOnCanvas } from './figureCleanup';
+import {
+  cleanEdgeArtifactsOnCanvas,
+  refineFigureBboxOnCanvas,
+  type FigureTextLineBarrier,
+} from './figureCleanup';
 import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
@@ -7,11 +11,31 @@ import {
 
 export interface RenderedExamPage {
   pageNumber: number; // 1-indexed
-  hiResCanvas: HTMLCanvasElement;
-  uploadFile: File;
+  hiResCanvas: HTMLCanvasElement | null;
+  uploadFile?: File | null;
   extractedText?: string;
   hasTextLayer?: boolean;
+  textLines?: FigureTextLineBarrier[];
   sourceName?: string;
+  loadHiResCanvas?: () => Promise<HTMLCanvasElement>;
+}
+
+/**
+ * Giải phóng bộ nhớ Canvas & Blob tạm của một trang sau khi đã gửi AI và cắt hình xong,
+ * giúp trình duyệt xử lý mượt file PDF 20, 30, 50+ trang mà không tràn RAM.
+ */
+export function releaseRenderedPageMemory(pageObj: RenderedExamPage | null | undefined): void {
+  if (!pageObj) return;
+  if (pageObj.hiResCanvas) {
+    try {
+      pageObj.hiResCanvas.width = 0;
+      pageObj.hiResCanvas.height = 0;
+    } catch {
+      // Bỏ qua lỗi giải phóng canvas
+    }
+    pageObj.hiResCanvas = null;
+  }
+  pageObj.uploadFile = null;
 }
 
 /**
@@ -112,61 +136,173 @@ async function encodeCanvasForUpload(
   return new File([blob], filename, { type: 'image/jpeg' });
 }
 
-async function extractOrderedPdfPageText(page: {
-  getTextContent: () => Promise<{ items: unknown[] }>;
-}): Promise<string> {
+function classifyPdfTextLineBarrier(rawText: string): {
+  isProseBoundary: boolean;
+  isStrictQuestionOrOption: boolean;
+} {
+  const text = rawText.replace(/\s{2,}/g, ' ').trim();
+  if (!text) return { isProseBoundary: false, isStrictQuestionOrOption: false };
+  const noSpaceLen = text.replace(/\s+/g, '').length;
+  const alphaWords = (text.match(/[A-Za-zÀ-ỹ]{2,}/g) || []).length;
+  const isStrictQuestionOrOption =
+    /^(?:Câu|Bài|Phần|Mục|Ví\s*dụ|Lời\s*giải|Hướng\s*dẫn|Đáp\s*án|Chứng\s*minh)\s*\d*\s*(?:[:.]|\(|$)/i.test(
+      text
+    ) ||
+    /^[A-D]\s*\.\s+\S/.test(text) ||
+    /^[a-d]\s*\)\s+\S/.test(text) ||
+    /(?:^|\s)[A-D]\s*\.\s+\S.*?\s+[B-D]\s*\.\s+\S/.test(text);
+  const isProseBoundary =
+    isStrictQuestionOrOption || (noSpaceLen >= 16 && alphaWords >= 3);
+  return { isProseBoundary, isStrictQuestionOrOption };
+}
+
+async function extractOrderedPdfPageTextAndLines(
+  page: {
+    getTextContent: () => Promise<{ items: unknown[] }>;
+  },
+  baseViewport?: { width: number; height: number; transform?: number[] }
+): Promise<{ text: string; textLines: FigureTextLineBarrier[] }> {
   try {
     const tc = await page.getTextContent();
     const lines: string[] = [];
-    let currentLine: string[] = [];
-    let lastY: number | null = null;
+    const textLines: FigureTextLineBarrier[] = [];
+
+    const pageW = Math.max(1, Number(baseViewport?.width) || 595);
+    const pageH = Math.max(1, Number(baseViewport?.height) || 842);
+    const vt =
+      Array.isArray(baseViewport?.transform) && baseViewport.transform.length >= 6
+        ? baseViewport.transform.map(Number)
+        : [1, 0, 0, -1, 0, pageH];
+
+    interface SpanToken {
+      str: string;
+      ymin: number;
+      xmin: number;
+      ymax: number;
+      xmax: number;
+      baseY: number;
+    }
+
+    let currentRowSpans: SpanToken[] = [];
+    let lastBaseY: number | null = null;
+
+    const flushRowSpans = () => {
+      if (currentRowSpans.length === 0) return;
+      const lineStr = currentRowSpans
+        .map((s) => s.str)
+        .join(' ')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      if (lineStr) lines.push(lineStr);
+
+      // Tách cụm ngang khi có khoảng trắng rộng (VD văn bản Wrap Text hoặc đề 2 cột bên cạnh hình)
+      const segments: SpanToken[][] = [];
+      for (const span of currentRowSpans) {
+        const curSeg = segments[segments.length - 1];
+        if (!curSeg) {
+          segments.push([span]);
+          continue;
+        }
+        const prevSpan = curSeg[curSeg.length - 1];
+        if (span.xmin - prevSpan.xmax > 55) {
+          segments.push([span]);
+        } else {
+          curSeg.push(span);
+        }
+      }
+
+      for (const seg of segments) {
+        const segText = seg
+          .map((s) => s.str)
+          .join(' ')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+        if (!segText) continue;
+        const ymin = Math.max(0, Math.min(1000, Math.round(Math.min(...seg.map((s) => s.ymin)))));
+        const xmin = Math.max(0, Math.min(1000, Math.round(Math.min(...seg.map((s) => s.xmin)))));
+        const ymax = Math.max(0, Math.min(1000, Math.round(Math.max(...seg.map((s) => s.ymax)))));
+        const xmax = Math.max(0, Math.min(1000, Math.round(Math.max(...seg.map((s) => s.xmax)))));
+        const flags = classifyPdfTextLineBarrier(segText);
+        if (xmax > xmin && ymax > ymin) {
+          textLines.push({
+            text: segText,
+            bbox: [ymin, xmin, ymax, xmax],
+            ...flags,
+          });
+        }
+      }
+      currentRowSpans = [];
+    };
 
     for (const rawItem of tc.items || []) {
       const item = rawItem as {
         str?: string;
         transform?: number[];
+        width?: number;
+        height?: number;
         hasEOL?: boolean;
       };
       if (typeof item?.str !== 'string') continue;
-      const y =
+      const cleanStr = item.str.trim();
+      const tr =
         Array.isArray(item.transform) && item.transform.length >= 6
-          ? Number(item.transform[5])
+          ? item.transform.map(Number)
           : null;
 
+      const xStart = tr ? vt[0] * tr[4] + vt[2] * tr[5] + vt[4] : 0;
+      const yBaseline = tr ? vt[1] * tr[4] + vt[3] * tr[5] + vt[5] : 0;
+      const hVec = tr
+        ? Math.hypot(vt[0] * tr[2] + vt[2] * tr[3], vt[1] * tr[2] + vt[3] * tr[3])
+        : 0;
+      const fontH = Math.max(Number(item.height) || 0, hVec || 0, 8);
+      const spanW = Math.max(
+        Number(item.width) || 0,
+        cleanStr.length > 0 ? cleanStr.length * fontH * 0.45 : 2
+      );
+
       if (
-        lastY !== null &&
-        y !== null &&
-        Math.abs(y - lastY) > 4 &&
-        currentLine.length > 0
+        lastBaseY !== null &&
+        tr &&
+        Math.abs(yBaseline - lastBaseY) > Math.max(4.5, fontH * 0.55) &&
+        currentRowSpans.length > 0
       ) {
-        lines.push(currentLine.join(' ').replace(/\s{2,}/g, ' ').trim());
-        currentLine = [];
+        flushRowSpans();
       }
 
-      if (item.str.trim()) {
-        currentLine.push(item.str.trim());
+      if (cleanStr) {
+        currentRowSpans.push({
+          str: cleanStr,
+          ymin: ((yBaseline - fontH * 0.88) / pageH) * 1000,
+          xmin: (xStart / pageW) * 1000,
+          ymax: ((yBaseline + fontH * 0.24) / pageH) * 1000,
+          xmax: ((xStart + spanW) / pageW) * 1000,
+          baseY: yBaseline,
+        });
       }
-      if (item.hasEOL && currentLine.length > 0) {
-        lines.push(currentLine.join(' ').replace(/\s{2,}/g, ' ').trim());
-        currentLine = [];
+
+      if (item.hasEOL && currentRowSpans.length > 0) {
+        flushRowSpans();
       }
-      if (y !== null) {
-        lastY = y;
+      if (tr) {
+        lastBaseY = yBaseline;
       }
     }
 
-    if (currentLine.length > 0) {
-      lines.push(currentLine.join(' ').replace(/\s{2,}/g, ' ').trim());
-    }
+    flushRowSpans();
 
-    return lines.filter(Boolean).join('\n').trim();
+    return {
+      text: lines.filter(Boolean).join('\n').trim(),
+      textLines,
+    };
   } catch {
-    return '';
+    return { text: '', textLines: [] };
   }
 }
 
-export function extractTrailingAnswerKeyHint(pages: RenderedExamPage[]): string {
-  const texts = pages
+export function extractTrailingAnswerKeyHintFromTexts(
+  pageTexts: Array<{ pageNumber: number; extractedText?: string }>
+): string {
+  const texts = pageTexts
     .map((p) => (p.extractedText ? `[Trang ${p.pageNumber}]\n${p.extractedText}` : ''))
     .filter(Boolean);
   if (texts.length === 0) return '';
@@ -179,48 +315,73 @@ export function extractTrailingAnswerKeyHint(pages: RenderedExamPage[]): string 
     return keyMatch[0].trim().slice(0, 3200);
   }
 
-  // Fallback nhẹ: trích đoạn cuối cùng nếu trang cuối có nhiều chữ
-  const lastText = pages[pages.length - 1]?.extractedText?.trim() || '';
+  const lastText = pageTexts[pageTexts.length - 1]?.extractedText?.trim() || '';
   if (lastText && /(?:\b[1-9]\d?\s*[.:-]?\s*[A-D]\b|đúng|sai|đáp\s*số)/i.test(lastText)) {
     return lastText.slice(-2200);
   }
   return '';
 }
 
-/**
- * Đọc lớp văn bản PDF (nếu có) và render các trang PDF sang Canvas độ phân giải cao
- * (giữ hiResCanvas cục bộ để cắt hình, đóng gói ảnh cỡ vừa gọn nhẹ gửi API tránh timeout).
- */
-export async function renderPdfToPages(
-  pdfFile: File,
-  onProgress?: (msg: string) => void,
-  startPageNumber = 1
-): Promise<RenderedExamPage[]> {
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+export function extractTrailingAnswerKeyHint(pages: RenderedExamPage[]): string {
+  return extractTrailingAnswerKeyHintFromTexts(pages);
+}
 
-  const arrayBuffer = await pdfFile.arrayBuffer();
-  const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
-  const pdf = await loadingTask.promise;
+export interface PdfStreamingDocumentHandle {
+  fileName: string;
+  numPages: number;
+  trailingAnswerKeyHint: string;
+  renderPageRange: (
+    startLocalPage: number,
+    endLocalPage: number,
+    globalStartOffset?: number,
+    onProgress?: (msg: string) => void
+  ) => Promise<RenderedExamPage[]>;
+  renderSingleCanvas: (localPageNumber: number) => Promise<HTMLCanvasElement>;
+  destroy: () => Promise<void>;
+}
 
-  const pageCount = Math.min(pdf.numPages, 16);
-  const pages: RenderedExamPage[] = [];
+interface PdfPageLike {
+  getTextContent: () => Promise<{ items: unknown[] }>;
+  getViewport: (opts: { scale: number }) => {
+    width: number;
+    height: number;
+    transform?: number[];
+  };
+  render: (opts: { canvasContext: CanvasRenderingContext2D; viewport: unknown }) => {
+    promise: Promise<void>;
+  };
+  cleanup?: (resetStats?: boolean) => void;
+}
 
-  for (let i = 1; i <= pageCount; i += 1) {
-    const globalPageNumber = startPageNumber + i - 1;
-    onProgress?.(`Đang đọc & xử lý trang PDF ${i}/${pageCount} (${pdfFile.name})...`);
-    const page = await pdf.getPage(i);
-    const extractedText = await extractOrderedPdfPageText(page);
-    const hasTextLayer = extractedText.replace(/\s+/g, '').length >= 40;
-
+async function renderSinglePdfPageToCanvasAndData(params: {
+  pdf: { getPage: (n: number) => Promise<PdfPageLike> };
+  localPageNumber: number;
+  globalPageNumber: number;
+  sourceName: string;
+  withUploadFile: boolean;
+  cachedText?: { text: string; textLines: FigureTextLineBarrier[] };
+  lazyCanvasFactory?: () => Promise<HTMLCanvasElement>;
+}): Promise<RenderedExamPage> {
+  const page = await params.pdf.getPage(params.localPageNumber);
+  try {
     const baseViewport = page.getViewport({ scale: 1.0 });
+    const textInfo =
+      params.cachedText ?? (await extractOrderedPdfPageTextAndLines(page, baseViewport));
+    const hasTextLayer = textInfo.text.replace(/\s+/g, '').length >= 40;
+
     // Giữ Canvas gốc độ phân giải cao (tới ~2400px ngang) để khi cắt hình đồ thị/BBT sắc nét không vỡ nét
-    const hiResScale = Math.max(2.5, Math.min(3.4, 2400 / Math.max(1, baseViewport.width)));
-    const hiResViewport = page.getViewport({ scale: hiResScale });
+    const maxDimSafe = 2800;
+    const rawScale = Math.max(2.5, Math.min(3.6, 2400 / Math.max(1, baseViewport.width)));
+    const hiResScale = Math.min(
+      rawScale,
+      maxDimSafe / Math.max(1, baseViewport.width),
+      maxDimSafe / Math.max(1, baseViewport.height)
+    );
+    const hiResViewport = page.getViewport({ scale: Math.max(1.2, hiResScale) });
 
     const hiResCanvas = document.createElement('canvas');
-    hiResCanvas.width = Math.round(hiResViewport.width);
-    hiResCanvas.height = Math.round(hiResViewport.height);
+    hiResCanvas.width = Math.max(1, Math.round(hiResViewport.width));
+    hiResCanvas.height = Math.max(1, Math.round(hiResViewport.height));
 
     const ctx = hiResCanvas.getContext('2d');
     if (!ctx) {
@@ -231,48 +392,221 @@ export async function renderPdfToPages(
 
     await page.render({ canvasContext: ctx, viewport: hiResViewport }).promise;
 
-    // Đóng gói ảnh cỡ vừa gọn nhẹ (1280px, JPEG 0.80 -> đọc rõ nhãn trục & công thức nhỏ) tránh nghẽn GEMINI_TIMEOUT
-    const uploadFile = await encodeCanvasForUpload(
-      hiResCanvas,
-      `page-${globalPageNumber}.jpg`,
-      1280,
-      0.8
-    );
-    pages.push({
-      pageNumber: globalPageNumber,
+    const uploadFile = params.withUploadFile
+      ? await encodeCanvasForUpload(
+          hiResCanvas,
+          `page-${params.globalPageNumber}.jpg`,
+          1560,
+          0.86
+        )
+      : null;
+
+    return {
+      pageNumber: params.globalPageNumber,
       hiResCanvas,
       uploadFile,
-      extractedText,
+      extractedText: textInfo.text,
       hasTextLayer,
-      sourceName: pdfFile.name,
-    });
+      textLines: textInfo.textLines,
+      sourceName: params.sourceName,
+      ...(params.lazyCanvasFactory ? { loadHiResCanvas: params.lazyCanvasFactory } : {}),
+    };
+  } finally {
+    try {
+      page.cleanup?.(true);
+    } catch {
+      // Bỏ qua lỗi cleanup pdfjs
+    }
   }
-
-  return pages;
 }
 
 /**
- * Nén nhẹ danh sách ảnh trang (giữ nguyên hiResCanvas gốc để cắt hình sắc nét)
- * sao cho tổng dung lượng gửi lên Vercel luôn nằm gọn dưới ngưỡng giới hạn (~3.8 MB).
+ * Mở tệp PDF một lần ở chế độ truyền phát (streaming theo từng 1–2 trang):
+ * - KHÔNG giới hạn 16 trang (xử lý toàn bộ 20, 30, 50+ trang).
+ * - Đọc nhẹ lớp văn bản + Bảng đáp án cuối đề mà không cấp phát hàng chục Canvas tốn RAM.
+ * - Cho phép render từng trang/nhóm nhỏ và giải phóng Canvas ngay sau khi cắt hình.
+ */
+export async function openPdfDocumentForStreaming(
+  pdfFile: File,
+  onProgress?: (msg: string) => void
+): Promise<PdfStreamingDocumentHandle> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+
+  const arrayBuffer = await pdfFile.arrayBuffer();
+  const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
+  const pdf = (await loadingTask.promise) as unknown as {
+    numPages: number;
+    getPage: (n: number) => Promise<PdfPageLike>;
+    destroy?: () => Promise<void>;
+  };
+
+  const numPages = Math.max(0, Number(pdf.numPages) || 0);
+  const textCache = new Map<number, { text: string; textLines: FigureTextLineBarrier[] }>();
+  const trailingTextScanEntries: Array<{ pageNumber: number; extractedText: string }> = [];
+
+  // Đọc nhanh text layer ở tối đa 8 trang cuối để lấy gợi ý Bảng đáp án mà không tốn RAM Canvas
+  const scanStartPage = numPages > 12 ? Math.max(1, numPages - 7) : 1;
+  if (numPages > 0) {
+    onProgress?.(
+      `Đang đọc cấu trúc ${numPages} trang PDF (${pdfFile.name})...`
+    );
+    for (let p = scanStartPage; p <= numPages; p += 1) {
+      const page = await pdf.getPage(p);
+      try {
+        const baseViewport = page.getViewport({ scale: 1.0 });
+        const textInfo = await extractOrderedPdfPageTextAndLines(page, baseViewport);
+        textCache.set(p, textInfo);
+        if (textInfo.text) {
+          trailingTextScanEntries.push({ pageNumber: p, extractedText: textInfo.text });
+        }
+      } finally {
+        try {
+          page.cleanup?.(true);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  let destroyed = false;
+  const ensureFreshPdf = async () => {
+    if (!destroyed) return pdf;
+    const freshBuf = await pdfFile.arrayBuffer();
+    const freshTask = pdfjs.getDocument({ data: freshBuf });
+    return (await freshTask.promise) as unknown as {
+      numPages: number;
+      getPage: (n: number) => Promise<PdfPageLike>;
+      destroy?: () => Promise<void>;
+    };
+  };
+
+  const renderSingleCanvas = async (localPageNumber: number): Promise<HTMLCanvasElement> => {
+    const activePdf = await ensureFreshPdf();
+    const rendered = await renderSinglePdfPageToCanvasAndData({
+      pdf: activePdf,
+      localPageNumber,
+      globalPageNumber: localPageNumber,
+      sourceName: pdfFile.name,
+      withUploadFile: false,
+      cachedText: textCache.get(localPageNumber),
+    });
+    if (destroyed) {
+      await activePdf.destroy?.().catch(() => {});
+    }
+    if (!rendered.hiResCanvas) {
+      throw new Error(`Không thể render lại trang ${localPageNumber}.`);
+    }
+    return rendered.hiResCanvas;
+  };
+
+  const renderPageRange = async (
+    startLocalPage: number,
+    endLocalPage: number,
+    globalStartOffset = 0,
+    rangeProgress?: (msg: string) => void
+  ): Promise<RenderedExamPage[]> => {
+    const safeStart = Math.max(1, startLocalPage);
+    const safeEnd = Math.min(numPages, endLocalPage);
+    const results: RenderedExamPage[] = [];
+
+    for (let localP = safeStart; localP <= safeEnd; localP += 1) {
+      const globalP = globalStartOffset + localP;
+      rangeProgress?.(
+        `Đang render trang ${localP}/${numPages} (${pdfFile.name})...`
+      );
+      const rendered = await renderSinglePdfPageToCanvasAndData({
+        pdf,
+        localPageNumber: localP,
+        globalPageNumber: globalP,
+        sourceName: pdfFile.name,
+        withUploadFile: true,
+        cachedText: textCache.get(localP),
+        lazyCanvasFactory: () => renderSingleCanvas(localP),
+      });
+      textCache.delete(localP);
+      results.push(rendered);
+    }
+
+    return results;
+  };
+
+  return {
+    fileName: pdfFile.name,
+    numPages,
+    trailingAnswerKeyHint: extractTrailingAnswerKeyHintFromTexts(trailingTextScanEntries),
+    renderPageRange,
+    renderSingleCanvas,
+    destroy: async () => {
+      if (destroyed) return;
+      destroyed = true;
+      textCache.clear();
+      try {
+        await pdf.destroy?.();
+      } catch {
+        // ignore pdf.destroy error
+      }
+    },
+  };
+}
+
+/**
+ * Đọc lớp văn bản PDF và render toàn bộ (hoặc dải trang chỉ định) sang Canvas độ phân giải cao.
+ * Đã gỡ bỏ giới hạn mặc định 16 trang để hỗ trợ tài liệu 20, 30, 50+ trang.
+ */
+export async function renderPdfToPages(
+  pdfFile: File,
+  onProgress?: (msg: string) => void,
+  startPageNumber = 1,
+  options?: { maxPages?: number }
+): Promise<RenderedExamPage[]> {
+  const handle = await openPdfDocumentForStreaming(pdfFile, onProgress);
+  try {
+    const pageCount =
+      typeof options?.maxPages === 'number' && options.maxPages > 0
+        ? Math.min(handle.numPages, options.maxPages)
+        : handle.numPages;
+    if (pageCount === 0) return [];
+    const globalOffset = startPageNumber - 1;
+    const pages: RenderedExamPage[] = [];
+    for (let i = 1; i <= pageCount; i += 1) {
+      onProgress?.(`Đang đọc & xử lý trang PDF ${i}/${pageCount} (${pdfFile.name})...`);
+      const renderedSlice = await handle.renderPageRange(i, i, globalOffset);
+      pages.push(...renderedSlice);
+    }
+    return pages;
+  } finally {
+    await handle.destroy();
+  }
+}
+
+/**
+ * Nén nhẹ danh sách ảnh trang trong từng lượt gửi (mặc định 1–2 trang/lượt)
+ * sao cho dung lượng mỗi lượt nằm gọn dưới ngưỡng giới hạn (~3.7 MB) của Vercel
+ * mà vẫn giữ độ nét tối ưu cho từng trang.
  */
 export async function fitRenderedPagesIntoBudget(
   pages: RenderedExamPage[],
   maxTotalBytes = 3.7 * 1024 * 1024
 ): Promise<RenderedExamPage[]> {
   if (pages.length === 0) return pages;
-  const totalSize = () => pages.reduce((sum, p) => sum + p.uploadFile.size, 0);
+  const totalSize = () => pages.reduce((sum, p) => sum + (p.uploadFile?.size || 0), 0);
   if (totalSize() <= maxTotalBytes) return pages;
 
   const tiers = [
-    { maxWidth: 1400, quality: 0.78 },
-    { maxWidth: 1150, quality: 0.68 },
+    { maxWidth: 1500, quality: 0.84 },
+    { maxWidth: 1320, quality: 0.78 },
+    { maxWidth: 1120, quality: 0.68 },
     { maxWidth: 960, quality: 0.56 },
   ];
 
   for (const tier of tiers) {
     for (let i = 0; i < pages.length; i += 1) {
+      const srcCanvas = pages[i].hiResCanvas;
+      if (!srcCanvas) continue;
       pages[i].uploadFile = await encodeCanvasForUpload(
-        pages[i].hiResCanvas,
+        srcCanvas,
         `page-${pages[i].pageNumber}.jpg`,
         tier.maxWidth,
         tier.quality
@@ -285,7 +619,7 @@ export async function fitRenderedPagesIntoBudget(
 
   if (totalSize() > 4.25 * 1024 * 1024) {
     throw new Error(
-      `Tổng dung lượng sau nén (${(totalSize() / (1024 * 1024)).toFixed(1)} MB) vượt quá giới hạn tải lên 4.25 MB của Vercel. Vui lòng giảm bớt số trang trong 1 lượt (khuyên dùng tối đa 8–10 trang/ảnh).`
+      `Tổng dung lượng lượt tải lên sau nén (${(totalSize() / (1024 * 1024)).toFixed(1)} MB) vượt quá giới hạn 4.25 MB của Vercel.`
     );
   }
   return pages;
@@ -338,10 +672,20 @@ export async function renderImageFileToPage(
 export function renderCroppedFigureCanvas(
   hiResCanvas: HTMLCanvasElement,
   bbox: [number, number, number, number],
-  options?: { cleanEdges?: boolean; peerBboxes?: Array<[number, number, number, number]>; autoRefine?: boolean }
+  options?: {
+    cleanEdges?: boolean;
+    peerBboxes?: Array<[number, number, number, number]>;
+    textBarriers?: FigureTextLineBarrier[];
+    autoRefine?: boolean;
+  }
 ): HTMLCanvasElement | null {
   const effectiveBbox = options?.autoRefine
-    ? refineFigureBboxOnCanvas(hiResCanvas, bbox, options?.peerBboxes || [])
+    ? refineFigureBboxOnCanvas(
+        hiResCanvas,
+        bbox,
+        options?.peerBboxes || [],
+        options?.textBarriers || []
+      )
     : bbox;
   const [ymin, xmin, ymax, xmax] = effectiveBbox;
   const sx = Math.max(0, Math.floor((xmin / 1000) * hiResCanvas.width));
@@ -376,7 +720,12 @@ export async function cropFigureFromCanvas(
   hiResCanvas: HTMLCanvasElement,
   bbox: [number, number, number, number],
   outputName = 'crop.png',
-  options?: { cleanEdges?: boolean; peerBboxes?: Array<[number, number, number, number]>; autoRefine?: boolean }
+  options?: {
+    cleanEdges?: boolean;
+    peerBboxes?: Array<[number, number, number, number]>;
+    textBarriers?: FigureTextLineBarrier[];
+    autoRefine?: boolean;
+  }
 ): Promise<File | null> {
   const cropCanvas = renderCroppedFigureCanvas(hiResCanvas, bbox, options);
   if (!cropCanvas) return null;
@@ -449,44 +798,64 @@ export async function attachCroppedFiguresFromPages(
 
   onProgress?.(`Đang cắt ${targets.length} hình minh họa sắc nét từ trang đề gốc...`);
 
-  // Thu thập tọa độ tất cả các hình trên cùng một trang để kẹp ranh giới, không cho vùng đệm lẹm sang câu bên cạnh
-  const resolvePageNumber = (q: CropTarget): number => {
-    const p = q.figure_page && q.figure_page >= 1 ? pages[q.figure_page - 1] : pages.length === 1 ? pages[0] : null;
-    return p ? p.pageNumber : 0;
+  // Hỗ trợ tìm trang theo cả global pageNumber (khi truyền lát cắt trang [17, 18]) lẫn chỉ số mảng (1..N)
+  const resolvePageObj = (q: CropTarget): RenderedExamPage | null => {
+    const rawPage = Number(q.figure_page) || 0;
+    if (rawPage >= 1) {
+      const byExactNum = pages.find((p) => p.pageNumber === rawPage);
+      if (byExactNum) return byExactNum;
+      if (rawPage <= pages.length) return pages[rawPage - 1];
+    }
+    return pages.length === 1 ? pages[0] : null;
   };
+
   const pageRawBoxes = new Map<number, Array<{ ref: CropTarget; box: [number, number, number, number] }>>();
   for (const t of targets) {
     const rawBox = normalizeFigureBbox(t.figure_bbox, 0);
-    const pNum = resolvePageNumber(t);
-    if (rawBox && pNum > 0) {
-      const list = pageRawBoxes.get(pNum) || [];
+    const pObj = resolvePageObj(t);
+    if (rawBox && pObj) {
+      const list = pageRawBoxes.get(pObj.pageNumber) || [];
       list.push({ ref: t, box: rawBox });
-      pageRawBoxes.set(pNum, list);
+      pageRawBoxes.set(pObj.pageNumber, list);
     }
   }
+
+  const canvasPromiseCache = new Map<number, Promise<HTMLCanvasElement | null>>();
+  const getPageCanvas = (pageObj: RenderedExamPage): Promise<HTMLCanvasElement | null> => {
+    if (pageObj.hiResCanvas) return Promise.resolve(pageObj.hiResCanvas);
+    const cached = canvasPromiseCache.get(pageObj.pageNumber);
+    if (cached) return cached;
+    const p = pageObj.loadHiResCanvas
+      ? pageObj.loadHiResCanvas().catch(() => null)
+      : Promise.resolve(null);
+    canvasPromiseCache.set(pageObj.pageNumber, p);
+    return p;
+  };
 
   const cropOne = async <T extends CropTarget>(q: T, prefix: string): Promise<T> => {
     if (!needsCrop(q)) return q;
     const rawNormalized = normalizeFigureBbox(q.figure_bbox, 0);
     if (!rawNormalized) return q;
 
-    const pageObj =
-      (q.figure_page && q.figure_page >= 1 ? pages[q.figure_page - 1] : null) ||
-      (pages.length === 1 ? pages[0] : null);
+    const pageObj = resolvePageObj(q);
     if (!pageObj) return q;
+
+    const pageCanvas = await getPageCanvas(pageObj);
+    if (!pageCanvas) return q;
 
     const peersOnPage = (pageRawBoxes.get(pageObj.pageNumber) || [])
       .filter((entry) => entry.ref !== (q as CropTarget))
       .map((entry) => entry.box);
 
     const refinedBbox = refineFigureBboxOnCanvas(
-      pageObj.hiResCanvas,
+      pageCanvas,
       rawNormalized,
-      peersOnPage
+      peersOnPage,
+      pageObj.textLines || []
     );
 
     const croppedFile = await cropFigureFromCanvas(
-      pageObj.hiResCanvas,
+      pageCanvas,
       refinedBbox,
       `${prefix}-q${q.question_number || 1}.png`,
       { cleanEdges: true }
@@ -499,7 +868,9 @@ export async function attachCroppedFiguresFromPages(
     const hasRedrawnSgk = Boolean(q.figure_handwritten && q.figure_svg);
     return {
       ...q,
-      ...(hasRedrawnSgk ? { figure_original_url: url } : { figure_url: url, ...(q.figure_handwritten ? { figure_original_url: url } : {}) }),
+      ...(hasRedrawnSgk
+        ? { figure_original_url: url }
+        : { figure_url: url, ...(q.figure_handwritten ? { figure_original_url: url } : {}) }),
       figure_bbox: refinedBbox,
       figure_page: pageObj.pageNumber,
     };

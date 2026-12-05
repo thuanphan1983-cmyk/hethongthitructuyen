@@ -114,6 +114,8 @@ export function ManualFigureCropModal({
   const [selectedPageNum, setSelectedPageNum] = useState<number>(1);
   const [customCanvas, setCustomCanvas] = useState<HTMLCanvasElement | null>(null);
   const [customLabel, setCustomLabel] = useState<string>('');
+  const [lazySourceCanvas, setLazySourceCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [loadingPageCanvas, setLoadingPageCanvas] = useState<boolean>(false);
   const [fallbackCanvas, setFallbackCanvas] = useState<HTMLCanvasElement | null>(null);
   const [fallbackError, setFallbackError] = useState<string | null>(null);
 
@@ -181,11 +183,50 @@ export function ManualFigureCropModal({
     [sourcePages, selectedPageNum]
   );
 
+  // Nạp lại Canvas của đúng 1 trang PDF theo yêu cầu nếu trang đó đã được giải phóng RAM sau khi cắt ban đầu
+  useEffect(() => {
+    setLazySourceCanvas(null);
+    if (!isOpen || customCanvas || !selectedSourcePage) {
+      setLoadingPageCanvas(false);
+      return;
+    }
+    if (selectedSourcePage.hiResCanvas) {
+      setLoadingPageCanvas(false);
+      return;
+    }
+    if (!selectedSourcePage.loadHiResCanvas) {
+      setLoadingPageCanvas(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingPageCanvas(true);
+    selectedSourcePage
+      .loadHiResCanvas()
+      .then((canvas) => {
+        if (!cancelled) setLazySourceCanvas(canvas);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setFallbackError(
+            err instanceof Error
+              ? err.message
+              : `Không thể nạp lại trang ${selectedSourcePage.pageNumber}.`
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPageCanvas(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, customCanvas, selectedSourcePage]);
+
   const activeCanvas: HTMLCanvasElement | null = useMemo(() => {
     if (customCanvas) return customCanvas;
-    if (selectedSourcePage) return selectedSourcePage.hiResCanvas;
+    if (selectedSourcePage) return selectedSourcePage.hiResCanvas || lazySourceCanvas;
     return fallbackCanvas;
-  }, [customCanvas, selectedSourcePage, fallbackCanvas]);
+  }, [customCanvas, selectedSourcePage, lazySourceCanvas, fallbackCanvas]);
 
   // Vẽ lại canvas nguồn lên stage hiển thị
   useEffect(() => {
@@ -300,7 +341,12 @@ export function ManualFigureCropModal({
 
   const handleAutoBalanceBbox = () => {
     if (!activeCanvas) return;
-    const refined = refineFigureBboxOnCanvas(activeCanvas, clampValidBbox(bbox), []);
+    const refined = refineFigureBboxOnCanvas(
+      activeCanvas,
+      clampValidBbox(bbox),
+      [],
+      selectedSourcePage?.textLines || []
+    );
     setBbox(clampValidBbox(refined));
   };
 
@@ -458,7 +504,7 @@ export function ManualFigureCropModal({
 
         {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 max-h-24 overflow-y-auto">
             {sourcePages.length > 0 && (
               <>
                 <span className="font-semibold text-slate-600 mr-1">Trang gốc:</span>
@@ -626,6 +672,13 @@ export function ManualFigureCropModal({
                     </span>
                   )}
                 </div>
+              </div>
+            ) : loadingPageCanvas ? (
+              <div className="my-auto flex flex-col items-center gap-3 text-slate-200">
+                <Loader2 className="h-8 w-8 animate-spin text-blue-400" />
+                <p className="text-sm font-semibold">
+                  Đang nạp ảnh gốc trang {selectedSourcePage?.pageNumber || ''}...
+                </p>
               </div>
             ) : (
               <div className="my-auto max-w-md rounded-2xl border-2 border-dashed border-slate-600 bg-slate-800/70 p-8 text-center text-slate-200 space-y-3">

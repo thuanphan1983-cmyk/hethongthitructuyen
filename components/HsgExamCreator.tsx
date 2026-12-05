@@ -647,7 +647,9 @@ export function HsgExamCreator({
       formData.append('subject', effectiveSubject);
       formData.append('hasFileAnswers', hasFileAnswers ? 'true' : 'false');
       if (renderedPages.length > 0) {
-        renderedPages.forEach((p) => formData.append('pages', p.uploadFile));
+        renderedPages.forEach((p) => {
+          if (p.uploadFile) formData.append('pages', p.uploadFile);
+        });
       } else if (rawFileForUpload) {
         formData.append('file', rawFileForUpload);
       }
