@@ -110,6 +110,12 @@ export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-3.1-flash-lite',
 ] as const;
 
+// Chuỗi Model tinh gọn chuyên dùng cho Chuyển PDF / Ảnh sang Word: chỉ dùng đúng cặp gemini-2.5-flash & dự phòng gemini-2.5-flash-lite
+export const GEMINI_CONVERT_MODEL_CHAIN = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+] as const;
+
 export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
@@ -336,7 +342,8 @@ async function discoverModelsAcrossKeys(
   orderedKeys: string[],
   baseChain: readonly GeminiModelCandidate[],
   taskMode: GeminiTaskMode,
-  skipAutoDiscovery?: boolean
+  skipAutoDiscovery?: boolean,
+  strictChainOnly?: boolean
 ): Promise<{
   models: GeminiModelCandidate[];
   discoveredByKey: Map<string, string[]>;
@@ -344,7 +351,7 @@ async function discoverModelsAcrossKeys(
   const discoveredByKey = new Map<string, string[]>();
   let models: GeminiModelCandidate[] = Array.from(baseChain);
 
-  if (skipAutoDiscovery) {
+  if (skipAutoDiscovery || strictChainOnly) {
     return { models, discoveredByKey };
   }
 
@@ -369,7 +376,8 @@ async function discoverModelsAcrossKeys(
   if (unionDiscovered.length > 0) {
     models = mergeDiscoveredWithConfiguredChain(
       unionDiscovered,
-      baseChain
+      baseChain,
+      { strictChainOnly }
     ) as GeminiModelCandidate[];
   }
 
@@ -766,11 +774,14 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   maxOutputTokens?: number;
   modelChain?: readonly GeminiModelCandidate[];
   firstChunkTimeoutMs?: number;
+  attemptTimeoutMs?: number;
   totalBudgetMs?: number;
   overloadRetryDelayMs?: number;
   preferredModel?: string;
   avoidModels?: string[];
   skipAutoDiscovery?: boolean;
+  strictChainOnly?: boolean;
+  keyOffset?: number;
   onModelFailures?: (failures: Array<{ model: string; kind: string }>) => void;
 }): Promise<{ data: T; modelUsed: string }> {
   const cleanParts = sanitizeParts(params.parts);
@@ -811,6 +822,21 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     );
   }
 
+  if (
+    typeof params.keyOffset === 'number' &&
+    Number.isFinite(params.keyOffset) &&
+    params.keyOffset > 0 &&
+    orderedActiveKeys.length > 1
+  ) {
+    const shift = Math.floor(params.keyOffset) % orderedActiveKeys.length;
+    if (shift > 0) {
+      orderedActiveKeys = [
+        ...orderedActiveKeys.slice(shift),
+        ...orderedActiveKeys.slice(0, shift),
+      ];
+    }
+  }
+
   let lastError: unknown = null;
   let stopModelChain = false;
   const attemptTrace: GeminiAttemptTrace[] = [];
@@ -829,7 +855,8 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     orderedActiveKeys,
     baseModels,
     inferredTaskMode,
-    params.skipAutoDiscovery
+    params.skipAutoDiscovery,
+    params.strictChainOnly
   );
   const models = reorderModelChainWithHints(
     discoveredModels,
@@ -927,14 +954,22 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         !isLastModel && remainingMs > reserveForBackupModels + 4_000
           ? remainingMs - reserveForBackupModels
           : remainingMs;
-      const singleKeyMinBudget = hasInlineMedia ? 14_000 : 11_000;
-      const singleKeyBudgetCap =
-        !isLastKey
-          ? Math.min(20_000, Math.max(singleKeyMinBudget, Math.floor(usableBudgetForAttempt * 0.6)))
-          : usableBudgetForAttempt;
+      const attemptCapLimit = params.attemptTimeoutMs ?? 20_000;
+      const singleKeyMinBudget = Math.min(
+        attemptCapLimit,
+        hasInlineMedia ? 14_000 : 11_000
+      );
+      const singleKeyBudgetCap = !isLastKey
+        ? Math.min(
+            attemptCapLimit,
+            Math.max(singleKeyMinBudget, Math.floor(usableBudgetForAttempt * 0.6))
+          )
+        : params.attemptTimeoutMs
+        ? Math.min(usableBudgetForAttempt, params.attemptTimeoutMs)
+        : usableBudgetForAttempt;
       const overallMs = Math.max(Math.min(usableBudgetForAttempt, singleKeyBudgetCap), 2500);
       // Google Gemini API từ chối HTTP 400 nếu X-Server-Timeout / httpOptions.timeout < 10s
-      const serverHttpTimeoutMs = Math.max(overallMs, 11_500);
+      const serverHttpTimeoutMs = Math.max(overallMs, 10_500);
       const controller = new AbortController();
       let rejectAbort: ((reason?: unknown) => void) | null = null;
       const abortPromise = new Promise<never>((_, reject) => {
@@ -954,17 +989,26 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
         overallMs
       );
-      const maxFirstChunkCap = hasInlineMedia ? 16_000 : 12_000;
+      const maxFirstChunkCap = params.firstChunkTimeoutMs
+        ? Math.min(params.firstChunkTimeoutMs, attemptCapLimit)
+        : hasInlineMedia
+        ? 16_000
+        : 12_000;
+      const minFirstChunkFloor = params.firstChunkTimeoutMs
+        ? Math.min(4_500, params.firstChunkTimeoutMs)
+        : hasInlineMedia
+        ? 11_000
+        : 5_500;
       const effectiveFirstChunkLimit =
-        candidateKeys.length > 1 || !isLastModel
+        candidateKeys.length > 1 || !isLastModel || Boolean(params.attemptTimeoutMs)
           ? Math.min(
               firstChunkLimit,
               maxFirstChunkCap,
-              Math.max(hasInlineMedia ? 11_000 : 5_500, Math.floor(overallMs * 0.85))
+              Math.max(minFirstChunkFloor, Math.floor(overallMs * 0.85))
             )
           : firstChunkLimit;
       let firstChunkTimer: ReturnType<typeof setTimeout> | null =
-        !isLastModel || !isLastKey
+        Boolean(params.firstChunkTimeoutMs) || !isLastModel || !isLastKey
           ? setTimeout(
               () => controller.abort(new Error(`First chunk timeout on ${model}`)),
               Math.min(overallMs, effectiveFirstChunkLimit)
@@ -3254,6 +3298,7 @@ export async function parseExamWithGemini(params: {
   preferredModel?: string;
   avoidModels?: string[];
   skipAutoDiscovery?: boolean;
+  keyOffset?: number;
   onModelFailures?: (failures: Array<{ model: string; kind: string }>) => void;
 }): Promise<ParsedExamData> {
   const parseMode: ExamParseMode =
@@ -3280,16 +3325,20 @@ export async function parseExamWithGemini(params: {
     ? {
         useDeepReasoning: false,
         reasons: [] as string[],
-        modelChain: GEMINI_FREE_MODEL_CHAIN,
-        firstChunkTimeoutMs: 18_000,
-        totalBudgetMs: 50_000,
+        modelChain: GEMINI_CONVERT_MODEL_CHAIN,
+        firstChunkTimeoutMs: documentSourceHint === 'handwritten' ? 11_000 : 7_000,
+        attemptTimeoutMs: documentSourceHint === 'handwritten' ? 15_000 : 11_000,
+        totalBudgetMs: documentSourceHint === 'handwritten' ? 32_000 : 24_000,
       }
-    : detectSmartDifficultyRouting({
-        subject: resolvedSubject,
-        examTitle: params.fallbackTitle || '',
-        extraText: textSnippet,
-        standardModelChain: GEMINI_FREE_MODEL_CHAIN,
-      });
+    : {
+        ...detectSmartDifficultyRouting({
+          subject: resolvedSubject,
+          examTitle: params.fallbackTitle || '',
+          extraText: textSnippet,
+          standardModelChain: GEMINI_FREE_MODEL_CHAIN,
+        }),
+        attemptTimeoutMs: undefined as number | undefined,
+      };
 
   const subjectSpecificParseNote =
     resolvedSubject === 'Hóa học'
@@ -3369,11 +3418,14 @@ Nhiệm vụ của bạn:
     modelChain: routing.modelChain,
     temperature: 0.05,
     firstChunkTimeoutMs: Math.min(routing.firstChunkTimeoutMs, 16_000),
+    attemptTimeoutMs: routing.attemptTimeoutMs,
     totalBudgetMs: pass1BudgetMs,
-    overloadRetryDelayMs: isLiteralFileAnswerMode ? 600 : undefined,
+    overloadRetryDelayMs: isLiteralFileAnswerMode ? 200 : undefined,
     preferredModel: params.preferredModel,
     avoidModels: params.avoidModels,
     skipAutoDiscovery: params.skipAutoDiscovery,
+    strictChainOnly: isLiteralFileAnswerMode,
+    keyOffset: params.keyOffset,
     onModelFailures: params.onModelFailures,
   });
 

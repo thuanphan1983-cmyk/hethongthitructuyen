@@ -34,7 +34,7 @@ import {
   type ExamParseResumeCheckpoint,
   type QueuedExamFile,
 } from '@/lib/examFileParseClient';
-import { getSavedGeminiKey } from '@/lib/geminiClientKey';
+import { getSavedGeminiKey, getSavedGeminiKeys } from '@/lib/geminiClientKey';
 import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
 import type { RenderedExamPage } from '@/lib/pdfClient';
 import {
@@ -172,6 +172,13 @@ export default function ConvertToWordPage() {
     }
 
     try {
+      const savedKeys = getSavedGeminiKeys(teacherSession?.teacherId);
+      const availableKeyCount = Math.max(
+        savedKeys.length,
+        teacherSession?.geminiKeysCount || 0,
+        savedKey ? 1 : 0,
+        1
+      );
       const result = await runQueuedExamFilesParse({
         queuedFiles,
         subject: selectedSubject,
@@ -179,6 +186,7 @@ export default function ConvertToWordPage() {
         documentSourceHint: sourceHint,
         skipMissingSolve: parseMode === 'extract_with_answers' && preserveFileOnly,
         savedKey,
+        availableKeyCount,
         resumeCheckpoint: activeCheckpoint,
         existingSourcePages: activeCheckpoint ? sourcePages : [],
         shouldPause: () => pauseRequestedRef.current,
@@ -466,7 +474,7 @@ export default function ConvertToWordPage() {
             onChangeFiles={setQueuedFiles}
             disabled={converting}
             headlineText="Nhấn để chọn hoặc kéo thả file PDF (không giới hạn số trang), ảnh tài liệu hoặc ảnh viết tay"
-            subNoteText="PDF nhiều trang (20, 30, 50+ trang) được xử lý tuần tự từng 1–2 trang để không quá tải; giữ nguyên hình in gốc (tự căn cắt không mất nét, không lẹm câu) và vẽ lại hình viết tay chuẩn SGK."
+            subNoteText="PDF nhiều trang (20, 30, 50+ trang) được quét nhanh ở 165 DPI và chạy nhóm song song 2–3 trang/lượt tùy số Key (timeout gọn 10–12s); chỉ render 250–300 DPI cho đúng trang có hình gốc để cắt sắc nét không thiếu nét, không lẹm chữ."
             itemTypeImageLabel={
               sourceHint === 'handwritten' ? 'Ảnh bài viết tay' : 'Ảnh trang tài liệu'
             }

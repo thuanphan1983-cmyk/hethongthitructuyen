@@ -66,7 +66,7 @@ import {
   listExams,
   saveExamWithQuestions,
 } from '@/lib/db';
-import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import { getSavedGeminiKey, getSavedGeminiKeys, saveGeminiKey } from '@/lib/geminiClientKey';
 import { SAMPLE_MATH_12_EXAM } from '@/lib/sampleData';
 import {
   EXAM_SUBJECTS_LIST,
@@ -671,6 +671,13 @@ export default function CreateExamPage() {
     setEditingExamId(null);
 
     try {
+      const savedKeys = getSavedGeminiKeys(teacherSession?.teacherId);
+      const availableKeyCount = Math.max(
+        savedKeys.length,
+        teacherSession?.geminiKeysCount || 0,
+        inlineOrLocalKey ? 1 : 0,
+        1
+      );
       const result = await runQueuedExamFilesParse({
         queuedFiles,
         subject: selectedSubject,
@@ -678,6 +685,7 @@ export default function CreateExamPage() {
         documentSourceHint: 'auto',
         skipMissingSolve: false,
         savedKey: inlineOrLocalKey,
+        availableKeyCount,
         onStatus: setParsingStatus,
         onProgress: (p) => {
           if (p.totalPages > 0 && p.message) {

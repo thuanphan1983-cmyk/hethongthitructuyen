@@ -189,7 +189,11 @@ export async function getAvailableGeminiModels(
 
 export function mergeDiscoveredWithConfiguredChain<
   T extends string | GeminiModelCandidateLike
->(discoveredModels: string[], configuredChain: readonly T[]): Array<string | GeminiModelCandidateLike> {
+>(
+  discoveredModels: string[],
+  configuredChain: readonly T[],
+  options?: { strictChainOnly?: boolean }
+): Array<string | GeminiModelCandidateLike> {
   if (!Array.isArray(discoveredModels) || discoveredModels.length === 0) {
     return Array.from(configuredChain);
   }
@@ -206,6 +210,11 @@ export function mergeDiscoveredWithConfiguredChain<
       added.add(modelName);
       merged.push(item);
     }
+  }
+
+  // Nếu chế độ khóa nghiêm ngặt đúng chuỗi đã cấu hình (VD: gemini-2.5-flash -> gemini-2.5-flash-lite), không tự chèn thêm alias -latest hay 3.x
+  if (options?.strictChainOnly) {
+    return merged.length > 0 ? merged : Array.from(configuredChain);
   }
 
   // 2. Chỉ bổ sung tối đa 1 model ổn định thuộc họ 2.0/2.5/-latest nếu chuỗi cấu hình quá ngắn (tránh chèn model thử nghiệm 3.x/4.x)

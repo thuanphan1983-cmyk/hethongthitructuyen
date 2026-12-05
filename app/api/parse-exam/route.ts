@@ -130,6 +130,11 @@ export async function POST(request: NextRequest) {
       }
     }
     const skipModelDiscovery = formData.get('skipModelDiscovery') === 'true';
+    const rawKeyOffset = formData.get('keyOffset');
+    const parsedKeyOffset =
+      typeof rawKeyOffset === 'string' && rawKeyOffset.trim() !== ''
+        ? Math.max(0, Math.floor(Number(rawKeyOffset) || 0))
+        : 0;
     const rawManifest = formData.get('manifest');
     let manifestItems: UploadManifestEntry[] = [];
     if (typeof rawManifest === 'string' && rawManifest.trim()) {
@@ -477,6 +482,7 @@ export async function POST(request: NextRequest) {
       preferredModel: preferredModelRaw || undefined,
       avoidModels,
       skipAutoDiscovery: skipModelDiscovery,
+      keyOffset: parsedKeyOffset,
       onModelFailures: (failures) => {
         for (const f of failures) {
           if (f?.model) {

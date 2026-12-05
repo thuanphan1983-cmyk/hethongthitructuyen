@@ -556,7 +556,8 @@ export interface PdfStreamingDocumentHandle {
     startLocalPage: number,
     endLocalPage: number,
     globalStartOffset?: number,
-    onProgress?: (msg: string) => void
+    onProgress?: (msg: string) => void,
+    options?: { renderTier?: 'scan' | 'hires' }
   ) => Promise<RenderedExamPage[]>;
   renderSingleCanvas: (localPageNumber: number) => Promise<HTMLCanvasElement>;
   destroy: () => Promise<void>;
@@ -583,6 +584,7 @@ async function renderSinglePdfPageToCanvasAndData(params: {
   withUploadFile: boolean;
   cachedText?: { text: string; textLines: FigureTextLineBarrier[] };
   lazyCanvasFactory?: () => Promise<HTMLCanvasElement>;
+  renderTier?: 'scan' | 'hires';
 }): Promise<RenderedExamPage> {
   const page = await params.pdf.getPage(params.localPageNumber);
   try {
@@ -591,36 +593,43 @@ async function renderSinglePdfPageToCanvasAndData(params: {
       params.cachedText ?? (await extractOrderedPdfPageTextAndLines(page, baseViewport));
     const hasTextLayer = textInfo.text.replace(/\s+/g, '').length >= 40;
 
-    // Render chuẩn ~250–300 DPI (A4 595x842pt -> ~2480x3508px) để cắt hình gốc sắc nét tuyệt đối
-    const maxDimSafe = 3510;
-    const minScaleFor200Dpi = 200 / 72;
-    const rawScale = Math.max(minScaleFor200Dpi, Math.min(4.17, 2480 / Math.max(1, baseViewport.width)));
-    const hiResScale = Math.min(
+    // Hai tầng phân giải:
+    // - 'scan' (~165 DPI, tối đa 1360x1924px): đủ sắc nét cho OCR/LaTeX/dò bbox nhưng nhẹ hơn ~3.5x khi tải & gọi AI
+    // - 'hires' (~250–300 DPI, 2480x3510px): chỉ render cho đúng trang có hình gốc cần cắt
+    const isScanTier = params.renderTier === 'scan';
+    const maxWTarget = isScanTier ? 1360 : 2480;
+    const maxDimSafe = isScanTier ? 1940 : 3510;
+    const targetDpiScale = (isScanTier ? 165 : 200) / 72;
+    const rawScale = Math.max(
+      targetDpiScale,
+      Math.min(isScanTier ? 2.45 : 4.17, maxWTarget / Math.max(1, baseViewport.width))
+    );
+    const renderScale = Math.min(
       rawScale,
       maxDimSafe / Math.max(1, baseViewport.width),
       maxDimSafe / Math.max(1, baseViewport.height)
     );
-    const hiResViewport = page.getViewport({ scale: Math.max(1.2, hiResScale) });
+    const viewport = page.getViewport({ scale: Math.max(1.2, renderScale) });
 
-    const hiResCanvas = document.createElement('canvas');
-    hiResCanvas.width = Math.max(1, Math.round(hiResViewport.width));
-    hiResCanvas.height = Math.max(1, Math.round(hiResViewport.height));
+    const pageCanvas = document.createElement('canvas');
+    pageCanvas.width = Math.max(1, Math.round(viewport.width));
+    pageCanvas.height = Math.max(1, Math.round(viewport.height));
 
-    const ctx = hiResCanvas.getContext('2d');
+    const ctx = pageCanvas.getContext('2d');
     if (!ctx) {
       throw new Error('Trình duyệt không hỗ trợ HTML5 Canvas 2D.');
     }
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, hiResCanvas.width, hiResCanvas.height);
+    ctx.fillRect(0, 0, pageCanvas.width, pageCanvas.height);
 
-    await page.render({ canvasContext: ctx, viewport: hiResViewport }).promise;
+    await page.render({ canvasContext: ctx, viewport }).promise;
 
     const uploadFile = params.withUploadFile
       ? await encodeCanvasForUpload(
-          hiResCanvas,
+          pageCanvas,
           `page-${params.globalPageNumber}.jpg`,
-          1760,
-          0.89
+          1360,
+          0.78
         )
       : null;
 
@@ -629,7 +638,7 @@ async function renderSinglePdfPageToCanvasAndData(params: {
 
     return {
       pageNumber: params.globalPageNumber,
-      hiResCanvas,
+      hiResCanvas: pageCanvas,
       uploadFile,
       extractedText: textInfo.text,
       hasTextLayer,
@@ -734,7 +743,8 @@ export async function openPdfDocumentForStreaming(
     startLocalPage: number,
     endLocalPage: number,
     globalStartOffset = 0,
-    rangeProgress?: (msg: string) => void
+    rangeProgress?: (msg: string) => void,
+    options?: { renderTier?: 'scan' | 'hires' }
   ): Promise<RenderedExamPage[]> => {
     const safeStart = Math.max(1, startLocalPage);
     const safeEnd = Math.min(numPages, endLocalPage);
@@ -753,6 +763,7 @@ export async function openPdfDocumentForStreaming(
         withUploadFile: true,
         cachedText: textCache.get(localP),
         lazyCanvasFactory: () => renderSingleCanvas(localP),
+        renderTier: options?.renderTier ?? 'hires',
       });
       textCache.delete(localP);
       results.push(rendered);
@@ -1346,14 +1357,38 @@ export async function attachCroppedFiguresFromPages(
 
   const canvasPromiseCache = new Map<number, Promise<HTMLCanvasElement | null>>();
   const getPageCanvas = (pageObj: RenderedExamPage): Promise<HTMLCanvasElement | null> => {
-    if (pageObj.hiResCanvas) return Promise.resolve(pageObj.hiResCanvas);
     const cached = canvasPromiseCache.get(pageObj.pageNumber);
     if (cached) return cached;
-    const p = pageObj.loadHiResCanvas
-      ? pageObj.loadHiResCanvas().catch(() => null)
-      : Promise.resolve(null);
-    canvasPromiseCache.set(pageObj.pageNumber, p);
-    return p;
+
+    const existing = pageObj.hiResCanvas;
+    if (existing && existing.width >= 1900) {
+      const ready = Promise.resolve(existing);
+      canvasPromiseCache.set(pageObj.pageNumber, ready);
+      return ready;
+    }
+
+    if (pageObj.loadHiResCanvas) {
+      const upgraded = pageObj
+        .loadHiResCanvas()
+        .then((hiRes) => {
+          if (hiRes && hiRes.width >= (existing?.width || 0)) {
+            if (existing && existing !== hiRes) {
+              existing.width = 0;
+              existing.height = 0;
+            }
+            pageObj.hiResCanvas = hiRes;
+            return hiRes;
+          }
+          return existing;
+        })
+        .catch(() => existing);
+      canvasPromiseCache.set(pageObj.pageNumber, upgraded);
+      return upgraded;
+    }
+
+    const fallback = Promise.resolve(existing);
+    canvasPromiseCache.set(pageObj.pageNumber, fallback);
+    return fallback;
   };
 
   const cropOne = async <T extends CropTarget>(q: T, prefix: string): Promise<T> => {

@@ -766,6 +766,7 @@ export async function runQueuedExamFilesParse(params: {
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
   savedKey?: string;
+  availableKeyCount?: number;
   resumeCheckpoint?: ExamParseResumeCheckpoint | null;
   existingSourcePages?: RenderedExamPage[];
   shouldPause?: () => boolean;
@@ -792,6 +793,7 @@ export async function runQueuedExamFilesParse(params: {
     documentSourceHint = 'auto',
     skipMissingSolve = false,
     savedKey = '',
+    availableKeyCount = 1,
     resumeCheckpoint = null,
     existingSourcePages = [],
     shouldPause,
@@ -1015,13 +1017,28 @@ export async function runQueuedExamFilesParse(params: {
       }
     };
 
+    const recordClientFailureHint = (attemptedModel: string, kind: 'rate_limit' | 'overload' | 'timeout') => {
+      const now = Date.now();
+      if (attemptedModel === 'gemini-2.5-flash') {
+        modelCooldownUntil.set('gemini-2.5-flash', { until: now + 45_000, reason: kind });
+        stickyPreferredModel = 'gemini-2.5-flash-lite';
+      }
+      lastRateLimitOrFallbackAt = now;
+    };
+
+    const isFastConvertMode =
+      parseMode === 'extract_with_answers' && documentSourceHint !== 'handwritten';
+
     const sendSliceParseRequest = async (opts: {
       slicePages: RenderedExamPage[];
       sliceManifest: SliceManifestItem[];
       sliceDocxFiles: File[];
       chunkLabel?: string;
+      keyOffset?: number;
+      contextLabelOverride?: string;
+      requestTimeoutMs?: number;
     }): Promise<ParseApiPayload> => {
-      const execFetch = async () => {
+      const execFetch = async (attempt: number) => {
         const formData = new FormData();
         formData.append('fileName', summaryTitleName);
         formData.append('parseMode', parseMode);
@@ -1041,12 +1058,20 @@ export async function runQueuedExamFilesParse(params: {
         if (hasCompletedSlice) {
           formData.append('skipModelDiscovery', 'true');
         }
+        const effectiveKeyOffset = Math.max(0, Math.floor((opts.keyOffset || 0) + attempt));
+        if (effectiveKeyOffset > 0) {
+          formData.append('keyOffset', String(effectiveKeyOffset));
+        }
         formData.append('manifest', JSON.stringify(opts.sliceManifest));
         if (opts.chunkLabel) {
           formData.append('chunkLabel', opts.chunkLabel);
         }
-        if (examLabelState.lastLabel) {
-          formData.append('examContextLabel', examLabelState.lastLabel);
+        const effectiveContextLabel =
+          opts.contextLabelOverride !== undefined
+            ? opts.contextLabelOverride
+            : examLabelState.lastLabel;
+        if (effectiveContextLabel) {
+          formData.append('examContextLabel', effectiveContextLabel);
         }
         if (examLabelState.seenKeys.length > 0) {
           formData.append('knownExamLabels', examLabelState.seenKeys.join(', '));
@@ -1075,11 +1100,38 @@ export async function runQueuedExamFilesParse(params: {
           formData.append('geminiApiKey', savedKey);
         }
 
-        const response = await fetch('/api/parse-exam', {
-          method: 'POST',
-          headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
-          body: formData,
-        });
+        const timeoutMs =
+          opts.requestTimeoutMs ??
+          (isFastConvertMode ? (attempt === 0 ? 12_500 : 15_000) : 45_000);
+        const fetchAbortCtrl = new AbortController();
+        const timeoutTimer = setTimeout(() => {
+          fetchAbortCtrl.abort(
+            new Error(
+              `HTTP 504: Quá thời gian chờ ${Math.round(timeoutMs / 1000)}s — chuyển nhanh Key / model dự phòng.`
+            )
+          );
+        }, timeoutMs);
+
+        let response: Response;
+        try {
+          response = await fetch('/api/parse-exam', {
+            method: 'POST',
+            headers: savedKey ? { 'x-gemini-api-key': savedKey } : undefined,
+            body: formData,
+            signal: fetchAbortCtrl.signal,
+          });
+        } catch (fetchErr) {
+          if (fetchAbortCtrl.signal.aborted) {
+            const timeoutErr = new Error(
+              `HTTP 504: Quá thời gian chờ ${Math.round(timeoutMs / 1000)}s (timeout).`
+            ) as Error & { status?: number };
+            timeoutErr.status = 504;
+            throw timeoutErr;
+          }
+          throw fetchErr;
+        } finally {
+          clearTimeout(timeoutTimer);
+        }
 
         const rawResponseText = await response.text();
         let payload: ParseApiPayload = {};
@@ -1097,7 +1149,7 @@ export async function runQueuedExamFilesParse(params: {
           throw err;
         }
 
-        return { response, payload };
+        return { response, payload, attemptedModel: preferredModel };
       };
 
       const maxRetries = 3;
@@ -1105,8 +1157,9 @@ export async function runQueuedExamFilesParse(params: {
       let lastThrown: unknown = null;
 
       for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+        const attemptedModelForRun = getEffectivePreferredModel();
         try {
-          const res = await execFetch();
+          const res = await execFetch(attempt);
           lastRes = res;
           if (res.response.ok && res.payload.exam) {
             recordSliceModelOutcome(res.payload);
@@ -1139,8 +1192,11 @@ export async function runQueuedExamFilesParse(params: {
             );
           }
 
-          lastRateLimitOrFallbackAt = Date.now();
-          const waitMs = (attempt + 1) * 1400 + Math.round(Math.random() * 450);
+          recordClientFailureHint(
+            attemptedModelForRun,
+            res.response.status === 504 ? 'timeout' : res.response.status === 503 ? 'overload' : 'rate_limit'
+          );
+          const waitMs = (attempt + 1) * 750 + Math.round(Math.random() * 250);
           onStatus?.(
             `${opts.chunkLabel ? `${opts.chunkLabel}: ` : ''}AI đang xoay API Key / chuyển model dự phòng gemini-2.5-flash-lite (lần thử ${attempt + 2})...`
           );
@@ -1162,10 +1218,13 @@ export async function runQueuedExamFilesParse(params: {
           if (!isTransient || attempt >= maxRetries) {
             throw err;
           }
-          lastRateLimitOrFallbackAt = Date.now();
-          const waitMs = (attempt + 1) * 1400 + Math.round(Math.random() * 450);
+          recordClientFailureHint(
+            attemptedModelForRun,
+            status === 504 || /timeout|quá thời gian/i.test(msg) ? 'timeout' : 'rate_limit'
+          );
+          const waitMs = (attempt + 1) * 750 + Math.round(Math.random() * 250);
           onStatus?.(
-            `${opts.chunkLabel ? `${opts.chunkLabel}: ` : ''}Đang giãn nhịp & thử lại qua API Key / gemini-2.5-flash-lite...`
+            `${opts.chunkLabel ? `${opts.chunkLabel}: ` : ''}Đang chuyển Key / thử nhanh qua gemini-2.5-flash-lite...`
           );
           await new Promise((resolve) => setTimeout(resolve, waitMs));
         }
@@ -1323,7 +1382,16 @@ export async function runQueuedExamFilesParse(params: {
             : 'bảo toàn nội dung & hình gốc'
           : 'tự giải chi tiết';
 
+      const effectiveKeyCount = Math.max(1, Math.min(5, Math.floor(availableKeyCount || 1)));
+      const parallelBatchSize =
+        totalVisualPages > 1 && isFastConvertMode
+          ? effectiveKeyCount >= 3
+            ? 3
+            : 2
+          : 1;
+
       const defaultChunkSize =
+        parallelBatchSize > 1 ||
         totalVisualPages === 1 ||
         totalVisualPages > 12 ||
         parseMode === 'extract_and_solve' ||
@@ -1332,7 +1400,8 @@ export async function runQueuedExamFilesParse(params: {
           : 2;
 
       const materializeSlicePages = async (
-        sliceSlots: VisualSlot[]
+        sliceSlots: VisualSlot[],
+        renderTier: 'scan' | 'hires' = isFastConvertMode ? 'scan' : 'hires'
       ): Promise<RenderedExamPage[]> => {
         const renderedSlice: RenderedExamPage[] = [];
         for (const slot of sliceSlots) {
@@ -1340,7 +1409,9 @@ export async function runQueuedExamFilesParse(params: {
             const pages = await slot.handle.renderPageRange(
               slot.localPage,
               slot.localPage,
-              slot.globalPage - slot.localPage
+              slot.globalPage - slot.localPage,
+              undefined,
+              { renderTier }
             );
             if (pages[0]) renderedSlice.push(pages[0]);
           } else {
@@ -1582,33 +1653,196 @@ export async function runQueuedExamFilesParse(params: {
         }
       };
 
+      const processParallelBatch = async (
+        startIdx: number,
+        batchSlots: VisualSlot[]
+      ): Promise<ReturnType<typeof buildPausedReturn> | null> => {
+        if (shouldPause?.()) {
+          return buildPausedReturn({
+            nextSlotIndex: startIdx,
+            pauseReason: 'user_paused',
+            pauseMessage: `Đã tạm dừng theo yêu cầu tại Trang ${startIdx + 1}/${totalVisualPages}.`,
+          });
+        }
+
+        const firstPageNum = batchSlots[0].globalPage;
+        const lastPageNum = batchSlots[batchSlots.length - 1].globalPage;
+        const batchLabel =
+          batchSlots.length > 1
+            ? `Trang ${firstPageNum}–${lastPageNum}/${totalVisualPages}`
+            : `Trang ${firstPageNum}/${totalVisualPages}`;
+        const startPct = Math.min(99, Math.max(1, Math.round((startIdx / totalVisualPages) * 100)));
+        const readMsg = `Đang đọc ${batchLabel} (${batchSlots.length} trang/lượt · ${getActiveModelStatusTag()})...`;
+        onStatus?.(readMsg);
+        onProgress?.({
+          currentPage: firstPageNum,
+          totalPages: totalVisualPages,
+          percent: startPct,
+          message: readMsg,
+        });
+
+        const batchPages = await materializeSlicePages(batchSlots, 'scan');
+        pushRenderedSourcePages(batchPages);
+
+        const expectedContextByPage: string[] = [];
+        let rollingLabel = examLabelState.lastLabel;
+        for (const p of batchPages) {
+          expectedContextByPage.push(rollingLabel);
+          const hs = p.examHeadings || [];
+          if (hs.length > 0) {
+            rollingLabel = hs[hs.length - 1].label;
+          }
+        }
+
+        const aiBatchMsg = `Đang xử lý song song ${batchLabel} (${modeDesc} · ${getActiveModelStatusTag()})...`;
+        onStatus?.(aiBatchMsg);
+
+        type PageWorkerOutcome =
+          | {
+              ok: true;
+              page: RenderedExamPage;
+              payload: ParseApiPayload;
+              croppedExam: ParsedExamData;
+            }
+          | {
+              ok: false;
+              page: RenderedExamPage;
+              error: unknown;
+            };
+
+        const outcomes: PageWorkerOutcome[] = await Promise.all(
+          batchPages.map(async (page, idx): Promise<PageWorkerOutcome> => {
+            const singleLabel = `Trang ${page.pageNumber}/${totalVisualPages}`;
+            try {
+              const payload = await sendSliceParseRequest({
+                slicePages: [page],
+                sliceManifest: buildRelativeSliceManifest([page], summaryTitleName),
+                sliceDocxFiles: [],
+                chunkLabel: singleLabel,
+                keyOffset: idx,
+                contextLabelOverride: expectedContextByPage[idx],
+                requestTimeoutMs: 12_500,
+              });
+              const shifted = shiftSliceFigures(payload.exam!, page.pageNumber - 1, 1);
+              const cropped = await attachCroppedFiguresFromPages(
+                shifted,
+                [page],
+                (cropMsg) => onStatus?.(`${singleLabel}: ${cropMsg}`)
+              );
+              if (shouldFreeCanvasPerChunk) {
+                releaseRenderedPageMemory(page);
+              }
+              return { ok: true, page, payload, croppedExam: cropped };
+            } catch (err) {
+              if (shouldFreeCanvasPerChunk) {
+                releaseRenderedPageMemory(page);
+              }
+              return { ok: false, page, error: err };
+            }
+          })
+        );
+
+        // Kết nạp đúng thứ tự từng trang 0..N-1 để giữ trọn thứ tự câu, ranh giới đề & điểm Checkpoint
+        for (let idx = 0; idx < outcomes.length; idx += 1) {
+          const out = outcomes[idx];
+          const slotIdx = startIdx + idx;
+          if (!out.ok) {
+            if (isQuotaOrRateLimitPauseError(out.error)) {
+              const singleLabel = `Trang ${out.page.pageNumber}/${totalVisualPages}`;
+              const msg = sanitizeFriendlyErrorMessage(
+                out.error,
+                `API Key tạm quá hạn mức tại ${singleLabel}. Đã lưu toàn bộ kết quả trước đó — hãy nghỉ ít phút hoặc đổi Key rồi bấm Tiếp tục.`
+              );
+              return buildPausedReturn({
+                nextSlotIndex: slotIdx,
+                pauseReason: 'quota_exhausted',
+                pauseMessage: msg,
+              });
+            }
+            throw out.error;
+          }
+
+          chunkPayloads.push({
+            payload: out.payload,
+            exam: assignExamLabelsToChunk(
+              out.croppedExam,
+              examLabelState,
+              out.page.examHeadings || [],
+              {
+                pageLines: out.page.textLines,
+                isAnswerSectionPage: out.page.isAnswerSectionPage,
+              }
+            ),
+          });
+          const doneMsg = `Đã xong Trang ${out.page.pageNumber}/${totalVisualPages} (${out.payload.modelUsed || 'gemini-2.5-flash'})`;
+          onProgress?.({
+            currentPage: out.page.pageNumber,
+            totalPages: totalVisualPages,
+            percent: Math.min(
+              99,
+              Math.max(1, Math.round(((slotIdx + 1) / totalVisualPages) * 100))
+            ),
+            message: doneMsg,
+          });
+          emitPartialSnapshot();
+        }
+
+        return null;
+      };
+
       const startSlotIndex = Math.max(
         0,
         Math.min(totalVisualPages, resumeCheckpoint?.nextSlotIndex ?? 0)
       );
-      for (let i = startSlotIndex; i < totalVisualPages; i += defaultChunkSize) {
-        const endExclusive = Math.min(totalVisualPages, i + defaultChunkSize);
-        const pausedResult = await processVisualRange(i, endExclusive);
-        if (pausedResult) {
-          return pausedResult;
-        }
+      if (parallelBatchSize > 1) {
+        for (let i = startSlotIndex; i < totalVisualPages; i += parallelBatchSize) {
+          const batchSlots = visualSlots.slice(i, Math.min(totalVisualPages, i + parallelBatchSize));
+          const pausedResult = await processParallelBatch(i, batchSlots);
+          if (pausedResult) {
+            return pausedResult;
+          }
 
-        // Giãn nhịp thích ứng theo trạng thái RPM: nhanh khi luồng thông suốt, giãn nhẹ khi vừa chạm ngưỡng 429
-        if (endExclusive < totalVisualPages) {
-          const msSinceLimit = lastRateLimitOrFallbackAt
-            ? Date.now() - lastRateLimitOrFallbackAt
-            : Number.POSITIVE_INFINITY;
-          const gapMs =
-            msSinceLimit <= 12_000
-              ? totalVisualPages > 6
-                ? 1100
-                : 700
-              : msSinceLimit <= 25_000
-              ? 480
-              : totalVisualPages > 12
-              ? 240
-              : 180;
-          await new Promise((resolve) => setTimeout(resolve, gapMs));
+          const endExclusive = i + batchSlots.length;
+          if (endExclusive < totalVisualPages) {
+            const msSinceLimit = lastRateLimitOrFallbackAt
+              ? Date.now() - lastRateLimitOrFallbackAt
+              : Number.POSITIVE_INFINITY;
+            const gapMs =
+              msSinceLimit <= 12_000
+                ? totalVisualPages > 6
+                  ? 900
+                  : 550
+                : msSinceLimit <= 25_000
+                ? 360
+                : 150;
+            await new Promise((resolve) => setTimeout(resolve, gapMs));
+          }
+        }
+      } else {
+        for (let i = startSlotIndex; i < totalVisualPages; i += defaultChunkSize) {
+          const endExclusive = Math.min(totalVisualPages, i + defaultChunkSize);
+          const pausedResult = await processVisualRange(i, endExclusive);
+          if (pausedResult) {
+            return pausedResult;
+          }
+
+          // Giãn nhịp thích ứng theo trạng thái RPM: nhanh khi luồng thông suốt, giãn nhẹ khi vừa chạm ngưỡng 429
+          if (endExclusive < totalVisualPages) {
+            const msSinceLimit = lastRateLimitOrFallbackAt
+              ? Date.now() - lastRateLimitOrFallbackAt
+              : Number.POSITIVE_INFINITY;
+            const gapMs =
+              msSinceLimit <= 12_000
+                ? totalVisualPages > 6
+                  ? 1100
+                  : 700
+                : msSinceLimit <= 25_000
+                ? 480
+                : totalVisualPages > 12
+                ? 240
+                : 180;
+            await new Promise((resolve) => setTimeout(resolve, gapMs));
+          }
         }
       }
     }
