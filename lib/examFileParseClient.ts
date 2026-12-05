@@ -10,7 +10,11 @@ import {
   type RenderedExamPage,
 } from '@/lib/pdfClient';
 import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
-import { normalizeExamLabelKey } from '@/lib/examGroups';
+import type { FigureTextLineBarrier } from '@/lib/figureCleanup';
+import {
+  isAnswerSectionHeadingText,
+  normalizeExamLabelKey,
+} from '@/lib/examGroups';
 import type { DocumentSourceHint, ExamParseMode, ParsedExamData } from '@/lib/types';
 
 export interface QueuedExamFile {
@@ -155,7 +159,92 @@ type ChunkQuestionBase = {
   question_number: number;
   answer_source?: string;
   prompt: string;
+  exam_label?: string;
+  exam_title?: string;
+  __isAnswerStub?: boolean;
 };
+
+const ANSWER_STUB_PROMPT_RE =
+  /^\s*(?:\[\s*ĐÁP\s*ÁN\s*\]|đáp\s*án(?:\s*câu)?\s*[:.]?|lời\s*giải(?:\s*câu)?\s*[:.]?|hướng\s*dẫn\s*giải|chọn\s+[A-D]\s*[.:!]?$)/i;
+
+function isAnswerOnlyQuestionStub(item: ChunkQuestionBase): boolean {
+  if (item.__isAnswerStub) return true;
+  const cleanPrompt = (item.prompt || '').replace(/\s+/g, ' ').trim();
+  if (!cleanPrompt || cleanPrompt.length < 10) return true;
+  if (ANSWER_STUB_PROMPT_RE.test(cleanPrompt) && cleanPrompt.length < 180) return true;
+  return false;
+}
+
+function mergeAnswerStubIntoQuestion<T extends ChunkQuestionBase>(
+  existing: T,
+  stub: T
+): T {
+  const existingRec = existing as unknown as Record<string, unknown>;
+  const stubRec = stub as unknown as Record<string, unknown>;
+  const merged = { ...existing } as Record<string, unknown>;
+
+  const preferStubAnswer =
+    stub.answer_source === 'file' || existing.answer_source !== 'file';
+
+  if (typeof stubRec.correct_answer === 'string' && stubRec.correct_answer.trim()) {
+    const val = stubRec.correct_answer.trim();
+    if (val !== 'MISSING' && (preferStubAnswer || !existingRec.correct_answer)) {
+      merged.correct_answer = stubRec.correct_answer;
+      if (stub.answer_source === 'file') merged.answer_source = 'file';
+    }
+  }
+
+  if (Array.isArray(stubRec.statements) && Array.isArray(existingRec.statements)) {
+    if (preferStubAnswer) {
+      const stubByLabel = new Map(
+        (stubRec.statements as Array<{ label?: string; is_true?: boolean }>).map((s) => [
+          String(s.label || '').toLowerCase(),
+          Boolean(s.is_true),
+        ])
+      );
+      merged.statements = (
+        existingRec.statements as Array<{ label: string; text: string; is_true: boolean }>
+      ).map((st) => ({
+        ...st,
+        is_true: stubByLabel.has(st.label.toLowerCase())
+          ? stubByLabel.get(st.label.toLowerCase())!
+          : st.is_true,
+      }));
+      if (stub.answer_source === 'file') merged.answer_source = 'file';
+    }
+  }
+
+  if (Array.isArray(stubRec.accepted_variants) && stubRec.accepted_variants.length > 0) {
+    const existingVars = Array.isArray(existingRec.accepted_variants)
+      ? (existingRec.accepted_variants as string[])
+      : [];
+    merged.accepted_variants = Array.from(
+      new Set([...existingVars, ...(stubRec.accepted_variants as string[])])
+    );
+  }
+
+  const existingExp = typeof existingRec.explanation === 'string' ? existingRec.explanation.trim() : '';
+  const stubExp = typeof stubRec.explanation === 'string' ? stubRec.explanation.trim() : '';
+  if (stubExp && stubExp.length > existingExp.length) {
+    merged.explanation = stubExp;
+  }
+
+  const existingSol = typeof existingRec.solution === 'string' ? existingRec.solution.trim() : '';
+  const stubSol = typeof stubRec.solution === 'string' ? stubRec.solution.trim() : '';
+  if (stubSol && stubSol.length > existingSol.length) {
+    merged.solution = stubSol;
+  }
+
+  if (
+    Array.isArray(stubRec.rubric) &&
+    stubRec.rubric.length > 0 &&
+    (!Array.isArray(existingRec.rubric) || existingRec.rubric.length <= 1)
+  ) {
+    merged.rubric = stubRec.rubric;
+  }
+
+  return merged as unknown as T;
+}
 
 function mergeExamPartItems<T extends ChunkQuestionBase>(
   lists: T[][],
@@ -166,10 +255,29 @@ function mergeExamPartItems<T extends ChunkQuestionBase>(
   const normHead = (s: string) => s.replace(/\s+/g, ' ').trim().slice(0, 36).toLowerCase();
 
   for (const list of lists) {
-    for (const item of list) {
-      const qNum = Number(item.question_number);
+    for (const rawItem of list) {
+      const qNum = Number(rawItem.question_number);
       const existing = Number.isFinite(qNum) && qNum > 0 ? byNum.get(qNum) : undefined;
-      const itemHead = normHead(item.prompt);
+      const isStub = isAnswerOnlyQuestionStub(rawItem);
+      const cleanedItem = (() => {
+        if (!('__isAnswerStub' in rawItem)) return rawItem;
+        const copy = { ...rawItem };
+        delete copy.__isAnswerStub;
+        return copy;
+      })();
+
+      if (isStub) {
+        if (existing) {
+          const mergedExisting = mergeAnswerStubIntoQuestion(existing, cleanedItem);
+          byNum.set(qNum, mergedExisting);
+          const idx = ordered.indexOf(existing);
+          if (idx >= 0) ordered[idx] = mergedExisting;
+        }
+        // Tuyệt đối không chèn trang đáp án rỗng / stub lời giải thành câu hỏi giả bị trùng
+        continue;
+      }
+
+      const itemHead = normHead(cleanedItem.prompt);
       const existingHead = existing ? normHead(existing.prompt) : '';
       const canDedup =
         Boolean(existing) &&
@@ -178,18 +286,18 @@ function mergeExamPartItems<T extends ChunkQuestionBase>(
             (existingHead.length < 18 || itemHead.length < 18)));
       if (!canDedup || !existing) {
         if (Number.isFinite(qNum) && qNum > 0 && !existing) {
-          byNum.set(qNum, item);
+          byNum.set(qNum, cleanedItem);
         }
-        ordered.push(item);
+        ordered.push(cleanedItem);
       } else {
         const shouldReplace =
-          (existing.answer_source !== 'file' && item.answer_source === 'file') ||
-          (item.answer_source === existing.answer_source &&
-            item.prompt.trim().length > existing.prompt.trim().length);
+          (existing.answer_source !== 'file' && cleanedItem.answer_source === 'file') ||
+          (cleanedItem.answer_source === existing.answer_source &&
+            cleanedItem.prompt.trim().length > existing.prompt.trim().length);
         if (shouldReplace) {
-          byNum.set(qNum, item);
+          byNum.set(qNum, cleanedItem);
           const idx = ordered.indexOf(existing);
-          if (idx >= 0) ordered[idx] = item;
+          if (idx >= 0) ordered[idx] = cleanedItem;
         }
       }
     }
@@ -207,6 +315,7 @@ interface ExamLabelState {
   lastNumByPart: Record<string, number>;
   seenKeys: string[];
   autoCounter: number;
+  inAnswerSection?: boolean;
 }
 
 export function createExamLabelState(): ExamLabelState {
@@ -217,7 +326,36 @@ export function createExamLabelState(): ExamLabelState {
     lastNumByPart: {},
     seenKeys: [],
     autoCounter: 1,
+    inAnswerSection: false,
   };
+}
+
+function findPromptYInPageLines(
+  prompt: string | undefined,
+  pageLines: FigureTextLineBarrier[] | undefined
+): number | null {
+  if (!prompt || !pageLines || pageLines.length === 0) return null;
+  const norm = (s: string) =>
+    s
+      .replace(/^\s*(?:Câu|Bài)\s*\d+\s*[:.]?\s*/i, '')
+      .replace(/\$\$?/g, ' ')
+      .replace(/\\[a-zA-Z]+/g, ' ')
+      .replace(/[^a-zA-Z0-9\u00C0-\u1EF9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  const target = norm(prompt).slice(0, 32);
+  if (target.length < 10) return null;
+  const shortNeedle = target.slice(0, 18);
+
+  for (const line of pageLines) {
+    const cleanLine = norm(line.text || '');
+    if (cleanLine.length < 8) continue;
+    if (cleanLine.includes(shortNeedle) || (cleanLine.length >= 12 && target.includes(cleanLine.slice(0, 18)))) {
+      return Math.round(line.bbox[0]);
+    }
+  }
+  return null;
 }
 
 /**
@@ -225,12 +363,22 @@ export function createExamLabelState(): ExamLabelState {
  * - Ưu tiên `exam_label` AI trả về (đã chuẩn hóa).
  * - Dự phòng từ lớp văn bản PDF (`pageHeadings` phát hiện "ĐỀ SỐ k") và phát hiện quay vòng số câu (Câu 1..2 sau Câu >= 3)
  *   TRƯỚC KHI kế thừa nhãn đề đang dở.
- * - Khi trang vừa kết thúc đề cũ (phần cuối) vừa mở đề mới (Phần I có nhãn mới), không gắn nhầm đề mới cho câu cuối đề cũ.
+ * - Dùng cả tọa độ `figure_bbox` lẫn vị trí dòng chữ đề bài (`pageLines`) để phân tách chính xác đề trên/dưới tiêu đề giữa trang.
+ * - Gắn cờ trang Đáp án/Hướng dẫn giải (`isAnswerSectionPage`) để hợp nhất đáp án vào đúng đề, không tạo câu hỏi giả.
  */
 export function assignExamLabelsToChunk(
   exam: ParsedExamData,
   state: ExamLabelState,
-  pageHeadings: Array<{ label: string; y: number }> = []
+  pageHeadings: Array<{
+    label: string;
+    title?: string;
+    y: number;
+    isAnswerSection?: boolean;
+  }> = [],
+  options?: {
+    pageLines?: FigureTextLineBarrier[];
+    isAnswerSectionPage?: boolean;
+  }
 ): ParsedExamData {
   const prevKeyBeforeChunk = state.lastKey;
   const prevLabelBeforeChunk = state.lastLabel;
@@ -238,8 +386,18 @@ export function assignExamLabelsToChunk(
   const next: ParsedExamData = { ...exam };
 
   const sortedHeadings = [...(pageHeadings || [])].sort((a, b) => a.y - b.y);
-  const topHeading = sortedHeadings.find((h) => h.y <= 260);
-  const midHeading = sortedHeadings.find((h) => h.y > 260);
+  const topHeading = sortedHeadings.find((h) => h.y <= 280);
+  const midHeading = sortedHeadings.find((h) => h.y > 280);
+
+  if (options?.isAnswerSectionPage || topHeading?.isAnswerSection) {
+    state.inAnswerSection = true;
+  } else if (sortedHeadings.some((h) => !h.isAnswerSection) && !options?.isAnswerSectionPage) {
+    // Tiêu đề đề thi mới (không phải mục Đáp án) -> thoát chế độ đáp án nếu trước đó đang đọc phần giải
+    if (topHeading && !topHeading.isAnswerSection) {
+      state.inAnswerSection = false;
+    }
+  }
+  const chunkIsAnswerSection = Boolean(options?.isAnswerSectionPage || state.inAnswerSection);
 
   // Kiểm tra xem trong lượt này AI đã tự trả về nhãn mới nào chưa
   let chunkHasAnyExplicitLabel = false;
@@ -264,7 +422,10 @@ export function assignExamLabelsToChunk(
     if (hKey && hKey !== state.lastKey) {
       state.lastKey = hKey;
       state.lastLabel = topHeading.label.trim();
-      state.lastTitle = topHeading.label.trim();
+      state.lastTitle =
+        topHeading.title && !isAnswerSectionHeadingText(topHeading.title)
+          ? topHeading.title.trim()
+          : topHeading.label.trim();
       state.lastNumByPart = {};
     }
   }
@@ -275,9 +436,11 @@ export function assignExamLabelsToChunk(
     const part = PART_KEYS[pIdx];
     const list = (exam[part] || []) as Array<{
       question_number: number;
+      prompt?: string;
       exam_label?: string;
       exam_title?: string;
       figure_bbox?: number[];
+      options?: Array<{ text?: string }>;
     }>;
 
     next[part] = list.map((q) => {
@@ -285,9 +448,23 @@ export function assignExamLabelsToChunk(
       const aiKey = normalizeExamLabelKey(q.exam_label);
       let key = aiKey;
       let label = q.exam_label?.trim() || '';
-      let title = q.exam_title?.trim() || '';
+      let title =
+        q.exam_title?.trim() && !isAnswerSectionHeadingText(q.exam_title)
+          ? q.exam_title.trim()
+          : '';
+
+      const qY =
+        Array.isArray(q.figure_bbox) && q.figure_bbox.length === 4
+          ? q.figure_bbox[0]
+          : findPromptYInPageLines(q.prompt, options?.pageLines);
 
       if (aiKey) {
+        const matchedHeading = sortedHeadings.find(
+          (h) => normalizeExamLabelKey(h.label) === aiKey
+        );
+        if (!title && matchedHeading?.title && !isAnswerSectionHeadingText(matchedHeading.title)) {
+          title = matchedHeading.title.trim();
+        }
         if (aiKey !== state.lastKey) {
           state.lastNumByPart = {};
         }
@@ -295,12 +472,11 @@ export function assignExamLabelsToChunk(
         if (label) state.lastLabel = label;
         if (title) state.lastTitle = title;
       } else {
-        // 1. Nếu câu khuyết nhãn nhưng nằm phía trên tiêu đề đề mới giữa trang (hoặc thuộc phần sau khi Phần I mở đề mới), giữ thuộc đề cũ
+        // 1. Nếu câu khuyết nhãn nằm hẳn trên tiêu đề đề mới giữa trang (hoặc thuộc phần sau khi Phần I mở đề mới), giữ thuộc đề cũ
         const sitsAboveMidHeading =
           Boolean(prevKeyBeforeChunk && midHeading) &&
-          Array.isArray(q.figure_bbox) &&
-          q.figure_bbox.length === 4 &&
-          q.figure_bbox[0] < midHeading!.y;
+          qY !== null &&
+          qY < midHeading!.y;
         const leftoverTailOfPrevExam =
           Boolean(prevKeyBeforeChunk && newKeyInEarlyPart) && pIdx >= 2;
 
@@ -313,13 +489,12 @@ export function assignExamLabelsToChunk(
           const midHeadingKey = midHeading ? normalizeExamLabelKey(midHeading.label) : '';
           const sitsBelowNewMidHeading =
             Boolean(midHeading && midHeadingKey && midHeadingKey !== state.lastKey) &&
-            Array.isArray(q.figure_bbox) &&
-            q.figure_bbox.length === 4 &&
-            q.figure_bbox[0] >= midHeading!.y;
+            qY !== null &&
+            qY >= midHeading!.y;
           const lastNum = state.lastNumByPart[part] || 0;
           if (
             sitsBelowNewMidHeading ||
-            (lastNum >= 3 && num > 0 && num < lastNum && num <= 2)
+            (!chunkIsAnswerSection && lastNum >= 3 && num > 0 && num < lastNum && num <= 2)
           ) {
             const candidateHeading = sitsBelowNewMidHeading
               ? midHeading
@@ -328,7 +503,10 @@ export function assignExamLabelsToChunk(
             if (headingKey && headingKey !== state.lastKey) {
               key = headingKey;
               label = candidateHeading!.label.trim();
-              title = candidateHeading!.label.trim();
+              title =
+                candidateHeading!.title && !isAnswerSectionHeadingText(candidateHeading!.title)
+                  ? candidateHeading!.title.trim()
+                  : candidateHeading!.label.trim();
             } else {
               state.autoCounter += 1;
               key = `ĐỀ ${state.autoCounter}`;
@@ -351,13 +529,21 @@ export function assignExamLabelsToChunk(
       if (key) maxSeenIdxInChunk = Math.max(maxSeenIdxInChunk, state.seenKeys.indexOf(key));
       if (num > 0) state.lastNumByPart[part] = num;
 
-      return key
-        ? ({
-            ...q,
-            exam_label: label || key,
-            ...(title ? { exam_title: title } : {}),
-          } as typeof q)
-        : q;
+      const hasFullMcOptions =
+        Array.isArray(q.options) &&
+        q.options.filter((o) => (o?.text || '').trim().length > 0).length >= 3;
+      const markAsAnswerStub = Boolean(chunkIsAnswerSection && !hasFullMcOptions);
+
+      return {
+        ...q,
+        ...(key
+          ? {
+              exam_label: label || key,
+              ...(title ? { exam_title: title } : {}),
+            }
+          : {}),
+        ...(markAsAnswerStub ? { __isAnswerStub: true } : {}),
+      } as typeof q;
     }) as never;
   }
 
@@ -381,12 +567,39 @@ export function mergeParsedExamChunks(
   const titles = new Map<string, string>();
   for (const chunk of chunks) {
     for (const part of PART_KEYS) {
-      for (const q of (chunk[part] || []) as Array<{ exam_label?: string; exam_title?: string }>) {
+      for (const q of (chunk[part] || []) as ChunkQuestionBase[]) {
         const k = keyOf(q);
         if (!k) continue;
-        if (!order.includes(k)) order.push(k);
-        if (!displayLabels.has(k) && q.exam_label) displayLabels.set(k, q.exam_label.trim());
-        if (!titles.has(k) && q.exam_title?.trim()) titles.set(k, q.exam_title.trim());
+        if (!isAnswerOnlyQuestionStub(q) && !order.includes(k)) {
+          order.push(k);
+        }
+        if (!displayLabels.has(k) && q.exam_label?.trim() && !isAnswerSectionHeadingText(q.exam_label)) {
+          displayLabels.set(k, q.exam_label.trim());
+        }
+        const candTitle = q.exam_title?.trim();
+        if (candTitle && !isAnswerSectionHeadingText(candTitle)) {
+          const prevTitle = titles.get(k) || '';
+          const prevKey = prevTitle ? normalizeExamLabelKey(prevTitle) : '';
+          const candKey = normalizeExamLabelKey(candTitle);
+          if (
+            !prevTitle ||
+            (candKey === k && prevKey !== k) ||
+            (candKey === k && candTitle.length > prevTitle.length && candTitle.length <= 160)
+          ) {
+            titles.set(k, candTitle);
+          }
+        }
+      }
+    }
+  }
+  // Phòng trường hợp toàn bộ tài liệu chỉ trích xuất được stub chưa gắn nhãn non-stub nào
+  if (order.length === 0) {
+    for (const chunk of chunks) {
+      for (const part of PART_KEYS) {
+        for (const q of (chunk[part] || []) as ChunkQuestionBase[]) {
+          const k = keyOf(q);
+          if (k && !order.includes(k)) order.push(k);
+        }
       }
     }
   }
@@ -674,9 +887,11 @@ export async function runQueuedExamFilesParse(params: {
     const buildExamHeadingHints = (pages: RenderedExamPage[]): string =>
       pages
         .flatMap((p) =>
-          (p.examHeadings || []).map(
-            (h) => `- Trang ${p.pageNumber}: "${h.label}" (y≈${h.y}/1000)`
-          )
+          (p.examHeadings || []).map((h) => {
+            const titleNote = h.title && h.title !== h.label ? ` | Tiêu đề="${h.title}"` : '';
+            const ansNote = h.isAnswerSection ? ' [MỤC ĐÁP ÁN/LỜI GIẢI]' : '';
+            return `- Trang ${p.pageNumber}: Nhãn="${h.label}"${titleNote}${ansNote} (y≈${h.y}/1000)`;
+          })
         )
         .join('\n');
 
@@ -702,9 +917,15 @@ export async function runQueuedExamFilesParse(params: {
         if (examLabelState.lastLabel) {
           formData.append('examContextLabel', examLabelState.lastLabel);
         }
+        if (examLabelState.seenKeys.length > 0) {
+          formData.append('knownExamLabels', examLabelState.seenKeys.join(', '));
+        }
         const headingHints = buildExamHeadingHints(opts.slicePages);
         if (headingHints) {
           formData.append('examHeadingHints', headingHints);
+        }
+        if (opts.slicePages.some((p) => p.isAnswerSectionPage)) {
+          formData.append('isAnswerSectionPage', 'true');
         }
         if (trailingAnswerKeyHint && parseMode === 'extract_with_answers') {
           formData.append('trailingAnswerKeyText', trailingAnswerKeyHint);
@@ -982,7 +1203,11 @@ export async function runQueuedExamFilesParse(params: {
               exam: assignExamLabelsToChunk(
                 croppedSub,
                 examLabelState,
-                singlePage.examHeadings || []
+                singlePage.examHeadings || [],
+                {
+                  pageLines: singlePage.textLines,
+                  isAnswerSectionPage: singlePage.isAnswerSectionPage,
+                }
               ),
             });
             emitPartialSnapshot();
@@ -1023,7 +1248,12 @@ export async function runQueuedExamFilesParse(params: {
             exam: assignExamLabelsToChunk(
               croppedExam,
               examLabelState,
-              slicePages.flatMap((p) => p.examHeadings || [])
+              slicePages.flatMap((p) => p.examHeadings || []),
+              {
+                pageLines: slicePages.length === 1 ? slicePages[0].textLines : undefined,
+                isAnswerSectionPage:
+                  slicePages.length > 0 && slicePages.every((p) => Boolean(p.isAnswerSectionPage)),
+              }
             ),
           });
           emitPartialSnapshot();
@@ -1061,7 +1291,11 @@ export async function runQueuedExamFilesParse(params: {
                 exam: assignExamLabelsToChunk(
                   croppedSingle,
                   examLabelState,
-                  singlePage.examHeadings || []
+                  singlePage.examHeadings || [],
+                  {
+                    pageLines: singlePage.textLines,
+                    isAnswerSectionPage: singlePage.isAnswerSectionPage,
+                  }
                 ),
               });
               emitPartialSnapshot();

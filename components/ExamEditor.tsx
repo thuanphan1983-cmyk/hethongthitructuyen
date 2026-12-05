@@ -949,6 +949,11 @@ export function ExamEditor({
             <ExportWordButton
               exam={exam}
               size="md"
+              buttonLabel={
+                examGroups.length >= 2
+                  ? `Tải 1 file Word (${examGroups.length} đề) (.docx)`
+                  : 'Tải Word (.docx)'
+              }
               onError={(msg) => setRegenerateNotice({ type: 'error', text: msg })}
             />
           )}

@@ -573,7 +573,11 @@ export default function ConvertToWordPage() {
                       db={db}
                       size="md"
                       defaultMode="exam_only"
-                      buttonLabel="Tải Word nội dung gốc (.docx)"
+                      buttonLabel={
+                        examGroups.length >= 2
+                          ? `Tải 1 file Word gồm ${examGroups.length} đề (nội dung gốc) (.docx)`
+                          : 'Tải Word nội dung gốc (.docx)'
+                      }
                       onError={(msg) => setErrorText(msg)}
                     />
                     <ExportWordButton
@@ -581,7 +585,11 @@ export default function ConvertToWordPage() {
                       db={db}
                       size="md"
                       defaultMode="full"
-                      buttonLabel="Tải Word kèm Đáp án (.docx)"
+                      buttonLabel={
+                        examGroups.length >= 2
+                          ? `Tải 1 file Word gồm ${examGroups.length} đề (+ Đáp án) (.docx)`
+                          : 'Tải Word kèm Đáp án (.docx)'
+                      }
                       onError={(msg) => setErrorText(msg)}
                     />
                   </div>

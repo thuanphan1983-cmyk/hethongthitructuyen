@@ -101,6 +101,11 @@ export async function POST(request: NextRequest) {
       typeof formData.get('examHeadingHints') === 'string'
         ? String(formData.get('examHeadingHints')).trim().slice(0, 1200)
         : '';
+    const knownExamLabels =
+      typeof formData.get('knownExamLabels') === 'string'
+        ? String(formData.get('knownExamLabels')).trim().slice(0, 600)
+        : '';
+    const isAnswerSectionPage = formData.get('isAnswerSectionPage') === 'true';
     const rawManifest = formData.get('manifest');
     let manifestItems: UploadManifestEntry[] = [];
     if (typeof rawManifest === 'string' && rawManifest.trim()) {
@@ -178,14 +183,20 @@ export async function POST(request: NextRequest) {
           : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ TỪ NHIỀU TỆP/ẢNH THEO ĐÚNG THỨ TỰ${chunkNote}] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Chỉ xuất các câu hỏi xuất hiện trong các trang được gửi ở lượt này, bảo toàn nguyên văn đề bài & công thức LaTeX, tự giải chi tiết và kiểm chứng đáp án (lập Rubric Tự luận). Với đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại thành hình chuẩn SGK. Bảng số liệu trích Markdown, cấm tự vẽ SVG/ASCII trong lượt này.`,
       });
 
-      if (examContextLabel || examHeadingHints) {
+      if (examContextLabel || examHeadingHints || isAnswerSectionPage || knownExamLabels) {
         parts.push({
           text: [
             examContextLabel
               ? `[NHÃN ĐỀ ĐANG DỞ — đề cuối cùng của các trang đã xử lý trước đó là "${examContextLabel}". Các câu ở đầu trang này nếu chưa thấy tiêu đề đề mới thì vẫn thuộc đề này.]`
               : '',
+            knownExamLabels
+              ? `[DANH SÁCH CÁC ĐỀ ĐÃ NHẬN DIỆN TỪ ĐẦU FILE]: ${knownExamLabels}`
+              : '',
             examHeadingHints
               ? `[TIÊU ĐỀ TỪNG ĐỀ PHÁT HIỆN TỪ LỚP VĂN BẢN PDF — dùng để xác định ranh giới đề; y là vị trí dọc 0..1000 trên trang, câu nằm dưới tiêu đề nào (theo y) thì thuộc đề đó]:\n${examHeadingHints}`
+              : '',
+            isAnswerSectionPage
+              ? `[CHÚ Ý — TRANG BẢNG ĐÁP ÁN / HƯỚNG DẪN GIẢI CHI TIẾT]: Nếu trang này CHỈ in đáp án hoặc lời giải (không in lại đề gốc đầy đủ 4 phương án A/B/C/D): điền đúng "exam_label" của đề được giải (VD: "ĐỀ SỐ 1"), đúng "question_number" và phần (multiple_choice / true_false / short_answer / essay), điền "answer_source"="file" cùng correct_answer / statements[].is_true / step_by_step_solution (solution cho tự luận), và đặt prompt ngắn dạng "[ĐÁP ÁN] Câu <số>" (tuyệt đối KHÔNG bịa thêm câu hỏi mới).`
               : '',
           ]
             .filter(Boolean)
@@ -258,7 +269,7 @@ export async function POST(request: NextRequest) {
 
       if (trailingAnswerKeyText && isFileAnswerPriority) {
         parts.push({
-          text: `[THAM CHIẾU BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM Ở TRANG CUỐI TÀI LIỆU — Nếu các câu hỏi trong đợt trang này có đáp án ở dưới đây, khớp thẳng vào correct_answer/statements với answer_source="file"]:\n${trailingAnswerKeyText.slice(0, 3200)}`,
+          text: `[THAM CHIẾU BẢNG ĐÁP ÁN / HƯỚNG DẪN CHẤM Ở TRANG CUỐI TÀI LIỆU — Nếu các câu hỏi trong đợt trang này có đáp án ở dưới đây, khớp thẳng vào correct_answer/statements với answer_source="file"]:\n${trailingAnswerKeyText.slice(0, 5200)}`,
         });
       }
     } else if (directFiles.length > 0) {

@@ -201,6 +201,125 @@ async function enrichExamWithRasterizedPngs(
   };
 }
 
+function compactExamPayloadForDocx(
+  sourceExam: ParsedExamData,
+  mode: DocxExportMode
+): ParsedExamData {
+  const cleanQuestion = <
+    T extends {
+      figure_url?: string;
+      figure_svg?: string;
+      figure_original_url?: string;
+      scratchpad_calculation?: string;
+      explanation?: string;
+      solution?: string;
+      rubric?: unknown;
+      accepted_variants?: unknown;
+      [key: string]: unknown;
+    }
+  >(
+    q: T
+  ): T => {
+    const rest = { ...q } as Record<string, unknown>;
+    delete rest.figure_original_url;
+    delete rest.scratchpad_calculation;
+    delete rest.__isAnswerStub;
+    if (mode === 'exam_only') {
+      delete rest.explanation;
+      delete rest.solution;
+      delete rest.rubric;
+      delete rest.accepted_variants;
+    }
+    // Khi đã có figure_url PNG/HTTPS và không dùng SVG làm thước đo kích thước, lược bỏ chuỗi SVG lớn
+    if (
+      typeof rest.figure_url === 'string' &&
+      rest.figure_url.trim() &&
+      !rest.variation_table &&
+      !rest.function_graph &&
+      typeof rest.figure_svg === 'string' &&
+      rest.figure_svg.length > 16000
+    ) {
+      delete rest.figure_svg;
+    }
+    return rest as T;
+  };
+
+  return {
+    ...sourceExam,
+    multiple_choice: sourceExam.multiple_choice.map((q) => cleanQuestion(q as never)),
+    true_false: sourceExam.true_false.map((q) => cleanQuestion(q as never)),
+    short_answer: sourceExam.short_answer.map((q) => cleanQuestion(q as never)),
+    essay: sourceExam.essay.map((q) => cleanQuestion(q as never)),
+  };
+}
+
+async function uploadInlineDataUrlToBlob(dataUrl: string, idx: number): Promise<string> {
+  const match = dataUrl.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
+  if (!match) return dataUrl;
+  try {
+    const mime = match[1].toLowerCase();
+    const bin = atob(match[2]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const ext = mime.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+    const file = new File([bytes], `docx-fig-${idx + 1}.${ext}`, { type: mime });
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch('/api/upload-question-figure', { method: 'POST', body: fd });
+    if (res.ok) {
+      const payload = (await res.json()) as { url?: string };
+      if (payload.url && /^https?:\/\//i.test(payload.url)) {
+        return payload.url;
+      }
+    }
+  } catch {
+    // Fallback giữ nguyên dataUrl
+  }
+  return dataUrl;
+}
+
+async function shrinkDocxPayloadWithinLimit(
+  exam: ParsedExamData,
+  mode: DocxExportMode
+): Promise<ParsedExamData> {
+  const approxLen = JSON.stringify({ exam, mode }).length;
+  if (approxLen <= 3_300_000) return exam;
+
+  let seq = 0;
+  const uploadIfDataUrl = async <T extends { figure_url?: string }>(q: T): Promise<T> => {
+    if (q.figure_url && q.figure_url.startsWith('data:image/')) {
+      const uploaded = await uploadInlineDataUrlToBlob(q.figure_url, seq++);
+      if (uploaded !== q.figure_url) {
+        return { ...q, figure_url: uploaded };
+      }
+    }
+    return q;
+  };
+
+  const parts: Array<'multiple_choice' | 'true_false' | 'short_answer' | 'essay'> = [
+    'multiple_choice',
+    'true_false',
+    'short_answer',
+    'essay',
+  ];
+  const next: ParsedExamData = { ...exam };
+  for (const part of parts) {
+    const list = (exam[part] || []) as Array<{ figure_url?: string }>;
+    const updated = [...list];
+    for (let i = 0; i < updated.length; i += 4) {
+      const batch = updated.slice(i, i + 4);
+      const uploadedBatch = await Promise.all(batch.map(uploadIfDataUrl));
+      for (let j = 0; j < uploadedBatch.length; j += 1) {
+        updated[i + j] = uploadedBatch[j];
+      }
+    }
+    (next[part] as unknown) = updated;
+  }
+  return next;
+}
+
 interface ExportWordButtonProps {
   exam?: ParsedExamData;
   examRecord?: ExamRecord;
@@ -301,6 +420,8 @@ export function ExportWordButton({
 
       if (payloadExam) {
         payloadExam = await enrichExamWithRasterizedPngs(payloadExam);
+        payloadExam = compactExamPayloadForDocx(payloadExam, mode);
+        payloadExam = await shrinkDocxPayloadWithinLimit(payloadExam, mode);
       }
 
       const response = await fetch('/api/exams/export-docx', {

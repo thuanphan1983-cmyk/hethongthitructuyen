@@ -1121,7 +1121,8 @@ function buildSectionHeading(text: string): Paragraph {
 function buildAnswersAndSolutionsChildren(
   exam: ParsedExamData,
   imageCache: Map<string, LoadedDocxImage | null>,
-  startOnNewPage: boolean
+  startOnNewPage: boolean,
+  multiExamHeadingSuffix?: string
 ): Array<Paragraph | Table> {
   const children: Array<Paragraph | Table> = [];
 
@@ -1135,10 +1136,15 @@ function buildAnswersAndSolutionsChildren(
         keepNext: true,
       }),
       children: [
-        makeTextRun('BẢNG ĐÁP ÁN VÀ HƯỚNG DẪN GIẢI CHI TIẾT', {
-          bold: true,
-          size: 28,
-        }),
+        makeTextRun(
+          multiExamHeadingSuffix
+            ? `BẢNG ĐÁP ÁN VÀ HƯỚNG DẪN GIẢI CHI TIẾT — ${multiExamHeadingSuffix}`
+            : 'BẢNG ĐÁP ÁN VÀ HƯỚNG DẪN GIẢI CHI TIẾT',
+          {
+            bold: true,
+            size: 28,
+          }
+        ),
       ],
     })
   );
@@ -1376,7 +1382,8 @@ export function buildSafeDocxFilename(title: string, mode: DocxExportMode): stri
 function buildSingleExamDocxChildren(
   exam: ParsedExamData,
   mode: DocxExportMode,
-  imageCache: Map<string, LoadedDocxImage | null>
+  imageCache: Map<string, LoadedDocxImage | null>,
+  multiExamLabel?: string
 ): Array<Paragraph | Table> {
   const totalQuestions =
     exam.multiple_choice.length +
@@ -1431,6 +1438,10 @@ function buildSingleExamDocxChildren(
     );
   }
 
+  const isExtractedFromFile =
+    exam.parse_mode === 'extract_with_answers' || exam.parse_mode === 'extract_and_solve';
+  const showScoreScale = !isExtractedFromFile || totalPoints === 10;
+
   docChildren.push(
     new Paragraph({
       ...defaultParagraphProps({
@@ -1439,11 +1450,16 @@ function buildSingleExamDocxChildren(
         after: 120,
       }),
       children: [
-        makeTextRun(`Tổng số câu: ${totalQuestions} câu  •  Thang điểm: ${totalPoints} điểm`, {
-          italics: true,
-          size: 22,
-          color: '334155',
-        }),
+        makeTextRun(
+          showScoreScale
+            ? `Tổng số câu: ${totalQuestions} câu  •  Thang điểm: ${totalPoints} điểm`
+            : `Tổng số câu: ${totalQuestions} câu`,
+          {
+            italics: true,
+            size: 22,
+            color: '334155',
+          }
+        ),
       ],
     })
   );
@@ -1676,7 +1692,12 @@ function buildSingleExamDocxChildren(
 
   if (mode !== 'exam_only') {
     docChildren.push(
-      ...buildAnswersAndSolutionsChildren(exam, imageCache, mode === 'full')
+      ...buildAnswersAndSolutionsChildren(
+        exam,
+        imageCache,
+        mode === 'full',
+        multiExamLabel
+      )
     );
   }
 
@@ -1685,13 +1706,14 @@ function buildSingleExamDocxChildren(
 
 /**
  * Xuất file Word. Nếu tài liệu chứa nhiều đề (câu có `exam_label` khác nhau), mỗi đề được xuất độc lập
- * với tiêu đề riêng, đánh số câu riêng theo từng phần và ngắt trang rõ ràng giữa các đề.
+ * thành 1 file Word duy nhất với tiêu đề riêng, đánh số câu riêng theo từng phần và ngắt trang rõ ràng giữa các đề.
  */
 export async function generateExamDocxBuffer(
   exam: ParsedExamData,
   mode: DocxExportMode = 'full'
 ): Promise<Buffer> {
   const groups = splitExamByLabel(exam);
+  const isMultiExam = groups.length >= 2;
 
   const imageSources = new Set<string>();
   groups.forEach((g) => collectQuestionImageSources(g, mode).forEach((s) => imageSources.add(s)));
@@ -1708,7 +1730,8 @@ export async function generateExamDocxBuffer(
     if (idx > 0) {
       docChildren.push(new Paragraph({ children: [new PageBreak()] }));
     }
-    docChildren.push(...buildSingleExamDocxChildren(group, mode, imageCache));
+    const multiLabel = isMultiExam ? group.title || `ĐỀ SỐ ${idx + 1}` : undefined;
+    docChildren.push(...buildSingleExamDocxChildren(group, mode, imageCache, multiLabel));
   });
 
   const marginTwips = convertMillimetersToTwip(MARGIN_MM);

@@ -8,6 +8,10 @@ import {
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
 } from './questionContent';
+import {
+  isAnswerSectionHeadingText,
+  normalizeExamLabelKey,
+} from './examGroups';
 
 export interface RenderedExamPage {
   pageNumber: number; // 1-indexed
@@ -17,30 +21,148 @@ export interface RenderedExamPage {
   hasTextLayer?: boolean;
   textLines?: FigureTextLineBarrier[];
   /** Tiêu đề từng đề (ĐỀ SỐ k / Mã đề) phát hiện từ lớp văn bản PDF; y là vị trí dọc thang 0..1000. */
-  examHeadings?: Array<{ label: string; y: number }>;
+  examHeadings?: Array<{
+    label: string;
+    title?: string;
+    y: number;
+    isAnswerSection?: boolean;
+  }>;
+  /** true nếu trang chủ yếu là Bảng đáp án / Hướng dẫn giải chi tiết (không phải trang đề thi mới). */
+  isAnswerSectionPage?: boolean;
   sourceName?: string;
   loadHiResCanvas?: () => Promise<HTMLCanvasElement>;
 }
 
-const EXAM_HEADING_RE =
-  /^(?:ĐỀ|ĐỀ\s*THI|MÃ\s*ĐỀ|ĐỀ\s*KIỂM\s*TRA|PHIẾU)\s*(?:SỐ|SO|NO\.?|:|-)?\s*[:\-]?\s*(\d{1,3}|[IVX]{1,5})\b/i;
+const EXAM_SERIES_OR_PROSE_PREFIX_RE =
+  /^(?:Câu|Bài\s+\d|Phần\s+[IVX0-9]|Mục\s|Trang\s|Page\s|Bộ\s*\d+\s*đề|Tổng\s*hợp\s*\d+\s*đề|Tuyển\s*tập\s*\d+\s*đề|Họ\s*và\s*tên)/i;
+
+const EXAM_BANNER_MARKER_RE =
+  /(?:^|[\s\-–—:|(\[])((?:ĐỀ(?:\s+(?:ÔN\s*TẬP|LUYỆN\s*TẬP|THI(?:\s*THỬ)?|MINH\s*HỌA|KIỂM\s*TRA(?:\s*(?:GIỮA|CUỐI)\s*(?:HỌC\s*)?K[ÌI]\s*(?:I{1,3}|1|2))?|THAM\s*KHẢO|CHÍNH\s*THỨC))?\s*(?:SỐ|SO|NO\.?)|MÃ\s*ĐỀ(?:\s*THI)?|PHIẾU(?:\s*BÀI\s*TẬP)?\s*(?:SỐ)?|BÀI\s*(?:THI|KIỂM\s*TRA)\s*(?:SỐ)?)\s*[:#\-]?\s*(\d{1,3}|[IVX]{1,4})\b)/i;
+
+const SHORT_EXAM_HEADER_RE =
+  /^(?:ĐỀ|MÃ\s*ĐỀ|PHIẾU)\s*[:#\-]?\s*(\d{1,3}|[IVX]{1,4})(?:\b|$)/i;
 
 /**
- * Nhận diện dòng tiêu đề từng đề (ĐỀ SỐ 1, ĐỀ 02, MÃ ĐỀ 101...) từ các dòng văn bản thực tế của trang PDF.
- * Chỉ nhận dòng ngắn (≤ 70 ký tự) bắt đầu bằng tiêu đề đề kèm số để không nhầm với câu hỏi.
+ * Nhận diện dòng tiêu đề từng đề (ĐỀ SỐ 1, ĐỀ ÔN TẬP SỐ 2, MÃ ĐỀ 101...) từ các dòng văn bản PDF
+ * và ghép kèm dòng tiêu đề phụ ngay bên dưới nếu có để giữ đúng tên đề gốc khi xuất Word.
  */
 export function detectExamHeadingsFromTextLines(
   lines: FigureTextLineBarrier[] | undefined
-): Array<{ label: string; y: number }> {
-  const out: Array<{ label: string; y: number }> = [];
-  for (const line of lines || []) {
+): Array<{
+  label: string;
+  title?: string;
+  y: number;
+  isAnswerSection?: boolean;
+}> {
+  const ordered = [...(lines || [])].sort((a, b) => a.bbox[0] - b.bbox[0]);
+  const out: Array<{
+    label: string;
+    title?: string;
+    y: number;
+    isAnswerSection?: boolean;
+  }> = [];
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const line = ordered[i];
     const text = (line.text || '').replace(/\s+/g, ' ').trim();
-    if (!text || text.length > 70) continue;
-    const m = text.match(EXAM_HEADING_RE);
-    if (!m) continue;
-    out.push({ label: text.slice(0, 60), y: Math.round(line.bbox[0]) });
+    if (!text || text.length > 110 || EXAM_SERIES_OR_PROSE_PREFIX_RE.test(text)) {
+      continue;
+    }
+
+    const explicitMatch = text.match(EXAM_BANNER_MARKER_RE);
+    const shortMatch = !explicitMatch ? text.match(SHORT_EXAM_HEADER_RE) : null;
+    if (!explicitMatch && !shortMatch) continue;
+
+    // Loại bỏ dòng giải thích dài giữa đoạn văn ("... theo đề số 1 ta có ...")
+    if (!shortMatch && !/^[A-ZÀ-Ỹ0-9\s\-–—:|()./]+$/.test(text) && text.length > 72) {
+      const idxMarker = text.search(EXAM_BANNER_MARKER_RE);
+      if (idxMarker > 45) continue;
+    }
+
+    const rawMarker = (explicitMatch?.[1] || text).replace(/\s+/g, ' ').trim();
+    const normKey = normalizeExamLabelKey(rawMarker) || rawMarker;
+    const isAnswerSection =
+      isAnswerSectionHeadingText(text) ||
+      /(?:BẢNG\s*ĐÁP\s*ÁN|ĐÁP\s*ÁN(?:\s+CHI\s*TIẾT)?|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM)|LỜI\s*GIẢI(?:\s+CHI\s*TIẾT)?)/i.test(
+        text
+      );
+
+    // Gộp thêm 1 dòng tiêu đề phụ ngay bên dưới (y cách <= 34/1000) nếu không phải Câu/Phần/Thông tin thí sinh
+    let fullTitle = text.slice(0, 150);
+    const nextLine = ordered[i + 1];
+    if (!isAnswerSection && nextLine) {
+      const nextText = (nextLine.text || '').replace(/\s+/g, ' ').trim();
+      const yGap = nextLine.bbox[0] - line.bbox[2];
+      if (
+        nextText &&
+        nextText.length >= 6 &&
+        nextText.length <= 100 &&
+        yGap >= -4 &&
+        yGap <= 34 &&
+        !EXAM_SERIES_OR_PROSE_PREFIX_RE.test(nextText) &&
+        !EXAM_BANNER_MARKER_RE.test(nextText) &&
+        !/^(?:PHẦN\s+[IVX]|TRẮC\s*NGHIỆM|Thời\s*gian\s*làm\s*bài|Họ\s*tên|Số\s*báo\s*danh)/i.test(
+          nextText
+        ) &&
+        text.length < 48
+      ) {
+        fullTitle = `${text} — ${nextText}`.slice(0, 160);
+      }
+    }
+
+    const prev = out[out.length - 1];
+    if (
+      prev &&
+      normalizeExamLabelKey(prev.label) === normKey &&
+      Math.abs(Math.round(line.bbox[0]) - prev.y) <= 45
+    ) {
+      continue;
+    }
+
+    out.push({
+      label: rawMarker.slice(0, 60),
+      title: isAnswerSection ? undefined : fullTitle,
+      y: Math.round(line.bbox[0]),
+      ...(isAnswerSection ? { isAnswerSection: true } : {}),
+    });
   }
   return out.sort((a, b) => a.y - b.y);
+}
+
+/**
+ * Phát hiện trang chủ yếu chứa Bảng đáp án / Hướng dẫn giải chi tiết (không phải trang đề bài mới),
+ * giúp ghép ngược đáp án/lời giải vào đúng đề & tránh sinh thêm câu hỏi giả bị lặp.
+ */
+export function detectAnswerSectionPage(
+  extractedText?: string,
+  headings?: Array<{ isAnswerSection?: boolean; y: number }>
+): boolean {
+  const text = (extractedText || '').replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+
+  const hasFullFourOptionBlock =
+    /(?:^|\s)A\s*\.\s+\S[\s\S]{1,140}\sB\s*\.\s+\S[\s\S]{1,140}\sC\s*\.\s+\S/.test(text);
+  if (hasFullFourOptionBlock) {
+    return false;
+  }
+
+  const topAnswerHeading = Boolean(headings?.some((h) => h.isAnswerSection && h.y <= 320));
+  const hasExplicitAnswerBanner =
+    /(?:BẢNG\s*ĐÁP\s*ÁN|ĐÁP\s*ÁN\s*(?:VÀ|&)?\s*(?:LỜI|HƯỚNG\s*DẪN)\s*GIẢI|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM)\s*(?:CHI\s*TIẾT|ĐỀ)|LỜI\s*GIẢI\s*CHI\s*TIẾT)/i.test(
+      text.slice(0, 500)
+    );
+  const compactKeyHits = (
+    text.match(/(?:\b\d{1,2}\s*[.:-]\s*[A-D]\b|\b\d{1,2}\s*[a-d]\s*[-–:]\s*[ĐS]\b|Chọn\s+[A-D]\b)/gi) || []
+  ).length;
+  const solutionStarters = (
+    text.match(/(?:^|\s)(?:Câu\s+\d+\s*[.:]\s*(?:Chọn|Đáp\s*án|Ta\s+có|Lời\s+giải))/gi) || []
+  ).length;
+
+  return (
+    topAnswerHeading ||
+    (hasExplicitAnswerBanner && (compactKeyHits >= 3 || solutionStarters >= 2)) ||
+    compactKeyHits >= 8
+  );
 }
 
 /**
@@ -369,12 +491,12 @@ export function extractTrailingAnswerKeyHintFromTexts(
     /(?:BẢNG\s*ĐÁP\s*ÁN|ĐÁP\s*ÁN\s*(?:VÀ|&)?\s*HƯỚNG\s*DẪN|HƯỚNG\s*DẪN\s*CHẤM)[\s\S]*/i
   );
   if (keyMatch && keyMatch[0].trim().length >= 20) {
-    return keyMatch[0].trim().slice(0, 3200);
+    return keyMatch[0].trim().slice(0, 5200);
   }
 
   const lastText = pageTexts[pageTexts.length - 1]?.extractedText?.trim() || '';
   if (lastText && /(?:\b[1-9]\d?\s*[.:-]?\s*[A-D]\b|đúng|sai|đáp\s*số)/i.test(lastText)) {
-    return lastText.slice(-2200);
+    return lastText.slice(-3000);
   }
   return '';
 }
@@ -459,6 +581,9 @@ async function renderSinglePdfPageToCanvasAndData(params: {
         )
       : null;
 
+    const detectedHeadings = detectExamHeadingsFromTextLines(textInfo.textLines);
+    const isAnswerSectionPage = detectAnswerSectionPage(textInfo.text, detectedHeadings);
+
     return {
       pageNumber: params.globalPageNumber,
       hiResCanvas,
@@ -466,7 +591,8 @@ async function renderSinglePdfPageToCanvasAndData(params: {
       extractedText: textInfo.text,
       hasTextLayer,
       textLines: textInfo.textLines,
-      examHeadings: detectExamHeadingsFromTextLines(textInfo.textLines),
+      examHeadings: detectedHeadings,
+      ...(isAnswerSectionPage ? { isAnswerSectionPage: true } : {}),
       sourceName: params.sourceName,
       ...(params.lazyCanvasFactory ? { loadHiResCanvas: params.lazyCanvasFactory } : {}),
     };
@@ -504,8 +630,9 @@ export async function openPdfDocumentForStreaming(
   const textCache = new Map<number, { text: string; textLines: FigureTextLineBarrier[] }>();
   const trailingTextScanEntries: Array<{ pageNumber: number; extractedText: string }> = [];
 
-  // Đọc nhanh text layer ở tối đa 8 trang cuối để lấy gợi ý Bảng đáp án mà không tốn RAM Canvas
-  const scanStartPage = numPages > 12 ? Math.max(1, numPages - 7) : 1;
+  // Đọc nhẹ text layer ở tối đa 24 trang nửa sau (không render Canvas) để lập chỉ mục Bảng đáp án nhiều đề
+  const scanStartPage =
+    numPages > 12 ? Math.max(1, Math.min(numPages - 11, Math.max(numPages - 24, Math.floor(numPages * 0.5)))) : 1;
   if (numPages > 0) {
     onProgress?.(
       `Đang đọc cấu trúc ${numPages} trang PDF (${pdfFile.name})...`

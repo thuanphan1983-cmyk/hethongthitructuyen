@@ -15,16 +15,84 @@ type LabeledQuestion = {
   exam_title?: string;
 };
 
+const ROMAN_MAP: Record<string, number> = { I: 1, V: 5, X: 10, L: 50 };
+
+function parseExamOrdinalToken(rawToken?: string): number | null {
+  const token = (rawToken || '').trim().toUpperCase();
+  if (!token) return null;
+  if (/^\d{1,3}$/.test(token)) {
+    const n = parseInt(token, 10);
+    return n > 0 ? n : null;
+  }
+  if (/^[IVXL]{1,5}$/.test(token)) {
+    let total = 0;
+    for (let i = 0; i < token.length; i += 1) {
+      const cur = ROMAN_MAP[token[i]] || 0;
+      const next = ROMAN_MAP[token[i + 1]] || 0;
+      if (!cur) return null;
+      total += cur < next ? -cur : cur;
+    }
+    return total > 0 && total <= 50 ? total : null;
+  }
+  return null;
+}
+
+export function isAnswerSectionHeadingText(text?: string): boolean {
+  const norm = (text || '').replace(/\s+/g, ' ').trim();
+  if (!norm) return false;
+  return /^(?:BẢNG\s*ĐÁP\s*ÁN|ĐÁP\s*ÁN(?:\s*(?:VÀ|&|CHI\s*TIẾT))?|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM)|LỜI\s*GIẢI(?:\s*CHI\s*TIẾT)?)\b/i.test(
+    norm
+  );
+}
+
 /**
- * Chuẩn hóa nhãn đề về khóa so sánh ổn định: "ĐỀ SỐ 03", "Đề số 3", "Đề 3" -> "ĐỀ 3".
+ * Chuẩn hóa nhãn đề về khóa so sánh ổn định:
+ * "ĐỀ SỐ 03 - TOÁN 12 - NĂM HỌC 2026 - 2027" -> "ĐỀ 3", "Mã đề 101" -> "MÃ ĐỀ 101".
+ * Tuyệt đối không để số năm ("2027"), số lớp ("12"), học kì ("1") ở cuối chuỗi làm sai lệch số đề.
  */
 export function normalizeExamLabelKey(label?: string): string {
   const raw = (label || '').replace(/\s+/g, ' ').trim();
   if (!raw) return '';
-  const tail = raw.match(/(\d{1,3})\s*$/);
-  const mid = raw.match(/(?:ĐỀ|MÃ\s*ĐỀ|PHIẾU)\D{0,10}(\d{1,3})/i);
-  const num = tail?.[1] ?? mid?.[1];
-  return num ? `ĐỀ ${parseInt(num, 10)}` : raw.toUpperCase();
+
+  // 1. Ưu tiên mẫu tường minh: ĐỀ SỐ k, ĐỀ ÔN TẬP SỐ k, MÃ ĐỀ k, PHIẾU SỐ k, BÀI THI SỐ k...
+  const explicitRe =
+    /(?:(MÃ\s*ĐỀ(?:\s*THI)?)|ĐỀ(?:\s+(?:ÔN\s*TẬP|LUYỆN\s*TẬP|THI(?:\s*THỬ)?|MINH\s*HỌA|KIỂM\s*TRA(?:\s*(?:GIỮA|CUỐI)\s*(?:HỌC\s*)?K[ÌI]\s*(?:I{1,3}|1|2))?|THAM\s*KHẢO|CHÍNH\s*THỨC))?\s*(?:SỐ|SO|NO\.?)|PHIẾU(?:\s*BÀI\s*TẬP)?\s*(?:SỐ)?|BÀI\s*(?:THI|KIỂM\s*TRA)\s*(?:SỐ)?)\s*[:#\-]?\s*(\d{1,3}|[IVX]{1,4})\b/gi;
+  const explicitMatches = Array.from(raw.matchAll(explicitRe));
+  if (explicitMatches.length > 0) {
+    const chosen = explicitMatches[explicitMatches.length - 1];
+    const isCode = Boolean(chosen[1]);
+    const ord = parseExamOrdinalToken(chosen[2]);
+    if (ord !== null) {
+      return isCode ? `MÃ ĐỀ ${ord}` : `ĐỀ ${ord}`;
+    }
+  }
+
+  // 2. Mẫu ngắn "ĐỀ 03", "ĐỀ - 3", "ĐỀ: III" (chữ ĐỀ đứng trước số, tránh "10 ĐỀ")
+  const shortDeRe =
+    /(?:^|[\s\-–—:|(\[])(?:ĐỀ|PHIẾU)\s*[:#\-]?\s*(\d{1,3}|[IVX]{1,4})(?=\s*(?:$|[\s\-–—:.,)\]]))/gi;
+  const shortMatches = Array.from(raw.matchAll(shortDeRe));
+  if (shortMatches.length > 0) {
+    const chosen = shortMatches[shortMatches.length - 1];
+    const ord = parseExamOrdinalToken(chosen[1]);
+    if (ord !== null) {
+      return `ĐỀ ${ord}`;
+    }
+  }
+
+  // 3. Fallback chỉ dành cho nhãn ngắn không phải năm học / số lớp / học kì
+  if (
+    raw.length <= 24 &&
+    !/(?:năm\s*học|toán|lý|hóa|sinh|văn|anh|lớp|k[ìi]|hk)\s*\d+\s*$/i.test(raw) &&
+    !/(?:19|20)\d{2}\s*$/i.test(raw)
+  ) {
+    const cleanTail = raw.match(/(?:^|[\s#:\-])0*(\d{1,3})$/);
+    if (cleanTail?.[1]) {
+      const n = parseInt(cleanTail[1], 10);
+      if (n > 0 && n < 1000) return `ĐỀ ${n}`;
+    }
+  }
+
+  return raw.toUpperCase();
 }
 
 export interface ExamGroupSummary {
@@ -32,6 +100,23 @@ export interface ExamGroupSummary {
   label: string;
   title: string;
   counts: Record<PartKey, number>;
+}
+
+function resolveExamDisplayTitle(
+  key: string,
+  label: string | undefined,
+  title: string | undefined
+): string {
+  const cleanLabel = (label || '').replace(/\s+/g, ' ').trim();
+  const cleanTitle = (title || '').replace(/\s+/g, ' ').trim();
+  if (cleanTitle && !isAnswerSectionHeadingText(cleanTitle)) {
+    const titleKey = normalizeExamLabelKey(cleanTitle);
+    if (titleKey === key || !cleanLabel) {
+      return cleanTitle;
+    }
+    return `${cleanLabel} — ${cleanTitle}`;
+  }
+  return cleanLabel || key;
 }
 
 function collectGroupOrder(exam: ParsedExamData): {
@@ -47,28 +132,47 @@ function collectGroupOrder(exam: ParsedExamData): {
       const key = normalizeExamLabelKey(q.exam_label);
       if (!key) continue;
       if (!order.includes(key)) order.push(key);
-      if (!labels.has(key) && q.exam_label) labels.set(key, q.exam_label.trim());
-      if (!titles.has(key) && q.exam_title?.trim()) titles.set(key, q.exam_title.trim());
+      if (q.exam_label?.trim() && (!labels.has(key) || !isAnswerSectionHeadingText(q.exam_label))) {
+        if (!labels.has(key)) labels.set(key, q.exam_label.trim());
+      }
+      const candTitle = q.exam_title?.trim();
+      if (candTitle && !isAnswerSectionHeadingText(candTitle)) {
+        const prevTitle = titles.get(key) || '';
+        const prevKey = prevTitle ? normalizeExamLabelKey(prevTitle) : '';
+        const candKey = normalizeExamLabelKey(candTitle);
+        if (
+          !prevTitle ||
+          (candKey === key && prevKey !== key) ||
+          (candKey === key && candTitle.length > prevTitle.length && candTitle.length <= 160)
+        ) {
+          titles.set(key, candTitle);
+        }
+      }
     }
   }
   return { order, labels, titles };
 }
 
-/**
- * Tách một `ParsedExamData` phẳng thành nhiều đề độc lập theo `exam_label` của từng câu
- * (theo đúng thứ tự xuất hiện lần đầu). Mỗi đề đánh lại số câu độc lập theo từng phần.
- * Nếu tài liệu chỉ có 0–1 đề thì trả về đúng đề gốc (không thay đổi).
- */
-export function splitExamByLabel(exam: ParsedExamData): ParsedExamData[] {
+function splitExamEntriesByLabel(exam: ParsedExamData): Array<{
+  key: string;
+  label: string;
+  exam: ParsedExamData;
+}> {
   const { order, labels, titles } = collectGroupOrder(exam);
-  if (order.length < 2) return [exam];
+  if (order.length < 2) {
+    return [{ key: order[0] || 'ĐỀ 1', label: exam.title || 'Đề thi', exam }];
+  }
 
+  const descKey = exam.description ? normalizeExamLabelKey(exam.description) : '';
   const buckets = new Map<string, ParsedExamData>();
   for (const key of order) {
+    const lbl = labels.get(key) || key;
+    const resolvedTitle = resolveExamDisplayTitle(key, lbl, titles.get(key));
+    const keepDesc = !descKey || descKey === key || descKey === (exam.description || '').toUpperCase();
     buckets.set(key, {
       ...exam,
-      title: titles.get(key) || labels.get(key) || key,
-      description: exam.description || '',
+      title: resolvedTitle,
+      description: keepDesc ? exam.description || '' : '',
       multiple_choice: [],
       true_false: [],
       short_answer: [],
@@ -88,30 +192,42 @@ export function splitExamByLabel(exam: ParsedExamData): ParsedExamData[] {
   }
 
   return order
-    .map((key) => buckets.get(key)!)
+    .map((key) => ({
+      key,
+      label: labels.get(key) || key,
+      exam: buckets.get(key)!,
+    }))
     .filter(
-      (b) =>
-        b.multiple_choice.length +
-          b.true_false.length +
-          b.short_answer.length +
-          b.essay.length >
+      (entry) =>
+        entry.exam.multiple_choice.length +
+          entry.exam.true_false.length +
+          entry.exam.short_answer.length +
+          entry.exam.essay.length >
         0
     );
 }
 
+/**
+ * Tách một `ParsedExamData` phẳng thành nhiều đề độc lập theo `exam_label` của từng câu
+ * (theo đúng thứ tự xuất hiện lần đầu). Mỗi đề đánh lại số câu độc lập theo từng phần.
+ * Nếu tài liệu chỉ có 0–1 đề thì trả về đúng đề gốc (không thay đổi).
+ */
+export function splitExamByLabel(exam: ParsedExamData): ParsedExamData[] {
+  return splitExamEntriesByLabel(exam).map((e) => e.exam);
+}
+
 export function summarizeExamGroups(exam: ParsedExamData): ExamGroupSummary[] {
-  const groups = splitExamByLabel(exam);
-  if (groups.length < 2) return [];
-  const { order, labels } = collectGroupOrder(exam);
-  return groups.map((g, idx) => ({
-    key: order[idx] || `ĐỀ ${idx + 1}`,
-    label: labels.get(order[idx]) || order[idx] || `ĐỀ ${idx + 1}`,
-    title: g.title,
+  const entries = splitExamEntriesByLabel(exam);
+  if (entries.length < 2) return [];
+  return entries.map((entry) => ({
+    key: entry.key,
+    label: entry.label,
+    title: entry.exam.title,
     counts: {
-      multiple_choice: g.multiple_choice.length,
-      true_false: g.true_false.length,
-      short_answer: g.short_answer.length,
-      essay: g.essay.length,
+      multiple_choice: entry.exam.multiple_choice.length,
+      true_false: entry.exam.true_false.length,
+      short_answer: entry.exam.short_answer.length,
+      essay: entry.exam.essay.length,
     },
   }));
 }

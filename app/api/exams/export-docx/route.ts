@@ -59,6 +59,12 @@ function normalizeIncomingParsedExam(raw: unknown): ParsedExamData | null {
     ...(typeof obj.subject === 'string' && obj.subject.trim()
       ? { subject: obj.subject.trim() }
       : {}),
+    ...(obj.parse_mode === 'extract_with_answers' ||
+    obj.parse_mode === 'extract_and_solve' ||
+    obj.parse_mode === 'generate_matrix' ||
+    obj.parse_mode === 'generate_similar'
+      ? { parse_mode: obj.parse_mode }
+      : {}),
     multiple_choice: Array.isArray(obj.multiple_choice) ? obj.multiple_choice : [],
     true_false: Array.isArray(obj.true_false) ? obj.true_false : [],
     short_answer: Array.isArray(obj.short_answer) ? obj.short_answer : [],
