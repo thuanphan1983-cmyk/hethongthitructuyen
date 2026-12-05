@@ -97,6 +97,8 @@ export async function POST(request: NextRequest) {
       targetRatios?: { biet: number; hieu: number; vandung: number; vandungCao?: number };
       enabledFormats?: Partial<Matrix7991EnabledFormats>;
       pointsConfig?: Partial<Matrix7991PointsConfig>;
+      matchTargetRatios?: boolean;
+      requestedCounts?: { mc?: number; tf?: number; sa?: number; es?: number };
       matrix?: Partial<Matrix7991Document>;
       geminiApiKey?: string;
     };
@@ -165,6 +167,8 @@ export async function POST(request: NextRequest) {
       targetRatios: body.targetRatios,
       enabledFormats: body.enabledFormats,
       pointsConfig: body.pointsConfig,
+      matchTargetRatios: body.matchTargetRatios ?? true,
+      requestedCounts: body.requestedCounts,
       teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
       apiKeys: auth.clientApiKeys,

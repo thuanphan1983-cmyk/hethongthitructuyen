@@ -38,40 +38,54 @@ import {
   getDefaultMatrix7991Profile,
   isMatrixVandungCaoActive,
   normalizeMatrix7991Document,
+  rebalanceMatrixToTargetRatios,
   serializeMatrix7991ForExamCreation,
   syncMatrix7991QuestionCodes,
+  type ExtractedMatrixPromptCounts,
   type Matrix7991Chapter,
   type Matrix7991Document,
   type Matrix7991EnabledFormats,
+  type Matrix7991PointsConfig,
   type Matrix7991UnitRow,
   type MatrixCognitiveLevelKey,
   type MatrixExamPeriodType,
   type MatrixRatioTarget,
 } from '@/lib/matrix7991';
+import { getKnttCurriculumChapters } from '@/lib/knttCurriculum';
 import { EXAM_SUBJECTS_LIST, type ExamSubject } from '@/lib/subjects';
 
 const LOCAL_MATRICES_KEY = 'exam_system_saved_matrices_7991_v1';
 
 const PROMPT_SAMPLE_CHIPS = [
   {
-    label: 'Toán 12 · Cuối HK1',
-    prompt: 'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12 chuẩn định kì (MC Biết/Hiểu · Đúng-Sai 1-2-1 · Trả lời ngắn & Tự luận Vận dụng/Vận dụng cao).',
+    label: 'Toán 11 KNTT · 12 TN + 2 ĐS + 4 TLN + 3 TL',
+    prompt:
+      'Hãy xây dựng ma trận và bảng đặc tả kiểm tra cuối kỳ 1 Toán 11 gồm 12 câu TN; 2 câu Đúng/Sai; 4 câu TLN; 3 câu Tự luận, trọng tâm chương Dãy số – Cấp số cộng – Cấp số nhân và Giới hạn. Tỷ lệ Biết 40% - Hiểu 30% - Vận dụng 20% - Vận dụng cao 10%.',
   },
   {
-    label: 'Ngữ văn 12 · Đọc hiểu & Viết',
-    prompt: 'Làm cho tôi ma trận và bảng đặc tả đề kiểm tra cuối học kỳ 1 môn Ngữ văn 12 gồm Đọc hiểu và Viết theo Công văn 7991.',
+    label: 'Toán 12 KNTT · Cuối HK1',
+    prompt:
+      'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12 bộ Kết nối tri thức (12 TN, 2 Đúng-Sai, 4 TLN, 3 Tự luận · tỉ lệ 40-30-20-10).',
   },
   {
-    label: 'Tiếng Anh 11 · Định kì',
-    prompt: 'Tạo khung ma trận và bản đặc tả đề kiểm tra giữa học kỳ 1 môn Tiếng Anh 11 (60 phút) bám sát GDPT 2018.',
+    label: 'Ngữ văn 12 KNTT · Đọc hiểu & Viết',
+    prompt:
+      'Làm cho tôi ma trận và bảng đặc tả đề kiểm tra cuối học kỳ 1 môn Ngữ văn 12 gồm Đọc hiểu và Viết theo Công văn 7991.',
   },
   {
-    label: 'Lịch sử 12 · Tư liệu + Tự luận',
-    prompt: 'Xây dựng ma trận và bản đặc tả đề kiểm tra cuối học kỳ 1 môn Lịch sử 12 (không dùng trả lời ngắn).',
+    label: 'Tiếng Anh 11 Global Success · Giữa HK1',
+    prompt:
+      'Tạo khung ma trận và bản đặc tả đề kiểm tra giữa học kỳ 1 môn Tiếng Anh 11 Global Success Kết nối tri thức (60 phút).',
   },
   {
-    label: 'Hóa học 10 · Thi thử 100% TN',
-    prompt: 'Làm khung ma trận và đặc tả đề ôn tập / thi thử môn Hóa học 10 (50 phút, 100% trắc nghiệm 3 phần).',
+    label: 'Vật lý 12 KNTT · Cuối HK1',
+    prompt:
+      'Xây dựng ma trận và bản đặc tả kiểm tra cuối kỳ 1 Vật lý 12 bộ Kết nối tri thức (Vật lí nhiệt, Khí lí tưởng).',
+  },
+  {
+    label: 'Công nghệ 11 KNTT · Định kì',
+    prompt:
+      'Xây dựng ma trận và bản đặc tả đề kiểm tra cuối kỳ 1 Công nghệ 11 bộ Kết nối tri thức gồm 16 câu TN; 3 câu Đúng/Sai; 3 câu Tự luận.',
   },
 ];
 
@@ -81,9 +95,9 @@ export function Matrix7991Workspace() {
   const router = useRouter();
   const { dbProvider, teacherSession, hasEffectiveGeminiKey, openGeminiKeyModal } = useSupabase();
 
-  // Form điều khiển Prompt-to-Matrix
+  // Form điều khiển Mô tả Ma trận & Đặc tả theo yêu cầu GV
   const [promptText, setPromptText] = useState(
-    'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12'
+    'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12 bộ Kết nối tri thức (40% Biết - 30% Hiểu - 20% Vận dụng - 10% Vận dụng cao).'
   );
   const [autoDetectPrompt, setAutoDetectPrompt] = useState(true);
   const [subject, setSubject] = useState<ExamSubject>('Toán học');
@@ -93,6 +107,11 @@ export function Matrix7991Workspace() {
   const [enabledFormats, setEnabledFormats] = useState<Matrix7991EnabledFormats>(
     () => getDefaultMatrix7991Profile('Toán học', 'Cuối HK1').enabledFormats
   );
+  const [pointsConfig, setPointsConfig] = useState<Matrix7991PointsConfig>(
+    () => getDefaultMatrix7991Profile('Toán học', 'Cuối HK1').pointsConfig
+  );
+  const [requestedCounts, setRequestedCounts] = useState<ExtractedMatrixPromptCounts>({});
+  const [matchTargetRatios, setMatchTargetRatios] = useState<boolean>(true);
   const [targetRatios, setTargetRatios] = useState<MatrixRatioTarget>({
     biet: 40,
     hieu: 30,
@@ -106,8 +125,10 @@ export function Matrix7991Workspace() {
       subject: 'Toán học',
       grade: 12,
       examType: 'Cuối HK1',
-      promptText: 'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12',
+      promptText:
+        'Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12 bộ Kết nối tri thức (40% Biết - 30% Hiểu - 20% Vận dụng - 10% Vận dụng cao).',
       targetRatios: { biet: 40, hieu: 30, vandung: 20, vandungCao: 10 },
+      matchTargetRatios: true,
     })
   );
 
@@ -177,6 +198,8 @@ export function Matrix7991Workspace() {
     setGrade(nextGrade);
     setDurationMinutes(nextDuration);
     setEnabledFormats(profile.enabledFormats);
+    setPointsConfig(profile.pointsConfig);
+    setRequestedCounts({});
 
     setMatrixDoc((prev) =>
       syncMatrix7991QuestionCodes({
@@ -191,11 +214,21 @@ export function Matrix7991Workspace() {
     );
   };
 
-  const applyTargetRatios = (nextRatios: MatrixRatioTarget, toastMessage?: string) => {
+  const applyTargetRatios = (
+    nextRatios: MatrixRatioTarget,
+    toastMessage?: string,
+    forceRebalance = false
+  ) => {
     setTargetRatios(nextRatios);
     const collapseVdc = nextRatios.vandungCao <= 0;
-    setMatrixDoc((prev) =>
-      syncMatrix7991QuestionCodes({
+    const ratioSum =
+      (nextRatios.biet || 0) +
+      (nextRatios.hieu || 0) +
+      (nextRatios.vandung || 0) +
+      (nextRatios.vandungCao || 0);
+
+    setMatrixDoc((prev) => {
+      let nextDoc: Matrix7991Document = {
         ...prev,
         targetRatios: nextRatios,
         ...(collapseVdc
@@ -251,8 +284,12 @@ export function Matrix7991Workspace() {
               })),
             }
           : {}),
-      })
-    );
+      };
+      if ((forceRebalance || matchTargetRatios) && ratioSum === 100) {
+        nextDoc = rebalanceMatrixToTargetRatios(nextDoc, nextRatios);
+      }
+      return syncMatrix7991QuestionCodes(nextDoc);
+    });
     if (toastMessage) {
       setNotice({ type: 'success', text: toastMessage });
     }
@@ -267,7 +304,9 @@ export function Matrix7991Workspace() {
     setGrade(hints.grade);
     setExamType(hints.examType);
     setDurationMinutes(hints.durationMinutes);
-    setEnabledFormats(profile.enabledFormats);
+    setRequestedCounts(hints.requestedCounts || {});
+    setEnabledFormats(hints.enabledFormats || profile.enabledFormats);
+    setPointsConfig(hints.pointsConfig || profile.pointsConfig);
     setTargetRatios(hints.targetRatios);
   };
 
@@ -301,28 +340,44 @@ export function Matrix7991Workspace() {
   };
 
   const handleLoadStarterTemplate = () => {
+    if (targetRatioSum !== 100) {
+      setNotice({
+        type: 'error',
+        text: `Tổng tỷ lệ NB – TH – VD – VDC hiện tại là ${targetRatioSum}% (phải bằng đúng 100%) trước khi nạp ma trận.`,
+      });
+      return;
+    }
     const template = createStarterMatrix7991Template({
       subject,
       grade,
       examType,
       promptText,
       targetRatios,
+      enabledFormats,
+      pointsConfig,
+      requestedCounts,
+      matchTargetRatios,
     });
     template.durationMinutes = durationMinutes;
-    template.enabledFormats = enabledFormats;
-    template.targetRatios = targetRatios;
     setMatrixDoc(syncMatrix7991QuestionCodes(template));
     setNotice({
       type: 'success',
-      text: `Đã nạp khung mẫu chuẩn ${subject} lớp ${grade} (${
+      text: `Đã nạp khung mẫu SGK Kết nối tri thức môn ${subject} lớp ${grade} (${
         targetRatios.vandungCao > 0
-          ? `4 mức: ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}`
-          : `3 mức CV 7991: ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}`
+          ? `4 mức: ${targetRatios.biet}% - ${targetRatios.hieu}% - ${targetRatios.vandung}% - ${targetRatios.vandungCao}%`
+          : `3 mức: ${targetRatios.biet}% - ${targetRatios.hieu}% - ${targetRatios.vandung}%`
       }). Bạn có thể chỉnh sửa trực tiếp các ô.`,
     });
   };
 
   const handleGenerateWithAi = async () => {
+    if (targetRatioSum !== 100) {
+      setNotice({
+        type: 'error',
+        text: `Tổng tỷ lệ NB – TH – VD – VDC hiện tại là ${targetRatioSum}%. Vui lòng điều chỉnh tổng bằng đúng 100% trước khi phân tích tạo Ma trận & Bản đặc tả.`,
+      });
+      return;
+    }
     const savedKey = getSavedGeminiKey(teacherSession?.teacherId);
     if (teacherSession?.role === 'teacher' && !hasEffectiveGeminiKey && !savedKey) {
       openGeminiKeyModal(
@@ -336,6 +391,8 @@ export function Matrix7991Workspace() {
 
     try {
       const profile = getDefaultMatrix7991Profile(subject, examType);
+      const effectivePoints =
+        Object.keys(requestedCounts).length > 0 ? pointsConfig : profile.pointsConfig;
       const res = await fetch('/api/matrix-7991', {
         method: 'POST',
         headers: {
@@ -351,7 +408,9 @@ export function Matrix7991Workspace() {
           durationMinutes,
           targetRatios,
           enabledFormats,
-          pointsConfig: profile.pointsConfig,
+          pointsConfig: effectivePoints,
+          matchTargetRatios,
+          requestedCounts,
           geminiApiKey: savedKey || undefined,
         }),
       });
@@ -387,10 +446,11 @@ export function Matrix7991Workspace() {
       setExamType(normalized.examType);
       setDurationMinutes(normalized.durationMinutes);
       setEnabledFormats(normalized.enabledFormats);
+      setPointsConfig(normalized.pointsConfig);
       setTargetRatios(normalized.targetRatios);
       setNotice({
         type: 'success',
-        text: `Đã tạo xong Khung ma trận & Bản đặc tả CV 7991 (${payload.modelUsed || 'Gemini AI'}). Kiểm tra và chỉnh sửa trực tiếp nếu cần.`,
+        text: `Đã tạo xong Khung ma trận & Bản đặc tả chuẩn CT GDPT 2018 — KNTT (${payload.modelUsed || 'Gemini AI'}). Kiểm tra và chỉnh sửa trực tiếp nếu cần.`,
       });
     } catch (err) {
       setNotice({
@@ -651,6 +711,11 @@ export function Matrix7991Workspace() {
 
   const totals = useMemo(() => computeMatrix7991Totals(matrixDoc), [matrixDoc]);
 
+  const knttChaptersPreview = useMemo(
+    () => getKnttCurriculumChapters({ subject, grade, examType, promptText }),
+    [subject, grade, examType, promptText]
+  );
+
   const activeFormats = useMemo(() => {
     const list: Array<{ key: FormatKey; label: string; shortLabel: string }> = [];
     if (matrixDoc.enabledFormats.mc) {
@@ -703,10 +768,10 @@ export function Matrix7991Workspace() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2.5">
             <TableProperties className="h-6 w-6 text-indigo-600" />
-            <span>Tạo Khung Ma trận &amp; Bản đặc tả (Chuẩn Công văn 7991)</span>
+            <span>Tạo Khung Ma trận &amp; Bản đặc tả (CT GDPT 2018 — Kết nối tri thức)</span>
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Công văn số 7991/BGDĐT-GDTrH ngày 17/12/2024 · Chương trình GDPT 2018 (Bộ SGK thống nhất 2026) · Hỗ trợ tất cả 10 môn học từ Khối 6 đến Khối 12.
+            Chuẩn Công văn số 7991/BGDĐT-GDTrH · CT GDPT 2018 — Bộ SGK Kết nối tri thức với cuộc sống · Hỗ trợ đầy đủ 11 môn học từ Khối 6 đến Khối 12.
           </p>
         </div>
 
@@ -765,6 +830,7 @@ export function Matrix7991Workspace() {
                       setExamType(norm.examType);
                       setDurationMinutes(norm.durationMinutes);
                       setEnabledFormats(norm.enabledFormats);
+                      setPointsConfig(norm.pointsConfig);
                       setTargetRatios(norm.targetRatios);
                       setPromptText(norm.promptText || norm.title);
                       setShowSavedDrawer(false);
@@ -796,16 +862,16 @@ export function Matrix7991Workspace() {
         </div>
       )}
 
-      {/* Khối 1: Prompt-to-Matrix & Cấu hình thông số CV 7991 */}
+      {/* Khối 1: Mô tả Ma trận & Bảng đặc tả theo yêu cầu GV */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-sm space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
               <Sparkles className="h-5 w-5 text-indigo-600" />
-              <span>1. Nhập mô tả ngôn ngữ tự nhiên (Prompt-to-Matrix) &amp; Cấu hình dạng thức</span>
+              <span>1. Mô tả Ma trận &amp; Bảng đặc tả theo yêu cầu giáo viên (CT GDPT 2018 — KNTT)</span>
             </h2>
             <p className="text-xs text-slate-600 mt-0.5">
-              Mô tả yêu cầu bằng tiếng Việt tự nhiên — hệ thống tự nhận diện môn học, khối lớp, kỳ kiểm tra và tự áp dụng dạng thức chuẩn Bộ GD&amp;ĐT.
+              Nhập mô tả đề kiểm tra mong muốn (số câu TN, Đúng/Sai, TLN, Tự luận, chương/bài trọng tâm, tỷ lệ NB–TH–VD–VDC) — hệ thống tự nhận diện và lập Ma trận + Đặc tả chuẩn SGK Kết nối tri thức.
             </p>
           </div>
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
@@ -815,7 +881,7 @@ export function Matrix7991Workspace() {
               onChange={(e) => setAutoDetectPrompt(e.target.checked)}
               className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
             />
-            <span>Tự nhận diện Môn &amp; Lớp từ câu mô tả</span>
+            <span>Tự nhận diện Môn, Lớp &amp; Số câu từ mô tả</span>
           </label>
         </div>
 
@@ -837,15 +903,51 @@ export function Matrix7991Workspace() {
           ))}
         </div>
 
-        {/* Ô nhập mô tả tự nhiên */}
-        <div>
+        {/* Khung nhập Mô tả Ma trận & Bảng đặc tả theo yêu cầu GV */}
+        <div className="space-y-2">
+          <label className="block text-xs font-bold text-slate-800">
+            Mô tả Ma trận &amp; Bảng đặc tả theo yêu cầu GV
+          </label>
           <textarea
             rows={3}
             value={promptText}
             onChange={(e) => handlePromptChange(e.target.value)}
-            placeholder='Ví dụ: "Làm cho tôi ma trận và bảng đặc tả đề thi cuối học kỳ 1 môn Toán 12"'
+            placeholder='Ví dụ: "Hãy xây dựng ma trận và bảng đặc tả kiểm tra cuối kỳ 1 Toán 11 gồm 12 câu TN; 2 câu Đúng/Sai; 4 câu TLN; 3 câu Tự luận, trọng tâm chương Dãy số – Cấp số cộng – Cấp số nhân và Giới hạn..."'
             className="w-full rounded-xl border border-slate-300 px-4 py-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
           />
+
+          {/* Nhận diện cấu trúc + Phạm vi SGK KNTT đang áp dụng */}
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 px-3.5 py-2 text-[11px] text-indigo-950">
+            <span className="font-bold text-indigo-800">Chuẩn KNTT đang áp dụng:</span>
+            <span className="font-semibold">
+              {subject} Lớp {grade} · {examType} ({durationMinutes}p)
+            </span>
+            {Object.keys(requestedCounts).length > 0 && (
+              <span className="rounded-md bg-white/90 border border-indigo-200 px-2 py-0.5 font-bold text-indigo-700">
+                Số câu từ mô tả:{' '}
+                {[
+                  requestedCounts.mc !== undefined ? `${requestedCounts.mc} TN` : null,
+                  requestedCounts.tf !== undefined ? `${requestedCounts.tf} Đúng/Sai` : null,
+                  requestedCounts.sa !== undefined ? `${requestedCounts.sa} TLN` : null,
+                  requestedCounts.es !== undefined ? `${requestedCounts.es} Tự luận` : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </span>
+            )}
+            {knttChaptersPreview.length > 0 && (
+              <span className="text-slate-700">
+                · Chủ đề KNTT ({knttChaptersPreview.length}):{' '}
+                <strong className="font-semibold text-slate-900">
+                  {knttChaptersPreview
+                    .slice(0, 3)
+                    .map((c) => c.chapterName)
+                    .join(' | ')}
+                  {knttChaptersPreview.length > 3 ? ` (+${knttChaptersPreview.length - 3} chuyên đề)` : ''}
+                </strong>
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Bộ chọn hỗ trợ: Môn học, Khối, Kỳ, Thời gian */}
@@ -1002,23 +1104,28 @@ export function Matrix7991Workspace() {
                 onClick={() =>
                   applyTargetRatios(
                     { biet: 40, hieu: 30, vandung: 20, vandungCao: 10 },
-                    'Đã chuyển sang cấu trúc 4 mức (40% Biết – 30% Hiểu – 20% Vận dụng – 10% Vận dụng cao).'
+                    'Đã áp dụng tỷ lệ mặc định 40% Biết – 30% Hiểu – 20% Vận dụng – 10% Vận dụng cao.',
+                    true
                   )
                 }
                 className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
-                  targetRatios.vandungCao > 0
+                  targetRatios.biet === 40 &&
+                  targetRatios.hieu === 30 &&
+                  targetRatios.vandung === 20 &&
+                  targetRatios.vandungCao === 10
                     ? 'border-rose-300 bg-rose-50 text-rose-800'
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                4 mức (40 - 30 - 20 - 10)
+                Mặc định (40-30-20-10)
               </button>
               <button
                 type="button"
                 onClick={() =>
                   applyTargetRatios(
                     { biet: 40, hieu: 30, vandung: 30, vandungCao: 0 },
-                    'Đã thu gọn sang khung 3 mức chuẩn CV 7991 (40% Biết – 30% Hiểu – 30% Vận dụng).'
+                    'Đã chuyển sang khung 3 mức (40% Biết – 30% Hiểu – 30% Vận dụng).',
+                    true
                   )
                 }
                 className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
@@ -1027,7 +1134,20 @@ export function Matrix7991Workspace() {
                     : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                3 mức chuẩn CV 7991 (40 - 30 - 30)
+                3 mức (40-30-30)
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyTargetRatios(
+                    { biet: 50, hieu: 30, vandung: 15, vandungCao: 5 },
+                    'Đã cân đối tỷ lệ 50% Biết – 30% Hiểu – 15% Vận dụng – 5% Vận dụng cao.',
+                    true
+                  )
+                }
+                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-100 transition-colors"
+              >
+                50-30-15-5
               </button>
             </div>
 
@@ -1099,15 +1219,40 @@ export function Matrix7991Workspace() {
             </div>
             {targetRatioSum !== 100 && (
               <p className="text-[11px] font-bold text-red-600">
-                Tổng 4 mức hiện tại là {targetRatioSum}% (phải bằng đúng 100%).
+                Tổng 4 mức hiện tại là {targetRatioSum}% (bắt buộc phải bằng đúng 100%).
               </p>
             )}
-            <p className="text-[11px] text-slate-600 leading-relaxed">
-              Mặc định định kì: <strong>P.I Nhiều lựa chọn</strong> 100% Biết/Hiểu (8+4) ·{' '}
-              <strong>P.II Đúng-Sai</strong> 1 Biết – 2 Hiểu – 1 VD/câu ·{' '}
-              <strong>P.III &amp; P.IV</strong> Vận dụng{targetRatios.vandungCao > 0 ? '/VDC' : ''} (3+1 / 2+1).
-              Giáo viên vẫn chỉnh tay từng ô trên bảng bên dưới tự do.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={matchTargetRatios}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setMatchTargetRatios(checked);
+                    if (checked && targetRatioSum === 100) {
+                      setMatrixDoc((prev) => rebalanceMatrixToTargetRatios(prev, targetRatios));
+                    }
+                  }}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>Tự cân đối số câu &amp; điểm khớp % NB–TH–VD–VDC</span>
+              </label>
+              <button
+                type="button"
+                disabled={targetRatioSum !== 100}
+                onClick={() =>
+                  applyTargetRatios(
+                    targetRatios,
+                    `Đã cân đối Ma trận khớp tỷ lệ ${targetRatios.biet}% - ${targetRatios.hieu}% - ${targetRatios.vandung}% - ${targetRatios.vandungCao}%.`,
+                    true
+                  )
+                }
+                className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+              >
+                Khớp % lên bảng
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1116,22 +1261,24 @@ export function Matrix7991Workspace() {
           <button
             type="button"
             onClick={handleLoadStarterTemplate}
-            disabled={generating}
-            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50"
+            disabled={generating || targetRatioSum !== 100}
+            className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <Layers className="h-4 w-4 text-slate-600" />
-            <span>Nạp khung mẫu chuẩn {subject} (không gọi AI)</span>
+            <span>Nạp khung mẫu KNTT {subject} {grade} (không gọi AI)</span>
           </button>
 
           <button
             type="button"
             onClick={handleGenerateWithAi}
-            disabled={generating}
+            disabled={generating || targetRatioSum !== 100}
             className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60 transition-colors"
           >
             {generating ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
             <span>
-              {generating ? 'Gemini AI đang lập Ma trận & Bản đặc tả...' : 'Tạo Ma trận & Bản đặc tả bằng AI'}
+              {generating
+                ? 'Gemini AI đang phân tích Mô tả & Dựng Ma trận KNTT...'
+                : 'Phân tích Mô tả & Tạo Ma trận + Đặc tả bằng AI'}
             </span>
           </button>
         </div>
@@ -1236,9 +1383,10 @@ export function Matrix7991Workspace() {
               type="button"
               onClick={handleProceedToGenerateExam}
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700"
+              title="Chuyển toàn bộ Ma trận & Bản đặc tả này sang trang Tạo đề thi AI"
             >
               <Wand2 className="h-3.5 w-3.5" />
-              <span>Sinh đề từ Ma trận này</span>
+              <span>Chuyển Ma trận &amp; Đặc tả này sang Tạo đề AI</span>
             </button>
           </div>
         </div>

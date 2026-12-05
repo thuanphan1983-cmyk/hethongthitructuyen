@@ -4536,6 +4536,16 @@ export function getSubjectDomainQualityRules(
    - Câu hỏi Vận dụng và Phần II Đúng/Sai BẮT BUỘC gắn với tình huống đời sống cụ thể (doanh nghiệp, thuế, bảo hiểm, lạm phát, thất nghiệp, hợp đồng lao động, quyền công dân, luật dân sự/hôn nhân/quốc tế) có chủ thể và hành vi rõ ràng.
 2. CHÍNH XÁC QUY ĐỊNH PHÁP LUẬT & KHÁI NIỆM KINH TẾ:
    - Đáp án và \`explanation\` / \`rubric\` viện dẫn đúng quy định pháp luật hiện hành của Việt Nam và kiến thức kinh tế học trong SGK Kết nối tri thức GDPT 2018, phân tích minh bạch vì sao mỗi chủ thể đúng hay vi phạm.`;
+
+    case 'Công nghệ':
+    default:
+      return `BỘ QUY TẮC CHUYÊN MÔN MÔN CÔNG NGHỆ (GDPT 2018 — SGK KẾT NỐI TRI THỨC):
+1. BÁM SÁT NỘI DUNG KỸ THUẬT, CÔNG NGHỆ & ĐỜI SỐNG:
+   - Câu hỏi bám sát chương trình Công nghệ GDPT 2018 (Thiết kế và Công nghệ, Công nghệ cơ khí, Công nghệ điện – điện tử, Công nghệ trồng trọt, Công nghệ lâm nghiệp – thủy sản, Công nghệ chăn nuôi).
+2. TÌNH HUỐNG THỰC TIỄN SẢN XUẤT, KỸ THUẬT & AN TOÀN LAO ĐỘNG:
+   - Câu Đúng/Sai và Tự luận gắn với quy trình thiết kế kỹ thuật, bản vẽ kỹ thuật, mạch điện 1 pha / 3 pha, mạch điện tử số, thông số cây trồng / vật nuôi hoặc an toàn điện – cơ khí thực tế.
+3. ĐÁP ÁN & LỜI GIẢI CHUẨN XÁC:
+   - Đáp án và \`explanation\` / \`rubric\` dẫn chứng đúng quy trình kỹ thuật, tiêu chuẩn TCVN và công thức tính toán trong SGK Kết nối tri thức.`;
   }
 }
 

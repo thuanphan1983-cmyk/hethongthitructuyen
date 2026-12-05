@@ -10,7 +10,8 @@ export type ExamSubject =
   | 'Tiếng Anh'
   | 'Lịch sử'
   | 'Địa lý'
-  | 'GDKT & PL';
+  | 'GDKT & PL'
+  | 'Công nghệ';
 
 export type SubjectGradingGroup = 'stem' | 'literature' | 'english' | 'social';
 
@@ -58,6 +59,7 @@ export const EXAM_SUBJECTS_LIST: readonly ExamSubject[] = [
   'Lịch sử',
   'Địa lý',
   'GDKT & PL',
+  'Công nghệ',
 ] as const;
 
 export const MAX_ESSAY_IMAGES_PER_QUESTION = 5;
@@ -529,6 +531,51 @@ export const SUBJECT_CONFIG: Record<ExamSubject, SubjectMetadata> = {
       },
     ],
   },
+
+  'Công nghệ': {
+    id: 'Công nghệ',
+    label: 'Công nghệ',
+    shortLabel: 'CN',
+    group: 'stem',
+    usesPythonCodeExecution: false,
+    defaultStructureSummary:
+      'Chuẩn 2018: 24 TNKQ (6.0đ) + 4 Đúng/Sai tình huống kĩ thuật – quy trình (4.0đ), hoặc định kỳ gồm TNKQ + Đúng/Sai + Tự luận.',
+    defaultTitle: 'Đề kiểm tra môn Công nghệ',
+    defaultDescription: 'Chương trình GDPT 2018 - Chuẩn Bộ GD&ĐT (SGK Kết nối tri thức)',
+    placeholderPrompt:
+      'Ví dụ:\n- Môn & lớp: Công nghệ 12 (Kết nối tri thức — Công nghệ Điện-Điện tử hoặc Lâm-Thủy sản).\n- Cấu trúc chuẩn BGD: 24 TNKQ (6.0đ) + 4 Đúng/Sai (4.0đ), hoặc kiểm tra định kỳ gồm 16 TNKQ + 2 Đúng/Sai + 2 Tự luận.',
+    maxEssayImages: 5,
+    badgeClassName: 'bg-sky-50 text-sky-800 border-sky-200',
+    matrixPresets: [
+      {
+        id: 'cn-12-thpt',
+        badge: 'Công nghệ 12 • THPT',
+        label: 'Chuẩn BGD 2025 Công nghệ 12 (24 TNKQ + 4 Đ/S)',
+        titleSuggestion: 'Đề thi thử Tốt nghiệp THPT môn Công nghệ 12',
+        prompt:
+          'Đề ôn thi Tốt nghiệp THPT môn Công nghệ 12 theo cấu trúc mới BGD (Kết nối tri thức, 50 phút, 10 điểm): gồm 24 câu TNKQ nhiều lựa chọn (6.0 điểm) + 4 câu Đúng/Sai gắn tình huống mạch điện, thiết kế kĩ thuật hoặc quy trình công nghệ (4.0 điểm).',
+      },
+      {
+        id: 'cn-11-dk',
+        badge: 'Công nghệ • Định kỳ',
+        label: 'Kiểm tra định kỳ Công nghệ (16 TNKQ + 2 Đ/S + 2 Tự luận)',
+        titleSuggestion: 'Đề kiểm tra định kỳ môn Công nghệ',
+        prompt:
+          'Đề kiểm tra định kỳ môn Công nghệ (Kết nối tri thức, 45 phút, 10 điểm): 16 câu TNKQ (4.0đ) + 2 câu Đúng/Sai (2.0đ) + 2 câu Tự luận thiết kế & phân tích quy trình kĩ thuật (4.0đ).',
+      },
+    ],
+    hsgPresets: [
+      {
+        label: 'HSG Công nghệ Cấp Tỉnh (4 câu · 20đ)',
+        level: 'HSG Cấp Tỉnh',
+        totalPoints: 20,
+        questionCount: 4,
+        title: 'Đề thi Học sinh giỏi Công nghệ Cấp Tỉnh',
+        prompt:
+          'Đề HSG Công nghệ Cấp Tỉnh gồm 4 câu Tự luận (20 điểm): Bản vẽ & Thiết kế kĩ thuật, Mạch điện / Điện tử ứng dụng, Tự động hóa & Cảm biến, Quy trình sản xuất nông-lâm-ngư hoặc cơ khí chế tạo.',
+      },
+    ],
+  },
 };
 
 export function normalizeExamSubject(
@@ -574,6 +621,13 @@ export function normalizeExamSubject(
     )
   ) {
     return 'GDKT & PL';
+  }
+  if (
+    /(?:công\s*nghệ|vẽ\s*k[ĩỹ]\s*thuật|thiết\s*kế\s*k[ĩỹ]\s*thuật|cơ\s*khí\s*động\s*lực|điện\s*-\s*điện\s*tử|mạch\s*điện\s*xoay\s*chiều|trồng\s*trọt|chăn\s*nuôi|lâm\s*nghiệp|thủy\s*sản)/i.test(
+      probe
+    )
+  ) {
+    return 'Công nghệ';
   }
   return 'Toán học';
 }

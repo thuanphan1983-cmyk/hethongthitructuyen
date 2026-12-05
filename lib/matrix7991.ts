@@ -1,3 +1,4 @@
+import { getKnttCurriculumChapters } from './knttCurriculum';
 import type { ExamSubject } from './subjects';
 import { getSubjectMetadata, normalizeExamSubject } from './subjects';
 import type { CognitiveLevel, QuestionPart } from './types';
@@ -173,6 +174,13 @@ export const SUBJECT_COMPETENCY_CODES: Record<ExamSubject, SubjectCompetencyCode
     { code: 'PT', name: 'Tìm hiểu và tham gia hoạt động kinh tế - xã hội' },
     { code: 'VD', name: 'Phát triển bản thân & vận dụng pháp luật - kinh tế' },
   ],
+  'Công nghệ': [
+    { code: 'NT', name: 'Nhận thức công nghệ' },
+    { code: 'GT', name: 'Giao tiếp công nghệ' },
+    { code: 'SD', name: 'Sử dụng công nghệ' },
+    { code: 'TK', name: 'Thiết kế kĩ thuật' },
+    { code: 'ĐG', name: 'Đánh giá công nghệ' },
+  ],
 };
 
 export interface SubjectMatrix7991Profile {
@@ -214,7 +222,7 @@ export function getDefaultMatrix7991Profile(
     };
   }
 
-  if (subject === 'Lịch sử' || subject === 'GDKT & PL') {
+  if (subject === 'Lịch sử' || subject === 'GDKT & PL' || subject === 'Công nghệ') {
     if (isMockThpt) {
       return {
         enabledFormats: { mc: true, tf: true, sa: false, es: false },
@@ -274,12 +282,78 @@ export function getDefaultMatrix7991Profile(
   };
 }
 
+export interface ExtractedMatrixPromptCounts {
+  mc?: number;
+  tf?: number;
+  sa?: number;
+  es?: number;
+}
+
 export interface ExtractedMatrixPromptHints {
   subject: ExamSubject;
   grade: number;
   examType: MatrixExamPeriodType;
   durationMinutes: number;
   targetRatios: MatrixRatioTarget;
+  hasExplicitRatiosInPrompt?: boolean;
+  requestedCounts: ExtractedMatrixPromptCounts;
+  enabledFormats?: Matrix7991EnabledFormats;
+  pointsConfig?: Matrix7991PointsConfig;
+}
+
+export function inferPointsConfigForRequestedCounts(
+  counts: ExtractedMatrixPromptCounts,
+  fallbackConfig: Matrix7991PointsConfig
+): Matrix7991PointsConfig {
+  const mc = Math.max(0, Math.round(counts.mc ?? 0));
+  const tf = Math.max(0, Math.round(counts.tf ?? 0));
+  const sa = Math.max(0, Math.round(counts.sa ?? 0));
+  const es = Math.max(0, Math.round(counts.es ?? 0));
+
+  let mcPer = fallbackConfig.mcPerItem > 0 ? fallbackConfig.mcPerItem : 0.25;
+  const tfCmdPer = fallbackConfig.tfPerCommand > 0 ? fallbackConfig.tfPerCommand : 0.25;
+  const tfTotalPts = round2(tf * tfCmdPer * 4);
+  if (sa === 0 && es === 0 && mc > 0 && round2(mc * mcPer + tfTotalPts) !== 10 && 10 - tfTotalPts > 0) {
+    const idealMc = (10 - tfTotalPts) / mc;
+    const snappedMc = Math.round(idealMc * 4) / 4;
+    if (snappedMc >= 0.25 && Math.abs(idealMc - snappedMc) < 1e-6) {
+      mcPer = snappedMc;
+    }
+  }
+  const objBasePts = round2(mc * mcPer + tfTotalPts);
+  const remaining = Math.max(0, round2(10 - objBasePts));
+
+  if (sa > 0 && es === 0) {
+    const idealSa = remaining / sa;
+    const snappedSa = Math.max(0.25, Math.round(idealSa * 4) / 4);
+    return {
+      mcPerItem: mcPer,
+      tfPerCommand: tfCmdPer,
+      saPerItem: snappedSa,
+      esTotalTarget: 0,
+    };
+  }
+
+  if (sa > 0 && es > 0) {
+    let saPer = fallbackConfig.saPerItem > 0 ? fallbackConfig.saPerItem : 0.5;
+    if (remaining - sa * saPer < 0.5 && remaining >= sa * 0.25 + 0.5) {
+      saPer = 0.25;
+    }
+    const esTarget = Math.max(0.5, round2(remaining - sa * saPer));
+    return {
+      mcPerItem: mcPer,
+      tfPerCommand: tfCmdPer,
+      saPerItem: saPer,
+      esTotalTarget: esTarget,
+    };
+  }
+
+  return {
+    mcPerItem: mcPer,
+    tfPerCommand: tfCmdPer,
+    saPerItem: fallbackConfig.saPerItem > 0 ? fallbackConfig.saPerItem : 0.5,
+    esTotalTarget: es > 0 ? remaining : 0,
+  };
 }
 
 export function extractMatrix7991HintsFromPrompt(
@@ -294,17 +368,24 @@ export function extractMatrix7991HintsFromPrompt(
     ? normalizeExamSubject(undefined, raw)
     : fallbackSubject || 'Toán học';
   const subject =
-    fallbackSubject && !/(?:toán|vật\s*l[ýí]|h[óo]a|sinh|tin|văn|tiếng\s*anh|lịch\s*sử|địa\s*l[ýí]|gdkt)/i.test(raw)
+    fallbackSubject &&
+    !/(?:toán|vật\s*l[ýí]|h[óo]a|sinh|tin|văn|tiếng\s*anh|lịch\s*sử|địa\s*l[ýí]|gdkt|công\s*nghệ)/i.test(
+      raw
+    )
       ? fallbackSubject
       : inferredSubject;
 
   let grade = 12;
-  const gradeMatch = raw.match(/(?:lớp|khối|môn\s+[^\d,\n]{2,20})\s*(6|7|8|9|10|11|12)\b/i);
-  if (gradeMatch) {
-    grade = Number(gradeMatch[1]);
+  const explicitGradeMatch = raw.match(
+    /(?:lớp|khối|toán|vật\s*l[ýí]|h[óo]a(?:\s*học)?|sinh(?:\s*học)?|tin(?:\s*học)?|ngữ\s*văn|văn|tiếng\s*anh|anh|lịch\s*sử|sử|địa(?:\s*l[ýí])?|gdkt\s*&?\s*pl|công\s*nghệ)\s*(6|7|8|9|10|11|12)\b/i
+  );
+  if (explicitGradeMatch) {
+    grade = Number(explicitGradeMatch[1]);
   } else {
-    const standaloneGrade = raw.match(/\b(6|7|8|9|10|11|12)\b/);
-    if (standaloneGrade && !raw.includes(`${standaloneGrade[1]} phút`)) {
+    const standaloneGrade = raw.match(
+      /\b(6|7|8|9|10|11|12)\b(?!\s*(?:câu|phút|điểm|đ\b|ý|lệnh|%|bài|chương|lần|p\b))/i
+    );
+    if (standaloneGrade) {
       grade = Number(standaloneGrade[1]);
     }
   }
@@ -338,16 +419,23 @@ export function extractMatrix7991HintsFromPrompt(
     vandung: 20,
     vandungCao: 10,
   };
+  let hasExplicitRatiosInPrompt = false;
+
+  const fourLabeledMatch = raw.match(
+    /(?:nb|nhận\s*biết|biết)\s*[:=]?\s*(\d{1,2})\s*%?\s*[-/:,;\s]+(?:th|thông\s*hiểu|hiểu)\s*[:=]?\s*(\d{1,2})\s*%?\s*[-/:,;\s]+(?:vd|vận\s*dụng)\s*[:=]?\s*(\d{1,2})\s*%?\s*[-/:,;\s]+(?:vdc|vận\s*dụng\s*cao|vd\s*cao)\s*[:=]?\s*(\d{1,2})\s*%?/i
+  );
   const fourRatioMatch = raw.match(
     /(\d{1,2})\s*%?\s*[-/:]\s*(\d{1,2})\s*%?\s*[-/:]\s*(\d{1,2})\s*%?\s*[-/:]\s*(\d{1,2})\s*%?/
   );
-  if (fourRatioMatch) {
-    const a = Number(fourRatioMatch[1]);
-    const b = Number(fourRatioMatch[2]);
-    const c = Number(fourRatioMatch[3]);
-    const d = Number(fourRatioMatch[4]);
+  if (fourLabeledMatch || fourRatioMatch) {
+    const m = fourLabeledMatch || fourRatioMatch!;
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    const c = Number(m[3]);
+    const d = Number(m[4]);
     if (a + b + c + d === 100 && a > 0) {
       targetRatios = { biet: a, hieu: b, vandung: c, vandungCao: d };
+      hasExplicitRatiosInPrompt = true;
     }
   } else {
     const threeRatioMatch = raw.match(/(\d{1,2})\s*%?\s*[-/:]\s*(\d{1,2})\s*%?\s*[-/:]\s*(\d{1,2})\s*%?/);
@@ -357,11 +445,99 @@ export function extractMatrix7991HintsFromPrompt(
       const c = Number(threeRatioMatch[3]);
       if (a + b + c === 100 && a > 0) {
         targetRatios = { biet: a, hieu: b, vandung: c, vandungCao: 0 };
+        hasExplicitRatiosInPrompt = true;
       }
     } else if (/3\s*m[ứu]c|chu[ẩa]n\s*(?:cv\s*)?7991\s*3/i.test(lower)) {
       targetRatios = { biet: 40, hieu: 30, vandung: 30, vandungCao: 0 };
+      hasExplicitRatiosInPrompt = true;
     } else if (/v[ậa]n\s*d[ụu]ng\s*cao|4\s*m[ứu]c/i.test(lower)) {
       targetRatios = { biet: 40, hieu: 30, vandung: 20, vandungCao: 10 };
+      hasExplicitRatiosInPrompt = true;
+    }
+  }
+
+  // Nhận diện chính xác số lượng từng dạng thức câu hỏi GV mô tả: TN, ĐS, TLN, TL
+  const requestedCounts: ExtractedMatrixPromptCounts = {};
+  const mcNumMatch = raw.match(
+    /(\d{1,2})\s*(?:câu\s*(?:hỏi\s*)?)?(?:trắc\s*nghiệm\s*nhiều\s*lựa\s*chọn|trắc\s*nghiệm\s*nhiều\s*phương\s*án|nhiều\s*lựa\s*chọn|nhiều\s*phương\s*án|tnkq\b|tn\b(?!\s*đúng))/i
+  );
+  if (mcNumMatch) {
+    requestedCounts.mc = Math.min(50, Math.max(0, Number(mcNumMatch[1])));
+  } else if (/không\s*(?:có|dùng)?\s*(?:trắc\s*nghiệm\s*nhiều\s*lựa\s*chọn|tnkq)/i.test(lower)) {
+    requestedCounts.mc = 0;
+  }
+
+  const tfNumMatch = raw.match(
+    /(\d{1,2})\s*(?:câu\s*(?:hỏi\s*)?)?(?:trắc\s*nghiệm\s*)?(?:đúng\s*[-–/&,]*\s*sai|đs\b|đ\/s\b|tf\b)/i
+  );
+  if (tfNumMatch) {
+    requestedCounts.tf = Math.min(12, Math.max(0, Number(tfNumMatch[1])));
+  } else if (/không\s*(?:có|dùng)?\s*(?:đúng\s*[-–/]?\s*sai|đs\b)/i.test(lower)) {
+    requestedCounts.tf = 0;
+  }
+
+  const saNumMatch = raw.match(
+    /(\d{1,2})\s*(?:câu\s*(?:hỏi\s*)?)?(?:trắc\s*nghiệm\s*)?(?:trả\s*lời\s*ngắn|tln\b|tl\s*ngắn|sa\b)/i
+  );
+  if (saNumMatch) {
+    requestedCounts.sa = Math.min(20, Math.max(0, Number(saNumMatch[1])));
+  } else if (/không\s*(?:có|dùng)?\s*(?:trả\s*lời\s*ngắn|tln\b)/i.test(lower)) {
+    requestedCounts.sa = 0;
+  }
+
+  const esNumMatch = raw.match(
+    /(\d{1,2})\s*(?:câu\s*(?:hỏi\s*)?|bài\s*)?(?:tự\s*luận|tl\b(?!\s*ngắn|n\b))/i
+  );
+  if (esNumMatch) {
+    requestedCounts.es = Math.min(15, Math.max(0, Number(esNumMatch[1])));
+  } else if (/không\s*(?:có|dùng)?\s*tự\s*luận|100%\s*trắc\s*nghiệm/i.test(lower)) {
+    requestedCounts.es = 0;
+  }
+
+  const explicitlyNamedCount = Object.values(requestedCounts).filter(
+    (v) => typeof v === 'number' && v > 0
+  ).length;
+  let enabledFormats: Matrix7991EnabledFormats | undefined;
+  let pointsConfig: Matrix7991PointsConfig | undefined;
+
+  if (Object.keys(requestedCounts).length > 0) {
+    const hasCustomMix = explicitlyNamedCount >= 2;
+    enabledFormats = {
+      mc:
+        requestedCounts.mc !== undefined
+          ? requestedCounts.mc > 0
+          : hasCustomMix
+          ? false
+          : profile.enabledFormats.mc,
+      tf:
+        requestedCounts.tf !== undefined
+          ? requestedCounts.tf > 0
+          : hasCustomMix
+          ? false
+          : profile.enabledFormats.tf,
+      sa:
+        requestedCounts.sa !== undefined
+          ? requestedCounts.sa > 0
+          : hasCustomMix
+          ? false
+          : profile.enabledFormats.sa,
+      es:
+        requestedCounts.es !== undefined
+          ? requestedCounts.es > 0
+          : hasCustomMix
+          ? false
+          : profile.enabledFormats.es,
+    };
+    if (explicitlyNamedCount >= 1) {
+      pointsConfig = inferPointsConfigForRequestedCounts(
+        {
+          mc: enabledFormats.mc ? requestedCounts.mc ?? 0 : 0,
+          tf: enabledFormats.tf ? requestedCounts.tf ?? 0 : 0,
+          sa: enabledFormats.sa ? requestedCounts.sa ?? 0 : 0,
+          es: enabledFormats.es ? requestedCounts.es ?? 0 : 0,
+        },
+        profile.pointsConfig
+      );
     }
   }
 
@@ -371,6 +547,10 @@ export function extractMatrix7991HintsFromPrompt(
     examType,
     durationMinutes,
     targetRatios,
+    hasExplicitRatiosInPrompt,
+    requestedCounts,
+    ...(enabledFormats ? { enabledFormats } : {}),
+    ...(pointsConfig ? { pointsConfig } : {}),
   };
 }
 
@@ -903,42 +1083,196 @@ export function formatVnNumber(value: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0+$/, '').replace(/\.$/, '').replace('.', ',');
 }
 
+const DEFAULT_BOOK_SERIES_KNTT = 'CT GDPT 2018 — SGK Kết nối tri thức với cuộc sống';
+
+function allocateMarginals(
+  unitTotals: number[],
+  levelTotals: MatrixCognitiveCounts
+): MatrixCognitiveCounts[] {
+  const n = unitTotals.length;
+  const result: MatrixCognitiveCounts[] = Array.from({ length: n }, () => ({
+    biet: 0,
+    hieu: 0,
+    vandung: 0,
+    vandungCao: 0,
+  }));
+  if (n === 0) return result;
+
+  const remCap = unitTotals.map((v) => Math.max(0, Math.round(v)));
+  let remTotal = remCap.reduce((a, b) => a + b, 0);
+  if (remTotal <= 0) return result;
+
+  const keys: MatrixCognitiveLevelKey[] = ['biet', 'hieu', 'vandung', 'vandungCao'];
+  for (const key of keys) {
+    const need = Math.max(0, Math.min(remTotal, Math.round(levelTotals[key] || 0)));
+    if (need <= 0) continue;
+
+    const quotas = remCap.map((cap, idx) => {
+      const exact = remTotal > 0 ? (cap * need) / remTotal : 0;
+      const floored = Math.min(cap, Math.floor(exact));
+      return { idx, floored, rem: exact - floored, cap };
+    });
+
+    let allocated = 0;
+    for (const q of quotas) {
+      result[q.idx][key] = q.floored;
+      remCap[q.idx] -= q.floored;
+      allocated += q.floored;
+    }
+
+    let left = need - allocated;
+    const preferLater = key === 'vandungCao';
+    quotas.sort((a, b) => {
+      if (Math.abs(b.rem - a.rem) > 1e-6) return b.rem - a.rem;
+      return preferLater ? b.idx - a.idx : a.idx - b.idx;
+    });
+
+    while (left > 0) {
+      let progressed = false;
+      for (const q of quotas) {
+        if (left <= 0) break;
+        if (remCap[q.idx] > 0) {
+          result[q.idx][key] += 1;
+          remCap[q.idx] -= 1;
+          left -= 1;
+          progressed = true;
+        }
+      }
+      if (!progressed) break;
+    }
+
+    remTotal = remCap.reduce((a, b) => a + b, 0);
+  }
+
+  return result;
+}
+
+function distributeTotalsAcrossUnits(
+  unitCount: number,
+  totals: MatrixCognitiveCounts,
+  preferLater = false
+): MatrixCognitiveCounts[] {
+  if (unitCount <= 0) return [];
+  const totalItems = totals.biet + totals.hieu + totals.vandung + totals.vandungCao;
+  if (totalItems <= 0) {
+    return Array.from({ length: unitCount }, () => ({
+      biet: 0,
+      hieu: 0,
+      vandung: 0,
+      vandungCao: 0,
+    }));
+  }
+  const unitTotals = Array.from({ length: unitCount }, () => 0);
+  for (let i = 0; i < totalItems; i += 1) {
+    const slot = preferLater ? unitCount - 1 - (i % unitCount) : i % unitCount;
+    unitTotals[slot] += 1;
+  }
+  return allocateMarginals(unitTotals, totals);
+}
+
 export function createStarterMatrix7991Template(params: {
   subject: ExamSubject;
   grade?: number;
   examType?: MatrixExamPeriodType;
   promptText?: string;
   targetRatios?: Partial<MatrixRatioTarget>;
+  enabledFormats?: Partial<Matrix7991EnabledFormats>;
+  pointsConfig?: Partial<Matrix7991PointsConfig>;
+  requestedCounts?: ExtractedMatrixPromptCounts;
+  matchTargetRatios?: boolean;
 }): Matrix7991Document {
   const subject = normalizeExamSubject(params.subject);
   const grade = params.grade && params.grade >= 6 && params.grade <= 12 ? params.grade : 12;
   const examType = params.examType || 'Cuối HK1';
   const profile = getDefaultMatrix7991Profile(subject, examType);
 
+  const enabledFormats: Matrix7991EnabledFormats = {
+    mc:
+      typeof params.enabledFormats?.mc === 'boolean'
+        ? params.enabledFormats.mc
+        : profile.enabledFormats.mc,
+    tf:
+      typeof params.enabledFormats?.tf === 'boolean'
+        ? params.enabledFormats.tf
+        : profile.enabledFormats.tf,
+    sa:
+      typeof params.enabledFormats?.sa === 'boolean'
+        ? params.enabledFormats.sa
+        : profile.enabledFormats.sa,
+    es:
+      typeof params.enabledFormats?.es === 'boolean'
+        ? params.enabledFormats.es
+        : profile.enabledFormats.es,
+  };
+
+  const pointsConfig: Matrix7991PointsConfig = {
+    mcPerItem:
+      params.pointsConfig?.mcPerItem !== undefined
+        ? Math.max(0.05, round2(Number(params.pointsConfig.mcPerItem) || 0.25))
+        : profile.pointsConfig.mcPerItem,
+    tfPerCommand:
+      params.pointsConfig?.tfPerCommand !== undefined
+        ? Math.max(0.05, round2(Number(params.pointsConfig.tfPerCommand) || 0.25))
+        : profile.pointsConfig.tfPerCommand,
+    saPerItem:
+      params.pointsConfig?.saPerItem !== undefined
+        ? Math.max(0.05, round2(Number(params.pointsConfig.saPerItem) || 0.5))
+        : profile.pointsConfig.saPerItem,
+    esTotalTarget:
+      params.pointsConfig?.esTotalTarget !== undefined
+        ? nonNegNum(params.pointsConfig.esTotalTarget)
+        : profile.pointsConfig.esTotalTarget,
+  };
+
   const hasCustomRatios = params.targetRatios !== undefined;
-  const targetRatios: MatrixRatioTarget = hasCustomRatios
+  const rawRatios: MatrixRatioTarget = hasCustomRatios
     ? {
-        biet: nonNegInt(params.targetRatios?.biet) || 40,
-        hieu: nonNegInt(params.targetRatios?.hieu) || 30,
-        vandung: nonNegInt(params.targetRatios?.vandung),
-        vandungCao: nonNegInt(params.targetRatios?.vandungCao),
+        biet:
+          params.targetRatios?.biet !== undefined ? nonNegInt(params.targetRatios.biet) : 40,
+        hieu:
+          params.targetRatios?.hieu !== undefined ? nonNegInt(params.targetRatios.hieu) : 30,
+        vandung:
+          params.targetRatios?.vandung !== undefined
+            ? nonNegInt(params.targetRatios.vandung)
+            : 20,
+        vandungCao:
+          params.targetRatios?.vandungCao !== undefined
+            ? nonNegInt(params.targetRatios.vandungCao)
+            : 10,
       }
     : { biet: 40, hieu: 30, vandung: 20, vandungCao: 10 };
+  const ratioSum = rawRatios.biet + rawRatios.hieu + rawRatios.vandung + rawRatios.vandungCao;
+  const targetRatios: MatrixRatioTarget =
+    ratioSum > 0 ? rawRatios : { biet: 40, hieu: 30, vandung: 20, vandungCao: 10 };
   const includeVdc = targetRatios.vandungCao > 0;
   const zeroRow = { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 };
+
+  const knttChapters = getKnttCurriculumChapters({
+    subject,
+    grade,
+    examType,
+    promptText: params.promptText,
+  });
 
   let chapters: Matrix7991Chapter[];
 
   if (subject === 'Ngữ văn') {
+    const knttThemeHint = knttChapters
+      .slice(0, 2)
+      .map((c) => c.chapterName)
+      .filter(Boolean)
+      .join(' · ');
     chapters = [
       {
         id: 'ch-1',
         orderNumber: 1,
-        chapterName: 'I. ĐỌC HIỂU (Ngữ liệu ngoài SGK)',
+        chapterName: 'I. ĐỌC HIỂU (Ngữ liệu ngoài SGK — chuẩn KNTT)',
         units: [
           {
             id: 'u-1-1',
-            unitName: 'Đọc hiểu văn bản văn học / văn bản nghị luận',
+            unitName: knttThemeHint
+              ? `Đọc hiểu văn bản theo thể loại lớp ${grade} (${knttThemeHint})`
+              : 'Đọc hiểu văn bản văn học / văn bản nghị luận',
             mc: { ...zeroRow },
             tf: { ...zeroRow },
             sa: { ...zeroRow },
@@ -1017,15 +1351,21 @@ export function createStarterMatrix7991Template(params: {
     ];
   } else if (subject === 'Tiếng Anh') {
     const isMock = examType === 'Ôn tập / Thi thử';
+    const unitScope = knttChapters
+      .flatMap((c) => c.units.map((x) => x.unitName))
+      .slice(0, 4)
+      .join('; ');
     chapters = [
       {
         id: 'ch-1',
         orderNumber: 1,
-        chapterName: '1. Kiến thức ngôn ngữ (Ngữ âm - Từ vựng - Ngữ pháp)',
+        chapterName: `1. Kiến thức ngôn ngữ (Global Success ${grade} — KNTT)`,
         units: [
           {
             id: 'u-1-1',
-            unitName: 'Phát âm, Trọng âm & Ngữ pháp - Từ vựng theo chủ điểm',
+            unitName: unitScope
+              ? `Ngữ âm, Từ vựng & Ngữ pháp (${unitScope})`
+              : 'Phát âm, Trọng âm & Ngữ pháp - Từ vựng theo chủ điểm',
             mc: isMock
               ? { biet: 10, hieu: 4, vandung: 0, vandungCao: 0 }
               : { biet: 8, hieu: 4, vandung: 0, vandungCao: 0 },
@@ -1114,196 +1454,180 @@ export function createStarterMatrix7991Template(params: {
             },
           ]),
     ];
-  } else if (
-    subject === 'Lịch sử' ||
-    subject === 'GDKT & PL' ||
-    (subject === 'Tin học' && examType === 'Ôn tập / Thi thử')
-  ) {
-    const isMock = examType === 'Ôn tập / Thi thử';
-    chapters = [
-      {
-        id: 'ch-1',
-        orderNumber: 1,
-        chapterName: `Chủ đề 1. Kiến thức nền tảng trọng tâm (${subject} ${grade})`,
-        units: [
-          {
-            id: 'u-1-1',
-            unitName: 'Đơn vị kiến thức trọng tâm 1 theo chương trình GDPT 2018',
-            mc: isMock
-              ? { biet: 8, hieu: 4, vandung: 0, vandungCao: 0 }
-              : { biet: 6, hieu: 2, vandung: 0, vandungCao: 0 },
-            tf: isMock
-              ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
-              : { biet: 1, hieu: 2, vandung: 1, vandungCao: 0 },
-            sa: { ...zeroRow },
-            es: isMock ? { ...zeroRow } : { biet: 0, hieu: 0, vandung: 1, vandungCao: 0 },
-            esPoints: isMock ? undefined : { biet: 0, hieu: 0, vandung: 1.0, vandungCao: 0 },
-            spec: {
-              bietYccd: 'Nhận biết chính xác khái niệm, sự kiện, văn kiện / quy định cơ bản.',
-              hieuYccd: 'Giải thích được nguyên nhân, ý nghĩa hoặc bản chất từ đoạn tư liệu / tình huống.',
-              vandungYccd: 'Đánh giá, rút ra bài học hoặc giải quyết tình huống thực tiễn gắn với đời sống.',
-              vandungCaoYccd: '',
-              bietQuestionCodes: '',
-              hieuQuestionCodes: '',
-              vandungQuestionCodes: '',
-              vandungCaoQuestionCodes: '',
-              competencyCodes: SUBJECT_COMPETENCY_CODES[subject].map((c) => c.code).slice(0, 2).join(', '),
-            },
-          },
-        ],
-      },
-      {
-        id: 'ch-2',
-        orderNumber: 2,
-        chapterName: `Chủ đề 2. Chuyên đề tổng hợp & Vận dụng thực tiễn (${subject} ${grade})`,
-        units: [
-          {
-            id: 'u-2-1',
-            unitName: 'Phân tích tư liệu / Xử lý tình huống liên hệ thực tiễn',
-            mc: isMock
-              ? { biet: 8, hieu: 4, vandung: 0, vandungCao: 0 }
-              : { biet: 5, hieu: 3, vandung: 0, vandungCao: 0 },
-            tf: isMock
-              ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
-              : { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 },
-            sa: { ...zeroRow },
-            es: isMock
-              ? { ...zeroRow }
-              : includeVdc
-              ? { biet: 0, hieu: 0, vandung: 1, vandungCao: 1 }
-              : { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 },
-            esPoints: isMock
-              ? undefined
-              : includeVdc
-              ? { biet: 0, hieu: 0, vandung: 1.0, vandungCao: 1.0 }
-              : { biet: 0, hieu: 0, vandung: 2.0, vandungCao: 0 },
-            spec: {
-              bietYccd: 'Nêu được các mốc sự kiện, nguyên tắc hoặc quyền và nghĩa vụ cơ bản.',
-              hieuYccd: 'So sánh, đối chiếu nhận định Đúng/Sai từ đoạn trích tư liệu hoặc tình huống.',
-              vandungYccd: 'Vận dụng kiến thức phân tích, giải quyết vấn đề thực tiễn.',
-              vandungCaoYccd: includeVdc
-                ? 'Đánh giá phản biện đa chiều các vấn đề thời sự/lịch sử và đề xuất giải pháp thực tiễn sáng tạo.'
-                : '',
-              bietQuestionCodes: '',
-              hieuQuestionCodes: '',
-              vandungQuestionCodes: '',
-              vandungCaoQuestionCodes: '',
-              competencyCodes: SUBJECT_COMPETENCY_CODES[subject].map((c) => c.code).join(', '),
-            },
-          },
-        ],
-      },
-    ];
   } else {
-    // Nhóm Toán, KHTN (Vật lý, Hóa học, Sinh học), Tin học, Địa lý
     const isMock = examType === 'Ôn tập / Thi thử';
-    chapters = [
-      {
-        id: 'ch-1',
-        orderNumber: 1,
-        chapterName: `Chương 1. Kiến thức cốt lõi phần 1 (${subject} ${grade})`,
-        units: [
-          {
-            id: 'u-1-1',
-            unitName: `Đơn vị kiến thức 1.1 (${examType})`,
-            mc: isMock
-              ? subject === 'Toán học'
-                ? { biet: 5, hieu: 2, vandung: 0, vandungCao: 0 }
-                : { biet: 6, hieu: 3, vandung: 0, vandungCao: 0 }
-              : { biet: 5, hieu: 2, vandung: 0, vandungCao: 0 },
-            tf: isMock
-              ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
-              : { biet: 1, hieu: 2, vandung: 1, vandungCao: 0 },
-            sa: isMock
-              ? { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 }
-              : { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 },
-            es: isMock ? { ...zeroRow } : { biet: 0, hieu: 0, vandung: 1, vandungCao: 0 },
-            esPoints: isMock ? undefined : { biet: 0, hieu: 0, vandung: 1.0, vandungCao: 0 },
-            spec: {
-              bietYccd: `Nhận biết được khái niệm, định nghĩa, công thức cơ bản thuộc phần 1 (${subject} ${grade}).`,
-              hieuYccd: 'Giải thích, biến đổi và tính toán trực tiếp các đại lượng từ dữ kiện cho trước.',
-              vandungYccd: 'Vận dụng giải quyết bài toán tổng hợp thuộc phần 1.',
-              vandungCaoYccd: '',
-              bietQuestionCodes: '',
-              hieuQuestionCodes: '',
-              vandungQuestionCodes: '',
-              vandungCaoQuestionCodes: '',
-              competencyCodes: SUBJECT_COMPETENCY_CODES[subject].map((c) => c.code).slice(0, 2).join(', '),
+    const isSocialOrTech =
+      subject === 'Lịch sử' || subject === 'GDKT & PL' || subject === 'Công nghệ';
+
+    const mcPool: MatrixCognitiveCounts = enabledFormats.mc
+      ? isSocialOrTech || (subject === 'Tin học' && isMock)
+        ? isMock
+          ? { biet: 16, hieu: 8, vandung: 0, vandungCao: 0 }
+          : { biet: 11, hieu: 5, vandung: 0, vandungCao: 0 }
+        : isMock
+        ? subject === 'Toán học'
+          ? { biet: 8, hieu: 4, vandung: 0, vandungCao: 0 }
+          : { biet: 12, hieu: 6, vandung: 0, vandungCao: 0 }
+        : { biet: 8, hieu: 4, vandung: 0, vandungCao: 0 }
+      : { ...zeroRow };
+
+    const tfQuestionsTotal = enabledFormats.tf
+      ? isMock
+        ? 4
+        : isSocialOrTech
+        ? 3
+        : 2
+      : 0;
+
+    const saPool: MatrixCognitiveCounts = enabledFormats.sa
+      ? isMock
+        ? includeVdc
+          ? { biet: 0, hieu: 0, vandung: 4, vandungCao: 2 }
+          : { biet: 0, hieu: 0, vandung: 6, vandungCao: 0 }
+        : includeVdc
+        ? { biet: 0, hieu: 0, vandung: 3, vandungCao: 1 }
+        : { biet: 0, hieu: 0, vandung: 4, vandungCao: 0 }
+      : { ...zeroRow };
+
+    const esPool: MatrixCognitiveCounts = enabledFormats.es
+      ? includeVdc
+        ? { biet: 0, hieu: 0, vandung: 2, vandungCao: 1 }
+        : { biet: 0, hieu: 0, vandung: 3, vandungCao: 0 }
+      : { ...zeroRow };
+
+    const activeChapters =
+      knttChapters.length > 0
+        ? knttChapters.slice(0, 6)
+        : [
+            {
+              chapterName: `Chủ đề 1. Kiến thức cốt lõi phần 1 (${subject} ${grade} — KNTT)`,
+              semester: 1 as const,
+              units: [
+                {
+                  unitName: `Đơn vị kiến thức trọng tâm 1 (${examType})`,
+                  bietYccd: `Nhận biết khái niệm, định nghĩa, tính chất cơ bản (${subject} ${grade}).`,
+                  hieuYccd: 'Giải thích, biến đổi và tính toán trực tiếp từ dữ kiện cho trước.',
+                  vandungYccd: 'Vận dụng giải quyết bài toán tổng hợp gắn với thực tiễn.',
+                  vandungCaoYccd: '',
+                },
+              ],
             },
-          },
-        ],
-      },
-      {
-        id: 'ch-2',
-        orderNumber: 2,
-        chapterName: `Chương 2. Kiến thức cốt lõi phần 2 (${subject} ${grade})`,
-        units: [
-          {
-            id: 'u-2-1',
-            unitName: `Đơn vị kiến thức 2.1 (${examType})`,
-            mc: isMock
-              ? subject === 'Toán học'
-                ? { biet: 3, hieu: 2, vandung: 0, vandungCao: 0 }
-                : { biet: 6, hieu: 3, vandung: 0, vandungCao: 0 }
-              : { biet: 3, hieu: 2, vandung: 0, vandungCao: 0 },
-            tf: isMock
-              ? { biet: 2, hieu: 4, vandung: 2, vandungCao: 0 }
-              : { biet: 1, hieu: 2, vandung: 1, vandungCao: 0 },
-            sa: isMock
-              ? includeVdc
-                ? { biet: 0, hieu: 0, vandung: 2, vandungCao: 2 }
-                : { biet: 0, hieu: 0, vandung: 4, vandungCao: 0 }
-              : includeVdc
-              ? { biet: 0, hieu: 0, vandung: 1, vandungCao: 1 }
-              : { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 },
-            es: isMock
-              ? { ...zeroRow }
-              : includeVdc
-              ? { biet: 0, hieu: 0, vandung: 1, vandungCao: 1 }
-              : { biet: 0, hieu: 0, vandung: 2, vandungCao: 0 },
-            esPoints: isMock
-              ? undefined
-              : includeVdc
-              ? { biet: 0, hieu: 0, vandung: 1.0, vandungCao: 1.0 }
-              : { biet: 0, hieu: 0, vandung: 2.0, vandungCao: 0 },
-            spec: {
-              bietYccd: `Nhận dạng đúng biểu thức, quy luật hoặc tính chất đặc trưng phần 2 (${subject} ${grade}).`,
-              hieuYccd: 'Đánh giá đúng/sai các nhận định từ bảng số liệu, đồ thị hoặc mô tả bài toán.',
-              vandungYccd: 'Mô hình hóa và giải bài toán thực tiễn / liên chương 2 bước.',
-              vandungCaoYccd: includeVdc
-                ? 'Bài toán phân hóa cao: tối ưu hóa thực tế, biện luận tham số hoặc tổng hợp kiến thức đa chuyên đề.'
-                : '',
-              bietQuestionCodes: '',
-              hieuQuestionCodes: '',
-              vandungQuestionCodes: '',
-              vandungCaoQuestionCodes: '',
-              competencyCodes: SUBJECT_COMPETENCY_CODES[subject].map((c) => c.code).join(', '),
+            {
+              chapterName: `Chủ đề 2. Kiến thức cốt lõi phần 2 (${subject} ${grade} — KNTT)`,
+              semester: 1 as const,
+              units: [
+                {
+                  unitName: `Đơn vị kiến thức trọng tâm 2 (${examType})`,
+                  bietYccd: `Nhận dạng quy luật, công thức đặc trưng (${subject} ${grade}).`,
+                  hieuYccd: 'Phân tích nhận định Đúng/Sai từ dữ liệu, đồ thị hoặc mô tả tình huống.',
+                  vandungYccd: 'Mô hình hóa và giải quyết vấn đề thực tiễn nhiều bước.',
+                  vandungCaoYccd: includeVdc
+                    ? 'Bài toán phân hóa cao: tối ưu hóa thực tế hoặc tổng hợp đa chuyên đề.'
+                    : '',
+                },
+              ],
             },
-          },
-        ],
-      },
-    ];
+          ];
+
+    const flatUnits = activeChapters.flatMap((ch, chIdx) =>
+      (ch.units.length > 0
+        ? ch.units.slice(0, activeChapters.length >= 4 ? 1 : 2)
+        : []
+      ).map((u, uIdx) => ({ chIdx, chName: ch.chapterName, u, uIdx }))
+    );
+    const totalU = Math.max(1, flatUnits.length);
+
+    const mcByUnit = distributeTotalsAcrossUnits(totalU, mcPool, false);
+    const saByUnit = distributeTotalsAcrossUnits(totalU, saPool, true);
+    const esByUnit = distributeTotalsAcrossUnits(totalU, esPool, true);
+
+    const tfByUnit: MatrixCognitiveCounts[] = Array.from({ length: totalU }, () => ({
+      ...zeroRow,
+    }));
+    for (let q = 0; q < tfQuestionsTotal; q += 1) {
+      const targetUnitIdx =
+        tfQuestionsTotal <= totalU
+          ? Math.min(totalU - 1, Math.floor((q * totalU) / tfQuestionsTotal))
+          : q % totalU;
+      tfByUnit[targetUnitIdx].biet += 1;
+      tfByUnit[targetUnitIdx].hieu += 2;
+      tfByUnit[targetUnitIdx].vandung += 1;
+    }
+
+    const defaultComp = SUBJECT_COMPETENCY_CODES[subject].map((c) => c.code);
+    const chapterMap = new Map<number, Matrix7991Chapter>();
+
+    flatUnits.forEach((item, flatIdx) => {
+      let chObj = chapterMap.get(item.chIdx);
+      if (!chObj) {
+        chObj = {
+          id: `ch-${chapterMap.size + 1}`,
+          orderNumber: chapterMap.size + 1,
+          chapterName: item.chName,
+          units: [],
+        };
+        chapterMap.set(item.chIdx, chObj);
+      }
+
+      const unitNumber = chObj.units.length + 1;
+      chObj.units.push({
+        id: `u-${chObj.orderNumber}-${unitNumber}`,
+        unitName: item.u.unitName,
+        mc: mcByUnit[flatIdx] || { ...zeroRow },
+        tf: tfByUnit[flatIdx] || { ...zeroRow },
+        sa: saByUnit[flatIdx] || { ...zeroRow },
+        es: esByUnit[flatIdx] || { ...zeroRow },
+        spec: {
+          bietYccd: item.u.bietYccd,
+          hieuYccd: item.u.hieuYccd,
+          vandungYccd: item.u.vandungYccd,
+          vandungCaoYccd: includeVdc ? item.u.vandungCaoYccd || '' : '',
+          bietQuestionCodes: '',
+          hieuQuestionCodes: '',
+          vandungQuestionCodes: '',
+          vandungCaoQuestionCodes: '',
+          competencyCodes:
+            item.u.competencyCodes || defaultComp.slice(0, 2).join(', '),
+        },
+      });
+    });
+
+    chapters = Array.from(chapterMap.values());
   }
 
-  const doc: Matrix7991Document = {
+  let doc: Matrix7991Document = {
     title: `Khung ma trận & Bản đặc tả ${examType} môn ${subject} ${grade}`,
     subject,
     grade,
     examType,
     durationMinutes: profile.defaultDurationMinutes,
-    bookSeries: 'Chương trình GDPT 2018 (Bộ SGK thống nhất 2026)',
+    bookSeries: DEFAULT_BOOK_SERIES_KNTT,
     promptText:
       params.promptText ||
-      `Làm cho tôi khung ma trận và bản đặc tả đề kiểm tra ${examType} môn ${subject} lớp ${grade}${
-        includeVdc ? ' (4 mức: Biết 40% - Hiểu 30% - Vận dụng 20% - Vận dụng cao 10%)' : ' theo Công văn 7991/BGDĐT-GDTrH'
-      }.`,
+      `Làm cho tôi khung ma trận và bản đặc tả đề kiểm tra ${examType} môn ${subject} lớp ${grade} bộ Kết nối tri thức (${
+        includeVdc
+          ? `tỉ lệ Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}% - Vận dụng cao ${targetRatios.vandungCao}%`
+          : 'theo Công văn 7991/BGDĐT-GDTrH'
+      }).`,
     targetRatios,
-    enabledFormats: profile.enabledFormats,
-    pointsConfig: profile.pointsConfig,
+    enabledFormats,
+    pointsConfig,
     chapters,
-    notes:
-      'Ghi chú theo CV 7991/BGDĐT-GDTrH: Thí sinh trả lời đúng 1 ý trong câu Đúng-Sai được 0,1 điểm; 2 ý được 0,25 điểm; 3 ý được 0,50 điểm; 4 ý được 1,00 điểm (mỗi câu Đúng-Sai gồm 4 lệnh hỏi, quy đổi ma trận 0,25đ/lệnh).',
+    notes: includeVdc
+      ? `Chuẩn CT GDPT 2018 (SGK Kết nối tri thức) · Tỉ lệ mục tiêu Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}% - Vận dụng cao ${targetRatios.vandungCao}% · Ghi chú CV 7991: Đúng-Sai 4 ý (1 ý 0,1đ; 2 ý 0,25đ; 3 ý 0,50đ; 4 ý 1,00đ).`
+      : 'Ghi chú theo CV 7991/BGDĐT-GDTrH: Thí sinh trả lời đúng 1 ý trong câu Đúng-Sai được 0,1 điểm; 2 ý được 0,25 điểm; 3 ý được 0,50 điểm; 4 ý được 1,00 điểm (mỗi câu Đúng-Sai gồm 4 lệnh hỏi, quy đổi ma trận 0,25đ/lệnh).',
   };
+
+  if (
+    params.requestedCounts &&
+    Object.values(params.requestedCounts).some((v) => typeof v === 'number' && !Number.isNaN(v))
+  ) {
+    doc = reconcileMatrixRequestedCounts(doc, params.requestedCounts, enabledFormats, pointsConfig);
+  }
+
+  if (params.matchTargetRatios) {
+    doc = rebalanceMatrixToTargetRatios(doc, targetRatios);
+  }
 
   return syncMatrix7991QuestionCodes(doc);
 }
@@ -1431,7 +1755,7 @@ export function normalizeMatrix7991Document(raw: Partial<Matrix7991Document>): M
     bookSeries:
       typeof raw.bookSeries === 'string' && raw.bookSeries.trim()
         ? raw.bookSeries.trim()
-        : 'Chương trình GDPT 2018 (Bộ SGK thống nhất 2026)',
+        : DEFAULT_BOOK_SERIES_KNTT,
     promptText: typeof raw.promptText === 'string' ? raw.promptText : '',
     targetRatios,
     enabledFormats,
@@ -1441,12 +1765,638 @@ export function normalizeMatrix7991Document(raw: Partial<Matrix7991Document>): M
       typeof raw.notes === 'string' && raw.notes.trim()
         ? raw.notes.trim()
         : targetRatios.vandungCao > 0
-        ? 'Ma trận 4 mức độ nhận thức (Biết – Hiểu – Vận dụng – Vận dụng cao) kết hợp cấu trúc dạng thức CV 7991/BGDĐT-GDTrH.'
+        ? 'Ma trận 4 mức độ nhận thức (Biết – Hiểu – Vận dụng – Vận dụng cao) · CT GDPT 2018 (SGK Kết nối tri thức).'
         : 'Theo Công văn số 7991/BGDĐT-GDTrH ngày 17/12/2024: Tỉ lệ nhận thức Biết - Hiểu - Vận dụng.',
     ...(raw.modelUsed ? { modelUsed: raw.modelUsed } : {}),
     ...(raw.createdAt ? { createdAt: raw.createdAt } : {}),
     ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
   };
+
+  return syncMatrix7991QuestionCodes(doc);
+}
+
+function sumCognitive4(c: MatrixCognitiveCounts): number {
+  return (
+    Math.max(0, Math.round(c.biet || 0)) +
+    Math.max(0, Math.round(c.hieu || 0)) +
+    Math.max(0, Math.round(c.vandung || 0)) +
+    Math.max(0, Math.round(c.vandungCao || 0))
+  );
+}
+
+/**
+ * Cân chỉnh lại số câu từng dạng thức (TN, ĐS, TLN, TL) trong Ma trận để khớp 100%
+ * yêu cầu cụ thể do giáo viên mô tả hoặc thiết lập trên thanh công cụ.
+ */
+export function reconcileMatrixRequestedCounts(
+  rawDoc: Matrix7991Document,
+  requestedCounts: ExtractedMatrixPromptCounts,
+  overrideEnabledFormats?: Partial<Matrix7991EnabledFormats>,
+  overridePointsConfig?: Partial<Matrix7991PointsConfig>
+): Matrix7991Document {
+  const doc: Matrix7991Document = {
+    ...rawDoc,
+    enabledFormats: {
+      mc:
+        typeof overrideEnabledFormats?.mc === 'boolean'
+          ? overrideEnabledFormats.mc
+          : rawDoc.enabledFormats.mc,
+      tf:
+        typeof overrideEnabledFormats?.tf === 'boolean'
+          ? overrideEnabledFormats.tf
+          : rawDoc.enabledFormats.tf,
+      sa:
+        typeof overrideEnabledFormats?.sa === 'boolean'
+          ? overrideEnabledFormats.sa
+          : rawDoc.enabledFormats.sa,
+      es:
+        typeof overrideEnabledFormats?.es === 'boolean'
+          ? overrideEnabledFormats.es
+          : rawDoc.enabledFormats.es,
+    },
+    pointsConfig: {
+      mcPerItem:
+        overridePointsConfig?.mcPerItem ?? rawDoc.pointsConfig.mcPerItem,
+      tfPerCommand:
+        overridePointsConfig?.tfPerCommand ?? rawDoc.pointsConfig.tfPerCommand,
+      saPerItem:
+        overridePointsConfig?.saPerItem ?? rawDoc.pointsConfig.saPerItem,
+      esTotalTarget:
+        overridePointsConfig?.esTotalTarget ?? rawDoc.pointsConfig.esTotalTarget,
+    },
+    chapters: rawDoc.chapters.map((ch) => ({
+      ...ch,
+      units: ch.units.map((u) => ({
+        ...u,
+        mc: { ...u.mc },
+        tf: { ...u.tf },
+        sa: { ...u.sa },
+        es: { ...u.es },
+        ...(u.esPoints ? { esPoints: { ...u.esPoints } } : {}),
+        spec: { ...u.spec },
+      })),
+    })),
+  };
+
+  if (requestedCounts.mc !== undefined) {
+    doc.enabledFormats.mc = Math.max(0, Math.round(requestedCounts.mc)) > 0;
+  }
+  if (requestedCounts.tf !== undefined) {
+    doc.enabledFormats.tf = Math.max(0, Math.round(requestedCounts.tf)) > 0;
+  }
+  if (requestedCounts.sa !== undefined) {
+    doc.enabledFormats.sa = Math.max(0, Math.round(requestedCounts.sa)) > 0;
+  }
+  if (requestedCounts.es !== undefined) {
+    doc.enabledFormats.es = Math.max(0, Math.round(requestedCounts.es)) > 0;
+  }
+
+  const units = doc.chapters.flatMap((ch) => ch.units);
+  if (units.length === 0) return syncMatrix7991QuestionCodes(doc);
+
+  const includeVdc = doc.targetRatios.vandungCao > 0;
+  const zeroRow = (): MatrixCognitiveCounts => ({
+    biet: 0,
+    hieu: 0,
+    vandung: 0,
+    vandungCao: 0,
+  });
+
+  if (!doc.enabledFormats.mc) units.forEach((u) => (u.mc = zeroRow()));
+  if (!doc.enabledFormats.tf) units.forEach((u) => (u.tf = zeroRow()));
+  if (!doc.enabledFormats.sa) units.forEach((u) => (u.sa = zeroRow()));
+  if (!doc.enabledFormats.es) {
+    units.forEach((u) => {
+      u.es = zeroRow();
+      delete u.esPoints;
+    });
+  }
+
+  const adjustSimpleFormat = (
+    fmt: 'mc' | 'sa' | 'es',
+    targetTotal: number
+  ) => {
+    const cleanTarget = Math.max(0, Math.round(targetTotal));
+    let current = units.reduce((sum, u) => sum + sumCognitive4(u[fmt]), 0);
+    if (current === cleanTarget) return;
+
+    if (fmt === 'es' && doc.subject !== 'Ngữ văn') {
+      units.forEach((u) => delete u.esPoints);
+    }
+
+    if (current > cleanTarget) {
+      const shrinkOrder: MatrixCognitiveLevelKey[] =
+        fmt === 'mc'
+          ? ['vandungCao', 'vandung', 'hieu', 'biet']
+          : ['vandungCao', 'biet', 'hieu', 'vandung'];
+      while (current > cleanTarget) {
+        let bestIdx = -1;
+        let maxCnt = 0;
+        for (let i = units.length - 1; i >= 0; i -= 1) {
+          const c = sumCognitive4(units[i][fmt]);
+          if (c > maxCnt) {
+            maxCnt = c;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx < 0 || maxCnt <= 0) break;
+        const row = units[bestIdx][fmt];
+        let decremented = false;
+        for (const lv of shrinkOrder) {
+          if (row[lv] > 0) {
+            row[lv] -= 1;
+            decremented = true;
+            break;
+          }
+        }
+        if (!decremented) break;
+        current -= 1;
+      }
+      return;
+    }
+
+    let idxCursor = 0;
+    while (current < cleanTarget) {
+      const unitIdx =
+        fmt === 'mc'
+          ? idxCursor % units.length
+          : units.length - 1 - (idxCursor % units.length);
+      const row = units[unitIdx][fmt];
+      if (fmt === 'mc') {
+        if (idxCursor % 3 === 2) row.hieu += 1;
+        else row.biet += 1;
+      } else {
+        const currentVdc = units.reduce((s, u) => s + u[fmt].vandungCao, 0);
+        if (includeVdc && current === cleanTarget - 1 && currentVdc === 0 && cleanTarget >= 2) {
+          row.vandungCao += 1;
+        } else {
+          row.vandung += 1;
+        }
+      }
+      idxCursor += 1;
+      current += 1;
+    }
+  };
+
+  if (requestedCounts.mc !== undefined && doc.enabledFormats.mc) {
+    adjustSimpleFormat('mc', requestedCounts.mc);
+  }
+  if (requestedCounts.tf !== undefined && doc.enabledFormats.tf) {
+    const targetCmds = Math.max(0, Math.round(requestedCounts.tf)) * 4;
+    let currentCmds = units.reduce((s, u) => s + sumCognitive4(u.tf), 0);
+    while (currentCmds > targetCmds) {
+      let removedBlock = false;
+      if (currentCmds - targetCmds >= 4) {
+        for (let i = units.length - 1; i >= 0; i -= 1) {
+          const t = units[i].tf;
+          if (t.biet >= 1 && t.hieu >= 2 && t.vandung >= 1) {
+            t.biet -= 1;
+            t.hieu -= 2;
+            t.vandung -= 1;
+            currentCmds -= 4;
+            removedBlock = true;
+            break;
+          }
+        }
+      }
+      if (removedBlock) continue;
+
+      let bestIdx = -1;
+      let maxCnt = 0;
+      for (let i = units.length - 1; i >= 0; i -= 1) {
+        const c = sumCognitive4(units[i].tf);
+        if (c > maxCnt) {
+          maxCnt = c;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx < 0 || maxCnt <= 0) break;
+      const t = units[bestIdx].tf;
+      const order: MatrixCognitiveLevelKey[] = ['vandungCao', 'vandung', 'hieu', 'biet'];
+      for (const lv of order) {
+        if (t[lv] > 0) {
+          t[lv] -= 1;
+          break;
+        }
+      }
+      currentCmds -= 1;
+    }
+
+    while (currentCmds < targetCmds) {
+      let bestIdx = 0;
+      let minCnt = Infinity;
+      for (let i = 0; i < units.length; i += 1) {
+        const c = sumCognitive4(units[i].tf);
+        if (c < minCnt) {
+          minCnt = c;
+          bestIdx = i;
+        }
+      }
+      if (targetCmds - currentCmds >= 4) {
+        units[bestIdx].tf.biet += 1;
+        units[bestIdx].tf.hieu += 2;
+        units[bestIdx].tf.vandung += 1;
+        currentCmds += 4;
+      } else {
+        units[bestIdx].tf.hieu += 1;
+        currentCmds += 1;
+      }
+    }
+  }
+  if (requestedCounts.sa !== undefined && doc.enabledFormats.sa) {
+    adjustSimpleFormat('sa', requestedCounts.sa);
+  }
+  if (requestedCounts.es !== undefined && doc.enabledFormats.es) {
+    adjustSimpleFormat('es', requestedCounts.es);
+  }
+
+  if (!overridePointsConfig) {
+    const curMc = doc.enabledFormats.mc
+      ? units.reduce((s, u) => s + sumCognitive4(u.mc), 0)
+      : 0;
+    const curTfQ = doc.enabledFormats.tf
+      ? Math.round(units.reduce((s, u) => s + sumCognitive4(u.tf), 0) / 4)
+      : 0;
+    const curSa = doc.enabledFormats.sa
+      ? units.reduce((s, u) => s + sumCognitive4(u.sa), 0)
+      : 0;
+    const curEs = doc.enabledFormats.es
+      ? units.reduce((s, u) => s + sumCognitive4(u.es), 0)
+      : 0;
+    const hasRequestedCounts =
+      requestedCounts.mc !== undefined ||
+      requestedCounts.tf !== undefined ||
+      requestedCounts.sa !== undefined ||
+      requestedCounts.es !== undefined;
+    if (hasRequestedCounts) {
+      doc.pointsConfig = inferPointsConfigForRequestedCounts(
+        { mc: curMc, tf: curTfQ, sa: curSa, es: curEs },
+        doc.pointsConfig
+      );
+    }
+  }
+
+  return syncMatrix7991QuestionCodes(doc);
+}
+
+/**
+ * Tự động cân chỉnh lại phân bố mức độ nhận thức (Biết – Hiểu – Vận dụng – Vận dụng cao)
+ * theo thứ tự độ khó tăng dần (TNKQ -> Đúng/Sai -> Trả lời ngắn -> Tự luận)
+ * để tổng số câu và tổng điểm khớp sát nhất với tỷ lệ % giáo viên đã chọn (VD: 40-30-20-10).
+ */
+export function rebalanceMatrixToTargetRatios(
+  rawDoc: Matrix7991Document,
+  overrideRatios?: Partial<MatrixRatioTarget>
+): Matrix7991Document {
+  const ratioDraft: MatrixRatioTarget = {
+    biet:
+      overrideRatios?.biet !== undefined
+        ? nonNegInt(overrideRatios.biet)
+        : nonNegInt(rawDoc.targetRatios?.biet),
+    hieu:
+      overrideRatios?.hieu !== undefined
+        ? nonNegInt(overrideRatios.hieu)
+        : nonNegInt(rawDoc.targetRatios?.hieu),
+    vandung:
+      overrideRatios?.vandung !== undefined
+        ? nonNegInt(overrideRatios.vandung)
+        : nonNegInt(rawDoc.targetRatios?.vandung),
+    vandungCao:
+      overrideRatios?.vandungCao !== undefined
+        ? nonNegInt(overrideRatios.vandungCao)
+        : nonNegInt(rawDoc.targetRatios?.vandungCao),
+  };
+  const ratioSum =
+    ratioDraft.biet + ratioDraft.hieu + ratioDraft.vandung + ratioDraft.vandungCao;
+  if (ratioSum <= 0) return syncMatrix7991QuestionCodes(rawDoc);
+
+  const doc: Matrix7991Document = {
+    ...rawDoc,
+    targetRatios: ratioDraft,
+    chapters: rawDoc.chapters.map((ch) => ({
+      ...ch,
+      units: ch.units.map((u) => ({
+        ...u,
+        mc: { ...u.mc },
+        tf: { ...u.tf },
+        sa: { ...u.sa },
+        es: { ...u.es },
+        ...(u.esPoints ? { esPoints: { ...u.esPoints } } : {}),
+        spec: { ...u.spec },
+      })),
+    })),
+  };
+
+  const units = doc.chapters.flatMap((ch) => ch.units);
+  if (units.length === 0) return syncMatrix7991QuestionCodes(doc);
+
+  const zeroRow = (): MatrixCognitiveCounts => ({
+    biet: 0,
+    hieu: 0,
+    vandung: 0,
+    vandungCao: 0,
+  });
+  if (!doc.enabledFormats.mc) units.forEach((u) => (u.mc = zeroRow()));
+  if (!doc.enabledFormats.tf) units.forEach((u) => (u.tf = zeroRow()));
+  if (!doc.enabledFormats.sa) units.forEach((u) => (u.sa = zeroRow()));
+  if (!doc.enabledFormats.es) {
+    units.forEach((u) => {
+      u.es = zeroRow();
+      delete u.esPoints;
+    });
+  }
+
+  const mcUnitCounts = units.map((u) => (doc.enabledFormats.mc ? sumCognitive4(u.mc) : 0));
+  const tfUnitCounts = units.map((u) => (doc.enabledFormats.tf ? sumCognitive4(u.tf) : 0));
+  const saUnitCounts = units.map((u) => (doc.enabledFormats.sa ? sumCognitive4(u.sa) : 0));
+  const esUnitCounts = units.map((u) => (doc.enabledFormats.es ? sumCognitive4(u.es) : 0));
+
+  const totalMc = mcUnitCounts.reduce((a, b) => a + b, 0);
+  const totalTf = tfUnitCounts.reduce((a, b) => a + b, 0);
+  const totalSa = saUnitCounts.reduce((a, b) => a + b, 0);
+  const totalEs = esUnitCounts.reduce((a, b) => a + b, 0);
+
+  const levelKeys: MatrixCognitiveLevelKey[] = ['biet', 'hieu', 'vandung', 'vandungCao'];
+  const allocateQuarterPoints = (
+    totalQuarterSteps: number,
+    weights: MatrixRatioTarget
+  ): MatrixCognitiveCounts => {
+    const wSum = weights.biet + weights.hieu + weights.vandung + weights.vandungCao || 1;
+    const raw = levelKeys.map((k) => {
+      const exact = (totalQuarterSteps * weights[k]) / wSum;
+      const floored = Math.floor(exact);
+      return { k, floored, rem: exact - floored, active: weights[k] > 0 };
+    });
+    let rem = totalQuarterSteps - raw.reduce((s, r) => s + r.floored, 0);
+    const out: MatrixCognitiveCounts = { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 };
+    raw.forEach((r) => {
+      out[r.k] = r.floored;
+    });
+    raw.sort((a, b) => b.rem - a.rem);
+    for (let i = 0; i < raw.length && rem > 0; i += 1) {
+      if (!raw[i].active) continue;
+      out[raw[i].k] += 1;
+      rem -= 1;
+    }
+    return out;
+  };
+
+  // Trường hợp 100% Tự luận (Ngữ văn / Tự luận riêng): phân bổ điểm 0.25đ trên esPoints giữ nguyên trọng số từng phần
+  if (totalMc === 0 && totalTf === 0 && totalSa === 0 && totalEs > 0) {
+    const currentTotals = computeMatrix7991Totals(doc);
+    const targetEsTotal =
+      currentTotals.grandTotalPoints > 0
+        ? currentTotals.grandTotalPoints
+        : doc.pointsConfig.esTotalTarget > 0
+        ? doc.pointsConfig.esTotalTarget
+        : totalEs;
+    const totalQuarters = Math.max(1, Math.round(targetEsTotal * 4));
+    const qLevels = allocateQuarterPoints(totalQuarters, ratioDraft);
+
+    const existingUnitQuarters = units.map((u, idx) => {
+      if (esUnitCounts[idx] <= 0) return 0;
+      const stat = currentTotals.unitStatsById[u.id]?.unitTotalPoints || 0;
+      return stat > 0 ? Math.max(1, Math.round(stat * 4)) : 0;
+    });
+    const sumUnitQ = existingUnitQuarters.reduce((a, b) => a + b, 0);
+    const unitQuarterBudgets =
+      sumUnitQ === totalQuarters
+        ? existingUnitQuarters
+        : (() => {
+            const totalEsSafe = Math.max(1, totalEs);
+            const rawQ = esUnitCounts.map((c) => {
+              const exact = (c / totalEsSafe) * totalQuarters;
+              return { c, f: Math.floor(exact), rem: exact - Math.floor(exact) };
+            });
+            let leftQ = totalQuarters - rawQ.reduce((s, r) => s + r.f, 0);
+            const res = rawQ.map((r) => r.f);
+            rawQ
+              .map((r, idx) => ({ idx, rem: r.rem, active: r.c > 0 }))
+              .sort((a, b) => b.rem - a.rem)
+              .forEach((x) => {
+                if (leftQ > 0 && x.active) {
+                  res[x.idx] += 1;
+                  leftQ -= 1;
+                }
+              });
+            return res;
+          })();
+
+    const distributedQ = allocateMarginals(unitQuarterBudgets, qLevels);
+    units.forEach((u, idx) => {
+      if (esUnitCounts[idx] <= 0) {
+        delete u.esPoints;
+        return;
+      }
+      const q = distributedQ[idx];
+      u.esPoints = {
+        biet: round2(q.biet * 0.25),
+        hieu: round2(q.hieu * 0.25),
+        vandung: round2(q.vandung * 0.25),
+        vandungCao: round2(q.vandungCao * 0.25),
+      };
+    });
+    return syncMatrix7991QuestionCodes(doc);
+  }
+
+  // Trường hợp tổ hợp Trắc nghiệm / Tự luận
+  units.forEach((u) => delete u.esPoints);
+
+  const mcPer = doc.pointsConfig.mcPerItem > 0 ? doc.pointsConfig.mcPerItem : 0.25;
+  const tfPer = doc.pointsConfig.tfPerCommand > 0 ? doc.pointsConfig.tfPerCommand : 0.25;
+  const saPer = doc.pointsConfig.saPerItem > 0 ? doc.pointsConfig.saPerItem : 0.5;
+  const esTotalPts =
+    totalEs > 0
+      ? doc.pointsConfig.esTotalTarget > 0
+        ? doc.pointsConfig.esTotalTarget
+        : totalEs
+      : 0;
+  const esPer = totalEs > 0 ? esTotalPts / totalEs : 0;
+
+  type FmtKey = 'mc' | 'tf' | 'sa' | 'es';
+  const atoms: Array<{ fmt: FmtKey; w: number }> = [];
+  for (let i = 0; i < totalMc; i += 1) atoms.push({ fmt: 'mc', w: mcPer });
+  for (let i = 0; i < totalTf; i += 1) atoms.push({ fmt: 'tf', w: tfPer });
+  for (let i = 0; i < totalSa; i += 1) atoms.push({ fmt: 'sa', w: saPer });
+  for (let i = 0; i < totalEs; i += 1) atoms.push({ fmt: 'es', w: esPer });
+
+  const M = atoms.length;
+  if (M === 0) return syncMatrix7991QuestionCodes(doc);
+
+  const prefix = new Array<number>(M + 1).fill(0);
+  for (let i = 0; i < M; i += 1) {
+    prefix[i + 1] = prefix[i] + atoms[i].w;
+  }
+  const totalWeight = prefix[M];
+  if (totalWeight <= 0) return syncMatrix7991QuestionCodes(doc);
+
+  const targets = [
+    (totalWeight * ratioDraft.biet) / ratioSum,
+    (totalWeight * ratioDraft.hieu) / ratioSum,
+    (totalWeight * ratioDraft.vandung) / ratioSum,
+    (totalWeight * ratioDraft.vandungCao) / ratioSum,
+  ];
+  const activeCount = targets.filter((t) => t > 0).length;
+
+  let bestScore = Infinity;
+  let bestB1 = 0;
+  let bestB2 = 0;
+  let bestB3 = M;
+
+  for (let b2 = 0; b2 <= M; b2 += 1) {
+    // Tìm b1 tốt nhất trong [0..b2]
+    let localBestLeftScore = Infinity;
+    let localB1 = 0;
+    const b1Start = targets[0] === 0 ? 0 : 0;
+    const b1End = targets[0] === 0 ? 0 : targets[1] === 0 ? b2 : b2;
+    for (let b1 = b1Start; b1 <= b1End; b1 += 1) {
+      if (targets[1] === 0 && b1 !== b2) continue;
+      const act0 = prefix[b1];
+      const act1 = prefix[b2] - prefix[b1];
+      let pen = 0;
+      if (M >= activeCount) {
+        if (targets[0] > 0 && b1 === 0) pen += 0.35;
+        if (targets[1] > 0 && b1 === b2) pen += 0.35;
+      }
+      const s = Math.abs(act0 - targets[0]) + Math.abs(act1 - targets[1]) + pen;
+      if (s < localBestLeftScore) {
+        localBestLeftScore = s;
+        localB1 = b1;
+      }
+    }
+
+    // Tìm b3 tốt nhất trong [b2..M]
+    let localBestRightScore = Infinity;
+    let localB3 = b2;
+    const b3Start = targets[2] === 0 ? b2 : b2;
+    const b3End = targets[3] === 0 ? M : M;
+    for (let b3 = b3Start; b3 <= b3End; b3 += 1) {
+      if (targets[2] === 0 && b3 !== b2) continue;
+      if (targets[3] === 0 && b3 !== M) continue;
+      const act2 = prefix[b3] - prefix[b2];
+      const act3 = prefix[M] - prefix[b3];
+      let pen = 0;
+      if (M >= activeCount) {
+        if (targets[2] > 0 && b3 === b2) pen += 0.35;
+        if (targets[3] > 0 && b3 === M) pen += 0.35;
+      }
+      const s = Math.abs(act2 - targets[2]) + Math.abs(act3 - targets[3]) + pen;
+      if (s < localBestRightScore) {
+        localBestRightScore = s;
+        localB3 = b3;
+      }
+    }
+
+    const totalScore = localBestLeftScore + localBestRightScore;
+    if (totalScore < bestScore) {
+      bestScore = totalScore;
+      bestB1 = localB1;
+      bestB2 = b2;
+      bestB3 = localB3;
+    }
+  }
+
+  const fmtLevelTotals: Record<FmtKey, MatrixCognitiveCounts> = {
+    mc: zeroRow(),
+    tf: zeroRow(),
+    sa: zeroRow(),
+    es: zeroRow(),
+  };
+
+  for (let i = 0; i < M; i += 1) {
+    const lv: MatrixCognitiveLevelKey =
+      i < bestB1
+        ? 'biet'
+        : i < bestB2
+        ? 'hieu'
+        : i < bestB3
+        ? 'vandung'
+        : 'vandungCao';
+    fmtLevelTotals[atoms[i].fmt][lv] += 1;
+  }
+
+  // Nếu phần Tự luận có đơn vị điểm thô (VD 1.0đ hoặc 1.5đ) gây sai số lớn (VD tỷ lệ lẻ 5%), phân rã esPoints bước 0.25đ
+  const actualPtsAfterCut = [
+    prefix[bestB1],
+    prefix[bestB2] - prefix[bestB1],
+    prefix[bestB3] - prefix[bestB2],
+    prefix[M] - prefix[bestB3],
+  ];
+  const rawAbsErr = actualPtsAfterCut.reduce(
+    (s, p, idx) => s + Math.abs(p - targets[idx]),
+    0
+  );
+  let useFineEsSplit = false;
+  let fineEsQuarterLevels: MatrixCognitiveCounts | null = null;
+  if (totalEs > 0 && esTotalPts > 0 && rawAbsErr > 0.35) {
+    const objActPts = [0, 0, 0, 0];
+    for (let i = 0; i < M - totalEs; i += 1) {
+      const lvIdx = i < bestB1 ? 0 : i < bestB2 ? 1 : i < bestB3 ? 2 : 3;
+      objActPts[lvIdx] += atoms[i].w;
+    }
+    const remEsDesired = [
+      Math.max(0, targets[0] - objActPts[0]),
+      Math.max(0, targets[1] - objActPts[1]),
+      Math.max(0, targets[2] - objActPts[2]),
+      Math.max(0, targets[3] - objActPts[3]),
+    ];
+    const esQuarters = Math.max(1, Math.round(esTotalPts * 4));
+    fineEsQuarterLevels = allocateQuarterPoints(esQuarters, {
+      biet: Math.round(remEsDesired[0] * 100),
+      hieu: Math.round(remEsDesired[1] * 100),
+      vandung: Math.round(remEsDesired[2] * 100),
+      vandungCao: Math.round(remEsDesired[3] * 100),
+    });
+    useFineEsSplit = true;
+  }
+
+  const mcUnits = allocateMarginals(mcUnitCounts, fmtLevelTotals.mc);
+  const tfUnits = allocateMarginals(tfUnitCounts, fmtLevelTotals.tf);
+  const saUnits = allocateMarginals(saUnitCounts, fmtLevelTotals.sa);
+  const esUnits = allocateMarginals(esUnitCounts, fmtLevelTotals.es);
+
+  let esUnitQuarters: MatrixCognitiveCounts[] | null = null;
+  if (useFineEsSplit && fineEsQuarterLevels) {
+    const esTotalQ =
+      fineEsQuarterLevels.biet +
+      fineEsQuarterLevels.hieu +
+      fineEsQuarterLevels.vandung +
+      fineEsQuarterLevels.vandungCao;
+    const perUnitQRaw = esUnitCounts.map((c) => {
+      const exact = totalEs > 0 ? (c / totalEs) * esTotalQ : 0;
+      return { c, f: Math.floor(exact), rem: exact - Math.floor(exact) };
+    });
+    let leftQ = esTotalQ - perUnitQRaw.reduce((s, r) => s + r.f, 0);
+    const budgets = perUnitQRaw.map((r) => r.f);
+    perUnitQRaw
+      .map((r, idx) => ({ idx, rem: r.rem, active: r.c > 0 }))
+      .sort((a, b) => b.rem - a.rem)
+      .forEach((x) => {
+        if (leftQ > 0 && x.active) {
+          budgets[x.idx] += 1;
+          leftQ -= 1;
+        }
+      });
+    esUnitQuarters = allocateMarginals(budgets, fineEsQuarterLevels);
+  }
+
+  units.forEach((u, idx) => {
+    u.mc = mcUnits[idx];
+    u.tf = tfUnits[idx];
+    u.sa = saUnits[idx];
+    u.es = esUnits[idx];
+    if (esUnitQuarters && esUnitCounts[idx] > 0) {
+      const q = esUnitQuarters[idx];
+      u.esPoints = {
+        biet: round2(q.biet * 0.25),
+        hieu: round2(q.hieu * 0.25),
+        vandung: round2(q.vandung * 0.25),
+        vandungCao: round2(q.vandungCao * 0.25),
+      };
+    } else {
+      delete u.esPoints;
+    }
+  });
 
   return syncMatrix7991QuestionCodes(doc);
 }

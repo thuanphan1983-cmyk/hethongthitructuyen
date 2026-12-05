@@ -1,9 +1,10 @@
 import { Schema, Type } from '@google/genai';
 import {
-  GEMINI_MATRIX_MODEL_CHAIN,
+  GEMINI_CONVERT_MODEL_CHAIN,
   generateStructuredJsonWithFallback,
   getSubjectExpertPersona,
 } from './gemini';
+import { formatKnttCurriculumPromptReference } from './knttCurriculum';
 import {
   PERIODIC_FORMAT_COGNITIVE_RULES,
   SUBJECT_COMPETENCY_CODES,
@@ -11,7 +12,10 @@ import {
   extractMatrix7991HintsFromPrompt,
   getDefaultMatrix7991Profile,
   normalizeMatrix7991Document,
+  rebalanceMatrixToTargetRatios,
+  reconcileMatrixRequestedCounts,
   syncMatrix7991QuestionCodes,
+  type ExtractedMatrixPromptCounts,
   type Matrix7991Document,
   type Matrix7991EnabledFormats,
   type Matrix7991PointsConfig,
@@ -98,6 +102,8 @@ export interface GenerateMatrix7991Input {
   targetRatios?: Partial<MatrixRatioTarget>;
   enabledFormats?: Partial<Matrix7991EnabledFormats>;
   pointsConfig?: Partial<Matrix7991PointsConfig>;
+  matchTargetRatios?: boolean;
+  requestedCounts?: ExtractedMatrixPromptCounts;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
@@ -414,7 +420,9 @@ export async function generateMatrix7991WithGemini(
     ? normalizeExamSubject(params.subject, params.promptText)
     : hints.subject;
   const grade =
-    params.grade && params.grade >= 6 && params.grade <= 12 ? Math.round(params.grade) : hints.grade;
+    params.grade && params.grade >= 6 && params.grade <= 12
+      ? Math.round(params.grade)
+      : hints.grade;
   const examType = params.examType || hints.examType;
   const profile = getDefaultMatrix7991Profile(subject, examType);
 
@@ -425,88 +433,163 @@ export async function generateMatrix7991WithGemini(
 
   const targetRatios: MatrixRatioTarget = params.targetRatios
     ? {
-        biet: Number(params.targetRatios.biet) || 40,
-        hieu: Number(params.targetRatios.hieu) || 30,
-        vandung: Number(params.targetRatios.vandung) ?? 20,
-        vandungCao: Number(params.targetRatios.vandungCao) || 0,
+        biet:
+          params.targetRatios.biet !== undefined
+            ? Math.max(0, Math.round(Number(params.targetRatios.biet) || 0))
+            : 40,
+        hieu:
+          params.targetRatios.hieu !== undefined
+            ? Math.max(0, Math.round(Number(params.targetRatios.hieu) || 0))
+            : 30,
+        vandung:
+          params.targetRatios.vandung !== undefined
+            ? Math.max(0, Math.round(Number(params.targetRatios.vandung) || 0))
+            : 20,
+        vandungCao:
+          params.targetRatios.vandungCao !== undefined
+            ? Math.max(0, Math.round(Number(params.targetRatios.vandungCao) || 0))
+            : 10,
       }
     : hints.targetRatios;
   const includeVdc = targetRatios.vandungCao > 0;
 
+  const requestedCounts: ExtractedMatrixPromptCounts = {
+    ...(hints.requestedCounts || {}),
+    ...(params.requestedCounts || {}),
+  };
+  const hasRequestedCounts = Object.values(requestedCounts).some(
+    (v) => typeof v === 'number' && !Number.isNaN(v)
+  );
+
+  const baseFormats = params.enabledFormats || hints.enabledFormats || profile.enabledFormats;
   const enabledFormats: Matrix7991EnabledFormats = {
     mc:
-      typeof params.enabledFormats?.mc === 'boolean'
-        ? params.enabledFormats.mc
+      requestedCounts.mc !== undefined
+        ? requestedCounts.mc > 0
+        : typeof baseFormats.mc === 'boolean'
+        ? baseFormats.mc
         : profile.enabledFormats.mc,
     tf:
-      typeof params.enabledFormats?.tf === 'boolean'
-        ? params.enabledFormats.tf
+      requestedCounts.tf !== undefined
+        ? requestedCounts.tf > 0
+        : typeof baseFormats.tf === 'boolean'
+        ? baseFormats.tf
         : profile.enabledFormats.tf,
     sa:
-      typeof params.enabledFormats?.sa === 'boolean'
-        ? params.enabledFormats.sa
+      requestedCounts.sa !== undefined
+        ? requestedCounts.sa > 0
+        : typeof baseFormats.sa === 'boolean'
+        ? baseFormats.sa
         : profile.enabledFormats.sa,
     es:
-      typeof params.enabledFormats?.es === 'boolean'
-        ? params.enabledFormats.es
+      requestedCounts.es !== undefined
+        ? requestedCounts.es > 0
+        : typeof baseFormats.es === 'boolean'
+        ? baseFormats.es
         : profile.enabledFormats.es,
   };
 
+  const basePoints =
+    params.pointsConfig || hints.pointsConfig || profile.pointsConfig;
   const pointsConfig: Matrix7991PointsConfig = {
-    mcPerItem: Number(params.pointsConfig?.mcPerItem) > 0 ? Number(params.pointsConfig?.mcPerItem) : profile.pointsConfig.mcPerItem,
+    mcPerItem:
+      Number(basePoints.mcPerItem) > 0
+        ? Number(basePoints.mcPerItem)
+        : profile.pointsConfig.mcPerItem,
     tfPerCommand:
-      Number(params.pointsConfig?.tfPerCommand) > 0
-        ? Number(params.pointsConfig?.tfPerCommand)
+      Number(basePoints.tfPerCommand) > 0
+        ? Number(basePoints.tfPerCommand)
         : profile.pointsConfig.tfPerCommand,
-    saPerItem: Number(params.pointsConfig?.saPerItem) > 0 ? Number(params.pointsConfig?.saPerItem) : profile.pointsConfig.saPerItem,
+    saPerItem:
+      Number(basePoints.saPerItem) > 0
+        ? Number(basePoints.saPerItem)
+        : profile.pointsConfig.saPerItem,
     esTotalTarget:
-      params.pointsConfig?.esTotalTarget !== undefined
-        ? Number(params.pointsConfig.esTotalTarget)
+      basePoints.esTotalTarget !== undefined
+        ? Number(basePoints.esTotalTarget)
         : profile.pointsConfig.esTotalTarget,
   };
+
+  const isCustomUserRatio =
+    params.targetRatios !== undefined &&
+    !(
+      (targetRatios.biet === 40 &&
+        targetRatios.hieu === 30 &&
+        targetRatios.vandung === 30 &&
+        targetRatios.vandungCao === 0) ||
+      (targetRatios.biet === 40 &&
+        targetRatios.hieu === 30 &&
+        targetRatios.vandung === 20 &&
+        targetRatios.vandungCao === 10)
+    );
+  const shouldRebalanceToRatios =
+    params.matchTargetRatios === true ||
+    (params.matchTargetRatios !== false &&
+      (Boolean(hints.hasExplicitRatiosInPrompt) || isCustomUserRatio));
 
   const nlList = SUBJECT_COMPETENCY_CODES[subject]
     .map((c) => `${c.code} (${c.name})`)
     .join(', ');
 
-  const isPeriodicStandard = subject !== 'Ngữ văn' && durationMinutes >= 35;
+  const isPeriodicStandard =
+    !shouldRebalanceToRatios && subject !== 'Ngữ văn' && durationMinutes >= 35;
 
   const formatConstraintLines: string[] = [];
   if (enabledFormats.mc) {
+    const reqMcNote =
+      requestedCounts.mc !== undefined
+        ? ` — YÊU CẦU BẮT BUỘC ĐÚNG ${requestedCounts.mc} CÂU TN`
+        : '';
     formatConstraintLines.push(
       isPeriodicStandard
-        ? `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu): 100% câu hỏi CHỈ điền vào biet và hieu (ĐẶT vandung=0, vandungCao=0). Với 12 câu: mặc định 8 Biết + 4 Hiểu (tỉ lệ ~2:1).`
-        : `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu): ĐIỀN SỐ CÂU vào biet/hieu/vandung.`
+        ? `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu${reqMcNote}): 100% câu hỏi CHỈ điền vào biet và hieu (ĐẶT vandung=0, vandungCao=0).`
+        : `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu${reqMcNote}): ĐIỀN SỐ CÂU vào các mức phù hợp để góp phần đạt tỉ lệ ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}.`
     );
   } else {
     formatConstraintLines.push('- "mc" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
   }
 
   if (enabledFormats.tf) {
+    const reqTfNote =
+      requestedCounts.tf !== undefined
+        ? ` — YÊU CẦU BẮT BUỘC ĐÚNG ${requestedCounts.tf} CÂU ĐÚNG-SAI = ${requestedCounts.tf * 4} LỆNH HỎI`
+        : '';
     formatConstraintLines.push(
       isPeriodicStandard
-        ? `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh là BỘI SỐ CỦA 4): BẮT BUỘC MỖI CÂU gồm đúng 1 ý Biết + 2 ý Hiểu + 1 ý Vận dụng (đặt vandungCao=0). VD: 2 câu = 2 Biết, 4 Hiểu, 2 Vận dụng (mỗi đơn vị có 1 câu ghi biet=1, hieu=2, vandung=1); 3 câu = 3 Biết, 6 Hiểu, 3 Vận dụng; 4 câu = 4 Biết, 8 Hiểu, 4 Vận dụng.`
-        : `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh phải là BỘI SỐ CỦA 4 — VD 8 lệnh = 2 câu, 12 lệnh = 3 câu, 16 lệnh = 4 câu): ĐIỀN SỐ LỆNH HỎI (SỐ Ý) vào biet/hieu/vandung.`
+        ? `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh là BỘI SỐ CỦA 4${reqTfNote}): BẮT BUỘC MỖI CÂU gồm đúng 1 ý Biết + 2 ý Hiểu + 1 ý Vận dụng (đặt vandungCao=0).`
+        : `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh phải là BỘI SỐ CỦA 4${reqTfNote}): ĐIỀN SỐ LỆNH HỎI (SỐ Ý) vào biet/hieu/vandung/vandungCao sao cho tổng % toàn bài khớp mục tiêu ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}.`
     );
   } else {
     formatConstraintLines.push('- "tf" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
   }
 
   if (enabledFormats.sa) {
+    const reqSaNote =
+      requestedCounts.sa !== undefined
+        ? ` — YÊU CẦU BẮT BUỘC ĐÚNG ${requestedCounts.sa} CÂU TLN`
+        : '';
     formatConstraintLines.push(
       isPeriodicStandard
-        ? `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu): CHỈ điền vào ${includeVdc ? 'vandung và vandungCao (mặc định 4 câu = 3 Vận dụng + 1 Vận dụng cao ở câu cuối)' : 'vandung (tất cả Vận dụng)'}; ĐẶT biet=0, hieu=0.`
-        : `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu): ĐIỀN SỐ CÂU vào biet/hieu/vandung.`
+        ? `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu${reqSaNote}): CHỈ điền vào ${includeVdc ? 'vandung và vandungCao' : 'vandung'}; ĐẶT biet=0, hieu=0.`
+        : `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu${reqSaNote}): ĐIỀN SỐ CÂU vào các mức phù hợp (ưu tiên Hiểu / Vận dụng / Vận dụng cao để khớp đúng tỉ lệ % mục tiêu).`
     );
   } else {
     formatConstraintLines.push('- "sa" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
   }
 
   if (enabledFormats.es) {
+    const reqEsNote =
+      requestedCounts.es !== undefined
+        ? ` — YÊU CẦU BẮT BUỘC ĐÚNG ${requestedCounts.es} CÂU TỰ LUẬN`
+        : '';
+    const targetEsPts =
+      enabledFormats.mc || enabledFormats.tf || enabledFormats.sa
+        ? pointsConfig.esTotalTarget
+        : 10;
     formatConstraintLines.push(
       isPeriodicStandard
-        ? `- "es" (Tự luận, tổng điểm mục tiêu khoảng ${enabledFormats.mc || enabledFormats.tf || enabledFormats.sa ? pointsConfig.esTotalTarget : 10}đ — khuyến nghị 3 câu): CHỈ điền vào ${includeVdc ? 'vandung và vandungCao (mặc định 3 câu = 2 Vận dụng + 1 Vận dụng cao ở cuối đề)' : 'vandung (tất cả Vận dụng)'}; ĐẶT biet=0, hieu=0. Ghi rõ điểm từng mức trong "esPoints" sao cho TỔNG ĐIỂM TOÀN BÀI ĐẠT CHÍNH XÁC 10,00 ĐIỂM!`
-        : `- "es" (Tự luận, tổng điểm tự luận mục tiêu khoảng ${enabledFormats.mc || enabledFormats.tf || enabledFormats.sa ? pointsConfig.esTotalTarget : 10}đ): ĐIỀN SỐ CÂU/Ý Tự luận vào biet/hieu/vandung VÀ ghi rõ điểm từng mức trong "esPoints" ({ "biet": ..., "hieu": ..., "vandung": ... }) sao cho TỔNG ĐIỂM TOÀN BÀI ĐẠT CHÍNH XÁC 10,00 ĐIỂM!`
+        ? `- "es" (Tự luận, tổng điểm mục tiêu ${targetEsPts}đ${reqEsNote}): CHỈ điền vào ${includeVdc ? 'vandung và vandungCao' : 'vandung'}; ĐẶT biet=0, hieu=0. Ghi rõ điểm trong "esPoints" để TỔNG ĐIỂM TOÀN BÀI ĐẠT CHÍNH XÁC 10,00 ĐIỂM!`
+        : `- "es" (Tự luận, tổng điểm mục tiêu ${targetEsPts}đ${reqEsNote}): ĐIỀN ĐÚNG SỐ CÂU vào biet/hieu/vandung/vandungCao và "esPoints" sao cho tổng điểm tự luận đạt ${targetEsPts}đ và tổng điểm toàn bài đạt 10,00đ!`
     );
   } else {
     formatConstraintLines.push('- "es" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
@@ -514,56 +597,71 @@ export async function generateMatrix7991WithGemini(
 
   const subjectSpecificGuidance =
     subject === 'Ngữ văn'
-      ? `ĐẶC THÙ MÔN NGỮ VĂN THEO CV 7991:
+      ? `ĐẶC THÙ MÔN NGỮ VĂN THEO CV 7991 (SGK KẾT NỐI TRI THỨC):
 - BẮT BUỘC chia đúng 2 Chủ đề lớn trong "chapters":
   + Chương 1: "I. ĐỌC HIỂU (Ngữ liệu ngoài SGK)" — thường gồm 4,0 điểm (VD: 4–5 câu Đọc hiểu với các mức Biết, Hiểu, Vận dụng).
-  + Chương 2: "II. VIẾT" — thường gồm 6,0 điểm (gồm Viết đoạn văn NLXH 2,0đ và Viết bài văn NLVH 4,0đ, phân bổ "esPoints" vào các mức Biết / Hiểu / Vận dụng sao cho tổng cả đề đạt Biết ~${targetRatios.biet}%, Hiểu ~${targetRatios.hieu}%, Vận dụng ~${targetRatios.vandung}%!).
+  + Chương 2: "II. VIẾT" — thường gồm 6,0 điểm (gồm Viết đoạn văn NLXH 2,0đ và Viết bài văn NLVH 4,0đ, phân bổ "esPoints" sao cho tổng cả đề đạt Biết ~${targetRatios.biet}%, Hiểu ~${targetRatios.hieu}%, Vận dụng ~${targetRatios.vandung}%${includeVdc ? `, Vận dụng cao ~${targetRatios.vandungCao}%` : ''}).
 - Chỉ dùng cột Tự luận ("es"), các dạng "mc", "tf", "sa" đều bằng 0.`
       : subject === 'Tiếng Anh'
-      ? `ĐẶC THÙ MÔN TIẾNG ANH THEO CV 7991:
-- Tuyệt đối KHÔNG dùng Đúng-Sai 4 ý ("tf") hay Trả lời ngắn ("sa").
-- Chia các Chủ đề / Mạch kỹ năng chuẩn Tiếng Anh GDPT 2018 (VD: 1. Kiến thức ngôn ngữ: Phát âm, Trọng âm, Ngữ pháp & Từ vựng; 2. Đọc hiểu: Đọc điền khuyết Cloze Test & Đọc hiểu đoạn văn; 3. Giao tiếp & Sắp xếp đoạn hội thoại/lá thư; ${enabledFormats.es ? '4. Viết (Writing): Viết lại câu / Viết đoạn văn' : ''}).`
-      : subject === 'Lịch sử' || subject === 'GDKT & PL'
-      ? `ĐẶC THÙ MÔN ${subject.toUpperCase()} THEO CV 7991:
-- Mặc định không sử dụng Trả lời ngắn ("sa" = 0). Dạng Đúng - Sai ("tf") gắn với đoạn trích tư liệu lịch sử hoặc tình huống pháp lý/kinh tế thực tiễn.`
-      : `ĐẶC THÙ MÔN ${subject.toUpperCase()} THEO CV 7991:
-- Chia rõ các Chủ đề / Chương và Đơn vị kiến thức chuẩn Chương trình GDPT 2018 (bộ sách giáo khoa thống nhất năm 2026) đúng lớp ${grade} và đúng kỳ "${examType}".`;
+      ? `ĐẶC THÙ MÔN TIẾNG ANH THEO CV 7991 (GLOBAL SUCCESS — KẾT NỐI TRI THỨC):
+- Tuyệt đối KHÔNG dùng Đúng-Sai 4 ý ("tf") hay Trả lời ngắn ("sa") trừ khi giáo viên yêu cầu rõ.
+- Chia các Chủ đề / Mạch kỹ năng chuẩn Tiếng Anh GDPT 2018 gắn với chủ điểm Units SGK Global Success lớp ${grade} (${enabledFormats.es ? 'bao gồm phần Viết Writing' : '100% TNKQ Nhiều lựa chọn'}).`
+      : subject === 'Lịch sử' || subject === 'GDKT & PL' || subject === 'Công nghệ'
+      ? `ĐẶC THÙ MÔN ${subject.toUpperCase()} THEO CV 7991 (SGK KẾT NỐI TRI THỨC):
+- Chia rõ các Chủ đề / Chương và Bài học đúng sách giáo khoa Kết nối tri thức với cuộc sống lớp ${grade} kỳ "${examType}". Dạng Đúng - Sai ("tf") gắn với đoạn trích tư liệu hoặc tình huống thực tiễn.`
+      : `ĐẶC THÙ MÔN ${subject.toUpperCase()} THEO CV 7991 (SGK KẾT NỐI TRI THỨC):
+- Chia rõ các Chương / Chủ đề và Bài học chuẩn Chương trình GDPT 2018 — Bộ SGK Kết nối tri thức với cuộc sống đúng lớp ${grade} và đúng kỳ "${examType}".`;
 
   const periodicAllocationRuleBlock = isPeriodicStandard
     ? `\nQUY TẮC PHÂN BỔ MỨC ĐỘ NHẬN THỨC CHUẨN THEO TỪNG DẠNG THỨC CÂU HỎI (BẮT BUỘC):\n${PERIODIC_FORMAT_COGNITIVE_RULES}`
-    : '';
+    : `\nMỤC TIÊU TỶ LỆ NHẬN THỨC BẮT BUỘC TOÀN BÀI: Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}% - Vận dụng cao ${targetRatios.vandungCao}% (Tổng = 100%). Hãy sắp xếp độ khó tăng dần hợp lí từ TNKQ -> Đúng/Sai -> Trả lời ngắn -> Tự luận để điểm số thực tế đạt sát tỷ lệ mục tiêu.`;
 
-  const systemInstruction = `Bạn là ${getSubjectExpertPersona(subject, 'matrix')} am hiểu tường tận Công văn số 7991/BGDĐT-GDTrH ngày 17/12/2024 của Bộ GD&ĐT và Chương trình GDPT 2018 (bộ SGK thống nhất từ năm 2026).
+  const knttCurriculumRef = formatKnttCurriculumPromptReference({
+    subject,
+    grade,
+    examType,
+    promptText: params.promptText,
+  });
+
+  const systemInstruction = `Bạn là ${getSubjectExpertPersona(subject, 'matrix')} am hiểu tường tận Công văn số 7991/BGDĐT-GDTrH ngày 17/12/2024 của Bộ GD&ĐT và Chương trình GDPT 2018 — bộ SGK Kết nối tri thức với cuộc sống.
 
 NHIỆM VỤ: Xây dựng đồng thời KHUNG MA TRẬN & BẢN ĐẶC TẢ ĐỀ KIỂM TRA ĐỊNH KÌ cho:
-- Môn học: ${subject} · Khối lớp: ${grade}
+- Môn học: ${subject} · Khối lớp: ${grade} · Bộ sách: CT GDPT 2018 — SGK Kết nối tri thức với cuộc sống
 - Kỳ kiểm tra / Loại đề: ${examType} · Thời gian làm bài: ${durationMinutes} phút
 - Chế độ mức độ nhận thức: ${
     includeVdc
-      ? `4 mức (Biết – Hiểu – Vận dụng – Vận dụng cao, mục tiêu tham khảo ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}; câu Vận dụng cao tập trung ở cuối phần Trả lời ngắn / Tự luận và ghi rõ YCCĐ vào "vandungCaoYccd").`
-      : `3 mức chuẩn CV 7991 (Biết – Hiểu – Vận dụng -> ĐẶT TẤT CẢ vandungCao = 0 và vandungCaoYccd = "").`
+      ? `4 mức (Biết – Hiểu – Vận dụng – Vận dụng cao, tỷ lệ mục tiêu BẮT BUỘC: Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}% - Vận dụng cao ${targetRatios.vandungCao}%; câu Vận dụng cao ghi rõ YCCĐ vào "vandungCaoYccd").`
+      : `3 mức chuẩn CV 7991 (Biết ${targetRatios.biet}% – Hiểu ${targetRatios.hieu}% – Vận dụng ${targetRatios.vandung}% -> ĐẶT TẤT CẢ vandungCao = 0 và vandungCaoYccd = "").`
   }${periodicAllocationRuleBlock}
 - Mã năng lực đặc thù môn ${subject} hợp lệ để điền vào Bản đặc tả: ${nlList}.
 
+${knttCurriculumRef ? `${knttCurriculumRef}\n` : ''}
 RÀNG BUỘC CẤU TRÚC DẠNG THỨC & TỔNG ĐIỂM 10,00:
 ${formatConstraintLines.join('\n')}
 
 ${subjectSpecificGuidance}
 
 QUY TẮC NỘI DUNG BẢN ĐẶC TẢ (CỘT "spec" TRONG MỖI ĐƠN VỊ KIẾN THỨC):
-- Phải bám sát ĐÚNG phạm vi kiến thức lớp ${grade} kỳ "${examType}" (tuyệt đối không đưa kiến thức học kì II vào đề học kì I!).
+- Phải bám sát ĐÚNG phạm vi kiến thức bộ Kết nối tri thức lớp ${grade} kỳ "${examType}" (tuyệt đối không đưa chương/bài của lớp khác hay môn khác!).
 - Trường "bietYccd", "hieuYccd", "vandungYccd"${includeVdc ? ', "vandungCaoYccd"' : ''}: viết bằng tiếng Việt chuẩn mực theo động từ đo lường được trong Chương trình GDPT 2018 (nếu một mức có số lượng câu/lệnh > 0 thì BẮT BUỘC phải có Yêu cầu cần đạt cụ thể tương ứng; nếu bằng 0 có thể mô tả ngắn hoặc để trống "").
 - Trường "competencyCodes": liệt kê mã năng lực đặc thù tương ứng (VD: "TD, GQ").
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
 
+  const requestedSummaryParts = [
+    requestedCounts.mc !== undefined ? `${requestedCounts.mc} câu TN` : null,
+    requestedCounts.tf !== undefined ? `${requestedCounts.tf} câu Đúng/Sai (${requestedCounts.tf * 4} lệnh)` : null,
+    requestedCounts.sa !== undefined ? `${requestedCounts.sa} câu TLN` : null,
+    requestedCounts.es !== undefined ? `${requestedCounts.es} câu Tự luận` : null,
+  ].filter(Boolean);
+
   const userPrompt = [
-    `MÔ TẢ / YÊU CẦU TỪ GIÁO VIÊN:\n${params.promptText.trim() || `Lập khung ma trận và bản đặc tả đề ${examType} môn ${subject} lớp ${grade} (${durationMinutes} phút) theo Công văn 7991/BGDĐT-GDTrH.`}`,
-    `THÔNG SỐ CỐ ĐỊNH BẮT BUỘC:\n- Môn: ${subject}\n- Lớp: ${grade}\n- Kỳ: ${examType}\n- Thời gian: ${durationMinutes} phút\n- Mức độ bật: ${
-      includeVdc
-        ? `4 mức có Vận dụng cao (Biết - Hiểu - Vận dụng - Vận dụng cao)`
-        : `3 mức chuẩn CV 7991 (Biết - Hiểu - Vận dụng, KHÔNG dùng Vận dụng cao)`
-    }\n- Dạng thức bật: mc=${enabledFormats.mc}, tf=${enabledFormats.tf}, sa=${enabledFormats.sa}, es=${enabledFormats.es}.`,
+    `MÔ TẢ / YÊU CẦU TỪ GIÁO VIÊN:\n${params.promptText.trim() || `Lập khung ma trận và bản đặc tả đề ${examType} môn ${subject} lớp ${grade} bộ Kết nối tri thức (${durationMinutes} phút).`}`,
+    `THÔNG SỐ CỐ ĐỊNH BẮT BUỘC:\n- Môn: ${subject}\n- Lớp: ${grade}\n- Bộ SGK: Kết nối tri thức với cuộc sống (CT GDPT 2018)\n- Kỳ: ${examType}\n- Thời gian: ${durationMinutes} phút\n- Tỷ lệ mục tiêu (NB-TH-VD-VDC): ${targetRatios.biet}% - ${targetRatios.hieu}% - ${targetRatios.vandung}% - ${targetRatios.vandungCao}%\n- Dạng thức bật: mc=${enabledFormats.mc}, tf=${enabledFormats.tf}, sa=${enabledFormats.sa}, es=${enabledFormats.es}${
+      requestedSummaryParts.length > 0
+        ? `\n- Số câu chính xác theo mô tả: ${requestedSummaryParts.join('; ')}`
+        : ''
+    }.`,
   ].join('\n\n');
 
   const { data: rawData, modelUsed } = await generateStructuredJsonWithFallback<Partial<Matrix7991Document>>({
@@ -574,10 +672,13 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     parts: [{ text: userPrompt }],
     systemInstruction,
     responseSchema: MATRIX_7991_SCHEMA,
-    modelChain: GEMINI_MATRIX_MODEL_CHAIN,
+    modelChain: GEMINI_CONVERT_MODEL_CHAIN,
+    strictChainOnly: true,
+    overloadRetryDelayMs: 300,
     temperature: 0.15,
     maxOutputTokens: 8192,
-    firstChunkTimeoutMs: 18_000,
+    firstChunkTimeoutMs: 14_000,
+    attemptTimeoutMs: 22_000,
     totalBudgetMs: 42_000,
   });
 
@@ -587,6 +688,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     grade,
     examType,
     durationMinutes,
+    bookSeries: 'CT GDPT 2018 — SGK Kết nối tri thức với cuộc sống',
     promptText: params.promptText,
     targetRatios,
     enabledFormats,
@@ -594,10 +696,16 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     modelUsed,
   });
 
-  const normalizedByFormat = enforceAiFormatCognitiveRules(merged);
-  const balanced = balanceMatrixCountsIfNeeded(normalizedByFormat);
+  const withExactCounts = hasRequestedCounts
+    ? reconcileMatrixRequestedCounts(merged, requestedCounts, enabledFormats, pointsConfig)
+    : merged;
+
+  const finalDoc = shouldRebalanceToRatios
+    ? rebalanceMatrixToTargetRatios(withExactCounts, targetRatios)
+    : balanceMatrixCountsIfNeeded(enforceAiFormatCognitiveRules(withExactCounts));
+
   return {
-    matrix: balanced,
+    matrix: finalDoc,
     modelUsed,
   };
 }

@@ -1392,7 +1392,7 @@ export async function generateMatrix7991DocxBuffer(
         children: [
           buildAdminHeaderTable(
             'HỒ SƠ KIỂM TRA ĐÁNH GIÁ ĐỊNH KÌ',
-            `${docModel.bookSeries || 'GDPT 2018 (SGK thống nhất 2026)'}`,
+            `${docModel.bookSeries || 'CT GDPT 2018 — SGK Kết nối tri thức với cuộc sống'}`,
             geom
           ),
           new Paragraph({

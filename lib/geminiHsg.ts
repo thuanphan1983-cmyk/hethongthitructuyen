@@ -540,6 +540,13 @@ function getDefaultHsgTopics(subject: ExamSubject): string[] {
         'Doanh nghiệp, Pháp luật lao động, Thuế & Bảo hiểm',
         'Quyền công dân, Pháp luật dân sự & Hội nhập kinh tế quốc tế',
       ];
+    case 'Công nghệ':
+      return [
+        'Vẽ kĩ thuật và Quy trình thiết kế kĩ thuật',
+        'Công nghệ cơ khí, Động cơ và Tự động hóa',
+        'Hệ thống điện, Mạch điện – Điện tử ứng dụng',
+        'Ứng dụng công nghệ cao trong Nông – Lâm – Thủy sản',
+      ];
     case 'Toán học':
     default:
       return [
