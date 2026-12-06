@@ -12,6 +12,7 @@ import {
   type InteractiveGamePackage,
   type InteractiveGameSourceMode,
 } from './interactiveGames';
+import { pickDefaultMysteryPictureTemplate } from './mysteryPictureLibrary';
 import { formatKnttCurriculumPromptReference } from './knttCurriculum';
 import { normalizeExamSubject } from './subjects';
 
@@ -111,9 +112,9 @@ function getModePromptGuidance(mode: InteractiveGameMode, questionCount: number)
 - Phân rõ "stage_type" cho từng câu: khoảng 60% đầu là "normal" (10 điểm), khoảng 25–30% tiếp theo là "speed_up" (Câu Tăng tốc — 20 điểm), và câu cuối cùng (hoặc 1–2 câu chốt) là "boss" (Câu Về đích — 30 điểm).
 - Giải thích ngắn gọn, súc tích để MC/Giáo viên đọc chốt nhanh trong 10 giây.`;
   }
-  return `MÔ TÍP TRÒ CHƠI: LẬT MẢNH GHÉP & HỘP QUÀ KIẾN THỨC (${questionCount} hộp quà ôn tập).
-- Mỗi câu tương ứng 1 mảnh ghép/hộp quà ôn tập hấp dẫn, cân bằng kiến thức trọng tâm.
-- Điền "gift_reward" vui nhộn cho mỗi câu (ví dụ: "${DEFAULT_GIFT_REWARDS.join('", "')}") và "secret_picture_caption" là 1 thông điệp/tổng kết bài học súc tích mở ra khi lật hết mảnh ghép.`;
+  return `MÔ TÍP TRÒ CHƠI: LẬT MỞ Ô SỐ KHÁM PHÁ HÌNH ẢNH BÍ MẬT (${questionCount} ô số che ảnh).
+- Mỗi câu tương ứng 1 ô số che phủ một phần bức ảnh bí mật, cân bằng kiến thức trọng tâm để học sinh giải nhanh; điểm mỗi ô là 10 điểm ("points": 10).
+- Điền "gift_reward" (ví dụ: "+10 điểm nhóm", "Mở khóa mảnh ảnh (+10đ)") và "secret_picture_caption" là 1 thông điệp bài học súc tích.`;
 }
 
 export async function generateInteractiveGameWithGemini(
@@ -194,12 +195,30 @@ ${sourceSection}`;
     totalBudgetMs: 56000,
   });
 
+  const defaultMysteryTemplate =
+    input.mode === 'mystery_boxes' ? pickDefaultMysteryPictureTemplate(subject) : null;
+
   const normalized = normalizeInteractiveGamePackage({
     title: data?.title || input.lessonName || `Trò chơi ${subject} ${grade}`,
     description:
       data?.description ||
       `Hoạt động tương tác ${subject} lớp ${grade} (${questionCount} câu • ${secondsPerQuestion}s/câu)`,
-    secret_picture_caption: data?.secret_picture_caption,
+    secret_picture_caption: data?.secret_picture_caption || defaultMysteryTemplate?.title,
+    golden_bell_elimination: input.mode === 'golden_bell',
+    ...(defaultMysteryTemplate
+      ? {
+          mystery_picture: {
+            template_id: defaultMysteryTemplate.id,
+            title: defaultMysteryTemplate.title,
+            image_url: defaultMysteryTemplate.image_url,
+            prompt: defaultMysteryTemplate.question_prompt,
+            options: defaultMysteryTemplate.options.map((o) => ({ ...o })),
+            correct_answer: defaultMysteryTemplate.correct_answer,
+            explanation: defaultMysteryTemplate.explanation,
+            bonus_points: 50,
+          },
+        }
+      : {}),
     subject,
     grade,
     curriculum_source: input.sourceMode,
@@ -227,7 +246,7 @@ ${sourceSection}`;
         q?.stage_type === 'speed_up' || q?.stage_type === 'boss' || q?.stage_type === 'normal'
           ? q.stage_type
           : 'normal',
-      points: typeof q?.points === 'number' ? q.points : 10,
+      points: input.mode === 'mystery_boxes' ? 10 : typeof q?.points === 'number' ? q.points : 10,
       time_limit_seconds: secondsPerQuestion,
       gift_reward: q?.gift_reward,
     })),

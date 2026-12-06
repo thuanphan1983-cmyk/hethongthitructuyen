@@ -1,3 +1,7 @@
+import {
+  pickDefaultMysteryPictureTemplate,
+  type MysteryPictureTemplate,
+} from './mysteryPictureLibrary';
 import { normalizeQuestionContent } from './questionContent';
 import { normalizeExamSubject, type ExamSubject } from './subjects';
 import type { CognitiveLevel, ExamQuestionRecord } from './types';
@@ -10,6 +14,32 @@ export type InteractiveGameQuestionType = 'mc' | 'short';
 export interface InteractiveGameOption {
   label: 'A' | 'B' | 'C' | 'D';
   text: string;
+}
+
+export interface InteractiveGameStudentPass {
+  id: string;
+  code: string;
+  student_name: string;
+  class_name?: string;
+}
+
+export interface MysteryPicturePuzzle {
+  template_id?: string;
+  title?: string;
+  image_url: string;
+  prompt: string;
+  options: InteractiveGameOption[];
+  correct_answer: 'A' | 'B' | 'C' | 'D';
+  explanation: string;
+  bonus_points: number;
+}
+
+export interface StudentMysteryPicturePuzzle {
+  title?: string;
+  image_url: string;
+  prompt: string;
+  options: InteractiveGameOption[];
+  bonus_points: number;
 }
 
 export interface InteractiveGameQuestion {
@@ -63,6 +93,10 @@ export interface InteractiveGamePackage {
   allow_retry: boolean;
   sound_enabled_default: boolean;
   secret_picture_caption?: string;
+  golden_bell_elimination?: boolean;
+  require_pass_code?: boolean;
+  student_passes?: InteractiveGameStudentPass[];
+  mystery_picture?: MysteryPicturePuzzle;
   questions: InteractiveGameQuestion[];
   created_at?: string;
   updated_at?: string;
@@ -85,6 +119,10 @@ export interface StudentPlayGamePackage {
   allow_retry: boolean;
   sound_enabled_default: boolean;
   secret_picture_caption?: string;
+  golden_bell_elimination?: boolean;
+  require_pass_code?: boolean;
+  has_student_passes?: boolean;
+  mystery_picture?: StudentMysteryPicturePuzzle;
   questions: StudentPlayGameQuestion[];
 }
 
@@ -103,11 +141,17 @@ export interface InteractiveGameAttempt {
   teacher_id?: string;
   student_name: string;
   class_name: string;
+  pass_code?: string;
   mode_played: InteractiveGameMode;
   score: number;
   max_score: number;
   correct_count: number;
   total_questions: number;
+  eliminated_at_question?: number | null;
+  is_champion?: boolean;
+  puzzle_answer?: string;
+  puzzle_is_correct?: boolean;
+  puzzle_points_earned?: number;
   duration_seconds: number;
   answers: Record<string, InteractiveGameAttemptAnswer>;
   submitted_at: string;
@@ -127,10 +171,10 @@ export const INTERACTIVE_GAME_MODES: readonly GameModeMeta[] = [
   {
     id: 'golden_bell',
     name: 'Rung chuông vàng',
-    tagline: 'Đấu trí loại trực tiếp & Cứu trợ',
+    tagline: 'Mã vào thi từng HS · Sai loại ngay · Vinh danh',
     badge: 'Phổ biến nhất',
     description:
-      'Đếm ngược từng câu, theo dõi số thí sinh trụ lại trên sàn, bấm cứu trợ cả lớp và vinh danh Quán quân Rung chuông vàng.',
+      'Cả lớp thi bằng mã cá nhân gửi qua Zalo hoặc trình chiếu trực tiếp: trả lời sai ở câu nào bị loại ngay ở câu đó, thí sinh trụ đến câu cuối cùng được vinh danh.',
     accentGradient: 'from-amber-500 to-orange-600',
     cardBorder: 'border-amber-300 bg-amber-50/70',
   },
@@ -146,11 +190,11 @@ export const INTERACTIVE_GAME_MODES: readonly GameModeMeta[] = [
   },
   {
     id: 'mystery_boxes',
-    name: 'Lật mảnh ghép & Hộp quà',
-    tagline: 'Mở ô câu hỏi • Nhận quà bí mật',
+    name: 'Lật mở ô số (Hình ảnh bí mật)',
+    tagline: 'Mở đúng lộ ảnh (+10đ) · Đoán ảnh (+50đ)',
     badge: 'Ôn tập hào hứng',
     description:
-      'Chọn từng mảnh ghép / hộp quà đánh số tương ứng câu hỏi, tích lũy phần thưởng bất ngờ (+10đ, x2, Ngôi sao...) và mở khóa thông điệp bài học.',
+      'Lưới ô số che bức tranh bí mật: trả lời đúng ô biến mất lộ phần ảnh (+10đ nhóm), trả lời sai ô vẫn che. Xong toàn bộ ô sẽ trả lời câu hỏi 4 đáp án A/B/C/D về hình ảnh (+50đ).',
     accentGradient: 'from-emerald-500 to-teal-600',
     cardBorder: 'border-emerald-300 bg-emerald-50/70',
   },
@@ -187,6 +231,89 @@ export function generateGameShareCode(seedPrefix = ''): string {
     code += SHARE_CODE_ALPHABET[idx];
   }
   return code;
+}
+
+export function generateStudentPassCodes(
+  students: Array<{ student_name: string; class_name?: string; id?: string }>,
+  existingPasses: InteractiveGameStudentPass[] = []
+): InteractiveGameStudentPass[] {
+  const usedCodes = new Set(existingPasses.map((p) => p.code.toUpperCase()));
+  const nextList: InteractiveGameStudentPass[] = [...existingPasses];
+
+  for (let i = 0; i < students.length; i += 1) {
+    const s = students[i];
+    const name = String(s.student_name || '').trim();
+    if (!name) continue;
+    const cls = String(s.class_name || '').trim();
+
+    let code = '';
+    for (let retry = 0; retry < 30; retry += 1) {
+      let rand = '';
+      for (let k = 0; k < 4; k += 1) {
+        rand += SHARE_CODE_ALPHABET[Math.floor(Math.random() * SHARE_CODE_ALPHABET.length)];
+      }
+      const serial = String(nextList.length + 1).padStart(2, '0');
+      const candidate = `${serial}${rand}`;
+      if (!usedCodes.has(candidate)) {
+        code = candidate;
+        usedCodes.add(candidate);
+        break;
+      }
+    }
+    if (!code) {
+      code = `S${Date.now().toString(36).slice(-5).toUpperCase()}`;
+    }
+
+    nextList.push({
+      id: s.id || `sp_${Date.now()}_${i + 1}`,
+      code,
+      student_name: name,
+      ...(cls ? { class_name: cls } : {}),
+    });
+  }
+
+  return nextList;
+}
+
+export function formatZaloClassInviteMessage(params: {
+  gameTitle: string;
+  shareCode: string;
+  playOrigin: string;
+  passes: InteractiveGameStudentPass[];
+  questionCount: number;
+}): string {
+  const origin = (params.playOrigin || '').replace(/\/+$/, '');
+  const baseUrl = `${origin}/play/${encodeURIComponent(params.shareCode)}`;
+  const lines: string[] = [
+    `🔔 MỜI CẢ LỚP THAM GIA RUNG CHUÔNG VÀNG: ${params.gameTitle}`,
+    `📝 Gồm ${params.questionCount} câu hỏi • Luật chơi: Sai ở câu nào bị loại ngay ở câu đó, trụ đến câu cuối cùng để được VINH DANH!`,
+    `👉 Link vào thi chung: ${baseUrl}`,
+  ];
+  if (params.passes.length > 0) {
+    lines.push('');
+    lines.push('📋 MÃ VÀO THI RIÊNG TỪNG HỌC SINH (bấm đúng link hoặc nhập mã):');
+    params.passes.forEach((p, idx) => {
+      const quickLink = `${baseUrl}?p=${encodeURIComponent(p.code)}`;
+      lines.push(
+        `${idx + 1}. ${p.student_name}${p.class_name ? ` (${p.class_name})` : ''} — Mã: ${p.code} | ${quickLink}`
+      );
+    });
+  }
+  return lines.join('\n');
+}
+
+export function computeMysteryGridDimensions(boxCount: number): { cols: number; rows: number } {
+  const n = Math.max(1, Math.min(20, Math.round(boxCount || 6)));
+  if (n <= 2) return { cols: n, rows: 1 };
+  if (n <= 4) return { cols: 2, rows: 2 };
+  if (n <= 6) return { cols: 3, rows: 2 };
+  if (n <= 8) return { cols: 4, rows: 2 };
+  if (n === 9) return { cols: 3, rows: 3 };
+  if (n <= 10) return { cols: 5, rows: 2 };
+  if (n <= 12) return { cols: 4, rows: 3 };
+  if (n <= 15) return { cols: 5, rows: 3 };
+  if (n === 16) return { cols: 4, rows: 4 };
+  return { cols: 5, rows: Math.ceil(n / 5) };
 }
 
 function clampInt(raw: unknown, min: number, max: number, fallback: number): number {
@@ -257,6 +384,90 @@ export function checkSingleGameQuestionAnswer(
   return normalizeShortNumberOrText(studentClean) === normalizeShortNumberOrText(expectedClean);
 }
 
+function normalizeStudentPasses(raw: unknown): InteractiveGameStudentPass[] {
+  if (!Array.isArray(raw)) return [];
+  const seenCodes = new Set<string>();
+  const out: InteractiveGameStudentPass[] = [];
+  for (let idx = 0; idx < raw.length; idx += 1) {
+    const item = raw[idx] as Record<string, unknown> | undefined;
+    if (!item || typeof item !== 'object') continue;
+    const code = String(item.code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '');
+    const studentName = String(item.student_name || '').trim();
+    if (!code || !studentName || seenCodes.has(code)) continue;
+    seenCodes.add(code);
+    const className = String(item.class_name || '').trim();
+    out.push({
+      id: String(item.id || '').trim() || `sp_${idx + 1}`,
+      code,
+      student_name: studentName,
+      ...(className ? { class_name: className } : {}),
+    });
+  }
+  return out;
+}
+
+export function normalizeMysteryPicturePuzzle(
+  raw: unknown,
+  subject: string
+): MysteryPicturePuzzle {
+  const fallbackTemplate: MysteryPictureTemplate = pickDefaultMysteryPictureTemplate(subject);
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const imageUrl =
+    typeof obj.image_url === 'string' && obj.image_url.trim()
+      ? obj.image_url.trim()
+      : fallbackTemplate.image_url;
+  const prompt = normalizeQuestionContent(
+    typeof obj.prompt === 'string' && obj.prompt.trim()
+      ? obj.prompt.trim()
+      : fallbackTemplate.question_prompt
+  );
+  const labels: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+  const rawOpts = Array.isArray(obj.options) ? obj.options : [];
+  const options: InteractiveGameOption[] =
+    rawOpts.length >= 2
+      ? labels.map((lbl, i) => {
+          const found =
+            rawOpts.find(
+              (o) => String((o as { label?: unknown })?.label || '').trim().toUpperCase() === lbl
+            ) || rawOpts[i];
+          const text = normalizeQuestionContent(
+            String((found as { text?: unknown })?.text || '').trim()
+          );
+          return {
+            label: lbl,
+            text: text || fallbackTemplate.options[i]?.text || `Phương án ${lbl}`,
+          };
+        })
+      : fallbackTemplate.options.map((o) => ({ ...o }));
+
+  const correct = extractMcChoiceLetter(obj.correct_answer) || fallbackTemplate.correct_answer;
+  const explanation = normalizeQuestionContent(
+    typeof obj.explanation === 'string' && obj.explanation.trim()
+      ? obj.explanation.trim()
+      : fallbackTemplate.explanation
+  );
+  const bonusPoints = clampInt(obj.bonus_points, 10, 200, 50);
+
+  return {
+    ...(typeof obj.template_id === 'string' && obj.template_id.trim()
+      ? { template_id: obj.template_id.trim() }
+      : { template_id: fallbackTemplate.id }),
+    title:
+      typeof obj.title === 'string' && obj.title.trim()
+        ? obj.title.trim()
+        : fallbackTemplate.title,
+    image_url: imageUrl,
+    prompt,
+    options,
+    correct_answer: correct,
+    explanation,
+    bonus_points: bonusPoints,
+  };
+}
+
 export function normalizeInteractiveGamePackage(
   raw: Partial<InteractiveGamePackage> & { id?: string }
 ): InteractiveGamePackage {
@@ -266,6 +477,11 @@ export function normalizeInteractiveGamePackage(
   const defaultSec = clampInt(raw.seconds_per_question, 10, 180, 20);
   const rawQuestions = Array.isArray(raw.questions) ? raw.questions : [];
   const totalCount = Math.max(1, rawQuestions.length);
+  const studentPasses = normalizeStudentPasses(raw.student_passes);
+  const mysteryPicture =
+    raw.mystery_picture || mode === 'mystery_boxes'
+      ? normalizeMysteryPicturePuzzle(raw.mystery_picture, subject)
+      : undefined;
 
   const questions: InteractiveGameQuestion[] = rawQuestions
     .map((q, idx): InteractiveGameQuestion | null => {
@@ -364,7 +580,13 @@ export function normalizeInteractiveGamePackage(
     sound_enabled_default: raw.sound_enabled_default !== false,
     secret_picture_caption:
       String(raw.secret_picture_caption || '').trim() ||
+      mysteryPicture?.title ||
       `Chinh phục kiến thức ${subject} Lớp ${grade}`,
+    golden_bell_elimination:
+      mode === 'golden_bell' ? raw.golden_bell_elimination !== false : Boolean(raw.golden_bell_elimination),
+    require_pass_code: Boolean(raw.require_pass_code && studentPasses.length > 0),
+    ...(studentPasses.length > 0 ? { student_passes: studentPasses } : {}),
+    ...(mysteryPicture ? { mystery_picture: mysteryPicture } : {}),
     questions,
     created_at: raw.created_at,
     updated_at: raw.updated_at,
@@ -374,6 +596,16 @@ export function normalizeInteractiveGamePackage(
 }
 
 export function sanitizeGameForStudentPlay(game: InteractiveGamePackage): StudentPlayGamePackage {
+  const safePicture: StudentMysteryPicturePuzzle | undefined = game.mystery_picture
+    ? {
+        title: game.mystery_picture.title,
+        image_url: game.mystery_picture.image_url,
+        prompt: game.mystery_picture.prompt,
+        options: game.mystery_picture.options,
+        bonus_points: game.mystery_picture.bonus_points,
+      }
+    : undefined;
+
   return {
     id: game.id,
     share_code: game.share_code,
@@ -389,6 +621,11 @@ export function sanitizeGameForStudentPlay(game: InteractiveGamePackage): Studen
     allow_retry: game.allow_retry,
     sound_enabled_default: game.sound_enabled_default,
     secret_picture_caption: game.secret_picture_caption,
+    golden_bell_elimination:
+      game.mode === 'golden_bell' ? game.golden_bell_elimination !== false : false,
+    require_pass_code: Boolean(game.require_pass_code && (game.student_passes?.length || 0) > 0),
+    has_student_passes: (game.student_passes?.length || 0) > 0,
+    ...(safePicture ? { mystery_picture: safePicture } : {}),
     questions: game.questions.map((q) => ({
       id: q.id,
       order: q.order,
@@ -409,27 +646,53 @@ export function sanitizeGameForStudentPlay(game: InteractiveGamePackage): Studen
 export function gradeInteractiveGameAttempt(
   game: InteractiveGamePackage,
   rawAnswers: Record<string, string>,
-  durationSeconds = 0
+  durationSeconds = 0,
+  options?: {
+    puzzleAnswer?: string;
+    eliminatedAtQuestion?: number | null;
+  }
 ): {
   score: number;
   max_score: number;
   correct_count: number;
   total_questions: number;
+  eliminated_at_question: number | null;
+  is_champion: boolean;
+  puzzle_answer?: string;
+  puzzle_is_correct?: boolean;
+  puzzle_points_earned?: number;
   answers: Record<string, InteractiveGameAttemptAnswer>;
 } {
   let score = 0;
   let maxScore = 0;
   let correctCount = 0;
   const answers: Record<string, InteractiveGameAttemptAnswer> = {};
+  const useElimination =
+    game.mode === 'golden_bell' && game.golden_bell_elimination !== false;
+  let eliminatedAt: number | null = null;
 
   for (const q of game.questions) {
     const qPts = Math.max(1, Number(q.points) || 10);
     maxScore += qPts;
     const given = String(rawAnswers?.[q.id] ?? '').trim();
+
+    if (useElimination && eliminatedAt !== null) {
+      answers[q.id] = {
+        answer: '',
+        is_correct: false,
+        points_earned: 0,
+        correct_answer: q.correct_answer,
+        explanation: q.explanation,
+      };
+      continue;
+    }
+
     const isCorrect = checkSingleGameQuestionAnswer(q, given);
     if (isCorrect) {
       correctCount += 1;
       score += qPts;
+    } else if (useElimination && eliminatedAt === null) {
+      eliminatedAt = q.order;
     }
     answers[q.id] = {
       answer: given,
@@ -440,11 +703,39 @@ export function gradeInteractiveGameAttempt(
     };
   }
 
+  if (useElimination && eliminatedAt === null && options?.eliminatedAtQuestion) {
+    eliminatedAt = Math.max(1, Math.min(game.questions.length, Math.round(options.eliminatedAtQuestion)));
+  }
+
+  const isChampion =
+    useElimination && game.questions.length > 0 && eliminatedAt === null && correctCount === game.questions.length;
+
+  let puzzleAnswer: string | undefined;
+  let puzzleIsCorrect: boolean | undefined;
+  let puzzlePointsEarned: number | undefined;
+
+  if (game.mode === 'mystery_boxes' && game.mystery_picture) {
+    const bonusPts = Math.max(10, Number(game.mystery_picture.bonus_points) || 50);
+    maxScore += bonusPts;
+    const givenPuzzle = extractMcChoiceLetter(options?.puzzleAnswer || '');
+    puzzleAnswer = givenPuzzle || String(options?.puzzleAnswer || '').trim().toUpperCase();
+    puzzleIsCorrect = Boolean(
+      givenPuzzle && givenPuzzle === game.mystery_picture.correct_answer.toUpperCase()
+    );
+    puzzlePointsEarned = puzzleIsCorrect ? bonusPts : 0;
+    score += puzzlePointsEarned;
+  }
+
   return {
     score,
     max_score: maxScore,
     correct_count: correctCount,
     total_questions: game.questions.length,
+    eliminated_at_question: eliminatedAt,
+    is_champion: isChampion,
+    ...(puzzleAnswer !== undefined ? { puzzle_answer: puzzleAnswer } : {}),
+    ...(puzzleIsCorrect !== undefined ? { puzzle_is_correct: puzzleIsCorrect } : {}),
+    ...(puzzlePointsEarned !== undefined ? { puzzle_points_earned: puzzlePointsEarned } : {}),
     answers,
   };
 }

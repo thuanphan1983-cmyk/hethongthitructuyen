@@ -456,6 +456,12 @@ export async function ensureTeacherIsolationSchemaNeon(
       await sql.query(
         `CREATE INDEX IF NOT EXISTS idx_interactive_game_attempts_game ON interactive_game_attempts(game_id, submitted_at DESC)`
       );
+      await sql.query(`ALTER TABLE interactive_game_attempts ADD COLUMN IF NOT EXISTS pass_code text NOT NULL DEFAULT ''`);
+      await sql.query(`ALTER TABLE interactive_game_attempts ADD COLUMN IF NOT EXISTS eliminated_at_question integer`);
+      await sql.query(`ALTER TABLE interactive_game_attempts ADD COLUMN IF NOT EXISTS is_champion boolean NOT NULL DEFAULT false`);
+      await sql.query(`ALTER TABLE interactive_game_attempts ADD COLUMN IF NOT EXISTS puzzle_answer text NOT NULL DEFAULT ''`);
+      await sql.query(`ALTER TABLE interactive_game_attempts ADD COLUMN IF NOT EXISTS puzzle_is_correct boolean`);
+      await sql.query(`ALTER TABLE interactive_game_attempts ADD COLUMN IF NOT EXISTS puzzle_points_earned integer NOT NULL DEFAULT 0`);
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_exam_assignments_teacher ON exam_assignments(teacher_id)`);
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_submissions_teacher ON submissions(teacher_id)`);
 
@@ -3523,11 +3529,27 @@ function mapInteractiveGameAttemptRow(row: Record<string, unknown>): Interactive
     teacher_id: typeof row.teacher_id === 'string' ? row.teacher_id : undefined,
     student_name: String(row.student_name || 'Học sinh'),
     class_name: String(row.class_name || ''),
+    ...(typeof row.pass_code === 'string' && row.pass_code.trim()
+      ? { pass_code: row.pass_code.trim() }
+      : {}),
     mode_played: (row.mode_played as InteractiveGameAttempt['mode_played']) || 'golden_bell',
     score: Number(row.score) || 0,
     max_score: Number(row.max_score) || 0,
     correct_count: Number(row.correct_count) || 0,
     total_questions: Number(row.total_questions) || 0,
+    ...(row.eliminated_at_question !== undefined && row.eliminated_at_question !== null
+      ? { eliminated_at_question: Number(row.eliminated_at_question) }
+      : { eliminated_at_question: null }),
+    ...(row.is_champion !== undefined ? { is_champion: Boolean(row.is_champion) } : {}),
+    ...(typeof row.puzzle_answer === 'string' && row.puzzle_answer.trim()
+      ? { puzzle_answer: row.puzzle_answer.trim() }
+      : {}),
+    ...(row.puzzle_is_correct !== undefined && row.puzzle_is_correct !== null
+      ? { puzzle_is_correct: Boolean(row.puzzle_is_correct) }
+      : {}),
+    ...(row.puzzle_points_earned !== undefined && row.puzzle_points_earned !== null
+      ? { puzzle_points_earned: Number(row.puzzle_points_earned) || 0 }
+      : {}),
     duration_seconds: Number(row.duration_seconds) || 0,
     answers,
     submitted_at: row.submitted_at ? String(row.submitted_at) : new Date().toISOString(),
@@ -3685,11 +3707,17 @@ export async function submitInteractiveGameAttemptNeon(params: {
   teacherId: string;
   studentName: string;
   className: string;
+  passCode?: string;
   modePlayed: InteractiveGamePackage['mode'];
   score: number;
   maxScore: number;
   correctCount: number;
   totalQuestions: number;
+  eliminatedAtQuestion?: number | null;
+  isChampion?: boolean;
+  puzzleAnswer?: string;
+  puzzleIsCorrect?: boolean;
+  puzzlePointsEarned?: number;
   durationSeconds: number;
   answers: Record<string, InteractiveGameAttemptAnswer>;
 }): Promise<InteractiveGameAttempt> {
@@ -3698,12 +3726,16 @@ export async function submitInteractiveGameAttemptNeon(params: {
   const inserted = await sql.query(
     `
     INSERT INTO interactive_game_attempts (
-      game_id, share_code, teacher_id, student_name, class_name, mode_played,
-      score, max_score, correct_count, total_questions, duration_seconds, answers, submitted_at
+      game_id, share_code, teacher_id, student_name, class_name, pass_code, mode_played,
+      score, max_score, correct_count, total_questions,
+      eliminated_at_question, is_champion, puzzle_answer, puzzle_is_correct, puzzle_points_earned,
+      duration_seconds, answers, submitted_at
     )
-    VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, NOW())
-    RETURNING id, game_id, share_code, teacher_id, student_name, class_name, mode_played,
-              score, max_score, correct_count, total_questions, duration_seconds, answers, submitted_at
+    VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, NOW())
+    RETURNING id, game_id, share_code, teacher_id, student_name, class_name, pass_code, mode_played,
+              score, max_score, correct_count, total_questions,
+              eliminated_at_question, is_champion, puzzle_answer, puzzle_is_correct, puzzle_points_earned,
+              duration_seconds, answers, submitted_at
     `,
     [
       params.gameId,
@@ -3711,11 +3743,17 @@ export async function submitInteractiveGameAttemptNeon(params: {
       params.teacherId,
       params.studentName.trim() || 'Học sinh',
       params.className.trim(),
+      (params.passCode || '').trim().toUpperCase(),
       params.modePlayed,
       params.score,
       params.maxScore,
       params.correctCount,
       params.totalQuestions,
+      params.eliminatedAtQuestion ?? null,
+      Boolean(params.isChampion),
+      (params.puzzleAnswer || '').trim().toUpperCase(),
+      params.puzzleIsCorrect ?? null,
+      Math.max(0, Math.round(params.puzzlePointsEarned || 0)),
       Math.max(0, Math.round(params.durationSeconds || 0)),
       JSON.stringify(params.answers || {}),
     ]
@@ -3735,15 +3773,114 @@ export async function listInteractiveGameAttemptsNeon(
   await ensureTeacherIsolationSchemaNeon(sql);
   const rows = await sql.query(
     `
-    SELECT a.id, a.game_id, a.share_code, a.teacher_id, a.student_name, a.class_name,
+    SELECT a.id, a.game_id, a.share_code, a.teacher_id, a.student_name, a.class_name, a.pass_code,
            a.mode_played, a.score, a.max_score, a.correct_count, a.total_questions,
+           a.eliminated_at_question, a.is_champion, a.puzzle_answer, a.puzzle_is_correct, a.puzzle_points_earned,
            a.duration_seconds, a.answers, a.submitted_at
     FROM interactive_game_attempts a
     JOIN interactive_games g ON g.id = a.game_id
     WHERE a.game_id = $1::uuid AND g.teacher_id = $2
-    ORDER BY a.submitted_at DESC
+    ORDER BY a.is_champion DESC, a.score DESC, a.correct_count DESC, a.duration_seconds ASC, a.submitted_at DESC
     `,
     [gameId, teacherId]
   );
   return (rows as Record<string, unknown>[]).map(mapInteractiveGameAttemptRow);
+}
+
+export interface PublicGameHallOfFameEntry {
+  id: string;
+  student_name: string;
+  class_name: string;
+  score: number;
+  max_score: number;
+  correct_count: number;
+  total_questions: number;
+  eliminated_at_question: number | null;
+  is_champion: boolean;
+  puzzle_is_correct?: boolean;
+  duration_seconds: number;
+  submitted_at: string;
+}
+
+export async function listPublicGameHallOfFameNeon(
+  gameId: string,
+  limit = 60
+): Promise<PublicGameHallOfFameEntry[]> {
+  if (!UUID_RE.test(gameId)) return [];
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+  const rows = (await sql.query(
+    `
+    SELECT id, student_name, class_name, score, max_score, correct_count, total_questions,
+           eliminated_at_question, is_champion, puzzle_is_correct, duration_seconds, submitted_at
+    FROM interactive_game_attempts
+    WHERE game_id = $1::uuid
+    ORDER BY is_champion DESC, correct_count DESC, score DESC, duration_seconds ASC, submitted_at ASC
+    LIMIT $2
+    `,
+    [gameId, safeLimit]
+  )) as Record<string, unknown>[];
+
+  return rows.map((row) => ({
+    id: String(row.id || ''),
+    student_name: String(row.student_name || 'Học sinh'),
+    class_name: String(row.class_name || ''),
+    score: Number(row.score) || 0,
+    max_score: Number(row.max_score) || 0,
+    correct_count: Number(row.correct_count) || 0,
+    total_questions: Number(row.total_questions) || 0,
+    eliminated_at_question:
+      row.eliminated_at_question !== undefined && row.eliminated_at_question !== null
+        ? Number(row.eliminated_at_question)
+        : null,
+    is_champion: Boolean(row.is_champion),
+    ...(row.puzzle_is_correct !== undefined && row.puzzle_is_correct !== null
+      ? { puzzle_is_correct: Boolean(row.puzzle_is_correct) }
+      : {}),
+    duration_seconds: Number(row.duration_seconds) || 0,
+    submitted_at: row.submitted_at ? String(row.submitted_at) : new Date().toISOString(),
+  }));
+}
+
+export async function findInteractiveGameAttemptByPassCodeNeon(
+  gameId: string,
+  passCode: string
+): Promise<PublicGameHallOfFameEntry | null> {
+  const cleanPass = (passCode || '').trim().toUpperCase();
+  if (!UUID_RE.test(gameId) || !cleanPass) return null;
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = (await sql.query(
+    `
+    SELECT id, student_name, class_name, score, max_score, correct_count, total_questions,
+           eliminated_at_question, is_champion, puzzle_is_correct, duration_seconds, submitted_at
+    FROM interactive_game_attempts
+    WHERE game_id = $1::uuid AND UPPER(BTRIM(pass_code)) = $2
+    ORDER BY submitted_at DESC
+    LIMIT 1
+    `,
+    [gameId, cleanPass]
+  )) as Record<string, unknown>[];
+  const row = rows[0];
+  if (!row) return null;
+  return {
+    id: String(row.id || ''),
+    student_name: String(row.student_name || 'Học sinh'),
+    class_name: String(row.class_name || ''),
+    score: Number(row.score) || 0,
+    max_score: Number(row.max_score) || 0,
+    correct_count: Number(row.correct_count) || 0,
+    total_questions: Number(row.total_questions) || 0,
+    eliminated_at_question:
+      row.eliminated_at_question !== undefined && row.eliminated_at_question !== null
+        ? Number(row.eliminated_at_question)
+        : null,
+    is_champion: Boolean(row.is_champion),
+    ...(row.puzzle_is_correct !== undefined && row.puzzle_is_correct !== null
+      ? { puzzle_is_correct: Boolean(row.puzzle_is_correct) }
+      : {}),
+    duration_seconds: Number(row.duration_seconds) || 0,
+    submitted_at: row.submitted_at ? String(row.submitted_at) : new Date().toISOString(),
+  };
 }

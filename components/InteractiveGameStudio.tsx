@@ -16,6 +16,7 @@ import {
   FolderOpen,
   Gamepad2,
   Gift,
+  Image as ImageIcon,
   KeyRound,
   Loader2,
   Mountain,
@@ -24,31 +25,39 @@ import {
   Save,
   Sparkles,
   Trash2,
+  Trophy,
+  Users,
   Wand2,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
 import { GameClassroomPresenter } from './GameClassroomPresenter';
-import { listExamQuestions, listExams } from '@/lib/db';
+import { listClasses, listExamQuestions, listExams, listStudentsByClass } from '@/lib/db';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import {
   DEFAULT_GIFT_REWARDS,
   GAME_COGNITIVE_PROFILES,
   INTERACTIVE_GAME_MODES,
+  computeMysteryGridDimensions,
   convertExamQuestionsToGameQuestions,
+  formatZaloClassInviteMessage,
   generateGameShareCode,
+  generateStudentPassCodes,
   normalizeInteractiveGamePackage,
+  normalizeMysteryPicturePuzzle,
   parsePlainTextToGameQuestionsQuick,
   type InteractiveGameAttempt,
   type InteractiveGameMode,
   type InteractiveGamePackage,
   type InteractiveGameQuestion,
   type InteractiveGameSourceMode,
+  type MysteryPicturePuzzle,
 } from '@/lib/interactiveGames';
+import { MYSTERY_PICTURE_TEMPLATES } from '@/lib/mysteryPictureLibrary';
 import { getKnttCurriculumChapters } from '@/lib/knttCurriculum';
 import { extractOrderedPdfPageTextAndLines } from '@/lib/pdfClient';
 import { EXAM_SUBJECTS_LIST, type ExamSubject } from '@/lib/subjects';
-import type { ExamRecord } from '@/lib/types';
+import type { ClassRecord, ExamRecord } from '@/lib/types';
 
 const LOCAL_GAMES_STORAGE_KEY = 'exam_system_local_games_v1';
 const GRADES_LIST = [6, 7, 8, 9, 10, 11, 12] as const;
@@ -95,6 +104,16 @@ export function InteractiveGameStudio() {
   const [gameDoc, setGameDoc] = useState<InteractiveGamePackage | null>(null);
   const [presentingGame, setPresentingGame] = useState<InteractiveGamePackage | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  // Golden Bell student pass codes & Zalo sharing
+  const [classList, setClassList] = useState<ClassRecord[]>([]);
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [rosterClassName, setRosterClassName] = useState('');
+  const [pastedStudentsText, setPastedStudentsText] = useState('');
+  const [quickStudentCount, setQuickStudentCount] = useState(35);
+  const [generatingRoster, setGeneratingRoster] = useState(false);
+  const [copiedZaloInvite, setCopiedZaloInvite] = useState(false);
+  const [onlyChampionsFilter, setOnlyChampionsFilter] = useState(false);
 
   // Saved Games Library & Attempts Tracking
   const [savedGames, setSavedGames] = useState<InteractiveGamePackage[]>([]);
@@ -172,10 +191,38 @@ export function InteractiveGameStudio() {
       .catch(() => {});
   }, [sourceMode, bankExams.length, db]);
 
+  // Load classes for Golden Bell individual pass code generation
+  useEffect(() => {
+    if (selectedMode !== 'golden_bell' || classList.length > 0) return;
+    listClasses(db)
+      .then((rows) => {
+        setClassList(rows);
+        if (rows[0]) {
+          setSelectedClassId(rows[0].id);
+          setRosterClassName(rows[0].name);
+        }
+      })
+      .catch(() => {});
+  }, [selectedMode, classList.length, db]);
+
   // Update active game mode cleanly without any AI call
   const handleSelectGameMode = (mode: InteractiveGameMode) => {
     setSelectedMode(mode);
-    setGameDoc((prev) => (prev ? normalizeInteractiveGamePackage({ ...prev, mode }) : prev));
+    setGameDoc((prev) => {
+      if (!prev) return prev;
+      const nextQuestions =
+        mode === 'mystery_boxes'
+          ? prev.questions.map((q) => ({ ...q, points: 10 }))
+          : prev.questions;
+      return normalizeInteractiveGamePackage({
+        ...prev,
+        mode,
+        ...(mode === 'golden_bell'
+          ? { golden_bell_elimination: prev.golden_bell_elimination !== false }
+          : {}),
+        questions: nextQuestions,
+      });
+    });
   };
 
   const handleFileUploadSelect = async (file: File | null) => {
@@ -532,18 +579,48 @@ export function InteractiveGameStudio() {
 
   const handleExportAttemptsCsv = () => {
     if (!trackingGame || trackingAttempts.length === 0) return;
-    const headers = ['STT', 'Họ và tên', 'Lớp', 'Điểm', 'Điểm tối đa', 'Số câu đúng', 'Tổng câu', 'Thời gian (giây)', 'Thời điểm nộp'];
-    const rows = trackingAttempts.map((a, idx) => [
-      idx + 1,
-      `"${(a.student_name || '').replace(/"/g, '""')}"`,
-      `"${(a.class_name || '').replace(/"/g, '""')}"`,
-      a.score,
-      a.max_score,
-      a.correct_count,
-      a.total_questions,
-      a.duration_seconds,
-      `"${new Date(a.submitted_at).toLocaleString('vi-VN')}"`,
-    ]);
+    const headers = [
+      'STT',
+      'Họ và tên',
+      'Lớp',
+      'Mã vào thi',
+      'Trạng thái / Vinh danh',
+      'Điểm',
+      'Điểm tối đa',
+      'Số câu đúng',
+      'Tổng câu',
+      'Đoán hình ảnh',
+      'Thời gian (giây)',
+      'Thời điểm nộp',
+    ];
+    const rows = trackingAttempts.map((a, idx) => {
+      const statusText =
+        a.mode_played === 'golden_bell'
+          ? a.is_champion
+            ? 'Vinh danh (Trụ đến câu cuối)'
+            : a.eliminated_at_question
+            ? `Bị loại ở Câu ${a.eliminated_at_question}`
+            : 'Hoàn thành'
+          : a.mode_played === 'mystery_boxes'
+          ? a.puzzle_is_correct
+            ? 'Đoán đúng hình ảnh (+50đ)'
+            : 'Chưa đoán đúng hình'
+          : 'Hoàn thành';
+      return [
+        idx + 1,
+        `"${(a.student_name || '').replace(/"/g, '""')}"`,
+        `"${(a.class_name || '').replace(/"/g, '""')}"`,
+        `"${(a.pass_code || '').replace(/"/g, '""')}"`,
+        `"${statusText}"`,
+        a.score,
+        a.max_score,
+        a.correct_count,
+        a.total_questions,
+        a.puzzle_answer ? `${a.puzzle_answer}${a.puzzle_is_correct ? ' (Đúng)' : ' (Sai)'}` : '',
+        a.duration_seconds,
+        `"${new Date(a.submitted_at).toLocaleString('vi-VN')}"`,
+      ];
+    });
     const csv = '\uFEFF' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -552,6 +629,203 @@ export function InteractiveGameStudio() {
     a.download = `ket-qua-tro-choi-${trackingGame.share_code}.csv`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleGeneratePassesFromClass = async () => {
+    if (!gameDoc || !selectedClassId) return;
+    setGeneratingRoster(true);
+    try {
+      const students = await listStudentsByClass(db, selectedClassId);
+      const clsObj = classList.find((c) => c.id === selectedClassId);
+      const clsName = clsObj?.name || rosterClassName || '';
+      if (students.length === 0) {
+        setStatusMessage({
+          type: 'error',
+          text: `Lớp "${clsName || 'đã chọn'}" chưa có danh sách học sinh. Thầy/cô có thể dán tên học sinh hoặc tạo theo sĩ số ở bên dưới.`,
+        });
+        return;
+      }
+      const nextPasses = generateStudentPassCodes(
+        students.map((st) => ({ student_name: st.full_name, class_name: clsName })),
+        gameDoc.student_passes || []
+      );
+      setGameDoc((prev) =>
+        prev
+          ? normalizeInteractiveGamePackage({
+              ...prev,
+              golden_bell_elimination: true,
+              require_pass_code: true,
+              student_passes: nextPasses,
+            })
+          : prev
+      );
+      setStatusMessage({
+        type: 'success',
+        text: `Đã tạo ${nextPasses.length} mã vào thi riêng cho lớp ${clsName}. Hãy bấm "Lưu trò chơi" hoặc "Copy gửi Zalo lớp"!`,
+      });
+    } finally {
+      setGeneratingRoster(false);
+    }
+  };
+
+  const handleGeneratePassesFromPastedText = () => {
+    if (!gameDoc) return;
+    const names = pastedStudentsText
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^\s*\d+[.)\-\s]+/, '').trim())
+      .filter(Boolean);
+    if (names.length === 0) {
+      setStatusMessage({ type: 'error', text: 'Vui lòng dán danh sách tên học sinh (mỗi dòng 1 em).' });
+      return;
+    }
+    const nextPasses = generateStudentPassCodes(
+      names.map((n) => ({ student_name: n, class_name: rosterClassName.trim() })),
+      gameDoc.student_passes || []
+    );
+    setGameDoc((prev) =>
+      prev
+        ? normalizeInteractiveGamePackage({
+            ...prev,
+            golden_bell_elimination: true,
+            require_pass_code: true,
+            student_passes: nextPasses,
+          })
+        : prev
+    );
+    setPastedStudentsText('');
+    setStatusMessage({
+      type: 'success',
+      text: `Đã phát thêm mã vào thi cho ${names.length} học sinh (tổng ${nextPasses.length} mã).`,
+    });
+  };
+
+  const handleGenerateQuickRosterCount = () => {
+    if (!gameDoc) return;
+    const count = Math.max(1, Math.min(120, Math.round(Number(quickStudentCount) || 35)));
+    const clsName = rosterClassName.trim();
+    const list = Array.from({ length: count }, (_, idx) => ({
+      student_name: `Học sinh ${String(idx + 1).padStart(2, '0')}`,
+      class_name: clsName,
+    }));
+    const nextPasses = generateStudentPassCodes(list, []);
+    setGameDoc((prev) =>
+      prev
+        ? normalizeInteractiveGamePackage({
+            ...prev,
+            golden_bell_elimination: true,
+            require_pass_code: true,
+            student_passes: nextPasses,
+          })
+        : prev
+    );
+    setStatusMessage({
+      type: 'success',
+      text: `Đã tạo ${count} mã vào thi riêng (HS 01 → HS ${String(count).padStart(2, '0')}).`,
+    });
+  };
+
+  const handleCopyZaloClassInvite = async (pkg: InteractiveGamePackage) => {
+    let targetPkg = normalizeInteractiveGamePackage({ ...pkg, mode: selectedMode });
+    if (targetPkg.id.startsWith('local-game-')) {
+      const saved = await handleSaveGame();
+      if (saved) targetPkg = saved;
+    } else {
+      const saved = await handleSaveGame();
+      if (saved) targetPkg = saved;
+    }
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const msg = formatZaloClassInviteMessage({
+      gameTitle: targetPkg.title,
+      shareCode: targetPkg.share_code,
+      playOrigin: origin,
+      passes: targetPkg.student_passes || [],
+      questionCount: targetPkg.questions.length,
+    });
+    try {
+      await navigator.clipboard.writeText(msg);
+      setCopiedZaloInvite(true);
+      setTimeout(() => setCopiedZaloInvite(false), 2500);
+      setStatusMessage({
+        type: 'success',
+        text: `Đã chép trọn bộ link & ${(targetPkg.student_passes || []).length} mã vào thi riêng — dán trực tiếp vào nhóm Zalo lớp!`,
+      });
+    } catch {
+      setStatusMessage({
+        type: 'info',
+        text: `Link vào thi: ${origin}/play/${targetPkg.share_code}`,
+      });
+    }
+  };
+
+  const handleUploadMysteryImage = async (file: File | null) => {
+    if (!file || !gameDoc) return;
+    if (!file.type.startsWith('image/')) {
+      setStatusMessage({ type: 'error', text: 'Vui lòng chọn tệp ảnh (.png, .jpg, .webp).' });
+      return;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Không đọc được ảnh.'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('Định dạng ảnh không hợp lệ.'));
+          img.onload = () => {
+            const maxW = 960;
+            const scale = img.width > maxW ? maxW / img.width : 1;
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(String(reader.result || ''));
+              return;
+            }
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            resolve(canvas.toDataURL('image/jpeg', 0.84));
+          };
+          img.src = String(reader.result || '');
+        };
+        reader.readAsDataURL(file);
+      });
+      setGameDoc((prev) => {
+        if (!prev) return prev;
+        const curPic = normalizeMysteryPicturePuzzle(prev.mystery_picture, prev.subject);
+        return normalizeInteractiveGamePackage({
+          ...prev,
+          mystery_picture: {
+            ...curPic,
+            template_id: 'custom',
+            title: file.name.replace(/\.[^.]+$/, ''),
+            image_url: dataUrl,
+          },
+        });
+      });
+      setStatusMessage({
+        type: 'success',
+        text: `Đã nạp hình ảnh bí mật "${file.name}". Đừng quên kiểm tra câu hỏi A/B/C/D về hình ảnh ở bên dưới!`,
+      });
+    } catch (err) {
+      setStatusMessage({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Không xử lý được hình ảnh đã chọn.',
+      });
+    }
+  };
+
+  const updateMysteryPictureField = (
+    updater: (cur: MysteryPicturePuzzle) => MysteryPicturePuzzle
+  ) => {
+    setGameDoc((prev) => {
+      if (!prev) return prev;
+      const cur = normalizeMysteryPicturePuzzle(prev.mystery_picture, prev.subject);
+      return normalizeInteractiveGamePackage({
+        ...prev,
+        mystery_picture: updater(cur),
+      });
+    });
   };
 
   // Question editor helpers
@@ -1239,6 +1513,376 @@ export function InteractiveGameStudio() {
                 </label>
               </div>
 
+              {/* Golden Bell Roster & Individual Pass Codes (Zalo Class Link) */}
+              {(selectedMode === 'golden_bell' || gameDoc.mode === 'golden_bell') && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1">
+                      <h3 className="text-sm font-black text-amber-950 flex items-center gap-2">
+                        <BellRing className="h-4 w-4 text-amber-600" />
+                        <span>Thi Rung chuông vàng cả lớp · Mã vào thi riêng &amp; Luật loại trực tiếp</span>
+                      </h3>
+                      <p className="text-xs text-amber-900/80">
+                        Phát mỗi học sinh 1 mã riêng gửi qua nhóm Zalo lớp. Làm sai ở câu nào sẽ bị loại ngay ở câu đó; các em vượt qua đến câu cuối cùng sẽ được vinh danh trên Bảng Vàng.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleCopyZaloClassInvite(gameDoc)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2 text-xs font-black text-white shadow-sm hover:opacity-95 disabled:opacity-60"
+                    >
+                      {copiedZaloInvite ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                      <span>
+                        {copiedZaloInvite
+                          ? 'Đã copy tin nhắn Zalo!'
+                          : `Lưu & Copy link + ${gameDoc.student_passes?.length || 0} mã gửi Zalo lớp`}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-4 text-xs">
+                    <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={gameDoc.golden_bell_elimination !== false}
+                        onChange={(e) =>
+                          setGameDoc((prev) =>
+                            prev ? { ...prev, golden_bell_elimination: e.target.checked } : prev
+                          )
+                        }
+                        className="h-4 w-4 rounded text-amber-600"
+                      />
+                      <span>Sai ở câu nào bị loại ngay ở câu đó (Vinh danh người trụ đến câu cuối)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(gameDoc.require_pass_code)}
+                        onChange={(e) =>
+                          setGameDoc((prev) =>
+                            prev ? { ...prev, require_pass_code: e.target.checked } : prev
+                          )
+                        }
+                        className="h-4 w-4 rounded text-amber-600"
+                      />
+                      <span>Bắt buộc nhập đúng mã vào thi cá nhân (khi có danh sách mã)</span>
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+                    <div className="rounded-xl border border-amber-200 bg-white p-3 space-y-2">
+                      <p className="font-bold text-slate-800">Cách 1: Lấy theo Lớp trên hệ thống</p>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={selectedClassId}
+                          onChange={(e) => {
+                            setSelectedClassId(e.target.value);
+                            const found = classList.find((c) => c.id === e.target.value);
+                            if (found) setRosterClassName(found.name);
+                          }}
+                          className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium"
+                        >
+                          {classList.length === 0 ? (
+                            <option value="">-- Chưa có lớp trong QL Lớp --</option>
+                          ) : (
+                            classList.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.name}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={!selectedClassId || generatingRoster}
+                          onClick={handleGeneratePassesFromClass}
+                          className="rounded-lg bg-amber-600 px-3 py-1.5 font-bold text-white hover:bg-amber-700 disabled:opacity-50 shrink-0"
+                        >
+                          {generatingRoster ? '...' : 'Phát mã lớp'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-amber-200 bg-white p-3 space-y-2">
+                      <p className="font-bold text-slate-800">Cách 2: Tạo nhanh theo sĩ số lớp</p>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={rosterClassName}
+                          onChange={(e) => setRosterClassName(e.target.value)}
+                          placeholder="Tên lớp (VD: 11A1)"
+                          className="w-28 rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={120}
+                          value={quickStudentCount}
+                          onChange={(e) => setQuickStudentCount(Number(e.target.value) || 35)}
+                          className="w-16 rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-bold text-center"
+                          title="Số học sinh"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleGenerateQuickRosterCount}
+                          className="flex-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-bold text-amber-900 hover:bg-amber-100"
+                        >
+                          Tạo {quickStudentCount} mã
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-amber-200 bg-white p-3 space-y-2">
+                      <p className="font-bold text-slate-800">Cách 3: Dán danh sách tên từ Zalo/Excel</p>
+                      <div className="flex gap-2">
+                        <textarea
+                          rows={2}
+                          value={pastedStudentsText}
+                          onChange={(e) => setPastedStudentsText(e.target.value)}
+                          placeholder={'Nguyễn Minh Anh\nTrần Gia Bảo'}
+                          className="flex-1 rounded-lg border border-slate-300 px-2 py-1 text-xs"
+                        />
+                        <button
+                          type="button"
+                          disabled={!pastedStudentsText.trim()}
+                          onClick={handleGeneratePassesFromPastedText}
+                          className="rounded-lg bg-slate-800 px-2.5 py-1.5 font-bold text-white hover:bg-slate-900 disabled:opacity-40 shrink-0"
+                        >
+                          Thêm mã
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {Array.isArray(gameDoc.student_passes) && gameDoc.student_passes.length > 0 && (
+                    <div className="rounded-xl border border-amber-200 bg-white p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                          <Users className="h-3.5 w-3.5 text-amber-600" />
+                          Danh sách mã vào thi cá nhân ({gameDoc.student_passes.length} học sinh)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setGameDoc((prev) =>
+                              prev
+                                ? normalizeInteractiveGamePackage({
+                                    ...prev,
+                                    require_pass_code: false,
+                                    student_passes: [],
+                                  })
+                                : prev
+                            )
+                          }
+                          className="text-red-600 font-bold hover:underline"
+                        >
+                          Xóa toàn bộ mã
+                        </button>
+                      </div>
+                      <div className="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 text-xs">
+                        {gameDoc.student_passes.map((sp, i) => (
+                          <div
+                            key={sp.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                          >
+                            <div className="truncate">
+                              <span className="font-bold text-slate-800">
+                                {i + 1}. {sp.student_name}
+                              </span>
+                              {sp.class_name && (
+                                <span className="text-slate-500 ml-1">({sp.class_name})</span>
+                              )}
+                            </div>
+                            <span className="font-mono font-black text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                              {sp.code}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Mystery Picture Config for Lật mở ô số */}
+              {(selectedMode === 'mystery_boxes' || gameDoc.mode === 'mystery_boxes') && (() => {
+                const pic = normalizeMysteryPicturePuzzle(gameDoc.mystery_picture, gameDoc.subject);
+                const gridDims = computeMysteryGridDimensions(gameDoc.questions.length);
+                return (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 sm:p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-black text-emerald-950 flex items-center gap-2">
+                          <ImageIcon className="h-4 w-4 text-emerald-600" />
+                          <span>Hình ảnh Bí mật dưới lưới ô số &amp; Câu hỏi 50 điểm</span>
+                        </h3>
+                        <p className="text-xs text-emerald-900/80">
+                          Mỗi câu hỏi đúng sẽ xóa 1 ô che để lộ phần ảnh và cộng 10đ vào Nhóm; trả lời sai ô vẫn che ảnh. Khi mở xong toàn bộ {gameDoc.questions.length} ô số, học sinh trả lời câu A/B/C/D đoán hình ảnh để nhận +{pic.bonus_points}đ!
+                        </p>
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-800 cursor-pointer hover:bg-emerald-50">
+                        <FileUp className="h-3.5 w-3.5" />
+                        <span>Tải ảnh riêng từ máy</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => handleUploadMysteryImage(e.target.files?.[0] || null)}
+                        />
+                      </label>
+                    </div>
+
+                    {/* Preset Image Library Picker */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="font-bold text-slate-700 mr-1">Chọn nhanh ảnh mẫu SGK:</span>
+                      {MYSTERY_PICTURE_TEMPLATES.map((tpl) => (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() =>
+                            updateMysteryPictureField(() => ({
+                              template_id: tpl.id,
+                              title: tpl.title,
+                              image_url: tpl.image_url,
+                              prompt: tpl.question_prompt,
+                              options: tpl.options.map((o) => ({ ...o })),
+                              correct_answer: tpl.correct_answer,
+                              explanation: tpl.explanation,
+                              bonus_points: 50,
+                            }))
+                          }
+                          className={`rounded-lg border px-2.5 py-1 font-semibold transition-colors ${
+                            pic.template_id === tpl.id
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-emerald-50'
+                          }`}
+                        >
+                          {tpl.title.split(' (')[0]}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                      {/* Preview Picture + Grid Overlay */}
+                      <div className="lg:col-span-5 space-y-1.5">
+                        <p className="text-[11px] font-bold text-slate-700">
+                          Xem trước hình ảnh chia lưới {gridDims.cols}×{gridDims.rows} ({gameDoc.questions.length} ô số):
+                        </p>
+                        <div className="relative w-full aspect-[16/10] rounded-xl overflow-hidden border border-emerald-300 bg-slate-900 shadow-sm">
+                          <img
+                            src={pic.image_url}
+                            alt={pic.title || 'Hình ảnh bí mật'}
+                            className="w-full h-full object-cover"
+                          />
+                          <div
+                            className="absolute inset-0 grid gap-0.5 p-0.5 bg-slate-900/20"
+                            style={{
+                              gridTemplateColumns: `repeat(${gridDims.cols}, minmax(0, 1fr))`,
+                              gridTemplateRows: `repeat(${gridDims.rows}, minmax(0, 1fr))`,
+                            }}
+                          >
+                            {gameDoc.questions.map((q) => (
+                              <div
+                                key={q.id}
+                                className="flex items-center justify-center rounded border border-white/60 bg-teal-600/80 text-white font-black text-xs shadow-inner"
+                              >
+                                Ô {q.order}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Edit Final Picture Question (A/B/C/D, +50 pts) */}
+                      <div className="lg:col-span-7 rounded-xl border border-emerald-200 bg-white p-3.5 space-y-2.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-extrabold text-emerald-900">
+                            Câu hỏi về Hình ảnh bí mật (4 đáp án A; B; C; D)
+                          </span>
+                          <label className="inline-flex items-center gap-1 font-bold text-amber-700">
+                            <span>Điểm thưởng đúng hình:</span>
+                            <input
+                              type="number"
+                              min={10}
+                              max={200}
+                              step={10}
+                              value={pic.bonus_points}
+                              onChange={(e) =>
+                                updateMysteryPictureField((cur) => ({
+                                  ...cur,
+                                  bonus_points: Math.max(10, Number(e.target.value) || 50),
+                                }))
+                              }
+                              className="w-16 rounded-lg border border-amber-300 bg-amber-50 px-2 py-0.5 text-center font-black"
+                            />
+                            <span>đ</span>
+                          </label>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={pic.prompt}
+                          onChange={(e) =>
+                            updateMysteryPictureField((cur) => ({ ...cur, prompt: e.target.value }))
+                          }
+                          placeholder="Nhập câu hỏi yêu cầu học sinh trả lời về hình ảnh..."
+                          className="w-full rounded-lg border border-slate-300 px-3 py-1.5 font-semibold"
+                        />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {pic.options.map((opt) => (
+                            <div key={opt.label} className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateMysteryPictureField((cur) => ({
+                                    ...cur,
+                                    correct_answer: opt.label,
+                                  }))
+                                }
+                                className={`h-7 w-7 shrink-0 rounded-lg font-black ${
+                                  pic.correct_answer === opt.label
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-200 text-slate-700 hover:bg-slate-300'
+                                }`}
+                                title="Chọn làm đáp án đúng"
+                              >
+                                {opt.label}
+                              </button>
+                              <input
+                                type="text"
+                                value={opt.text}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  updateMysteryPictureField((cur) => ({
+                                    ...cur,
+                                    options: cur.options.map((o) =>
+                                      o.label === opt.label ? { ...o, text: val } : o
+                                    ),
+                                  }));
+                                }}
+                                className="w-full rounded-lg border border-slate-300 px-2 py-1"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          value={pic.explanation}
+                          onChange={(e) =>
+                            updateMysteryPictureField((cur) => ({
+                              ...cur,
+                              explanation: e.target.value,
+                            }))
+                          }
+                          placeholder="Giải thích ý nghĩa hình ảnh sau khi công bố..."
+                          className="w-full rounded-lg border border-slate-300 px-3 py-1.5"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Editable Questions List */}
               <div className="space-y-4">
                 {gameDoc.questions.map((q, idx) => (
@@ -1544,74 +2188,149 @@ export function InteractiveGameStudio() {
           </div>
 
           {/* Student Attempts Tracker Panel */}
-          {trackingGame && (
-            <div className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-base font-extrabold text-slate-900">
-                    Bảng tổng hợp điểm Bài tập về nhà: {trackingGame.title}
-                  </h3>
-                  <p className="text-xs text-slate-600">
-                    Mã chơi: <b className="font-mono">{trackingGame.share_code}</b> · Tổng số lượt nộp:{' '}
-                    <b>{trackingAttempts.length}</b>
-                  </p>
+          {trackingGame && (() => {
+            const championList = trackingAttempts.filter((a) => a.is_champion);
+            const displayedAttempts = onlyChampionsFilter ? championList : trackingAttempts;
+            return (
+              <div className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-extrabold text-slate-900">
+                      Bảng Vinh Danh &amp; Kết quả Trò chơi: {trackingGame.title}
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      Mã chơi: <b className="font-mono">{trackingGame.share_code}</b> · Tổng số lượt nộp:{' '}
+                      <b>{trackingAttempts.length}</b>
+                      {trackingGame.mode === 'golden_bell' && (
+                        <>
+                          {' '}· 🏆 Vinh danh trụ đến câu cuối: <b className="text-amber-700">{championList.length} học sinh</b>
+                        </>
+                      )}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {trackingGame.mode === 'golden_bell' && (
+                      <button
+                        type="button"
+                        onClick={() => setOnlyChampionsFilter((v) => !v)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold ${
+                          onlyChampionsFilter
+                            ? 'border-amber-400 bg-amber-500 text-white'
+                            : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        }`}
+                      >
+                        <Trophy className="h-3.5 w-3.5" />
+                        <span>
+                          {onlyChampionsFilter
+                            ? `Đang lọc Quán quân (${championList.length})`
+                            : `Chỉ xem HS Vinh danh (${championList.length})`}
+                        </span>
+                      </button>
+                    )}
+                    {trackingAttempts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleExportAttemptsCsv}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                      >
+                        <Download className="h-3.5 w-3.5" /> Xuất Excel (.csv)
+                      </button>
+                    )}
+                  </div>
                 </div>
-                {trackingAttempts.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleExportAttemptsCsv}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    <Download className="h-3.5 w-3.5" /> Xuất Excel (.csv)
-                  </button>
+
+                {trackingGame.mode === 'golden_bell' && championList.length > 0 && (
+                  <div className="rounded-xl border border-amber-300 bg-gradient-to-r from-amber-50 via-yellow-50 to-orange-50 p-3.5 space-y-2">
+                    <p className="text-xs font-black text-amber-900 flex items-center gap-1.5">
+                      <Trophy className="h-4 w-4 text-amber-600" />
+                      <span>VINH DANH HỌC SINH TRỤ ĐẾN CÂU CUỐI CÙNG ({championList.length} em)</span>
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      {championList.map((ch) => (
+                        <span
+                          key={ch.id}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-white px-3 py-1 text-xs font-bold text-amber-950 shadow-xs"
+                        >
+                          🏆 {ch.student_name}
+                          {ch.class_name ? ` (${ch.class_name})` : ''} · {ch.duration_seconds}s
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {loadingAttempts ? (
+                  <p className="text-sm text-slate-500 py-4 text-center">Đang tải danh sách điểm...</p>
+                ) : displayedAttempts.length === 0 ? (
+                  <p className="text-sm text-slate-500 py-6 text-center rounded-xl border border-dashed border-slate-300">
+                    {onlyChampionsFilter
+                      ? 'Chưa có thí sinh nào trụ đến câu cuối cùng.'
+                      : `Chưa có học sinh nào nộp bài qua mã ${trackingGame.share_code}.`}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead>
+                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
+                          <th className="py-2.5 px-3 font-bold">#</th>
+                          <th className="py-2.5 px-3 font-bold">Học sinh / Nhóm</th>
+                          <th className="py-2.5 px-3 font-bold">Lớp</th>
+                          <th className="py-2.5 px-3 font-bold">Mã riêng</th>
+                          <th className="py-2.5 px-3 font-bold">Kết quả / Vinh danh</th>
+                          <th className="py-2.5 px-3 font-bold">Điểm số</th>
+                          <th className="py-2.5 px-3 font-bold">Số câu đúng</th>
+                          <th className="py-2.5 px-3 font-bold">Thời gian</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {displayedAttempts.map((att, idx) => (
+                          <tr key={att.id} className="border-b border-slate-100 hover:bg-slate-50">
+                            <td className="py-2.5 px-3 font-bold text-slate-500">{idx + 1}</td>
+                            <td className="py-2.5 px-3 font-bold text-slate-900">{att.student_name}</td>
+                            <td className="py-2.5 px-3 text-slate-600">{att.class_name || '—'}</td>
+                            <td className="py-2.5 px-3 font-mono text-slate-500">{att.pass_code || '—'}</td>
+                            <td className="py-2.5 px-3">
+                              {att.mode_played === 'golden_bell' ? (
+                                att.is_champion ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 font-extrabold text-amber-900">
+                                    🏆 Vinh danh (Về đích)
+                                  </span>
+                                ) : att.eliminated_at_question ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2.5 py-0.5 font-bold text-red-700">
+                                    Bị loại tại Câu {att.eliminated_at_question}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-600">Hoàn thành</span>
+                                )
+                              ) : att.mode_played === 'mystery_boxes' ? (
+                                att.puzzle_is_correct ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800">
+                                    🖼️ Đúng ảnh (+{att.puzzle_points_earned || 50}đ)
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500">Chưa đúng ảnh cuối</span>
+                                )
+                              ) : (
+                                <span className="text-slate-600">Hoàn thành</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 font-black text-blue-700">
+                              {att.score}/{att.max_score}
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold text-emerald-700">
+                              <CheckCircle2 className="inline h-3.5 w-3.5 mr-1" />
+                              {att.correct_count}/{att.total_questions}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600">{att.duration_seconds}s</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 )}
               </div>
-
-              {loadingAttempts ? (
-                <p className="text-sm text-slate-500 py-4 text-center">Đang tải danh sách điểm...</p>
-              ) : trackingAttempts.length === 0 ? (
-                <p className="text-sm text-slate-500 py-6 text-center rounded-xl border border-dashed border-slate-300">
-                  Chưa có học sinh nào nộp bài qua mã {trackingGame.share_code}.
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-700">
-                        <th className="py-2.5 px-3 font-bold">#</th>
-                        <th className="py-2.5 px-3 font-bold">Học sinh</th>
-                        <th className="py-2.5 px-3 font-bold">Lớp</th>
-                        <th className="py-2.5 px-3 font-bold">Điểm số</th>
-                        <th className="py-2.5 px-3 font-bold">Số câu đúng</th>
-                        <th className="py-2.5 px-3 font-bold">Thời gian</th>
-                        <th className="py-2.5 px-3 font-bold">Thời điểm nộp</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {trackingAttempts.map((att, idx) => (
-                        <tr key={att.id} className="border-b border-slate-100 hover:bg-slate-50">
-                          <td className="py-2.5 px-3 font-bold text-slate-500">{idx + 1}</td>
-                          <td className="py-2.5 px-3 font-bold text-slate-900">{att.student_name}</td>
-                          <td className="py-2.5 px-3 text-slate-600">{att.class_name || '—'}</td>
-                          <td className="py-2.5 px-3 font-black text-blue-700">
-                            {att.score}/{att.max_score}
-                          </td>
-                          <td className="py-2.5 px-3 font-semibold text-emerald-700">
-                            <CheckCircle2 className="inline h-3.5 w-3.5 mr-1" />
-                            {att.correct_count}/{att.total_questions}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-600">{att.duration_seconds}s</td>
-                          <td className="py-2.5 px-3 text-slate-500">
-                            {new Date(att.submitted_at).toLocaleString('vi-VN')}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
 
