@@ -422,6 +422,42 @@ export function tryParseAnswerKeyPageDirectly(params: {
   };
 }
 
+export function extractPartHeadingsFromTextLines(
+  textLines: FigureTextLineBarrier[] | undefined
+): NonNullable<ParsedExamData['part_headings']> {
+  const headings: NonNullable<ParsedExamData['part_headings']> = {};
+  for (const line of textLines || []) {
+    const t = cleanLineStr(line.text);
+    if (!t || t.length > 140) continue;
+    if (!PART_HEADER_RE.test(t) && !/^(?:I{1,3}|IV|[A-D])\.\s*(?:TRẮC\s*NGHIỆM|TỰ\s*LUẬN|ĐỌC\s*HIỂU|LÀM\s*VĂN|PHONETICS|READING|WRITING|USE\s*OF\s*ENGLISH)/i.test(t)) {
+      continue;
+    }
+    const part = detectCurrentPartFromLine(t);
+    if (part && !headings[part]) {
+      headings[part] = t;
+    }
+  }
+  return headings;
+}
+
+function detectSimpleTwoColumnSplitX(lines: FigureTextLineBarrier[]): number | null {
+  const body = lines.filter((l) => l.bbox[0] >= 75 && l.bbox[2] <= 945 && l.bbox[2] - l.bbox[0] <= 65);
+  if (body.length < 8) return null;
+  const leftOnly = body.filter((l) => l.bbox[3] <= 492 && l.bbox[3] - l.bbox[1] >= 55);
+  const rightOnly = body.filter((l) => l.bbox[1] >= 505 && l.bbox[3] - l.bbox[1] >= 55);
+  if (leftOnly.length < 4 || rightOnly.length < 4) return null;
+  const maxL = Math.max(...leftOnly.map((l) => l.bbox[3]));
+  const minR = Math.min(...rightOnly.map((l) => l.bbox[1]));
+  if (minR - maxL < 14) return null;
+  const leftQs = leftOnly.filter((l) => QUESTION_START_RE.test(cleanLineStr(l.text)));
+  const rightQs = rightOnly.filter((l) => QUESTION_START_RE.test(cleanLineStr(l.text)));
+  const crossing = body.filter((l) => l.bbox[1] < 445 && l.bbox[3] > 555);
+  if ((leftQs.length >= 1 && rightQs.length >= 1) || (leftOnly.length >= 6 && rightOnly.length >= 6 && crossing.length <= 2)) {
+    return Math.round(Math.max(455, Math.min(545, (maxL + minR) / 2)));
+  }
+  return null;
+}
+
 /**
  * Thử bóc tách câu hỏi đầy đủ trực tiếp từ trang PDF có lớp văn bản sạch (không qua AI).
  * Chỉ trả về kết quả khi 100% câu hỏi, phương án và hình minh họa được nhận diện trọn vẹn và an toàn.
@@ -435,11 +471,22 @@ export function tryParseDigitalPdfPageDirectly(params: {
   subject: ExamSubject;
   fallbackTitle?: string;
 }): ParsedExamData | null {
-  const orderedLines =
-    params.textLines.length > 0
-      ? [...params.textLines].sort((a, b) => a.bbox[0] - b.bbox[0] || a.bbox[1] - b.bbox[1])
-      : [];
-  if (orderedLines.length === 0) return null;
+  const rawTextLines = params.textLines || [];
+  if (rawTextLines.length === 0) return null;
+
+  const twoColSplitX = detectSimpleTwoColumnSplitX(rawTextLines);
+  const orderedLines = [...rawTextLines].sort((a, b) => {
+    if (twoColSplitX !== null) {
+      const colA = (a.bbox[1] + a.bbox[3]) / 2 <= twoColSplitX ? 0 : 1;
+      const colB = (b.bbox[1] + b.bbox[3]) / 2 <= twoColSplitX ? 0 : 1;
+      const crossA = a.bbox[1] < twoColSplitX - 35 && a.bbox[3] > twoColSplitX + 35;
+      const crossB = b.bbox[1] < twoColSplitX - 35 && b.bbox[3] > twoColSplitX + 35;
+      if (crossA && !crossB && a.bbox[0] < b.bbox[0]) return -1;
+      if (!crossA && crossB && b.bbox[0] < a.bbox[0]) return 1;
+      if (!crossA && !crossB && colA !== colB) return colA - colB;
+    }
+    return a.bbox[0] - b.bbox[0] || a.bbox[1] - b.bbox[1];
+  });
 
   // Bỏ qua các nhãn/tọa độ rời rạc nhỏ nằm gọn bên trong hình ảnh/đồ thị đã phát hiện từ PDF operators
   const candidateFigs = params.operatorMeta?.detectedFigureBoxes || [];
@@ -447,7 +494,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
     const t = cleanLineStr(line.text);
     if (!t) return false;
     if (QUESTION_START_RE.test(t) || PART_HEADER_RE.test(t)) return true;
-    const isShortNonProse = t.length <= 24 && !/[?:.]$/.test(t);
+    const isShortNonProse = t.length <= 24 && !/[?:.!]$/.test(t);
     if (!isShortNonProse) return true;
     const cy = (line.bbox[0] + line.bbox[2]) / 2;
     const cx = (line.bbox[1] + line.bbox[3]) / 2;
@@ -468,6 +515,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
     sharedPassageId?: string;
     startY: number;
     endY: number;
+    col: 0 | 1 | -1;
     lines: Array<{ text: string; bbox: PdfNormBox }>;
   }
 
@@ -478,6 +526,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
   let activeSharedTitle = '';
   let activeSharedId = '';
   let passageCounter = 0;
+  const partHeadings = extractPartHeadingsFromTextLines(rawTextLines);
 
   const blocks: RawBlock[] = [];
   let currentBlock: RawBlock | null = null;
@@ -503,7 +552,10 @@ export function tryParseDigitalPdfPageDirectly(params: {
 
     if (PART_HEADER_RE.test(t)) {
       const pHint = detectCurrentPartFromLine(t);
-      if (pHint) activePart = pHint;
+      if (pHint) {
+        activePart = pHint;
+        if (!partHeadings[pHint]) partHeadings[pHint] = t;
+      }
       continue;
     }
 
@@ -531,6 +583,12 @@ export function tryParseDigitalPdfPageDirectly(params: {
 
       const qNum = Number(qMatch[1]);
       const rest = (qMatch[2] || '').trim();
+      const col: 0 | 1 | -1 =
+        twoColSplitX === null
+          ? -1
+          : (line.bbox[1] + line.bbox[3]) / 2 <= twoColSplitX
+          ? 0
+          : 1;
       currentBlock = {
         questionNumber: qNum,
         partHint: activePart,
@@ -545,6 +603,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
           : {}),
         startY: line.bbox[0],
         endY: line.bbox[2],
+        col,
         lines: rest ? [{ text: rest, bbox: line.bbox }] : [],
       };
       continue;
@@ -580,7 +639,10 @@ export function tryParseDigitalPdfPageDirectly(params: {
 
   for (let bIdx = 0; bIdx < blocks.length; bIdx += 1) {
     const blk = blocks[bIdx];
-    const nextStartY = bIdx + 1 < blocks.length ? blocks[bIdx + 1].startY : 980;
+    const nextInSameCol = blocks.find(
+      (b, idx) => idx > bIdx && (twoColSplitX === null || b.col === blk.col || b.col === -1)
+    );
+    const nextStartY = nextInSameCol && nextInSameCol.startY > blk.startY ? nextInSameCol.startY : 985;
     const rawJoined = blk.lines.map((l) => l.text).join('\n');
 
     if (SUSPICIOUS_EMPTY_MATH_RE.test(rawJoined)) {
@@ -667,18 +729,26 @@ export function tryParseDigitalPdfPageDirectly(params: {
       return null;
     }
 
-    // Kiểm tra hình vẽ nhúng/vector nằm trong hành lang của câu này
+    // Kiểm tra hình vẽ nhúng/vector nằm trong hành lang & cùng cột của câu này
     const stemBottomY =
       stemLines.length > 0 ? Math.max(...stemLines.map((s) => s.bbox[2])) : blk.startY + 14;
     const corridorTopY = Math.max(0, blk.startY - 6);
-    const corridorBottomY = Math.min(1000, Math.min(blk.endY + 16, nextStartY - 4));
+    const corridorBottomY = Math.min(1000, Math.max(blk.endY + 16, nextStartY - 4));
+    const colMinX = twoColSplitX !== null && blk.col === 1 ? twoColSplitX - 8 : 0;
+    const colMaxX = twoColSplitX !== null && blk.col === 0 ? twoColSplitX + 8 : 1000;
 
     let matchedFigBox: PdfNormBox | undefined;
     for (let fIdx = 0; fIdx < candidateFigs.length; fIdx += 1) {
       if (assignedFigureBoxes.has(fIdx)) continue;
       const box = candidateFigs[fIdx];
       const boxCy = (box[0] + box[2]) / 2;
-      if (boxCy >= corridorTopY && boxCy <= corridorBottomY) {
+      const boxCx = (box[1] + box[3]) / 2;
+      if (
+        boxCy >= corridorTopY &&
+        boxCy <= corridorBottomY &&
+        boxCx >= colMinX &&
+        boxCx <= colMaxX
+      ) {
         if (matchedFigBox) {
           // Nhiều hơn 1 hình rời trong 1 câu -> nhường Vision AI xác định chắc chắn
           return null;
@@ -804,6 +874,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
     description: `Trích xuất trực tiếp từ lớp văn bản & hình PDF (Trang ${params.pageNumber})`,
     subject: params.subject,
     parse_mode: 'extract_with_answers',
+    ...(Object.keys(partHeadings).length > 0 ? { part_headings: partHeadings } : {}),
     multiple_choice: mc,
     true_false: tf,
     short_answer: sa,
@@ -862,9 +933,11 @@ export function classifyPdfPageExtractionStrategy(
 
   const hasBrokenGlyphs = Boolean(tQual && tQual.puaGlyphCount >= 1);
   const hasInlineEqImgs = Boolean(ops?.hasInlineEquationImages);
+  const hasComplex2DMathSymbol = /[∫∑∏√]/.test(input.extractedText);
   const has2DMathLayout =
     Boolean(ops && ops.fractionBarCount > 0) ||
-    Boolean(tQual && tQual.verticalStackCount > 0);
+    Boolean(tQual && tQual.verticalStackCount > 0) ||
+    hasComplex2DMathSymbol;
   const hasTabularLayout = Boolean(tQual?.hasAlignedTableGrid);
   const hasUnderlinePhonetics = PHONETICS_UNDERLINE_CUE_RE.test(input.extractedText);
 
@@ -953,13 +1026,36 @@ export function classifyPdfPageExtractionStrategy(
 }
 
 /**
- * Nén tọa độ danh sách vùng hình ứng viên phát hiện trực tiếp từ PDF (giúp AI định vị figure_bbox chính xác hơn).
+ * Nén tọa độ danh sách vùng hình ứng viên phát hiện trực tiếp từ PDF kèm câu hỏi gần nhất (giúp AI ánh xạ đúng 1-1 câu <-> hình).
  */
-export function formatPdfFigureCandidatesHint(boxes: PdfNormBox[] | undefined): string {
+export function formatPdfFigureCandidatesHint(
+  boxes: PdfNormBox[] | undefined,
+  textLines?: FigureTextLineBarrier[]
+): string {
   if (!boxes || boxes.length === 0) return '';
+  const questionAnchors = (textLines || [])
+    .filter((ln) => QUESTION_START_RE.test(cleanLineStr(ln.text)))
+    .sort((a, b) => a.bbox[0] - b.bbox[0]);
+  const splitX = textLines ? detectSimpleTwoColumnSplitX(textLines) : null;
+
   const list = boxes
-    .slice(0, 6)
-    .map((b, i) => `Hình#${i + 1}=[${clamp01000(b[0])},${clamp01000(b[1])},${clamp01000(b[2])},${clamp01000(b[3])}]`)
+    .slice(0, 8)
+    .map((b, i) => {
+      const boxCoords = `[${clamp01000(b[0])},${clamp01000(b[1])},${clamp01000(b[2])},${clamp01000(b[3])}]`;
+      if (questionAnchors.length === 0) return `Hình#${i + 1}=${boxCoords}`;
+      const figCy = (b[0] + b[2]) / 2;
+      const figCol = splitX !== null ? ((b[1] + b[3]) / 2 <= splitX ? 0 : 1) : 0;
+      const preceding = [...questionAnchors]
+        .reverse()
+        .find((q) => {
+          const qCol = splitX !== null ? ((q.bbox[1] + q.bbox[3]) / 2 <= splitX ? 0 : 1) : 0;
+          return qCol === figCol && q.bbox[0] <= figCy + 20;
+        });
+      const nearText = preceding ? cleanLineStr(preceding.text).slice(0, 68) : '';
+      return nearText
+        ? `Hình#${i + 1}=${boxCoords} (của "${nearText}")`
+        : `Hình#${i + 1}=${boxCoords}`;
+    })
     .join(', ');
   return `\n[VÙNG HÌNH PHÁT HIỆN SẴN TỪ CẤU TRÚC PDF (0..1000): ${list}]`;
 }

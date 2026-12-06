@@ -292,6 +292,12 @@ export interface ParsedExamData {
   true_false: TrueFalseQuestionInput[];
   short_answer: ShortAnswerQuestionInput[];
   essay: EssayQuestionInput[];
+  part_headings?: {
+    multiple_choice?: string;
+    true_false?: string;
+    short_answer?: string;
+    essay?: string;
+  };
   parse_mode?: ExamParseMode;
   model_used?: string;
   skipped_deep_solve?: boolean;

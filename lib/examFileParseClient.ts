@@ -11,6 +11,7 @@ import {
 } from '@/lib/pdfClient';
 import {
   classifyPdfPageExtractionStrategy,
+  extractPartHeadingsFromTextLines,
   formatPdfFigureCandidatesHint,
 } from '@/lib/pdfDirectParser';
 import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
@@ -310,7 +311,24 @@ function mergeExamPartItems<T extends ChunkQuestionBase>(
     }
   }
 
-  return ordered.map((item, idx) => ({ ...item, question_number: idx + 1 }));
+  // Giữ nguyên số câu gốc nếu hợp lệ và tăng dần duy nhất (VD: Câu 13..16 Phần II, Câu 17..22 Phần III);
+  // chỉ đánh số lại 1..N khi bị thiếu hoặc trùng lặp do ghép nối nhiều đoạn.
+  let hasUniqueIncreasingNums = ordered.length > 0;
+  let prevNum = 0;
+  const seenOutNums = new Set<number>();
+  for (const item of ordered) {
+    const n = Number(item.question_number);
+    if (!Number.isInteger(n) || n <= 0 || seenOutNums.has(n) || n < prevNum) {
+      hasUniqueIncreasingNums = false;
+      break;
+    }
+    seenOutNums.add(n);
+    prevNum = n;
+  }
+
+  return hasUniqueIncreasingNums
+    ? ordered
+    : ordered.map((item, idx) => ({ ...item, question_number: idx + 1 }));
 }
 
 const PART_KEYS = ['multiple_choice', 'true_false', 'short_answer', 'essay'] as const;
@@ -611,11 +629,25 @@ export function mergeParsedExamChunks(
     }
   }
 
+  const mergedPartHeadings: NonNullable<ParsedExamData['part_headings']> = {};
+  for (const chunk of chunks) {
+    const ph = chunk.part_headings;
+    if (!ph) continue;
+    for (const k of PART_KEYS) {
+      if (ph[k] && !mergedPartHeadings[k]) {
+        mergedPartHeadings[k] = ph[k];
+      }
+    }
+  }
+
   const base = {
     title: first.title || 'Đề thi',
     description: first.description || '',
     subject: first.subject || fallbackSubject,
     parse_mode: first.parse_mode,
+    ...(Object.keys(mergedPartHeadings).length > 0
+      ? { part_headings: mergedPartHeadings }
+      : {}),
     model_used:
       Array.from(new Set(chunks.map((c) => c.model_used).filter(Boolean))).join(' / ') ||
       'gemini-2.5-flash',
@@ -1115,7 +1147,7 @@ export async function runQueuedExamFilesParse(params: {
             formData.append('pageTexts', p.extractedText || '');
             formData.append(
               'pageFigureHints',
-              formatPdfFigureCandidatesHint(p.operatorMeta?.detectedFigureBoxes)
+              formatPdfFigureCandidatesHint(p.operatorMeta?.detectedFigureBoxes, p.textLines)
             );
           }
         });
@@ -1550,6 +1582,11 @@ export async function runQueuedExamFilesParse(params: {
                   isAnswerSectionPage: Boolean(page.isAnswerSectionPage),
                 }
               );
+        const pagePartHeadings = extractPartHeadingsFromTextLines(page.textLines);
+        const mergedDirectPartHeadings = {
+          ...pagePartHeadings,
+          ...(labeled.part_headings || {}),
+        };
 
         chunkPayloads.push({
           payload: {
@@ -1557,7 +1594,12 @@ export async function runQueuedExamFilesParse(params: {
             skippedDeepSolve: true,
             processedFiles: [page.sourceName || summaryTitleName],
           },
-          exam: labeled,
+          exam: {
+            ...labeled,
+            ...(Object.keys(mergedDirectPartHeadings).length > 0
+              ? { part_headings: mergedDirectPartHeadings }
+              : {}),
+          },
         });
 
         onProgress?.({
@@ -1626,17 +1668,29 @@ export async function runQueuedExamFilesParse(params: {
           if (shouldFreeCanvasPerChunk && !textOnlyMode) {
             releaseRenderedPageMemory(singlePage);
           }
+          const labeledSub = assignExamLabelsToChunk(
+            croppedSub,
+            examLabelState,
+            singlePage.examHeadings || [],
+            {
+              pageLines: singlePage.textLines,
+              isAnswerSectionPage: singlePage.isAnswerSectionPage,
+            }
+          );
+          const singlePartHeadings = extractPartHeadingsFromTextLines(singlePage.textLines);
           chunkPayloads.push({
             payload: subPayload,
-            exam: assignExamLabelsToChunk(
-              croppedSub,
-              examLabelState,
-              singlePage.examHeadings || [],
-              {
-                pageLines: singlePage.textLines,
-                isAnswerSectionPage: singlePage.isAnswerSectionPage,
-              }
-            ),
+            exam: {
+              ...labeledSub,
+              ...(Object.keys(singlePartHeadings).length > 0
+                ? {
+                    part_headings: {
+                      ...singlePartHeadings,
+                      ...(labeledSub.part_headings || {}),
+                    },
+                  }
+                : {}),
+            },
           });
           emitPartialSnapshot();
           return null;
@@ -1747,18 +1801,29 @@ export async function runQueuedExamFilesParse(params: {
           if (shouldFreeCanvasPerChunk) {
             slicePages.forEach(releaseRenderedPageMemory);
           }
+          const labeledRange = assignExamLabelsToChunk(
+            croppedExam,
+            examLabelState,
+            slicePages.flatMap((p) => p.examHeadings || []),
+            {
+              pageLines: slicePages.length === 1 ? slicePages[0].textLines : undefined,
+              isAnswerSectionPage:
+                slicePages.length > 0 && slicePages.every((p) => Boolean(p.isAnswerSectionPage)),
+            }
+          );
+          const rangePartHeadings = Object.assign(
+            {},
+            ...slicePages.map((p) => extractPartHeadingsFromTextLines(p.textLines)),
+            labeledRange.part_headings || {}
+          );
           chunkPayloads.push({
             payload,
-            exam: assignExamLabelsToChunk(
-              croppedExam,
-              examLabelState,
-              slicePages.flatMap((p) => p.examHeadings || []),
-              {
-                pageLines: slicePages.length === 1 ? slicePages[0].textLines : undefined,
-                isAnswerSectionPage:
-                  slicePages.length > 0 && slicePages.every((p) => Boolean(p.isAnswerSectionPage)),
-              }
-            ),
+            exam: {
+              ...labeledRange,
+              ...(Object.keys(rangePartHeadings).length > 0
+                ? { part_headings: rangePartHeadings }
+                : {}),
+            },
           });
           emitPartialSnapshot();
           return null;
@@ -1940,17 +2005,29 @@ export async function runQueuedExamFilesParse(params: {
             throw out.error;
           }
 
+          const labeledOut = assignExamLabelsToChunk(
+            out.croppedExam,
+            examLabelState,
+            out.page.examHeadings || [],
+            {
+              pageLines: out.page.textLines,
+              isAnswerSectionPage: out.page.isAnswerSectionPage,
+            }
+          );
+          const batchPageHeadings = extractPartHeadingsFromTextLines(out.page.textLines);
           chunkPayloads.push({
             payload: out.payload,
-            exam: assignExamLabelsToChunk(
-              out.croppedExam,
-              examLabelState,
-              out.page.examHeadings || [],
-              {
-                pageLines: out.page.textLines,
-                isAnswerSectionPage: out.page.isAnswerSectionPage,
-              }
-            ),
+            exam: {
+              ...labeledOut,
+              ...(Object.keys(batchPageHeadings).length > 0
+                ? {
+                    part_headings: {
+                      ...batchPageHeadings,
+                      ...(labeledOut.part_headings || {}),
+                    },
+                  }
+                : {}),
+            },
           });
           const doneMsg = `Đã xong Trang ${out.page.pageNumber}/${totalVisualPages} (${out.payload.modelUsed || 'gemini-2.5-flash'})`;
           onProgress?.({

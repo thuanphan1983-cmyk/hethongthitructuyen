@@ -216,7 +216,8 @@ function detectRasterImageDimensions(
 function scaleToFitFigureBox(
   natWidth: number,
   natHeight: number,
-  figureKind: DocxFigureDisplayKind = 'raster'
+  figureKind: DocxFigureDisplayKind = 'raster',
+  figureBbox?: number[]
 ): { width: number; height: number } {
   const safeW = natWidth > 0 ? natWidth : MAX_FIGURE_WIDTH_PX;
   const safeH = natHeight > 0 ? natHeight : 260;
@@ -249,6 +250,22 @@ function scaleToFitFigureBox(
       width: Math.max(24, Math.round(safeW * scale)),
       height: Math.max(24, Math.round(safeH * scale)),
     };
+  }
+
+  // Khi có figure_bbox từ trang PDF gốc: quy đổi đúng tỷ lệ chiều rộng thực tế trên khổ A4 (794px @ 96 DPI)
+  if (Array.isArray(figureBbox) && figureBbox.length === 4) {
+    const x0 = Number(figureBbox[1]);
+    const x1 = Number(figureBbox[3]);
+    if (Number.isFinite(x0) && Number.isFinite(x1) && x1 > x0) {
+      const normW = Math.max(30, Math.min(960, Math.abs(x1 - x0)));
+      const origA4WidthPx = Math.round((normW / 1000) * 794);
+      const targetWidthPx = Math.max(150, Math.min(605, origA4WidthPx));
+      const ratio = Math.min(targetWidthPx / safeW, 520 / safeH);
+      return {
+        width: Math.max(24, Math.round(safeW * ratio)),
+        height: Math.max(24, Math.round(safeH * ratio)),
+      };
+    }
   }
 
   const ratio = Math.min(1, MAX_FIGURE_WIDTH_PX / safeW, MAX_FIGURE_HEIGHT_PX / safeH);
@@ -379,11 +396,12 @@ async function loadImageFromSource(source: string): Promise<LoadedDocxImage | nu
 function buildImageRun(
   loaded: LoadedDocxImage,
   maxInlineWidthPx?: number,
-  figureKind: DocxFigureDisplayKind = 'raster'
+  figureKind: DocxFigureDisplayKind = 'raster',
+  figureBbox?: number[]
 ): ImageRun {
   let { width, height } =
-    figureKind !== 'raster'
-      ? scaleToFitFigureBox(loaded.naturalWidth, loaded.naturalHeight, figureKind)
+    figureKind !== 'raster' || (Array.isArray(figureBbox) && figureBbox.length === 4)
+      ? scaleToFitFigureBox(loaded.naturalWidth, loaded.naturalHeight, figureKind, figureBbox)
       : { width: loaded.width, height: loaded.height };
   if (maxInlineWidthPx && width > maxInlineWidthPx) {
     const scale = maxInlineWidthPx / width;
@@ -778,6 +796,9 @@ function buildWordTableFromModel(
   });
 }
 
+const FIGURE_LEAD_IN_LINE_RE =
+  /(?:như\s+sau|hình(?:\s*vẽ)?\s*(?:bên|dưới|sau)|biểu\s*đồ\s*(?:bên|dưới\s*đây|sau)|sơ\s*đồ\s*(?:bên|dưới\s*đây|sau)|đồ\s*thị\s*(?:bên|dưới\s*đây|sau)|bảng\s*biến\s*thiên(?:\s*sau)?)\s*[:.]\s*$/i;
+
 function buildQuestionContentElements(
   questionNumber: number,
   rawPrompt: string,
@@ -787,6 +808,7 @@ function buildQuestionContentElements(
   figureMeta?: {
     variation_table?: unknown;
     function_graph?: unknown;
+    figure_bbox?: number[];
   }
 ): Array<Paragraph | Table> {
   const cleanedPrompt = stripLeadingQuestionLabel(rawPrompt || '');
@@ -798,41 +820,6 @@ function buildQuestionContentElements(
   const elements: Array<Paragraph | Table> = [];
   const labelRun = makeTextRun(`Câu ${questionNumber}: `, { bold: true });
 
-  if (blocks.length === 0) {
-    elements.push(
-      new Paragraph({
-        ...defaultParagraphProps({ before: 80, after: 40 }),
-        children: [labelRun],
-      })
-    );
-  } else {
-    let labelPlaced = false;
-    for (const block of blocks) {
-      if (block.type === 'prose') {
-        const proseParagraphs = buildRichParagraphs(block.content, imageCache, {
-          prefixRuns: !labelPlaced ? [labelRun] : undefined,
-          stripImages: true,
-          before: !labelPlaced ? 90 : 40,
-          after: 40,
-        });
-        elements.push(...proseParagraphs);
-        labelPlaced = true;
-      } else {
-        if (!labelPlaced) {
-          elements.push(
-            new Paragraph({
-              ...defaultParagraphProps({ before: 90, after: 30, keepNext: true }),
-              children: [labelRun],
-            })
-          );
-          labelPlaced = true;
-        }
-        elements.push(buildWordTableFromModel(block.table, imageCache));
-      }
-    }
-  }
-
-  // Nhúng hình minh họa ngay dưới lời dẫn câu hỏi, căn giữa, tỷ lệ chuẩn SGK (BBT 11–13cm; Đồ thị/Hình học 6.5–7.5cm)
   const trimmedUrl = (figureUrl || '').trim();
   const trimmedSvg = (figureSvg || '').trim();
   const showUrl =
@@ -854,17 +841,104 @@ function buildQuestionContentElements(
       })
     : 'raster';
 
-  if (loadedFigure) {
+  const makeFigureParagraph = () =>
+    loadedFigure
+      ? new Paragraph({
+          ...defaultParagraphProps({
+            alignment: AlignmentType.CENTER,
+            before: 70,
+            after: 80,
+          }),
+          children: [
+            buildImageRun(loadedFigure, undefined, figureDisplayKind, figureMeta?.figure_bbox),
+          ],
+        })
+      : null;
+
+  let figureInserted = false;
+
+  if (blocks.length === 0) {
     elements.push(
       new Paragraph({
-        ...defaultParagraphProps({
-          alignment: AlignmentType.CENTER,
-          before: 70,
-          after: 80,
-        }),
-        children: [buildImageRun(loadedFigure, undefined, figureDisplayKind)],
+        ...defaultParagraphProps({ before: 80, after: 40 }),
+        children: [labelRun],
       })
     );
+  } else {
+    let labelPlaced = false;
+    for (let bIdx = 0; bIdx < blocks.length; bIdx += 1) {
+      const block = blocks[bIdx];
+      if (block.type === 'prose') {
+        const lines = block.content
+          .split('\n')
+          .map((l) => l.trimEnd())
+          .filter(Boolean);
+        const leadLineIdx =
+          !figureInserted && loadedFigure
+            ? lines.findIndex(
+                (ln, idx) =>
+                  FIGURE_LEAD_IN_LINE_RE.test(ln) &&
+                  (idx < lines.length - 1 || bIdx < blocks.length - 1)
+              )
+            : -1;
+
+        if (leadLineIdx >= 0) {
+          const preText = lines.slice(0, leadLineIdx + 1).join('\n');
+          const postText = lines.slice(leadLineIdx + 1).join('\n');
+          elements.push(
+            ...buildRichParagraphs(preText, imageCache, {
+              prefixRuns: !labelPlaced ? [labelRun] : undefined,
+              stripImages: true,
+              before: !labelPlaced ? 90 : 40,
+              after: 40,
+            })
+          );
+          labelPlaced = true;
+          const figPara = makeFigureParagraph();
+          if (figPara) {
+            elements.push(figPara);
+            figureInserted = true;
+          }
+          if (postText.trim()) {
+            elements.push(
+              ...buildRichParagraphs(postText, imageCache, {
+                stripImages: true,
+                before: 35,
+                after: 40,
+              })
+            );
+          }
+        } else {
+          const proseParagraphs = buildRichParagraphs(block.content, imageCache, {
+            prefixRuns: !labelPlaced ? [labelRun] : undefined,
+            stripImages: true,
+            before: !labelPlaced ? 90 : 40,
+            after: 40,
+          });
+          elements.push(...proseParagraphs);
+          labelPlaced = true;
+        }
+      } else {
+        if (!labelPlaced) {
+          elements.push(
+            new Paragraph({
+              ...defaultParagraphProps({ before: 90, after: 30, keepNext: true }),
+              children: [labelRun],
+            })
+          );
+          labelPlaced = true;
+        }
+        elements.push(buildWordTableFromModel(block.table, imageCache));
+      }
+    }
+  }
+
+  // Nếu chưa chèn giữa đoạn dẫn và các ý bên dưới, đặt ngay dưới câu hỏi căn giữa đúng tỷ lệ
+  if (!figureInserted) {
+    const figPara = makeFigureParagraph();
+    if (figPara) {
+      elements.push(figPara);
+    }
   }
 
   return elements;
@@ -1484,10 +1558,11 @@ function buildSingleExamDocxChildren(
     if (exam.multiple_choice.length > 0) {
       docChildren.push(
         buildSectionHeading(
-          getDocxSectionHeadingForSubject({
-            subject: resolvedSubject,
-            part: 'multiple_choice',
-          })
+          exam.part_headings?.multiple_choice ||
+            getDocxSectionHeadingForSubject({
+              subject: resolvedSubject,
+              part: 'multiple_choice',
+            })
         )
       );
       const indexedMc = exam.multiple_choice.map((q, idx) => ({
@@ -1520,6 +1595,7 @@ function buildSingleExamDocxChildren(
               {
                 variation_table: q.variation_table,
                 function_graph: q.function_graph,
+                figure_bbox: q.figure_bbox,
               }
             )
           );
@@ -1532,10 +1608,11 @@ function buildSingleExamDocxChildren(
     if (exam.true_false.length > 0) {
       docChildren.push(
         buildSectionHeading(
-          getDocxSectionHeadingForSubject({
-            subject: resolvedSubject,
-            part: 'true_false',
-          })
+          exam.part_headings?.true_false ||
+            getDocxSectionHeadingForSubject({
+              subject: resolvedSubject,
+              part: 'true_false',
+            })
         )
       );
       const indexedTf = exam.true_false.map((q, idx) => ({
@@ -1568,6 +1645,7 @@ function buildSingleExamDocxChildren(
               {
                 variation_table: q.variation_table,
                 function_graph: q.function_graph,
+                figure_bbox: q.figure_bbox,
               }
             )
           );
@@ -1591,10 +1669,11 @@ function buildSingleExamDocxChildren(
     if (exam.short_answer.length > 0) {
       docChildren.push(
         buildSectionHeading(
-          getDocxSectionHeadingForSubject({
-            subject: resolvedSubject,
-            part: 'short_answer',
-          })
+          exam.part_headings?.short_answer ||
+            getDocxSectionHeadingForSubject({
+              subject: resolvedSubject,
+              part: 'short_answer',
+            })
         )
       );
       const indexedSa = exam.short_answer.map((q, idx) => ({
@@ -1627,6 +1706,7 @@ function buildSingleExamDocxChildren(
               {
                 variation_table: q.variation_table,
                 function_graph: q.function_graph,
+                figure_bbox: q.figure_bbox,
               }
             )
           );
@@ -1642,11 +1722,12 @@ function buildSingleExamDocxChildren(
         exam.short_answer.length === 0;
       docChildren.push(
         buildSectionHeading(
-          getDocxSectionHeadingForSubject({
-            subject: resolvedSubject,
-            part: 'essay',
-            isPureEssay,
-          })
+          exam.part_headings?.essay ||
+            getDocxSectionHeadingForSubject({
+              subject: resolvedSubject,
+              part: 'essay',
+              isPureEssay,
+            })
         )
       );
       const indexedEssay = exam.essay.map((q, idx) => ({
@@ -1682,6 +1763,7 @@ function buildSingleExamDocxChildren(
               {
                 variation_table: q.variation_table,
                 function_graph: q.function_graph,
+                figure_bbox: q.figure_bbox,
               }
             )
           );

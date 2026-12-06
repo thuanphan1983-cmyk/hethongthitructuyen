@@ -187,7 +187,29 @@ function splitExamEntriesByLabel(exam: ParsedExamData): Array<{
       currentKey = key;
       const bucket = buckets.get(key) || buckets.get(order[0])!;
       const list = bucket[part] as unknown as LabeledQuestion[];
-      list.push({ ...q, question_number: list.length + 1 });
+      list.push({ ...q });
+    }
+    for (const key of order) {
+      const bucket = buckets.get(key)!;
+      const list = bucket[part] as unknown as LabeledQuestion[];
+      let hasUniquePositive = true;
+      const seen = new Set<number>();
+      let prev = 0;
+      for (const item of list) {
+        const n = Number(item.question_number);
+        if (!Number.isInteger(n) || n <= 0 || seen.has(n) || n < prev) {
+          hasUniquePositive = false;
+          break;
+        }
+        seen.add(n);
+        prev = n;
+      }
+      if (!hasUniquePositive) {
+        bucket[part] = list.map((item, idx) => ({
+          ...item,
+          question_number: idx + 1,
+        })) as never;
+      }
     }
   }
 

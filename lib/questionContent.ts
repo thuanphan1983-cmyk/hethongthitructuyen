@@ -922,7 +922,7 @@ export function hasNonVariationQuestionTable(rawInput?: string | null): boolean 
  */
 export function mentionsStandaloneVisualFigure(rawInput?: string | null): boolean {
   if (!rawInput || typeof rawInput !== 'string') return false;
-  return /(bảng biến thiên|bảng xét dấu|đồ thị|hình vẽ|hình bên|hình chóp|lăng trụ|hình hộp|hình nón|hình trụ|mặt cầu|đường tròn|parabol|biểu đồ)/i.test(
+  return /(bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|đồ\s*thị|hình\s*(?:vẽ|bên|sau|dưới|trên|chóp|lăng\s*trụ|hộp|nón|trụ|cầu|thang|bình\s*hành|thoi|chữ\s*nhật|vuông|lục\s*giác|tròn|phẳng|không\s*gian)|như\s*hình|tam\s*giác|tứ\s*giác|tứ\s*diện|khối\s*đa\s*diện|sơ\s*đồ|lược\s*đồ|bản\s*đồ|mạch\s*điện|thí\s*nghiệm|parabol|biểu\s*đồ|mô\s*hình)/i.test(
     rawInput
   );
 }
