@@ -56,6 +56,7 @@ import {
 import { MYSTERY_PICTURE_TEMPLATES } from '@/lib/mysteryPictureLibrary';
 import {
   getKnttCurriculumChapters,
+  getSelectableKnttLessonsInChapter,
   splitKnttCompoundUnitTopics,
 } from '@/lib/knttCurriculum';
 import { extractOrderedPdfPageTextAndLines } from '@/lib/pdfClient';
@@ -78,7 +79,9 @@ export function InteractiveGameStudio() {
   const [grade, setGrade] = useState<number>(12);
   const [semesterFilter, setSemesterFilter] = useState<'all' | '1' | '2'>('all');
   const [selectedChapterIdx, setSelectedChapterIdx] = useState(0);
-  const [selectedUnitIdx, setSelectedUnitIdx] = useState(0);
+  const [selectedLessonTitles, setSelectedLessonTitles] = useState<string[]>([]);
+  const [customAddedLessons, setCustomAddedLessons] = useState<string[]>([]);
+  const [newLessonInput, setNewLessonInput] = useState('');
 
   const [knowledgeFocus, setKnowledgeFocus] = useState('');
   const [customLessonTitle, setCustomLessonTitle] = useState('');
@@ -136,27 +139,94 @@ export function InteractiveGameStudio() {
 
   useEffect(() => {
     setSelectedChapterIdx(0);
-    setSelectedUnitIdx(0);
     setKnowledgeFocus('');
   }, [subject, grade, semesterFilter]);
 
   const activeChapter = knttChapters[selectedChapterIdx] || knttChapters[0];
-  const activeUnit = activeChapter?.units?.[selectedUnitIdx] || activeChapter?.units?.[0];
+  const chapterSelectableLessons = useMemo(
+    () => getSelectableKnttLessonsInChapter(activeChapter),
+    [activeChapter]
+  );
+
+  // Sync default selected lesson when active chapter changes
+  useEffect(() => {
+    setCustomAddedLessons([]);
+    setNewLessonInput('');
+    setKnowledgeFocus('');
+    if (chapterSelectableLessons.length > 0) {
+      setSelectedLessonTitles([chapterSelectableLessons[0].title]);
+    } else {
+      setSelectedLessonTitles([]);
+    }
+  }, [chapterSelectableLessons]);
+
+  const allLessonsInActiveChapter = useMemo(() => {
+    return Array.from(
+      new Set([...chapterSelectableLessons.map((l) => l.title), ...customAddedLessons])
+    );
+  }, [chapterSelectableLessons, customAddedLessons]);
+
+  const effectiveSelectedLessons = useMemo(() => {
+    if (selectedLessonTitles.length > 0) return selectedLessonTitles;
+    return allLessonsInActiveChapter[0] ? [allLessonsInActiveChapter[0]] : [];
+  }, [selectedLessonTitles, allLessonsInActiveChapter]);
+
+  const isAllChapterSelected =
+    allLessonsInActiveChapter.length > 0 &&
+    allLessonsInActiveChapter.every((title) => effectiveSelectedLessons.includes(title));
+
+  const selectedSourceUnits = useMemo(() => {
+    if (!activeChapter) return [];
+    const matched = activeChapter.units.filter((u) => {
+      const subs = splitKnttCompoundUnitTopics(u.unitName);
+      return effectiveSelectedLessons.some(
+        (sel) =>
+          sel === u.unitName ||
+          subs.includes(sel) ||
+          u.unitName.toLowerCase().includes(sel.toLowerCase())
+      );
+    });
+    return matched.length > 0 ? matched : activeChapter.units.slice(0, 1);
+  }, [activeChapter, effectiveSelectedLessons]);
+
+  const activeUnit = selectedSourceUnits[0] || activeChapter?.units?.[0];
 
   const activeUnitSubTopics = useMemo(() => {
-    if (!activeUnit) return [] as string[];
-    const compoundTopics = splitKnttCompoundUnitTopics(activeUnit.unitName).map(
-      (topic) => `Chỉ phần: ${topic}`
-    );
-    const combined = [activeUnit.bietYccd, activeUnit.hieuYccd, activeUnit.vandungYccd]
+    if (selectedSourceUnits.length === 0) return [] as string[];
+    const combined = selectedSourceUnits
+      .flatMap((u) => [u.bietYccd, u.hieuYccd, u.vandungYccd])
       .filter(Boolean)
       .join('; ');
     const yccdParts = combined
       .split(/[;.\n]+/)
       .map((s) => s.trim())
       .filter((s) => s.length >= 12);
-    return Array.from(new Set([...compoundTopics, ...yccdParts])).slice(0, 8);
-  }, [activeUnit]);
+    return Array.from(new Set(yccdParts)).slice(0, 8);
+  }, [selectedSourceUnits]);
+
+  const toggleSelectedLesson = (title: string) => {
+    setKnowledgeFocus('');
+    setSelectedLessonTitles((prev) => {
+      if (prev.includes(title)) {
+        if (prev.length <= 1) {
+          return prev; // Luôn giữ ít nhất 1 bài được chọn
+        }
+        return prev.filter((item) => item !== title);
+      }
+      return [...prev, title];
+    });
+  };
+
+  const handleAddCustomChapterLesson = () => {
+    const clean = newLessonInput.trim();
+    if (!clean) return;
+    if (!allLessonsInActiveChapter.includes(clean)) {
+      setCustomAddedLessons((prev) => [...prev, clean]);
+    }
+    setSelectedLessonTitles((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    setNewLessonInput('');
+    setKnowledgeFocus('');
+  };
 
   const loadLocalGames = useCallback((): InteractiveGamePackage[] => {
     try {
@@ -423,10 +493,26 @@ export function InteractiveGameStudio() {
           body: form,
         });
       } else {
-        const effectiveLessonName =
+        const effectiveLessonNames =
           sourceMode === 'topic'
             ? customLessonTitle.trim()
-            : activeUnit?.unitName || customLessonTitle.trim();
+              ? [customLessonTitle.trim()]
+              : []
+            : effectiveSelectedLessons.length > 0
+            ? effectiveSelectedLessons
+            : customLessonTitle.trim()
+            ? [customLessonTitle.trim()]
+            : [];
+
+        const combinedUnitDetails =
+          sourceMode === 'kntt' && selectedSourceUnits.length > 0
+            ? {
+                bietYccd: selectedSourceUnits.map((u) => u.bietYccd).filter(Boolean).join(' '),
+                hieuYccd: selectedSourceUnits.map((u) => u.hieuYccd).filter(Boolean).join(' '),
+                vandungYccd: selectedSourceUnits.map((u) => u.vandungYccd).filter(Boolean).join(' '),
+                vandungCaoYccd: selectedSourceUnits.map((u) => u.vandungCaoYccd).filter(Boolean).join(' '),
+              }
+            : undefined;
 
         res = await fetch('/api/games/generate', {
           method: 'POST',
@@ -440,17 +526,11 @@ export function InteractiveGameStudio() {
             subject,
             grade,
             chapterName: sourceMode === 'kntt' ? activeChapter?.chapterName || '' : '',
-            lessonName: effectiveLessonName,
+            lessonName: effectiveLessonNames[0] || '',
+            lessonNames: effectiveLessonNames,
+            allLessonsInChapter: sourceMode === 'kntt' ? isAllChapterSelected : false,
             knowledgeFocus: knowledgeFocus.trim(),
-            unitDetails:
-              sourceMode === 'kntt' && activeUnit
-                ? {
-                    bietYccd: activeUnit.bietYccd,
-                    hieuYccd: activeUnit.hieuYccd,
-                    vandungYccd: activeUnit.vandungYccd,
-                    vandungCaoYccd: activeUnit.vandungCaoYccd,
-                  }
-                : undefined,
+            unitDetails: combinedUnitDetails,
             topicPrompt: topicPrompt.trim(),
             uploadedRawText: uploadedText.trim(),
             questionCount,
@@ -1204,7 +1284,7 @@ export function InteractiveGameStudio() {
                 </div>
 
                 {knttChapters.length > 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div className="space-y-3">
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1">
                         Chương / Chủ đề SGK
@@ -1213,10 +1293,9 @@ export function InteractiveGameStudio() {
                         value={selectedChapterIdx}
                         onChange={(e) => {
                           setSelectedChapterIdx(Number(e.target.value));
-                          setSelectedUnitIdx(0);
                           setKnowledgeFocus('');
                         }}
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
                       >
                         {knttChapters.map((ch, idx) => (
                           <option key={ch.chapterName} value={idx}>
@@ -1225,36 +1304,112 @@ export function InteractiveGameStudio() {
                         ))}
                       </select>
                     </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">
-                        Bài học / Đơn vị kiến thức cụ thể
-                      </label>
-                      <select
-                        value={selectedUnitIdx}
-                        onChange={(e) => {
-                          setSelectedUnitIdx(Number(e.target.value));
-                          setKnowledgeFocus('');
-                        }}
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
-                      >
-                        {(activeChapter?.units || []).map((unit, idx) => (
-                          <option key={unit.unitName} value={idx}>
-                            {unit.unitName}
-                          </option>
-                        ))}
-                      </select>
+
+                    {/* Multi-Lesson Selector inside the selected Chapter */}
+                    <div className="rounded-xl border border-blue-200 bg-white p-3.5 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-extrabold text-slate-900">
+                            Chọn bài học trong chương ({effectiveSelectedLessons.length}/{allLessonsInActiveChapter.length} bài đang chọn)
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            Tick chọn 1 bài, 2 bài, 3 bài... hoặc bấm chọn tất cả các bài trong chương.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedLessonTitles(allLessonsInActiveChapter);
+                              setKnowledgeFocus('');
+                            }}
+                            className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                              isAllChapterSelected
+                                ? 'border-blue-600 bg-blue-600 text-white'
+                                : 'border-blue-300 bg-blue-50 text-blue-800 hover:bg-blue-100'
+                            }`}
+                          >
+                            ✓ Chọn tất cả ({allLessonsInActiveChapter.length} bài)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedLessonTitles(
+                                allLessonsInActiveChapter[0] ? [allLessonsInActiveChapter[0]] : []
+                              );
+                              setKnowledgeFocus('');
+                            }}
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            Chỉ giữ 1 bài
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {allLessonsInActiveChapter.map((lessonTitle) => {
+                          const checked = effectiveSelectedLessons.includes(lessonTitle);
+                          return (
+                            <button
+                              key={lessonTitle}
+                              type="button"
+                              onClick={() => toggleSelectedLesson(lessonTitle)}
+                              className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left text-xs transition-all ${
+                                checked
+                                  ? 'border-blue-500 bg-blue-50 text-blue-950 font-bold ring-1 ring-blue-300'
+                                  : 'border-slate-200 bg-slate-50/70 text-slate-700 font-medium hover:border-slate-300'
+                              }`}
+                            >
+                              <span
+                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] font-black ${
+                                  checked
+                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    : 'border-slate-300 bg-white text-transparent'
+                                }`}
+                              >
+                                ✓
+                              </span>
+                              <span className="line-clamp-2">{lessonTitle}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={newLessonInput}
+                          onChange={(e) => setNewLessonInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddCustomChapterLesson();
+                            }
+                          }}
+                          placeholder="Hoặc gõ thêm tên bài cụ thể thuộc chương này rồi bấm Thêm..."
+                          className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs focus:border-blue-400 focus:bg-white focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={!newLessonInput.trim()}
+                          onClick={handleAddCustomChapterLesson}
+                          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                        >
+                          + Thêm bài
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-1.5">
                     <label className="block text-xs font-bold text-slate-700">
-                      Tên bài học cụ thể trong SGK {subject} Lớp {grade}
+                      Tên các bài học cụ thể trong SGK {subject} Lớp {grade}
                     </label>
                     <input
                       type="text"
                       value={customLessonTitle}
                       onChange={(e) => setCustomLessonTitle(e.target.value)}
-                      placeholder={`VD: Nhập chính xác tên bài học ${subject} ${grade} mà thầy/cô muốn ra câu hỏi...`}
+                      placeholder={`VD: Nhập tên 1 bài hoặc nhiều bài ${subject} ${grade} mà thầy/cô muốn ra...`}
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
                     />
                   </div>
@@ -1263,11 +1418,19 @@ export function InteractiveGameStudio() {
                 {activeUnit && (
                   <div className="text-[11px] text-slate-700 bg-white rounded-xl border border-blue-100 p-3 space-y-1">
                     <p className="font-bold text-blue-900">
-                      📌 Khóa phạm vi chuẩn bài: {activeUnit.unitName} (Không ra sang bài khác trong chương)
+                      📌 Phạm vi đã khóa:{' '}
+                      {isAllChapterSelected
+                        ? `Toàn bộ ${allLessonsInActiveChapter.length} bài trong "${activeChapter?.chapterName}"`
+                        : `${effectiveSelectedLessons.length} bài (${effectiveSelectedLessons.join(' + ')})`}
                     </p>
-                    <p><b>• Nhận biết:</b> {activeUnit.bietYccd}</p>
-                    <p><b>• Thông hiểu:</b> {activeUnit.hieuYccd}</p>
-                    {activeUnit.vandungYccd && <p><b>• Vận dụng:</b> {activeUnit.vandungYccd}</p>}
+                    <p>
+                      <b>• Nhận biết:</b>{' '}
+                      {selectedSourceUnits.map((u) => u.bietYccd).filter(Boolean).join(' ')}
+                    </p>
+                    <p>
+                      <b>• Thông hiểu:</b>{' '}
+                      {selectedSourceUnits.map((u) => u.hieuYccd).filter(Boolean).join(' ')}
+                    </p>
                   </div>
                 )}
 

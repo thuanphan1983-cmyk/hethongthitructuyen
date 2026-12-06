@@ -38,6 +38,8 @@ export async function POST(request: NextRequest) {
     let grade = 12;
     let chapterName = '';
     let lessonName = '';
+    let lessonNames: string[] = [];
+    let allLessonsInChapter = false;
     let knowledgeFocus = '';
     let unitDetails:
       | {
@@ -88,6 +90,12 @@ export async function POST(request: NextRequest) {
       if (body.grade !== undefined) grade = Number(body.grade) || 12;
       if (typeof body.chapterName === 'string') chapterName = body.chapterName;
       if (typeof body.lessonName === 'string') lessonName = body.lessonName;
+      if (Array.isArray(body.lessonNames)) {
+        lessonNames = body.lessonNames.map((x) => String(x || '').trim()).filter(Boolean);
+      }
+      if (typeof body.allLessonsInChapter === 'boolean') {
+        allLessonsInChapter = body.allLessonsInChapter;
+      }
       if (typeof body.knowledgeFocus === 'string') knowledgeFocus = body.knowledgeFocus;
       if (body.unitDetails && typeof body.unitDetails === 'object') {
         const ud = body.unitDetails as Record<string, unknown>;
@@ -133,6 +141,8 @@ export async function POST(request: NextRequest) {
       grade,
       chapterName,
       lessonName,
+      lessonNames,
+      allLessonsInChapter,
       knowledgeFocus,
       unitDetails,
       topicPrompt,

@@ -94,6 +94,8 @@ export interface GenerateInteractiveGameInput {
   grade?: number;
   chapterName?: string;
   lessonName?: string;
+  lessonNames?: string[];
+  allLessonsInChapter?: boolean;
   knowledgeFocus?: string;
   unitDetails?: {
     bietYccd?: string;
@@ -161,7 +163,17 @@ export async function generateInteractiveGameWithGemini(
   const persona = getSubjectExpertPersona(subject);
 
   const cleanKnowledgeFocus = (input.knowledgeFocus || '').trim();
-  const cleanLessonName = (input.lessonName || '').trim();
+  const cleanLessonNames = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(input.lessonNames) ? input.lessonNames : []),
+        ...(input.lessonName ? [input.lessonName] : []),
+      ]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const cleanLessonName = cleanLessonNames.join(', ');
   const cleanChapterName = (input.chapterName || '').trim();
   const cleanTopicPrompt = (input.topicPrompt || '').trim();
 
@@ -169,13 +181,17 @@ export async function generateInteractiveGameWithGemini(
   let strictScopeTarget = '';
 
   if (input.sourceMode === 'kntt') {
-    const hasSpecificUnitOrChapter = Boolean(cleanLessonName || cleanChapterName);
+    const hasSpecificUnitOrChapter = Boolean(
+      cleanLessonNames.length > 0 || cleanChapterName || input.allLessonsInChapter
+    );
     const singleUnitRef = hasSpecificUnitOrChapter
       ? formatSingleKnttUnitPromptReference({
           subject,
           grade,
           chapterName: cleanChapterName,
-          lessonName: cleanLessonName,
+          lessonName: cleanLessonNames[0] || '',
+          lessonNames: cleanLessonNames,
+          allLessonsInChapter: input.allLessonsInChapter,
           knowledgeFocus: cleanKnowledgeFocus,
           unitDetails: input.unitDetails,
         })
@@ -194,15 +210,26 @@ export async function generateInteractiveGameWithGemini(
     const resolvedLessonTitle =
       singleUnitRef?.resolvedLessonTitle || cleanLessonName || 'Đúng bài học đã chọn';
 
-    strictScopeTarget = cleanKnowledgeFocus
-      ? `Bài "${resolvedLessonTitle}" — CHỈ RA ĐÚNG PHẦN KIẾN THỨC: "${cleanKnowledgeFocus}"`
-      : `Bài "${resolvedLessonTitle}" (SGK ${subject} Lớp ${grade} Kết nối tri thức)`;
+    if (singleUnitRef?.isFullChapter) {
+      strictScopeTarget = cleanKnowledgeFocus
+        ? `Toàn bộ các bài trong "${singleUnitRef.matchedChapterName}" (${singleUnitRef.selectedLessonTitles.join(', ')}) — Trọng tâm: "${cleanKnowledgeFocus}"`
+        : `Toàn bộ các bài trong "${singleUnitRef.matchedChapterName}" (${singleUnitRef.selectedLessonTitles.join(', ')})`;
+    } else if ((singleUnitRef?.selectedLessonTitles.length || 0) > 1) {
+      const joined = singleUnitRef!.selectedLessonTitles.join(' | ');
+      strictScopeTarget = cleanKnowledgeFocus
+        ? `Đúng ${singleUnitRef!.selectedLessonTitles.length} bài: [${joined}] — Trọng tâm: "${cleanKnowledgeFocus}"`
+        : `Đúng ${singleUnitRef!.selectedLessonTitles.length} bài được chọn: [${joined}]`;
+    } else {
+      strictScopeTarget = cleanKnowledgeFocus
+        ? `Bài "${resolvedLessonTitle}" — CHỈ RA ĐÚNG PHẦN KIẾN THỨC: "${cleanKnowledgeFocus}"`
+        : `Bài "${resolvedLessonTitle}" (SGK ${subject} Lớp ${grade} Kết nối tri thức)`;
+    }
 
     sourceSection = `NGUỒN DỮ LIỆU 1 — BÀI HỌC SGK CT GDPT 2018 (BỘ KẾT NỐI TRI THỨC VỚI CUỘC SỐNG):
 - Môn học: ${subject} · Lớp ${grade}
 - Chương / Chủ đề: ${singleUnitRef?.matchedChapterName || cleanChapterName || 'Theo SGK KNTT'}
 - Bài học cụ thể BẮT BUỘC: ${resolvedLessonTitle}
-${cleanKnowledgeFocus ? `- PHẦN KIẾN THỨC CỤ THỂ GIÁO VIÊN MUỐN RA (KHÓA CỨNG 100%): "${cleanKnowledgeFocus}"\n  => TẤT CẢ ${questionCount} câu hỏi PHẢI trực tiếp kiểm tra đúng nội dung "${cleanKnowledgeFocus}" thuộc bài "${resolvedLessonTitle}". TUYỆT ĐỐI KHÔNG ra câu hỏi về các phần khác hay bài học khác!` : ''}
+${cleanKnowledgeFocus ? `- PHẦN KIẾN THỨC CỤ THỂ GIÁO VIÊN MUỐN RA (KHÓA CỨNG 100%): "${cleanKnowledgeFocus}"\n  => TẤT CẢ ${questionCount} câu hỏi PHẢI trực tiếp kiểm tra đúng nội dung "${cleanKnowledgeFocus}" thuộc các bài đã chọn. TUYỆT ĐỐI KHÔNG ra câu hỏi về các phần khác hay bài ngoài danh sách!` : ''}
 ${cleanTopicPrompt ? `- Lưu ý / Dạng bài thêm của giáo viên: ${cleanTopicPrompt}` : ''}
 ${singleUnitRef?.promptBlock ? `\n${singleUnitRef.promptBlock}\n` : knttFallbackRef ? `\n${knttFallbackRef}\n` : ''}`;
   } else if (input.sourceMode === 'upload') {

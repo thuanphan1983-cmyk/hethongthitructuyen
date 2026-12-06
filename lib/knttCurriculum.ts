@@ -1886,31 +1886,123 @@ export function formatKnttCurriculumPromptReference(params: {
 
 /**
  * Tách các bài học / mảng kiến thức con khi unitName gộp nhiều bài (VD: "Bài 5–7: Dãy số, Cấp số cộng và Cấp số nhân").
+ * Bảo vệ các cụm từ chuyên môn có dấu phẩy nội tại để không cắt gãy tên bài học.
  */
+const PROTECTED_PHRASES = [
+  'Khảo sát, vẽ đồ thị',
+  'Giá trị lớn nhất, giá trị nhỏ nhất',
+  'giá trị lớn nhất, giá trị nhỏ nhất',
+  'Phương trình, bất phương trình',
+  'phương trình, bất phương trình',
+  'cộng, trừ, nhân, chia',
+  'Cộng, trừ, nhân, chia',
+  'giao điểm, giao tuyến',
+  'Góc, Khoảng cách',
+  'Đơn điệu, Cực trị',
+];
+
 export function splitKnttCompoundUnitTopics(unitName: string): string[] {
-  const cleaned = String(unitName || '')
+  let cleaned = String(unitName || '')
     .replace(/^\s*(?:Bài|Chủ đề|Chương)\s*\d+(?:\s*[-–—]\s*\d+)?\s*[:.]\s*/i, '')
     .replace(/\(\s*Bài\s*\d+(?:\s*[-–—]\s*\d+)?\s*\)\s*$/i, '')
     .replace(/\(\s*Chương\s*[IVXLC]+\s*\)\s*$/i, '')
     .trim();
   if (!cleaned) return [];
+
+  const placeholders: Array<{ key: string; value: string }> = [];
+  PROTECTED_PHRASES.forEach((phrase, idx) => {
+    if (cleaned.includes(phrase)) {
+      const key = `__KEEP_${idx}__`;
+      cleaned = cleaned.split(phrase).join(key);
+      placeholders.push({ key, value: phrase });
+    }
+  });
+
+  const restore = (s: string) => {
+    let out = s;
+    for (const p of placeholders) {
+      out = out.split(p.key).join(p.value);
+    }
+    return out.trim();
+  };
+
   const rawParts = cleaned
     .split(/\s*(?:,|;|&|\svà\s)\s*/i)
-    .map((p) => p.trim())
+    .map(restore)
     .filter((p) => p.length >= 4);
   if (rawParts.length <= 1) return [];
   return Array.from(new Set(rawParts));
 }
 
+export interface SelectableKnttLesson {
+  id: string;
+  title: string;
+  sourceUnitName: string;
+  chapterName: string;
+  bietYccd: string;
+  hieuYccd: string;
+  vandungYccd: string;
+  vandungCaoYccd: string;
+}
+
 /**
- * Tra cứu chính xác 1 bài học cụ thể trong chương trình KNTT 2018 để khóa phạm vi ra câu hỏi trò chơi,
- * đồng thời liệt kê các bài lân cận trong cùng chương để AI KHÔNG lấy nhầm kiến thức sang bài khác.
+ * Mở rộng danh sách các bài học có thể tick chọn (1, 2, 3... hoặc tất cả bài) trong một Chương SGK.
+ */
+export function getSelectableKnttLessonsInChapter(
+  chapter?: KnttChapterCurriculum | null
+): SelectableKnttLesson[] {
+  if (!chapter || !Array.isArray(chapter.units)) return [];
+  const items: SelectableKnttLesson[] = [];
+  const seen = new Set<string>();
+
+  for (const unit of chapter.units) {
+    const subs = splitKnttCompoundUnitTopics(unit.unitName);
+    if (subs.length >= 2) {
+      for (const sub of subs) {
+        const norm = normalizeKeywordText(sub);
+        if (!norm || seen.has(norm)) continue;
+        seen.add(norm);
+        items.push({
+          id: `${items.length + 1}_${norm.slice(0, 24)}`,
+          title: sub,
+          sourceUnitName: unit.unitName,
+          chapterName: chapter.chapterName,
+          bietYccd: unit.bietYccd,
+          hieuYccd: unit.hieuYccd,
+          vandungYccd: unit.vandungYccd,
+          vandungCaoYccd: unit.vandungCaoYccd,
+        });
+      }
+    } else {
+      const norm = normalizeKeywordText(unit.unitName);
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      items.push({
+        id: `${items.length + 1}_${norm.slice(0, 24)}`,
+        title: unit.unitName,
+        sourceUnitName: unit.unitName,
+        chapterName: chapter.chapterName,
+        bietYccd: unit.bietYccd,
+        hieuYccd: unit.hieuYccd,
+        vandungYccd: unit.vandungYccd,
+        vandungCaoYccd: unit.vandungCaoYccd,
+      });
+    }
+  }
+
+  return items;
+}
+
+/**
+ * Tra cứu và khóa phạm vi cho 1 bài, nhiều bài (2, 3...), hoặc TOÀN BỘ các bài trong một Chương SGK KNTT 2018.
  */
 export function formatSingleKnttUnitPromptReference(params: {
   subject: ExamSubject;
   grade: number;
   chapterName?: string;
   lessonName?: string;
+  lessonNames?: string[];
+  allLessonsInChapter?: boolean;
   knowledgeFocus?: string;
   unitDetails?: {
     bietYccd?: string;
@@ -1922,11 +2014,23 @@ export function formatSingleKnttUnitPromptReference(params: {
   matchedChapterName: string;
   matchedUnit: KnttUnitCurriculum | null;
   resolvedLessonTitle: string;
+  selectedLessonTitles: string[];
   siblingUnitNames: string[];
+  isFullChapter: boolean;
   promptBlock: string;
 } {
   const allForGrade = resolveGradeChaptersForSubject(params.subject, params.grade);
-  const cleanReqLesson = (params.lessonName || '').trim();
+  const requestedList = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(params.lessonNames) ? params.lessonNames : []),
+        ...(params.lessonName ? [params.lessonName] : []),
+      ]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+    )
+  );
+  const cleanReqLesson = requestedList[0] || '';
   const normTargetLesson = normalizeKeywordText(cleanReqLesson);
   const normTargetChapter = normalizeKeywordText(params.chapterName || '');
   const cleanFocus = (params.knowledgeFocus || '').trim();
@@ -1935,13 +2039,19 @@ export function formatSingleKnttUnitPromptReference(params: {
   let matchedChapter: KnttChapterCurriculum | null = null;
   let matchedUnit: KnttUnitCurriculum | null = null;
 
+  if (allForGrade.length > 0 && normTargetChapter) {
+    matchedChapter =
+      allForGrade.find((c) => normalizeKeywordText(c.chapterName) === normTargetChapter) ||
+      allForGrade.find((c) => {
+        const nc = normalizeKeywordText(c.chapterName);
+        return nc.includes(normTargetChapter) || normTargetChapter.includes(nc);
+      }) ||
+      null;
+  }
+
   if (allForGrade.length > 0 && normTargetLesson) {
-    // 1. Ưu tiên khớp chính xác bài trong chương đã chọn (hoặc toàn khối lớp)
-    const orderedChapters = normTargetChapter
-      ? [
-          ...allForGrade.filter((c) => normalizeKeywordText(c.chapterName) === normTargetChapter),
-          ...allForGrade.filter((c) => normalizeKeywordText(c.chapterName) !== normTargetChapter),
-        ]
+    const orderedChapters = matchedChapter
+      ? [matchedChapter, ...allForGrade.filter((c) => c !== matchedChapter)]
       : allForGrade;
 
     for (const ch of orderedChapters) {
@@ -1968,56 +2078,109 @@ export function formatSingleKnttUnitPromptReference(params: {
         }
       }
     }
-  } else if (allForGrade.length > 0 && normTargetChapter) {
-    matchedChapter =
-      allForGrade.find((c) => normalizeKeywordText(c.chapterName) === normTargetChapter) || null;
   }
 
   const chapterLabel =
     matchedChapter?.chapterName || params.chapterName?.trim() || 'Chương theo lựa chọn giáo viên';
 
-  // Nếu giáo viên truyền tên bài hẹp hơn cụm gộp (VD: "Cấp số cộng" bên trong "Bài 5–7: Dãy số, Cấp số cộng và Cấp số nhân"),
-  // giữ nguyên tên hẹp của giáo viên và đưa các bài còn lại trong cụm gộp vào danh sách loại trừ!
+  const chapterLessons = getSelectableKnttLessonsInChapter(matchedChapter);
+  const effectiveSelectedTitles =
+    params.allLessonsInChapter && chapterLessons.length > 0
+      ? chapterLessons.map((l) => l.title)
+      : requestedList.length > 0
+      ? requestedList
+      : matchedUnit
+      ? [matchedUnit.unitName]
+      : ['Bài học theo lựa chọn giáo viên'];
+
+  const isMultiLesson = effectiveSelectedTitles.length > 1;
+  const isFullChapter =
+    Boolean(params.allLessonsInChapter) ||
+    (chapterLessons.length > 0 &&
+      chapterLessons.every((cl) =>
+        effectiveSelectedTitles.some((st) => {
+          const nst = normalizeKeywordText(st);
+          const ncl = normalizeKeywordText(cl.title);
+          return nst === ncl || ncl.includes(nst) || nst.includes(ncl);
+        })
+      ));
+
   const matchedNorm = normalizeKeywordText(matchedUnit?.unitName || '');
   const requestedIsNarrowerSubLesson =
+    !isMultiLesson &&
     Boolean(cleanReqLesson && matchedUnit) &&
     matchedNorm !== normTargetLesson &&
     matchedNorm.includes(normTargetLesson);
 
-  const resolvedLessonTitle = requestedIsNarrowerSubLesson
+  const resolvedLessonTitle = isMultiLesson
+    ? effectiveSelectedTitles.join(' + ')
+    : requestedIsNarrowerSubLesson
     ? cleanReqLesson
     : matchedUnit?.unitName || cleanReqLesson || 'Bài học theo lựa chọn giáo viên';
 
-  const biet = (params.unitDetails?.bietYccd || matchedUnit?.bietYccd || '').trim();
-  const hieu = (params.unitDetails?.hieuYccd || matchedUnit?.hieuYccd || '').trim();
-  const vandung = (params.unitDetails?.vandungYccd || matchedUnit?.vandungYccd || '').trim();
+  // Tổng hợp YCCĐ cho toàn bộ các bài đang được chọn trong chương
+  const matchedUnitsForSelected = matchedChapter
+    ? matchedChapter.units.filter((unit) => {
+        const nu = normalizeKeywordText(unit.unitName);
+        return effectiveSelectedTitles.some((st) => {
+          const nst = normalizeKeywordText(st);
+          return nu === nst || nu.includes(nst) || nst.includes(nu);
+        });
+      })
+    : [];
+
+  const combinedUnits =
+    matchedUnitsForSelected.length > 0
+      ? matchedUnitsForSelected
+      : matchedUnit
+      ? [matchedUnit]
+      : [];
+
+  const biet = (
+    params.unitDetails?.bietYccd ||
+    combinedUnits.map((u) => u.bietYccd).filter(Boolean).join(' ')
+  ).trim();
+  const hieu = (
+    params.unitDetails?.hieuYccd ||
+    combinedUnits.map((u) => u.hieuYccd).filter(Boolean).join(' ')
+  ).trim();
+  const vandung = (
+    params.unitDetails?.vandungYccd ||
+    combinedUnits.map((u) => u.vandungYccd).filter(Boolean).join(' ')
+  ).trim();
   const vandungCao = (
     params.unitDetails?.vandungCaoYccd ||
-    matchedUnit?.vandungCaoYccd ||
-    ''
+    combinedUnits.map((u) => u.vandungCaoYccd).filter(Boolean).join(' ')
   ).trim();
 
-  const siblingSet = new Set<string>(
-    matchedChapter
-      ? matchedChapter.units
-          .map((unit) => unit.unitName)
-          .filter((name) => !matchedUnit || name !== matchedUnit.unitName)
-      : []
-  );
+  // Danh sách các bài TRONG CÙNG CHƯƠNG nhưng KHÔNG nằm trong các bài giáo viên chọn
+  const siblingSet = new Set<string>();
+  if (!isFullChapter && matchedChapter) {
+    const selectedNorms = new Set(effectiveSelectedTitles.map(normalizeKeywordText));
+    const focusOrSelected = [...effectiveSelectedTitles, ...(cleanFocus ? [cleanFocus] : [])].map(
+      normalizeKeywordText
+    );
 
-  // Tách thêm các phần anh em nếu cụm bài đang chứa nhiều mục gộp mà giáo viên chỉ chọn 1 phần hẹp
-  if (matchedUnit) {
-    const compoundSubs = splitKnttCompoundUnitTopics(matchedUnit.unitName);
-    const activeSelectorNorm = normFocus || (requestedIsNarrowerSubLesson ? normTargetLesson : '');
-    if (compoundSubs.length > 1 && activeSelectorNorm) {
-      const hasMatchedSub = compoundSubs.some((sub) => {
-        const ns = normalizeKeywordText(sub);
-        return activeSelectorNorm.includes(ns) || ns.includes(activeSelectorNorm);
-      });
-      if (hasMatchedSub) {
+    for (const cl of chapterLessons) {
+      const ncl = normalizeKeywordText(cl.title);
+      const isChosen =
+        selectedNorms.has(ncl) ||
+        focusOrSelected.some((fs) => fs && (fs.includes(ncl) || ncl.includes(fs)));
+      if (!isChosen) {
+        siblingSet.add(cl.title);
+      }
+    }
+
+    // Fallback kiểm tra thêm ở mức unitName nếu unitName chưa có trong chapterLessons
+    if (matchedUnit) {
+      const compoundSubs = splitKnttCompoundUnitTopics(matchedUnit.unitName);
+      const activeSelectorNorm =
+        normFocus || (!isMultiLesson && requestedIsNarrowerSubLesson ? normTargetLesson : '');
+      if (compoundSubs.length > 1 && (activeSelectorNorm || isMultiLesson)) {
         for (const sub of compoundSubs) {
           const ns = normalizeKeywordText(sub);
-          if (!activeSelectorNorm.includes(ns) && !ns.includes(activeSelectorNorm)) {
+          const inSelected = focusOrSelected.some((fs) => fs && (fs.includes(ns) || ns.includes(fs)));
+          if (!inSelected) {
             siblingSet.add(sub);
           }
         }
@@ -2040,15 +2203,19 @@ export function formatSingleKnttUnitPromptReference(params: {
     .join('\n');
 
   const promptBlock = [
-    `PHẠM VI BÀI HỌC DUY NHẤT ĐƯỢC PHÉP RA ĐỀ (CT GDPT 2018 — SGK KẾT NỐI TRI THỨC · ${params.subject.toUpperCase()} LỚP ${params.grade}):`,
+    `PHẠM VI BÀI HỌC ĐƯỢC PHÉP RA ĐỀ (CT GDPT 2018 — SGK KẾT NỐI TRI THỨC · ${params.subject.toUpperCase()} LỚP ${params.grade}):`,
     `- Chương: ${chapterLabel}`,
-    `- Bài học BẮT BUỘC: ${resolvedLessonTitle}`,
-    cleanFocus ? `- CHỈ TẬP TRUNG DUY NHẤT PHẦN KIẾN THỨC: "${cleanFocus}"` : '',
+    isFullChapter
+      ? `- Chế độ: TOÀN BỘ CÁC BÀI TRONG CHƯƠNG NÀY (${effectiveSelectedTitles.length} bài: ${effectiveSelectedTitles.join(', ')}). Phân bổ câu hỏi đều qua tất cả các bài trong chương.`
+      : isMultiLesson
+      ? `- CÁC BÀI HỌC ĐƯỢC CHỌN (${effectiveSelectedTitles.length} bài): ${effectiveSelectedTitles.join(' | ')}.\n  => YÊU CẦU: Phân bổ câu hỏi CÂN ĐỐI trên cả ${effectiveSelectedTitles.length} bài này và ghi rõ tên bài ở "knowledge_point".`
+      : `- Bài học DUY NHẤT BẮT BUỘC: ${resolvedLessonTitle}`,
+    cleanFocus ? `- TRỌNG TÂM PHẦN KIẾN THỨC CỤ THỂ: "${cleanFocus}"` : '',
     yccdLines
-      ? `- Yêu cầu cần đạt tham chiếu (chỉ dùng phần liên quan tới ${cleanFocus || resolvedLessonTitle}):\n${yccdLines}`
+      ? `- Yêu cầu cần đạt tham chiếu (chỉ dùng nội dung thuộc đúng bài/phần đã chọn ở trên):\n${yccdLines}`
       : '',
     siblingUnitNames.length > 0
-      ? `- PHẠM VI LOẠI TRỪ (TUYỆT ĐỐI KHÔNG lấy câu hỏi thuộc các bài/phần này): ${siblingUnitNames.join('; ')}`
+      ? `- PHẠM VI LOẠI TRỪ (TUYỆT ĐỐI KHÔNG lấy câu hỏi thuộc các bài/phần KHÔNG được chọn này): ${siblingUnitNames.join('; ')}`
       : '',
     otherChapters.length > 0
       ? `- KHÔNG lấy câu hỏi từ các chương khác: ${otherChapters.slice(0, 6).join('; ')}`
@@ -2061,7 +2228,9 @@ export function formatSingleKnttUnitPromptReference(params: {
     matchedChapterName: chapterLabel,
     matchedUnit,
     resolvedLessonTitle,
+    selectedLessonTitles: effectiveSelectedTitles,
     siblingUnitNames,
+    isFullChapter,
     promptBlock,
   };
 }
