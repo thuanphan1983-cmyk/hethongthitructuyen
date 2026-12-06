@@ -366,6 +366,7 @@ export default function CreateExamPage() {
   const [isDragOverUpload, setIsDragOverUpload] = useState(false);
   const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
   const [solveScope, setSolveScope] = useState<ExamSolveScope>('essay_and_vdc');
+  const [fileCustomDescription, setFileCustomDescription] = useState<string>('');
   const [parseSummary, setParseSummary] = useState<{
     fileCount: number;
     totalCount: number;
@@ -693,6 +694,7 @@ export default function CreateExamPage() {
         solveScope,
         documentSourceHint: 'auto',
         skipMissingSolve: false,
+        customInstruction: fileCustomDescription.trim() || undefined,
         savedKey: inlineOrLocalKey,
         availableKeyCount,
         onStatus: setParsingStatus,
@@ -1885,7 +1887,7 @@ export default function CreateExamPage() {
                   <p className="text-xs text-slate-500 mt-1 flex items-center gap-1 justify-center">
                     <Sparkles className="h-3.5 w-3.5 text-blue-600 shrink-0" />
                     <span>
-                      File Word (.docx) được trích xuất nguyên văn + ảnh gốc từ XML trước khi gửi AI ({parseMode === 'extract_with_answers' ? 'Ưu tiên lấy đáp án sẵn' : 'AI tự giải toàn bộ'})
+                      File Word (.docx) tự chuyển công thức Word Equation (OMML) sang LaTeX + giữ nguyên ảnh/SVG &amp; bảng XML trước khi gửi AI ({parseMode === 'extract_with_answers' ? 'Ưu tiên lấy đáp án sẵn' : 'AI tự giải theo cấu hình'})
                     </span>
                   </p>
                   {queuedFiles.length > 0 && (
@@ -2063,6 +2065,101 @@ export default function CreateExamPage() {
                     </li>
                   ))}
                 </ul>
+
+                {/* Mô tả / Yêu cầu xử lý riêng sau khi đưa file lên */}
+                <div className="rounded-xl border border-indigo-200 bg-white p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label
+                        htmlFor="file-custom-description"
+                        className="block text-xs sm:text-sm font-bold text-slate-900"
+                      >
+                        Mô tả &amp; Yêu cầu cho AI sau khi tải file lên (tùy chọn)
+                      </label>
+                      <p className="text-[11px] text-slate-500 mt-0.5">
+                        Chỉ định rõ phần nào / mức độ nào cần giải chi tiết hoặc bỏ giải chi tiết, cách lấy đáp án hoặc lưu ý riêng cho bộ tệp vừa chọn.
+                      </p>
+                    </div>
+                    {fileCustomDescription.trim().length > 0 && (
+                      <button
+                        type="button"
+                        disabled={parsing}
+                        onClick={() => setFileCustomDescription('')}
+                        className="text-[11px] font-semibold text-slate-500 hover:text-rose-600 disabled:opacity-50"
+                      >
+                        Xóa mô tả
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      {
+                        label: 'Chỉ giải TN & TLN mức VDC (bỏ NB/TH/VD & Đúng/Sai)',
+                        text: 'Không cần giải chi tiết các câu trắc nghiệm, đúng sai, trả lời ngắn mức nhận biết, thông hiểu, vận dụng; chỉ cần giải chi tiết phần trắc nghiệm và trả lời ngắn mức vận dụng cao (VDC).',
+                      },
+                      {
+                        label: 'Chỉ giải Tự luận & câu VDC',
+                        text: 'Chỉ giải chi tiết phần Tự luận (kèm Rubric) và các câu mức Vận dụng cao (VDC); các câu Nhận biết, Thông hiểu, Vận dụng còn lại chỉ cần chốt đáp án đúng.',
+                      },
+                      {
+                        label: 'Chỉ giải phần Tự luận',
+                        text: 'Các câu trắc nghiệm nhiều lựa chọn, đúng/sai và trả lời ngắn chỉ cần chốt đáp án đúng (không viết lời giải chi tiết); chỉ giải chi tiết phần Tự luận.',
+                      },
+                      {
+                        label: 'Chỉ bóc đề & đáp án gốc (không viết lời giải)',
+                        text: 'Chỉ trích xuất nguyên văn toàn bộ câu hỏi, hình ảnh và đáp án có sẵn từ file (nếu có), không cần tự giải chi tiết.',
+                      },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={parsing}
+                        onClick={() => setFileCustomDescription(preset.text)}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                          fileCustomDescription.trim() === preset.text
+                            ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60'
+                        }`}
+                      >
+                        + {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <textarea
+                    id="file-custom-description"
+                    rows={3}
+                    disabled={parsing}
+                    value={fileCustomDescription}
+                    onChange={(e) => setFileCustomDescription(e.target.value)}
+                    placeholder="VD: Không cần giải chi tiết các câu trắc nghiệm, đúng sai, trả lời ngắn mức vận dụng; chỉ cần giải chi tiết phần trắc nghiệm và trả lời ngắn VDC..."
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50/50 px-3 py-2 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none disabled:opacity-60"
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <span className="text-[11px] text-slate-500">
+                      Hỗ trợ trọn vẹn file <strong>PDF</strong> (cắt hình chuẩn xác), <strong>Word .docx</strong> (giữ công thức Equation OMML, bảng &amp; SVG/ảnh) và <strong>Ảnh chụp đề</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      disabled={parsing || queuedFiles.filter((f) => !f.error).length === 0}
+                      onClick={handleParseQueuedFiles}
+                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 transition-colors shrink-0"
+                    >
+                      {parsing ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-4 w-4" />
+                      )}
+                      <span>
+                        {parsing
+                          ? 'Đang xử lý tệp...'
+                          : `Tạo đề từ ${queuedFiles.filter((f) => !f.error).length} tệp/ảnh`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
 

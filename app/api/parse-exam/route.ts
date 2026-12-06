@@ -34,17 +34,23 @@ function buildDocxLeadInstructions(
   fileName: string,
   subjectLabel: string,
   isFileAnswerPriority: boolean,
-  solveScope: ExamSolveScope = 'essay_and_vdc'
+  solveScope: ExamSolveScope = 'essay_and_vdc',
+  customInstruction = ''
 ): string[] {
   const isSelective = solveScope === 'essay_and_vdc';
+  const hasCustom = Boolean(customInstruction.trim());
   return [
     isFileAnswerPriority
       ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}" và bảo toàn 100% nguyên văn câu hỏi, phương án, công thức LaTeX ($...$, $$...$$).`
+      : hasCustom
+      ? `[CHẾ ĐỘ 2 (THEO MÔ TẢ GIÁO VIÊN)] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc và TUÂN THỦ 100% mô tả phạm vi giải bên dưới.`
       : isSelective
       ? `[CHẾ ĐỘ 2 (GIẢI CHỌN LỌC NHANH) - CHỈ GIẢI TRỌN VẸN TỰ LUẬN & VDC] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc; CHỈ giải trọn vẹn phần Tự luận (kèm Rubric) và các câu Vận dụng cao (VDC), các câu NB/TH/VD còn lại chỉ cần đáp án đúng (để step_by_step_solution="").`
       : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc và tự giải chi tiết toàn bộ đáp án.`,
     isFileAnswerPriority
       ? `Lưu ý 1 (Ưu tiên tuyệt đối đáp án sẵn trong file — KHÔNG tự giải lại): Quét kỹ cuối đề xem có Bảng đáp án (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, biểu điểm Tự luận) / Hướng dẫn giải chi tiết không, đồng thời kiểm tra dấu gạch chân <u>, in đậm <strong> và mục dấu hiệu màu/tô nền bên dưới. Khớp đúng question_number với từng câu hỏi, gán answer_source="file" (nếu file chỉ có bảng đáp án ngắn gọn thì để step_by_step_solution="" để tăng tốc tối đa). Chỉ gán answer_source="missing" nếu câu hoàn toàn không có đáp án trong file.`
+      : hasCustom
+      ? `Lưu ý 1 (Theo yêu cầu mô tả riêng): "${customInstruction.trim()}". Các câu không yêu cầu giải chi tiết chỉ chốt đúng đáp án và để step_by_step_solution="".`
       : isSelective
       ? `Lưu ý 1 (Giải chọn lọc & kiểm chứng): CHỈ viết lời giải chi tiết cho Tự luận (solution + rubric) và các câu Vận dụng cao (cognitive_level="VDC"); các câu NB/TH/VD thuộc Trắc nghiệm/Đúng-Sai/Trả lời ngắn chỉ xuất đáp án đúng và để step_by_step_solution="" (nếu đề có đáp án gốc sẵn vẫn tham chiếu để khớp 100%).`
       : `Lưu ý 1 (Tự giải & kiểm chứng): Giải chi tiết từng bước toàn bộ câu hỏi và lập Rubric tự luận (nếu đề có đánh dấu đáp án sẵn vẫn tham chiếu để đảm bảo khớp).`,
@@ -191,6 +197,10 @@ export async function POST(request: NextRequest) {
       rawDocHint === 'printed' || rawDocHint === 'handwritten' ? rawDocHint : 'auto';
     const skipMissingSolve = formData.get('skipMissingSolve') === 'true';
     const pureConvert = formData.get('pureConvert') === 'true';
+    const customInstruction =
+      typeof formData.get('customInstruction') === 'string'
+        ? String(formData.get('customInstruction')).trim().slice(0, 1500)
+        : '';
 
     if (
       manifestItems.length === 0 &&
@@ -277,7 +287,13 @@ export async function POST(request: NextRequest) {
               startImageIndex: nextDocxImageIndex,
               leadInstructions: [
                 `[Tệp #${item.order}: Tài liệu Word (.docx) "${item.name}"]`,
-                ...buildDocxLeadInstructions(item.name, subjectLabel, isFileAnswerPriority, solveScope),
+                ...buildDocxLeadInstructions(
+                  item.name,
+                  subjectLabel,
+                  isFileAnswerPriority,
+                  solveScope,
+                  customInstruction
+                ),
               ],
             });
             nextDocxImageIndex = extracted.nextImageIndex;
@@ -372,7 +388,13 @@ export async function POST(request: NextRequest) {
               startImageIndex: nextDocxImageIndex,
               leadInstructions: [
                 `[Tệp #${idx + 1}: Tài liệu Word (.docx) "${dName}"]`,
-                ...buildDocxLeadInstructions(dName, subjectLabel, isFileAnswerPriority, solveScope),
+                ...buildDocxLeadInstructions(
+                  dName,
+                  subjectLabel,
+                  isFileAnswerPriority,
+                  solveScope,
+                  customInstruction
+                ),
               ],
             });
             nextDocxImageIndex = extracted.nextImageIndex;
@@ -528,6 +550,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    if (customInstruction && processedFiles.length > 0) {
+      parts.push({
+        text: `[YÊU CẦU MÔ TẢ RIÊNG TỪ GIÁO VIÊN KHI TẢI FILE — BẮT BUỘC TUÂN THỦ 100%]: ${customInstruction}`,
+      });
+    }
+
     const modelFailureKinds = new Map<string, string>();
     const rawParsedExam = await parseExamWithGemini({
       parts,
@@ -541,6 +569,7 @@ export async function POST(request: NextRequest) {
       documentSourceHint,
       skipMissingSolve: pureConvert || skipMissingSolve,
       pureConvert,
+      customInstruction: customInstruction || undefined,
       preferredModel: preferredModelRaw || undefined,
       avoidModels,
       skipAutoDiscovery: skipModelDiscovery,

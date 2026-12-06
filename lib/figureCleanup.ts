@@ -431,11 +431,7 @@ export function refineFigureBboxOnRgba(
     if (normBarriers.length === 0 && bigGraphics.length > 0) {
       const outsideBig =
         c.maxY <= bigMinY - proseRowClearGapPx || c.minY >= bigMaxY + proseRowClearGapPx;
-      // Nếu thành phần nằm trọn trong hộp lõi do PDF operator/AI khoanh (touchesCore), tránh gọt nhầm nhãn trục/chỉ số đồ thị
-      const farOutsideInk =
-        c.maxY <= coreInkMinY - proseRowClearGapPx * 1.6 ||
-        c.minY >= coreInkMaxY + proseRowClearGapPx * 1.6;
-      return outsideBig && farOutsideInk && bw <= maxProseWordW;
+      return outsideBig && bw <= maxProseWordW;
     }
     return false;
   });
@@ -452,21 +448,40 @@ export function refineFigureBboxOnRgba(
   }
   const outerProseCompIds = new Set<number>();
   for (const row of proseRowBuckets) {
-    if (row.length < 4) continue;
+    if (row.length < 3) continue;
+    const rowMinY = Math.min(...row.map((c) => c.minY));
+    const rowMaxY = Math.max(...row.map((c) => c.maxY));
     const spanW = Math.max(...row.map((c) => c.maxX)) - Math.min(...row.map((c) => c.minX));
     const strictlyOutsideBig =
       bigGraphics.length > 0 &&
-      (Math.max(...row.map((c) => c.maxY)) <= bigMinY - proseRowClearGapPx ||
-        Math.min(...row.map((c) => c.minY)) >= bigMaxY + proseRowClearGapPx);
-    // Phân biệt dòng văn bản đề/đáp án thật (>= 6 ký tự rời trải rộng >= 36% chiều rộng) với hàng nhãn số trên trục Ox (-2, -1, 0, 1, 2)
+      (rowMaxY <= bigMinY - proseRowClearGapPx || rowMinY >= bigMaxY + proseRowClearGapPx);
+    const gapToBig =
+      bigGraphics.length > 0
+        ? rowMaxY < bigMinY
+          ? bigMinY - rowMaxY
+          : rowMinY > bigMaxY
+          ? rowMinY - bigMaxY
+          : 0
+        : 0;
+    const hasWideWordToken = row.some((c) => c.maxX - c.minX + 1 >= Math.round(28 * scaleFactor));
+    // Bảo vệ các hàng số ngắn / nhãn trục sát mép biểu đồ scan (gap nhỏ & token hẹp)
+    const isLikelyAxisTickRow =
+      normBarriers.length === 0 &&
+      strictlyOutsideBig &&
+      gapToBig < Math.round(26 * scaleFactor) &&
+      !hasWideWordToken &&
+      row.length < 6;
+    if (isLikelyAxisTickRow) continue;
+
     const minReqSpan =
       normBarriers.length > 0
-        ? scanW * 0.24
+        ? scanW * 0.22
         : strictlyOutsideBig
-        ? scanW * 0.36
-        : scanW * 0.28;
-    const minGlyphCount = normBarriers.length === 0 && strictlyOutsideBig ? 6 : 4;
-    if (row.length >= minGlyphCount && spanW >= minReqSpan) {
+        ? row.length >= 4
+          ? scanW * 0.14
+          : scanW * 0.22
+        : scanW * 0.18;
+    if ((row.length >= 4 || (normBarriers.length === 0 && strictlyOutsideBig)) && spanW >= minReqSpan) {
       for (const c of row) outerProseCompIds.add(c.id);
     }
   }

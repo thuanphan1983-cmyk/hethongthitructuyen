@@ -11,6 +11,7 @@ export interface DocxExtractedImage {
   mimeType: string;
   width?: number;
   height?: number;
+  svgText?: string;
 }
 
 const SUPPORTED_DOCX_IMAGE_MIME = new Set([
@@ -20,6 +21,382 @@ const SUPPORTED_DOCX_IMAGE_MIME = new Set([
   'image/webp',
   'image/gif',
 ]);
+
+function escapeXmlText(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+interface MiniXmlNode {
+  tag: string;
+  attrs: Record<string, string>;
+  children: Array<MiniXmlNode | string>;
+}
+
+function parseXmlAttributes(attrRaw: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrRe = /([A-Za-z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let m: RegExpExecArray | null;
+  while ((m = attrRe.exec(attrRaw)) !== null) {
+    attrs[m[1]] = decodeXmlEntities(m[2] ?? m[3] ?? '');
+  }
+  return attrs;
+}
+
+function parseMiniXmlFragment(xmlStr: string): MiniXmlNode | null {
+  const root: MiniXmlNode = { tag: '__root__', attrs: {}, children: [] };
+  const stack: MiniXmlNode[] = [root];
+  const tokenRe = /<(\/?)([A-Za-z0-9_:-]+)([^>]*?)(\/?)>|([^<]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(xmlStr)) !== null) {
+    const top = stack[stack.length - 1];
+    if (m[5] !== undefined) {
+      top.children.push(decodeXmlEntities(m[5]));
+      continue;
+    }
+    const isClose = m[1] === '/';
+    const tag = m[2];
+    const attrRaw = m[3] || '';
+    const isSelfClose = m[4] === '/';
+    if (isClose) {
+      for (let i = stack.length - 1; i >= 1; i -= 1) {
+        if (stack[i].tag === tag) {
+          stack.length = i;
+          break;
+        }
+      }
+      continue;
+    }
+    const node: MiniXmlNode = {
+      tag,
+      attrs: parseXmlAttributes(attrRaw),
+      children: [],
+    };
+    top.children.push(node);
+    if (!isSelfClose) {
+      stack.push(node);
+    }
+  }
+  return (root.children.find((c): c is MiniXmlNode => typeof c !== 'string') || null);
+}
+
+function findDirectChild(node: MiniXmlNode, tagName: string): MiniXmlNode | undefined {
+  return node.children.find(
+    (c): c is MiniXmlNode => typeof c !== 'string' && c.tag === tagName
+  );
+}
+
+function findDirectChildren(node: MiniXmlNode, tagName: string): MiniXmlNode[] {
+  return node.children.filter(
+    (c): c is MiniXmlNode => typeof c !== 'string' && c.tag === tagName
+  );
+}
+
+const UNICODE_MATH_MAP: Record<string, string> = {
+  '≤': '\\le ',
+  '≥': '\\ge ',
+  '≠': '\\ne ',
+  '≈': '\\approx ',
+  '≡': '\\equiv ',
+  '∞': '\\infty ',
+  '±': '\\pm ',
+  '∓': '\\mp ',
+  '×': '\\times ',
+  '÷': '\\div ',
+  '·': '\\cdot ',
+  '⋅': '\\cdot ',
+  '∙': '\\cdot ',
+  '∈': '\\in ',
+  '∉': '\\notin ',
+  '⊂': '\\subset ',
+  '⊆': '\\subseteq ',
+  '⊃': '\\supset ',
+  '⊇': '\\supseteq ',
+  '∪': '\\cup ',
+  '∩': '\\cap ',
+  '∀': '\\forall ',
+  '∃': '\\exists ',
+  '∅': '\\varnothing ',
+  '⇒': '\\Rightarrow ',
+  '⇔': '\\Leftrightarrow ',
+  '→': '\\to ',
+  '←': '\\leftarrow ',
+  'ℝ': '\\mathbb{R}',
+  'ℕ': '\\mathbb{N}',
+  'ℤ': '\\mathbb{Z}',
+  'ℚ': '\\mathbb{Q}',
+  'ℂ': '\\mathbb{C}',
+  '°': '^\\circ',
+  'α': '\\alpha ',
+  'β': '\\beta ',
+  'γ': '\\gamma ',
+  'δ': '\\delta ',
+  'Δ': '\\Delta ',
+  'ε': '\\varepsilon ',
+  'θ': '\\theta ',
+  'λ': '\\lambda ',
+  'μ': '\\mu ',
+  'π': '\\pi ',
+  'ρ': '\\rho ',
+  'σ': '\\sigma ',
+  'φ': '\\varphi ',
+  'ω': '\\omega ',
+  'Ω': '\\Omega ',
+  '−': '-',
+  '–': '-',
+};
+
+function mapOmmlCharsToLatex(rawText: string): string {
+  let out = '';
+  for (const ch of rawText) {
+    out += UNICODE_MATH_MAP[ch] ?? ch;
+  }
+  return out;
+}
+
+const OMML_FUNC_MAP: Record<string, string> = {
+  sin: '\\sin',
+  cos: '\\cos',
+  tan: '\\tan',
+  cot: '\\cot',
+  sec: '\\sec',
+  csc: '\\csc',
+  arcsin: '\\arcsin',
+  arccos: '\\arccos',
+  arctan: '\\arctan',
+  sinh: '\\sinh',
+  cosh: '\\cosh',
+  tanh: '\\tanh',
+  log: '\\log',
+  ln: '\\ln',
+  lg: '\\lg',
+  lim: '\\lim',
+  max: '\\max',
+  min: '\\min',
+  sup: '\\sup',
+  inf: '\\inf',
+  det: '\\det',
+  gcd: '\\gcd',
+  exp: '\\exp',
+};
+
+const OMML_NARY_MAP: Record<string, string> = {
+  '∫': '\\int',
+  '∬': '\\iint',
+  '∭': '\\iiint',
+  '∮': '\\oint',
+  '∑': '\\sum',
+  '∏': '\\prod',
+  '⋃': '\\bigcup',
+  '⋂': '\\bigcap',
+};
+
+function wrapLatexArg(s: string): string {
+  const trimmed = s.trim();
+  if (!trimmed) return '{}';
+  return `{${trimmed}}`;
+}
+
+function convertOmmlNodeToLatex(node: MiniXmlNode | string): string {
+  if (typeof node === 'string') return '';
+  const tag = node.tag;
+
+  const renderChildren = (n: MiniXmlNode): string =>
+    n.children.map((c) => (typeof c === 'string' ? mapOmmlCharsToLatex(c) : convertOmmlNodeToLatex(c))).join('');
+
+  if (tag === 'm:oMathPara') {
+    const maths = findDirectChildren(node, 'm:oMath').map(convertOmmlNodeToLatex).filter(Boolean);
+    return maths.length > 0 ? maths.join(' \\\\ ') : renderChildren(node);
+  }
+  if (tag === 'm:oMath' || tag === 'm:e' || tag === 'm:num' || tag === 'm:den' || tag === 'm:sub' || tag === 'm:sup' || tag === 'm:lim' || tag === 'm:deg' || tag === 'm:box' || tag === 'm:borderBox') {
+    return renderChildren(node);
+  }
+  if (tag === 'm:t' || tag === 'w:t') {
+    const raw = node.children.map((c) => (typeof c === 'string' ? c : '')).join('');
+    return mapOmmlCharsToLatex(raw);
+  }
+  if (tag === 'm:r') {
+    const tNodes = findDirectChildren(node, 'm:t');
+    const wtNodes = findDirectChildren(node, 'w:t');
+    const all = [...tNodes, ...wtNodes];
+    if (all.length > 0) return all.map(convertOmmlNodeToLatex).join('');
+    return renderChildren(node);
+  }
+  if (tag === 'm:f') {
+    const fPr = findDirectChild(node, 'm:fPr');
+    const typeVal = fPr ? findDirectChild(fPr, 'm:type')?.attrs['m:val'] : undefined;
+    const num = convertOmmlNodeToLatex(findDirectChild(node, 'm:num') || '').trim();
+    const den = convertOmmlNodeToLatex(findDirectChild(node, 'm:den') || '').trim();
+    if (typeVal === 'noBar') return `\\binom{${num}}{${den}}`;
+    return `\\frac{${num}}{${den}}`;
+  }
+  if (tag === 'm:rad') {
+    const radPr = findDirectChild(node, 'm:radPr');
+    const degHide = radPr ? findDirectChild(radPr, 'm:degHide')?.attrs['m:val'] : undefined;
+    const deg = convertOmmlNodeToLatex(findDirectChild(node, 'm:deg') || '').trim();
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    return deg && degHide !== '1' && degHide !== 'on'
+      ? `\\sqrt[${deg}]{${base}}`
+      : `\\sqrt{${base}}`;
+  }
+  if (tag === 'm:sSup') {
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    const sup = convertOmmlNodeToLatex(findDirectChild(node, 'm:sup') || '').trim();
+    return `${base.length > 1 && !base.startsWith('{') ? `{${base}}` : base || '{}'}^{${sup}}`;
+  }
+  if (tag === 'm:sSub') {
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    const sub = convertOmmlNodeToLatex(findDirectChild(node, 'm:sub') || '').trim();
+    return `${base.length > 1 && !base.startsWith('{') ? `{${base}}` : base || '{}'}_{${sub}}`;
+  }
+  if (tag === 'm:sSubSup') {
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    const sub = convertOmmlNodeToLatex(findDirectChild(node, 'm:sub') || '').trim();
+    const sup = convertOmmlNodeToLatex(findDirectChild(node, 'm:sup') || '').trim();
+    return `${base.length > 1 && !base.startsWith('{') ? `{${base}}` : base || '{}'}_{${sub}}^{${sup}}`;
+  }
+  if (tag === 'm:sPre') {
+    const sub = convertOmmlNodeToLatex(findDirectChild(node, 'm:sub') || '').trim();
+    const sup = convertOmmlNodeToLatex(findDirectChild(node, 'm:sup') || '').trim();
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    return `{}_{${sub}}^{${sup}}${wrapLatexArg(base)}`;
+  }
+  if (tag === 'm:nary') {
+    const pr = findDirectChild(node, 'm:naryPr');
+    const chr = pr ? findDirectChild(pr, 'm:chr')?.attrs['m:val'] || '∫' : '∫';
+    const cmd = OMML_NARY_MAP[chr] || '\\int';
+    const sub = convertOmmlNodeToLatex(findDirectChild(node, 'm:sub') || '').trim();
+    const sup = convertOmmlNodeToLatex(findDirectChild(node, 'm:sup') || '').trim();
+    const body = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    const limits = cmd === '\\sum' || cmd === '\\prod' || cmd === '\\lim' ? '\\limits' : '';
+    return `${cmd}${limits}${sub ? `_{${sub}}` : ''}${sup ? `^{${sup}}` : ''} ${body}`;
+  }
+  if (tag === 'm:limLow') {
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    const lim = convertOmmlNodeToLatex(findDirectChild(node, 'm:lim') || '').trim();
+    if (/^\\?lim$/i.test(base)) {
+      return `\\lim\\limits_{${lim}}`;
+    }
+    return `\\underset{${lim}}{${base}}`;
+  }
+  if (tag === 'm:limUpp') {
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    const lim = convertOmmlNodeToLatex(findDirectChild(node, 'm:lim') || '').trim();
+    return `\\overset{${lim}}{${base}}`;
+  }
+  if (tag === 'm:func') {
+    const fNameRaw = convertOmmlNodeToLatex(findDirectChild(node, 'm:fName') || '').trim();
+    const fnCmd = OMML_FUNC_MAP[fNameRaw.toLowerCase()] || fNameRaw;
+    const arg = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    return `${fnCmd} ${arg}`;
+  }
+  if (tag === 'm:d') {
+    const dPr = findDirectChild(node, 'm:dPr');
+    const begRaw = dPr ? findDirectChild(dPr, 'm:begChr')?.attrs['m:val'] ?? '(' : '(';
+    const endRaw = dPr ? findDirectChild(dPr, 'm:endChr')?.attrs['m:val'] ?? ')' : ')';
+    const mapDelim = (d: string) =>
+      d === '' ? '.' : d === '{' ? '\\{' : d === '}' ? '\\}' : d === '|' ? '\\vert ' : d;
+    const eNodes = findDirectChildren(node, 'm:e');
+    const items = eNodes.map((en) => convertOmmlNodeToLatex(en).trim());
+    if (
+      begRaw === '{' &&
+      !endRaw &&
+      eNodes.some((en) => Boolean(findDirectChild(en, 'm:eqArr') || findDirectChild(en, 'm:m')))
+    ) {
+      const inner = items.join(' \\\\ ');
+      return inner.includes('\\begin{aligned}') || inner.includes('\\begin{cases}')
+        ? inner.replace(/\\begin\{aligned\}/g, '\\begin{cases}').replace(/\\end\{aligned\}/g, '\\end{cases}')
+        : `\\begin{cases} ${inner} \\end{cases}`;
+    }
+    return `\\left${mapDelim(begRaw)}${items.join(', ')}\\right${mapDelim(endRaw)}`;
+  }
+  if (tag === 'm:eqArr') {
+    const rows = findDirectChildren(node, 'm:e').map((en) => convertOmmlNodeToLatex(en).trim());
+    return rows.length > 1 ? `\\begin{aligned} ${rows.join(' \\\\ ')} \\end{aligned}` : rows[0] || '';
+  }
+  if (tag === 'm:m') {
+    const rows = findDirectChildren(node, 'm:mr').map((mr) =>
+      findDirectChildren(mr, 'm:e')
+        .map((cell) => convertOmmlNodeToLatex(cell).trim())
+        .join(' & ')
+    );
+    return `\\begin{matrix} ${rows.join(' \\\\ ')} \\end{matrix}`;
+  }
+  if (tag === 'm:bar') {
+    const pr = findDirectChild(node, 'm:barPr');
+    const pos = pr ? findDirectChild(pr, 'm:pos')?.attrs['m:val'] : undefined;
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    return pos === 'bot' ? `\\underline{${base}}` : `\\overline{${base}}`;
+  }
+  if (tag === 'm:acc') {
+    const pr = findDirectChild(node, 'm:accPr');
+    const chr = pr ? findDirectChild(pr, 'm:chr')?.attrs['m:val'] || '^' : '^';
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    if (chr === '⃗' || chr === '→' || chr === '\u20d7') return `\\vec{${base}}`;
+    if (chr === '~' || chr === '̃') return `\\tilde{${base}}`;
+    if (chr === '¯') return `\\bar{${base}}`;
+    return `\\widehat{${base}}`;
+  }
+  if (tag === 'm:groupChr') {
+    const pr = findDirectChild(node, 'm:groupChrPr');
+    const pos = pr ? findDirectChild(pr, 'm:pos')?.attrs['m:val'] : 'bot';
+    const base = convertOmmlNodeToLatex(findDirectChild(node, 'm:e') || '').trim();
+    return pos === 'top' ? `\\overbrace{${base}}` : `\\underbrace{${base}}`;
+  }
+  if (tag === 'm:fName' || tag === 'm:phant' || tag === 'm:sSubPr' || tag === 'm:rPr' || /Pr$/.test(tag)) {
+    return tag === 'm:fName' || tag === 'm:phant' ? renderChildren(node) : '';
+  }
+
+  return renderChildren(node);
+}
+
+/**
+ * Chuyển đổi toàn bộ công thức Word Equation gốc (<m:oMathPara>, <m:oMath>) trong word/document.xml
+ * sang LaTeX chuẩn ($...$ / $$...$$) TRƯỚC khi gọi mammoth, khắc phục triệt để lỗi mammoth làm mất công thức Word.
+ */
+export async function preprocessDocxOmmlToLatexBuffer(
+  buffer: Buffer
+): Promise<{ buffer: Buffer; ommlConvertedCount: number; processedXml?: string }> {
+  try {
+    const zip = await JSZip.loadAsync(buffer);
+    const docEntry = zip.file('word/document.xml');
+    if (!docEntry) return { buffer, ommlConvertedCount: 0 };
+    const xml = await docEntry.async('string');
+    if (!xml.includes('<m:oMath')) {
+      return { buffer, ommlConvertedCount: 0, processedXml: xml };
+    }
+
+    let ommlConvertedCount = 0;
+    const convertOmmlFragment = (fragXml: string, isDisplay: boolean): string => {
+      const ast = parseMiniXmlFragment(fragXml);
+      if (!ast) return fragXml;
+      const latex = convertOmmlNodeToLatex(ast).replace(/\s{2,}/g, ' ').trim();
+      if (!latex) return '';
+      ommlConvertedCount += 1;
+      const wrapped = isDisplay ? ` $$${latex}$$ ` : `$${latex}$`;
+      return `<w:r><w:t xml:space="preserve">${escapeXmlText(wrapped)}</w:t></w:r>`;
+    };
+
+    let nextXml = xml.replace(/<m:oMathPara\b[\s\S]*?<\/m:oMathPara>/g, (match) =>
+      convertOmmlFragment(match, true)
+    );
+    nextXml = nextXml.replace(/<m:oMath\b[\s\S]*?<\/m:oMath>/g, (match) =>
+      convertOmmlFragment(match, false)
+    );
+
+    if (ommlConvertedCount === 0) {
+      return { buffer, ommlConvertedCount: 0, processedXml: xml };
+    }
+
+    zip.file('word/document.xml', nextXml);
+    const updatedBuf = await zip.generateAsync({ type: 'nodebuffer' });
+    return { buffer: updatedBuf, ommlConvertedCount, processedXml: nextXml };
+  } catch {
+    return { buffer, ommlConvertedCount: 0 };
+  }
+}
 
 function getRasterDimensions(
   buf: Buffer,
@@ -76,12 +453,18 @@ function decodeXmlEntities(str: string): string {
  * Quét trực tiếp word/document.xml trong file .docx để tìm các đoạn chữ được đánh dấu đáp án
  * bằng gạch chân, chữ màu, tô nền (highlight/shading) hoặc in đậm ở nhãn phương án.
  */
-export async function extractWordAnswerMarkers(buffer: Buffer): Promise<string[]> {
+export async function extractWordAnswerMarkers(
+  buffer: Buffer,
+  preloadedXml?: string
+): Promise<string[]> {
   try {
-    const zip = await JSZip.loadAsync(buffer);
-    const docEntry = zip.file('word/document.xml');
-    if (!docEntry) return [];
-    const xml = await docEntry.async('string');
+    let xml = preloadedXml;
+    if (!xml) {
+      const zip = await JSZip.loadAsync(buffer);
+      const docEntry = zip.file('word/document.xml');
+      if (!docEntry) return [];
+      xml = await docEntry.async('string');
+    }
 
     const markers: string[] = [];
     const paraMatches = xml.match(/<w:p\b[\s\S]*?<\/w:p>/g) || [];
@@ -165,20 +548,69 @@ export async function extractDocxPartsFromBuffer(params: {
   let nonRasterSeq = 0;
   let imageSeq = Math.max(1, Math.round(params.startImageIndex ?? 1));
 
-  const wordAnswerMarkers = await extractWordAnswerMarkers(params.buffer);
+  const { buffer: ommlReadyBuffer, ommlConvertedCount, processedXml } =
+    await preprocessDocxOmmlToLatexBuffer(params.buffer);
+  const wordAnswerMarkers = await extractWordAnswerMarkers(ommlReadyBuffer, processedXml);
   const htmlResult = await mammoth.convertToHtml(
-    { buffer: params.buffer },
+    { buffer: ommlReadyBuffer },
     {
       styleMap: ['u => u'],
       convertImage: mammoth.images.imgElement(async (image) => {
-        const rawMime = (image.contentType || '').toLowerCase().trim();
+        let rawMime = (image.contentType || '').toLowerCase().trim();
+        let base64 = '';
+        let imgBuf: Buffer | null = null;
+        if (
+          !rawMime ||
+          rawMime === 'image/svg+xml' ||
+          SUPPORTED_DOCX_IMAGE_MIME.has(rawMime)
+        ) {
+          base64 = await image.readAsBase64String();
+          imgBuf = Buffer.from(base64, 'base64');
+          if (!rawMime || !SUPPORTED_DOCX_IMAGE_MIME.has(rawMime)) {
+            if (imgBuf.length >= 4 && imgBuf[0] === 0x89 && imgBuf[1] === 0x50 && imgBuf[2] === 0x4e && imgBuf[3] === 0x47) {
+              rawMime = 'image/png';
+            } else if (imgBuf.length >= 3 && imgBuf[0] === 0xff && imgBuf[1] === 0xd8 && imgBuf[2] === 0xff) {
+              rawMime = 'image/jpeg';
+            } else if (imgBuf.length >= 4 && imgBuf.slice(0, 4).toString('ascii') === 'GIF8') {
+              rawMime = 'image/gif';
+            } else if (
+              imgBuf.length >= 12 &&
+              imgBuf.slice(0, 4).toString('ascii') === 'RIFF' &&
+              imgBuf.slice(8, 12).toString('ascii') === 'WEBP'
+            ) {
+              rawMime = 'image/webp';
+            } else if (/^\s*(?:<\?xml[\s\S]*?)?<svg\b/i.test(imgBuf.slice(0, 600).toString('utf8'))) {
+              rawMime = 'image/svg+xml';
+            }
+          }
+        }
 
-        if (docxImageMap.size < 80 && SUPPORTED_DOCX_IMAGE_MIME.has(rawMime)) {
+        if (docxImageMap.size < 90 && rawMime === 'image/svg+xml' && imgBuf) {
           const refId = `DOCX_IMG_${imageSeq}`;
           imageSeq += 1;
-          const base64 = await image.readAsBase64String();
+          const rawSvg = imgBuf
+            .toString('utf8')
+            .replace(/<script\b[\s\S]*?<\/script>/gi, '')
+            .replace(/\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+            .trim();
+          const entry: DocxExtractedImage = {
+            refId,
+            base64,
+            mimeType: 'image/svg+xml',
+            svgText: rawSvg,
+          };
+          docxImageMap.set(refId, entry);
+          candidateImages.push({ ...entry, isTinyFormulaIcon: false });
+          return {
+            src: refId,
+            alt: refId,
+          };
+        }
+
+        if (docxImageMap.size < 90 && SUPPORTED_DOCX_IMAGE_MIME.has(rawMime) && imgBuf) {
+          const refId = `DOCX_IMG_${imageSeq}`;
+          imageSeq += 1;
           const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
-          const imgBuf = Buffer.from(base64, 'base64');
           const dims = getRasterDimensions(imgBuf, mimeType);
           const isTinyFormulaIcon = Boolean(
             dims && dims.height < 42 && dims.width < 130
@@ -209,17 +641,29 @@ export async function extractDocxPartsFromBuffer(params: {
     }
   );
 
+  const rasterCandidates = candidateImages.filter((c) => !c.svgText);
+  const svgCandidates = candidateImages.filter((c) => Boolean(c.svgText));
   const imagesForVision =
-    candidateImages.length <= 35
-      ? candidateImages
+    rasterCandidates.length <= 45
+      ? rasterCandidates
       : [
-          ...candidateImages.filter((c) => !c.isTinyFormulaIcon),
-          ...candidateImages.filter((c) => c.isTinyFormulaIcon),
-        ].slice(0, 40);
+          ...rasterCandidates.filter((c) => !c.isTinyFormulaIcon),
+          ...rasterCandidates.filter((c) => c.isTinyFormulaIcon),
+        ].slice(0, 50);
 
   const htmlBody = (htmlResult.value || '').trim();
   const docContent = htmlBody || '(Trống)';
   const tableCount = (htmlBody.match(/<table\b/gi) || []).length;
+  const ommlNote =
+    ommlConvertedCount > 0
+      ? `Đã chuyển đổi trực tiếp ${ommlConvertedCount} công thức Word Equation (OMML) thành LaTeX ($...$ / $$...$$) nguyên bản trong nội dung HTML bên dưới.`
+      : '';
+  const svgNote =
+    svgCandidates.length > 0
+      ? `Danh sách ${svgCandidates.length} hình vector SVG nhúng trong Word: ${svgCandidates
+          .map((s) => `${s.refId}`)
+          .join(', ')} — gắn đúng mã source_image_ref="DOCX_IMG_k" cho câu hỏi chứa thẻ <img src="DOCX_IMG_k" />.`
+      : '';
   const markerSection =
     wordAnswerMarkers.length > 0
       ? `--- DẤU HIỆU ĐÁP ÁN ĐƯỢC ĐÁNH DẤU SẴN TRONG FILE WORD (GẠCH CHÂN / TÔ ĐỎ / TÔ VÀNG / IN ĐẬM) ---\n${wordAnswerMarkers.join('\n')}`
@@ -232,6 +676,8 @@ export async function extractDocxPartsFromBuffer(params: {
   const parts: Part[] = [];
   const combinedDocText = [
     ...params.leadInstructions,
+    ommlNote,
+    svgNote,
     tableNotice,
     markerSection,
     `--- NỘI DUNG HTML TÀI LIỆU WORD "${params.fileName}" (từ mammoth.convertToHtml, giữ nguyên bảng <table>, chỉ số & vị trí ảnh) ---\n${docContent}`,
@@ -354,9 +800,13 @@ export async function attachDocxEmbeddedFigures(
           !q.figure_url && !q.source_image_ref
             ? q.prompt.match(/\b(DOCX_IMG_\d+)\b/i)?.[1]?.toUpperCase()
             : undefined;
+        const refKey = (q.source_image_ref || inlineDocxRef || '').trim().toUpperCase();
+        const refImg = refKey ? docxImages.get(refKey) : undefined;
+        const resolvedSvg = !q.figure_svg && refImg?.svgText ? refImg.svgText : undefined;
         const resolvedUrl =
-          q.figure_url || (await getUrlForRef(q.source_image_ref || inlineDocxRef));
-        const hasRedrawnSgk = Boolean(q.figure_handwritten && q.figure_svg);
+          q.figure_url ||
+          (!resolvedSvg ? await getUrlForRef(q.source_image_ref || inlineDocxRef) : undefined);
+        const hasRedrawnSgk = Boolean(q.figure_handwritten && (q.figure_svg || resolvedSvg));
         const nextPrompt = normalizeQuestionContent(q.prompt, {
           stripAllImages: true,
         });
@@ -396,6 +846,7 @@ export async function attachDocxEmbeddedFigures(
             : {}),
           ...(nextOptions ? { options: nextOptions } : {}),
           ...(nextStatements ? { statements: nextStatements } : {}),
+          ...(resolvedSvg ? { figure_svg: resolvedSvg } : {}),
           ...(resolvedUrl
             ? hasRedrawnSgk
               ? { figure_original_url: resolvedUrl }

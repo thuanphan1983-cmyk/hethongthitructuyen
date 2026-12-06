@@ -65,6 +65,7 @@ export interface ClassifyPdfPageInput {
   subject: ExamSubject;
   skipMissingSolve?: boolean;
   pureConvert?: boolean;
+  hasCustomInstruction?: boolean;
   hasTrailingAnswerKey?: boolean;
   fallbackTitle?: string;
 }
@@ -1005,9 +1006,10 @@ export function classifyPdfPageExtractionStrategy(
     }
 
     const canUseDirectLocalQuestions =
-      Boolean(input.pureConvert) ||
-      input.skipMissingSolve !== false ||
-      Boolean(input.hasTrailingAnswerKey);
+      !input.hasCustomInstruction &&
+      (Boolean(input.pureConvert) ||
+        input.skipMissingSolve !== false ||
+        Boolean(input.hasTrailingAnswerKey));
     if (isCleanDigitalText && canUseDirectLocalQuestions) {
       const directExam = tryParseDigitalPdfPageDirectly({
         pageNumber: input.pageNumber,

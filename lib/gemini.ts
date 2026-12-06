@@ -2699,6 +2699,67 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
 };
 
 /**
+ * Schema JSON linh hoạt theo mô tả tùy chỉnh sau khi tải file lên:
+ * cho phép để trống step_by_step_solution / solution / rubric ở các câu mà giáo viên không yêu cầu giải chi tiết.
+ */
+function buildCustomSolveSchema(): Schema {
+  const clone = JSON.parse(JSON.stringify(EXAM_SELECTIVE_SOLVE_SCHEMA)) as Schema;
+  const props = clone.properties as Record<string, Schema> | undefined;
+  const mcStep = props?.multiple_choice?.items?.properties?.step_by_step_solution;
+  if (mcStep) {
+    mcStep.description =
+      'CHỈ viết lời giải chi tiết từng bước nếu câu này thuộc phạm vi được yêu cầu trong [YÊU CẦU RIÊNG CỦA GIÁO VIÊN]; ngược lại BẮT BUỘC để chuỗi rỗng "".';
+  }
+  const tfStep = props?.true_false?.items?.properties?.step_by_step_solution;
+  if (tfStep) {
+    tfStep.description =
+      'CHỈ viết lời giải chi tiết nếu phần Đúng/Sai (hoặc mức độ câu này) được yêu cầu giải chi tiết trong [YÊU CẦU RIÊNG CỦA GIÁO VIÊN]; ngược lại BẮT BUỘC để chuỗi rỗng "".';
+  }
+  const saStep = props?.short_answer?.items?.properties?.step_by_step_solution;
+  if (saStep) {
+    saStep.description =
+      'CHỈ viết lời giải chi tiết nếu phần Trả lời ngắn (hoặc mức độ câu này) được yêu cầu giải chi tiết trong [YÊU CẦU RIÊNG CỦA GIÁO VIÊN]; ngược lại BẮT BUỘC để chuỗi rỗng "".';
+  }
+  const esItem = props?.essay?.items;
+  if (esItem?.properties?.solution) {
+    esItem.properties.solution.description =
+      'Viết lời giải tự luận chi tiết nếu được yêu cầu (hoặc file có sẵn); nếu giáo viên yêu cầu không cần giải thì để "".';
+  }
+  if (esItem?.properties?.rubric) {
+    esItem.properties.rubric.description =
+      'Thang điểm chấm từng bước nếu giải tự luận; để [] nếu giáo viên không yêu cầu giải tự luận.';
+  }
+  return clone;
+}
+
+export const EXAM_CUSTOM_SOLVE_SCHEMA: Schema = buildCustomSolveSchema();
+
+export function analyzeCustomSolveInstruction(rawInstruction?: string): {
+  trimmed: string;
+  hasCustomSolveRule: boolean;
+  explicitNoSolveOnly: boolean;
+} {
+  const trimmed = (rawInstruction || '').trim().slice(0, 1500);
+  if (!trimmed) {
+    return { trimmed: '', hasCustomSolveRule: false, explicitNoSolveOnly: false };
+  }
+  const hasCustomSolveRule =
+    /(?:giải|lời\s*giải|đáp\s*án|trắc\s*nghiệm|đúng\s*[\/,\s-]*sai|trả\s*lời\s*ngắn|tự\s*luận|\btn\b|\btln\b|\btl\b|\bnb\b|\bth\b|\bvd\b|\bvdc\b|vận\s*dụng|nhận\s*biết|thông\s*hiểu|chi\s*tiết)/i.test(
+      trimmed
+    );
+  const hasNegateSolveOrExtractOnly =
+    /(?:không\s*(?:cần\s*)?giải|bỏ\s*lời\s*giải|chỉ\s*(?:bóc|trích(?:\s*xuất)?))/i.test(trimmed);
+  const withoutNegatedSolveClauses = trimmed.replace(
+    /(?:không\s*(?:cần\s*)?giải(?:\s*chi\s*tiết)?|bỏ\s*(?:phần\s*)?lời\s*giải)[^.;!\n]*/gi,
+    ' '
+  );
+  const explicitNoSolveOnly =
+    hasNegateSolveOrExtractOnly &&
+    !/\b(?:giải|lập\s*rubric)\b/i.test(withoutNegatedSolveClauses);
+  return { trimmed, hasCustomSolveRule, explicitNoSolveOnly };
+}
+
+/**
  * Schema JSON chuẩn để Gemini sinh đề thi mới từ Mô tả / Ma trận (không chứa tọa độ cắt ảnh)
  */
 export const EXAM_GENERATION_SCHEMA: Schema = buildExamSchema(false);
@@ -3759,6 +3820,7 @@ export async function parseExamWithGemini(params: {
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
   pureConvert?: boolean;
+  customInstruction?: string;
   preferredModel?: string;
   avoidModels?: string[];
   skipAutoDiscovery?: boolean;
@@ -3776,7 +3838,9 @@ export async function parseExamWithGemini(params: {
       ? params.documentSourceHint
       : 'auto';
   const pureConvert = Boolean(params.pureConvert);
-  const skipMissingSolve = pureConvert || Boolean(params.skipMissingSolve);
+  const customRule = analyzeCustomSolveInstruction(params.customInstruction);
+  const skipMissingSolve =
+    pureConvert || Boolean(params.skipMissingSolve) || customRule.explicitNoSolveOnly;
 
   const textSnippet = params.parts
     .map((p) => (typeof p.text === 'string' ? p.text : ''))
@@ -3814,7 +3878,7 @@ export async function parseExamWithGemini(params: {
             ? 32_000
             : 26_000,
       }
-    : isSelectiveSolveMode
+    : isSelectiveSolveMode || customRule.hasCustomSolveRule
     ? {
         useDeepReasoning: false,
         reasons: [] as string[],
@@ -3873,9 +3937,18 @@ export async function parseExamWithGemini(params: {
      + Nếu câu hỏi có đồ thị, hình học, sơ đồ, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát TRỌN VẸN phần hình vẽ của CHÍNH CÂU ĐÓ (nếu trang có gợi ý [VÙNG HÌNH PHÁT HIỆN SẴN TỪ CẤU TRÚC PDF ... (của "Câu k:...")], BẮT BUỘC đối chiếu đúng câu hỏi tương ứng, tuyệt đối không lấy nhầm hình của câu trên/dưới hoặc cột bên cạnh). Bao gồm trọn vẹn đầu mũi tên, nhãn trục Ox/Oy/O, số trên trục, chú giải biểu đồ, nhãn đỉnh S,A,B,C... và ±∞ ngoài BBT; tuyệt đối KHÔNG dính dòng chữ đề bài, đáp án A/B/C/D hay Wrap Text câu khác. Nếu câu hỏi thuần chữ không có hình vẽ, PHẢI để figure_page=0 và figure_bbox=[]. Cùng cờ \`figure_handwritten\` chính xác.
    - TUYỆT ĐỐI KHÔNG chèn thẻ <br>, <br/> vào chuỗi JSON (dùng ký tự xuống dòng thật \\n), và không để sót thẻ <img src="DOCX_IMG_..." /> bên trong "prompt".`;
 
+  const customInstructionOverrideBlock = customRule.trimmed
+    ? `\n\n[YÊU CẦU RIÊNG DO GIÁO VIÊN MÔ TẢ SAU KHI TẢI FILE — ƯU TIÊN TUYỆT ĐỐI #1]:
+"""${customRule.trimmed}"""
+- BẮT BUỘC tuân thủ 100% mô tả này về phạm vi viết lời giải chi tiết theo từng phần (\`multiple_choice\`, \`true_false\`, \`short_answer\`, \`essay\`) và mức độ nhận thức (\`NB\`, \`TH\`, \`VD\`, \`VDC\`), GHI ĐÈ mọi quy tắc giải mặc định bên dưới nếu có khác biệt:
+  + Những câu/phần/mức độ giáo viên yêu cầu **không cần giải chi tiết**: vẫn chốt chính xác \`correct_answer\` / \`is_true\` (hoặc để trống nếu không giải), và **BẮT BUỘC đặt \`step_by_step_solution = ""\`** (hoặc \`solution = ""\`, \`rubric = []\` nếu tự luận không cần giải).
+  + Những câu/phần/mức độ giáo viên yêu cầu **giải chi tiết** (VD: chỉ phần Trắc nghiệm và Trả lời ngắn mức VDC...): **BẮT BUỘC viết đầy đủ lời giải chi tiết từng bước** rõ ràng, chuẩn xác.`
+    : '';
+
   const persona = getSubjectExpertPersona(resolvedSubject, 'parse');
-  const systemInstruction = pureConvert
-    ? `Bạn là chuyên gia số hóa tài liệu và trích xuất đề thi ${persona}.
+  const systemInstruction = (
+    pureConvert
+      ? `Bạn là chuyên gia số hóa tài liệu và trích xuất đề thi ${persona}.
 CHẾ ĐỘ ĐANG CHẠY: CHUYỂN ĐỔI NGUYÊN BẢN TÀI LIỆU PDF / ẢNH SANG WORD (100% GIỐNG BẢN GỐC · TUYỆT ĐỐI KHÔNG GIẢI CÂU HỎI).
 
 Nhiệm vụ trọng tâm duy nhất:
@@ -3885,8 +3958,8 @@ Nhiệm vụ trọng tâm duy nhất:
    - CHỈ ghi lại đáp án hoặc lời giải nếu nó ĐÃ IN RÕ RÀNG sẵn ngay trong tài liệu gốc (VD phương án khoanh tròn/gạch chân, bảng đáp án sẵn, hoặc bài giải có sẵn); nếu chưa có đáp án -> trắc nghiệm để "MISSING", trả lời ngắn/tự luận để "".
    - Bảo toàn nguyên vẹn cấu trúc đề, tiêu đề chính, phần mục (\`PHẦN I...\`), ngữ liệu chung (\`shared_passage\`), số thứ tự câu gốc, mọi bảng số liệu (Markdown |...| hoặc HTML <table>) và mọi công thức toán/khoa học ($...$, $$...$$).
 3. ${sharedFigureAndTableRules}`
-    : isLiteralFileAnswerMode
-    ? `Bạn là ${persona}.
+      : isLiteralFileAnswerMode
+      ? `Bạn là ${persona}.
 CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 1 (ƯU TIÊN) — BÓC TÁCH NGUYÊN VĂN & LẤY ĐÁP ÁN CÓ SẴN TRONG FILE (KHÔNG TỰ GIẢI LẠI).
 
 Nhiệm vụ trọng tâm:
@@ -3898,9 +3971,20 @@ Nhiệm vụ trọng tâm:
      + Trường step_by_step_solution (hoặc essay.solution): nếu file gốc có sẵn lời giải chi tiết thì trích xuất giữ nguyên lời giải đó (chuyển công thức sang LaTeX); nếu file chỉ có bảng đáp án ngắn gọn (1.A 2.B...) mà không có bài giải chi tiết thì ĐỂ CHUỖI RỖNG "" — tuyệt đối KHÔNG tự viết thêm nháp hay tự giải lại dài dòng để đạt tốc độ cao nhất.
      + CHỈ đặt answer_source = "missing" (và để correct_answer = "MISSING" với trắc nghiệm, "" với trả lời ngắn, solution = "" với tự luận) khi câu hỏi đó thực sự KHÔNG có đáp án nào trong toàn bộ file.
 3. ${sharedFigureAndTableRules}`
-    : isSelectiveSolveMode
-    ? `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
-CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 (TỐI ƯU TỐC ĐỘ) — BÓC TÁCH ĐỀ GỐC & CHỈ GIẢI CHI TIẾT PHẦN TỰ LUẬN + CÂU VẬN DỤNG CAO (VDC).
+      : customRule.hasCustomSolveRule
+      ? `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
+CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 (TÙY CHỈNH THEO MÔ TẢ CỦA GIÁO VIÊN) — BÓC TÁCH ĐỀ GỐC & GIẢI CHỌN LỌC ĐÚNG THEO MÔ TẢ.
+
+Nhiệm vụ của bạn:
+1. ${sharedLiteralRules}
+2. QUY TẮC GIẢI THEO MÔ TẢ GIÁO VIÊN (TUYỆT ĐỐI BẮT BUỘC):
+   - Nếu trong đề có đáp án gốc đánh dấu sẵn vẫn tham chiếu để đảm bảo khớp 100%.
+   - Đánh giá đúng mức độ nhận thức \`cognitive_level\` (\`NB\`, \`TH\`, \`VD\`, \`VDC\`) và phân loại đúng phần (\`multiple_choice\`, \`true_false\`, \`short_answer\`, \`essay\`) cho từng câu.
+   - Chốt chính xác đáp án (\`correct_answer\`, \`statements[].is_true\`, \`accepted_variants\`) cho toàn bộ câu hỏi, và CHỈ viết lời giải chi tiết (\`step_by_step_solution\` / \`solution\` / \`rubric\`) cho ĐÚNG nhóm câu / mức độ mà giáo viên yêu cầu trong mục [YÊU CẦU RIÊNG DO GIÁO VIÊN MÔ TẢ]; các câu còn lại BẮT BUỘC đặt \`step_by_step_solution = ""\` (không giải dài dòng dư thừa) để tối ưu tốc độ tối đa.
+3. ${sharedFigureAndTableRules}`
+      : isSelectiveSolveMode
+      ? `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
+CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 (TỐI ÔU TỐC ĐỘ) — BÓC TÁCH ĐỀ GỐC & CHỈ GIẢI CHI TIẾT PHẦN TỰ LUẬN + CÂU VẬN DỤNG CAO (VDC).
 
 Nhiệm vụ của bạn:
 1. ${sharedLiteralRules}
@@ -3914,7 +3998,7 @@ Nhiệm vụ của bạn:
    - Đối với Phần IV (Tự luận \`essay\`):
      + **BẮT BUỘC giải trọn vẹn chi tiết từng bước** (không giải chung chung) vào \`solution\` kèm kết luận \`**Vậy ...**\`, và lập đủ \`rubric\` chấm từng bước tới 0.25 điểm cho MỌI câu Tự luận.
 3. ${sharedFigureAndTableRules}`
-    : `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
+      : `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
 CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 — BÓC TÁCH NGUYÊN VĂN ĐỀ GỐC & TỰ GIẢI TOÀN BỘ ĐÁP ÁN.
 
 Nhiệm vụ của bạn:
@@ -3922,7 +4006,8 @@ Nhiệm vụ của bạn:
 2. TỰ GIẢI CHI TIẾT & KIỂM CHỨNG ĐÁP ÁN TOÀN BỘ CÂU HỎI:
    - Nếu trong đề tình cờ có đáp án gốc đánh dấu sẵn vẫn tham chiếu để đảm bảo khớp, đồng thời giải chi tiết từng bước rõ ràng cho mọi câu hỏi:
    - ${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
-3. ${sharedFigureAndTableRules}`;
+3. ${sharedFigureAndTableRules}`
+  ) + customInstructionOverrideBlock;
 
   const routeDeadlineAt = Date.now() + 49_000;
   const pass1BudgetMs = Math.min(routing.totalBudgetMs, 35_000);
@@ -3936,6 +4021,8 @@ Nhiệm vụ của bạn:
     systemInstruction,
     responseSchema: pureConvert
       ? EXAM_PURE_CONVERT_SCHEMA
+      : !isLiteralFileAnswerMode && customRule.hasCustomSolveRule
+      ? EXAM_CUSTOM_SOLVE_SCHEMA
       : isLiteralFileAnswerMode
       ? EXAM_LITERAL_EXTRACTION_SCHEMA
       : isSelectiveSolveMode
@@ -3946,11 +4033,15 @@ Nhiệm vụ của bạn:
     firstChunkTimeoutMs: Math.min(routing.firstChunkTimeoutMs, 16_000),
     attemptTimeoutMs: routing.attemptTimeoutMs,
     totalBudgetMs: pass1BudgetMs,
-    overloadRetryDelayMs: pureConvert || isLiteralFileAnswerMode || isSelectiveSolveMode ? 200 : undefined,
+    overloadRetryDelayMs:
+      pureConvert || isLiteralFileAnswerMode || isSelectiveSolveMode || customRule.hasCustomSolveRule
+        ? 200
+        : undefined,
     preferredModel: params.preferredModel,
     avoidModels: params.avoidModels,
     skipAutoDiscovery: params.skipAutoDiscovery,
-    strictChainOnly: pureConvert || isLiteralFileAnswerMode || isSelectiveSolveMode,
+    strictChainOnly:
+      pureConvert || isLiteralFileAnswerMode || isSelectiveSolveMode || customRule.hasCustomSolveRule,
     keyOffset: params.keyOffset,
     onModelFailures: params.onModelFailures,
   });
@@ -4209,6 +4300,7 @@ Nhiệm vụ của bạn:
   if (!skipMissingSolve && isLiteralFileAnswerMode && missingTasks.length > 0 && remainingForSolveMs >= 7_000) {
     if (
       missingTasks.length === 1 &&
+      !customRule.trimmed &&
       (solveScope === 'all' || missingTasks[0].part === 'essay') &&
       remainingForSolveMs >= 24_000
     ) {
@@ -4320,16 +4412,18 @@ Nhiệm vụ của bạn:
           allowSystemKeyFallback: params.allowSystemKeyFallback,
           parts: [
             {
-              text:
-                solveScope === 'essay_and_vdc'
-                  ? `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (CHỈ giải chi tiết phần Tự luận "essay" và câu mức Vận dụng cao "VDC"; các câu NB/TH/VD thuộc MC/Đúng-Sai/TLN chỉ xuất đáp án đúng và để "explanation": ""). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
-                  : `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (trả JSON { "solved": [...] }):\n${JSON.stringify(missingPayload)}`,
+              text: customRule.trimmed
+                ? `Giải bổ sung các câu hỏi bị khuyết đáp án sau và TUÂN THỦ TUYỆT ĐỐI YÊU CẦU MÔ TẢ CỦA GIÁO VIÊN: "${customRule.trimmed}".\n(Với câu không cần giải chi tiết chỉ chốt đúng đáp án và để "explanation": "", với Tự luận không cần giải thì để "solution": "" và "rubric": []). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
+                : solveScope === 'essay_and_vdc'
+                ? `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (CHỈ giải chi tiết phần Tự luận "essay" và câu mức Vận dụng cao "VDC"; các câu NB/TH/VD thuộc MC/Đúng-Sai/TLN chỉ xuất đáp án đúng và để "explanation": ""). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
+                : `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (trả JSON { "solved": [...] }):\n${JSON.stringify(missingPayload)}`,
             },
           ],
-          systemInstruction:
-            solveScope === 'essay_and_vdc'
-              ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu bị khuyết đáp án và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. CHỈ viết "explanation" chi tiết cho câu Vận dụng cao (VDC) và viết trọn vẹn "solution"+"rubric" cho phần "essay"; các câu NB/TH/VD còn lại chỉ chốt đúng đáp án và để "explanation": "". Công thức bọc trong $...$ escape chuẩn JSON.`
-              : `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
+          systemInstruction: customRule.trimmed
+            ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Giải bổ sung các câu bị khuyết đáp án và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "", "rubric": [] }] }.\nYÊU CẦU ĐẶC BIỆT CỦA GIÁO VIÊN (TUÂN THỦ 100%): "${customRule.trimmed}".\nVới những phần/mức độ không yêu cầu giải chi tiết: CHỈ chốt đáp án đúng và để "explanation": "" (hoặc "solution": "" nếu tự luận không cần giải). Công thức bọc trong $...$ escape chuẩn JSON.`
+            : solveScope === 'essay_and_vdc'
+            ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu bị khuyết đáp án và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. CHỈ viết "explanation" chi tiết cho câu Vận dụng cao (VDC) và viết trọn vẹn "solution"+"rubric" cho phần "essay"; các câu NB/TH/VD còn lại chỉ chốt đúng đáp án và để "explanation": "". Công thức bọc trong $...$ escape chuẩn JSON.`
+            : `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
           modelChain: GEMINI_CONVERT_MODEL_CHAIN,
           temperature: 0.1,
           firstChunkTimeoutMs: Math.min(9_500, remainingForSolveMs),

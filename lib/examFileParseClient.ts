@@ -787,6 +787,7 @@ export interface ExamParseResumeCheckpoint {
   nextSlotIndex: number;
   totalVisualPages: number;
   docxDone: boolean;
+  completedDocxCount?: number;
   chunkPayloads: Array<{ payload: ParseApiPayload; exam: ParsedExamData }>;
   examLabelState: ExamLabelState;
   pausedAtPage: number;
@@ -818,6 +819,7 @@ export async function runQueuedExamFilesParse(params: {
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
   pureConvert?: boolean;
+  customInstruction?: string;
   savedKey?: string;
   availableKeyCount?: number;
   resumeCheckpoint?: ExamParseResumeCheckpoint | null;
@@ -847,6 +849,7 @@ export async function runQueuedExamFilesParse(params: {
     documentSourceHint = 'auto',
     skipMissingSolve = false,
     pureConvert = false,
+    customInstruction,
     savedKey = '',
     availableKeyCount = 1,
     resumeCheckpoint = null,
@@ -967,12 +970,21 @@ export async function runQueuedExamFilesParse(params: {
       );
     }
 
-    const docxTotalBytes = docxFiles.reduce((sum, f) => sum + f.size, 0);
-    if (docxTotalBytes > 4.2 * 1024 * 1024) {
-      throw new Error(
-        `Tổng dung lượng các tệp Word (${formatUploadFileSize(docxTotalBytes)}) vượt giới hạn 4.2 MB của Vercel. Vui lòng tách thành các lượt nhỏ hơn.`
-      );
+    for (const df of docxFiles) {
+      if (df.size > 4.2 * 1024 * 1024) {
+        throw new Error(
+          `Tệp Word "${df.name}" (${formatUploadFileSize(df.size)}) vượt giới hạn 4.2 MB của Vercel. Vui lòng tách nhỏ tệp trước khi tải lên.`
+        );
+      }
     }
+    const trimmedCustomInstruction = (customInstruction || '').trim().slice(0, 1500);
+    const hasCustomSolveDirective = Boolean(
+      trimmedCustomInstruction &&
+        !pureConvert &&
+        !/(?:không\s*(?:cần\s*)?giải\s*(?:bất\s*kỳ|nào|hết|câu\s*nào|chi\s*tiết\s*nào)|chỉ\s*(?:bóc|trích(?:\s*xuất)?)\s*(?:đề|nội\s*dung|lấy\s*đáp\s*án))/i.test(
+          trimmedCustomInstruction
+        )
+    );
 
     const summaryTitleName =
       processedSourceNames.length === 1
@@ -1112,6 +1124,9 @@ export async function runQueuedExamFilesParse(params: {
         }
         if (pureConvert) {
           formData.append('pureConvert', 'true');
+        }
+        if (trimmedCustomInstruction) {
+          formData.append('customInstruction', trimmedCustomInstruction);
         }
         if (opts.textOnlyMode) {
           formData.append('textOnlyMode', 'true');
@@ -1336,7 +1351,10 @@ export async function runQueuedExamFilesParse(params: {
         : [];
     const shouldFreeCanvasPerChunk = totalVisualPages > 8;
     const isSingleSourceDoc = processedSourceNames.length === 1;
-    let docxDone = Boolean(resumeCheckpoint?.docxDone);
+    let completedDocxCount = resumeCheckpoint?.docxDone
+      ? docxManifest.length
+      : Math.max(0, resumeCheckpoint?.completedDocxCount ?? 0);
+    let docxDone = completedDocxCount >= docxManifest.length;
 
     const buildCurrentMergedAndSummary = (): {
       exam: ParsedExamData;
@@ -1393,6 +1411,7 @@ export async function runQueuedExamFilesParse(params: {
         nextSlotIndex: opts.nextSlotIndex,
         totalVisualPages,
         docxDone,
+        completedDocxCount,
         chunkPayloads: [...chunkPayloads],
         examLabelState: {
           ...examLabelState,
@@ -1416,42 +1435,66 @@ export async function runQueuedExamFilesParse(params: {
       };
     };
 
-    // Bước A: Nếu có file Word (.docx) kèm theo (chưa chạy ở lượt trước), xử lý DOCX gọn trước
+    // Bước A: Nếu có file Word (.docx) kèm theo, xử lý từng tệp Word (.docx) độc lập để chống quá tải / timeout khi nạp nhiều file
     if (docxFiles.length > 0 && !docxDone) {
-      const docxMsg = `Đang xử lý ${docxFiles.length} tệp Word (.docx) — ưu tiên gemini-2.5-flash...`;
-      onStatus?.(docxMsg);
-      onProgress?.({
-        currentPage: 0,
-        totalPages: totalVisualPages,
-        percent: totalVisualPages > 0 ? 5 : 50,
-        message: docxMsg,
-      });
-      try {
-        const docxPayload = await sendSliceParseRequest({
-          slicePages: [],
-          sliceManifest: docxManifest,
-          sliceDocxFiles: docxFiles,
-        });
-        chunkPayloads.push({
-          payload: docxPayload,
-          exam: assignExamLabelsToChunk(docxPayload.exam!, examLabelState),
-        });
-        docxDone = true;
-        emitPartialSnapshot();
-      } catch (docxErr) {
-        if (isQuotaOrRateLimitPauseError(docxErr)) {
-          const msg = sanitizeFriendlyErrorMessage(
-            docxErr,
-            'API Key tạm quá hạn mức. Vui lòng tạm dừng ít phút hoặc đổi Key rồi bấm Tiếp tục.'
-          );
+      for (let dIdx = completedDocxCount; dIdx < docxManifest.length; dIdx += 1) {
+        if (shouldPause?.()) {
           return buildPausedReturn({
             nextSlotIndex: 0,
-            pauseReason: 'quota_exhausted',
-            pauseMessage: msg,
+            pauseReason: 'user_paused',
+            pauseMessage: `Đã tạm dừng ở tệp Word ${dIdx + 1}/${docxManifest.length}.`,
           });
         }
-        throw docxErr;
+        const entry = docxManifest[dIdx];
+        const docxFile =
+          typeof entry.docxIndex === 'number' ? docxFiles[entry.docxIndex] : docxFiles[dIdx];
+        if (!docxFile) continue;
+        const docxLabel =
+          docxManifest.length > 1
+            ? `Tệp Word ${dIdx + 1}/${docxManifest.length}: ${entry.name}`
+            : `Tệp Word: ${entry.name}`;
+        const docxMsg = `Đang xử lý ${docxLabel} (OMML & ảnh XML · ${getActiveModelStatusTag()})...`;
+        onStatus?.(docxMsg);
+        onProgress?.({
+          currentPage: 0,
+          totalPages: totalVisualPages,
+          percent:
+            totalVisualPages > 0
+              ? Math.max(2, Math.round(((dIdx + 1) / Math.max(1, docxManifest.length)) * 8))
+              : Math.min(95, Math.round(((dIdx + 0.5) / Math.max(1, docxManifest.length)) * 100)),
+          message: docxMsg,
+        });
+        try {
+          const singleManifest = [{ ...entry, order: dIdx + 1, docxIndex: 0 }];
+          const docxPayload = await sendSliceParseRequest({
+            slicePages: [],
+            sliceManifest: singleManifest,
+            sliceDocxFiles: [docxFile],
+            chunkLabel: docxLabel,
+          });
+          chunkPayloads.push({
+            payload: docxPayload,
+            exam: assignExamLabelsToChunk(docxPayload.exam!, examLabelState),
+          });
+          completedDocxCount = dIdx + 1;
+          docxDone = completedDocxCount >= docxManifest.length;
+          emitPartialSnapshot();
+        } catch (docxErr) {
+          if (isQuotaOrRateLimitPauseError(docxErr)) {
+            const msg = sanitizeFriendlyErrorMessage(
+              docxErr,
+              'API Key tạm quá hạn mức. Vui lòng tạm dừng ít phút hoặc đổi Key rồi bấm Tiếp tục.'
+            );
+            return buildPausedReturn({
+              nextSlotIndex: 0,
+              pauseReason: 'quota_exhausted',
+              pauseMessage: msg,
+            });
+          }
+          throw docxErr;
+        }
       }
+      docxDone = true;
     }
 
     // Bước B: Ưu tiên kiểm tra & bóc tách trực tiếp trang PDF (0 gọi AI) -> trang cần AI chạy gọn từng trang / cụm nhỏ
@@ -1513,6 +1556,7 @@ export async function runQueuedExamFilesParse(params: {
           subject: resolvedSubjectForPdf,
           skipMissingSolve: Boolean(pureConvert || skipMissingSolve),
           pureConvert,
+          hasCustomInstruction: hasCustomSolveDirective,
           hasTrailingAnswerKey: Boolean(trailingAnswerKeyHint),
           fallbackTitle: summaryTitleName,
         });
