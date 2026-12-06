@@ -54,7 +54,10 @@ import {
   type MysteryPicturePuzzle,
 } from '@/lib/interactiveGames';
 import { MYSTERY_PICTURE_TEMPLATES } from '@/lib/mysteryPictureLibrary';
-import { getKnttCurriculumChapters } from '@/lib/knttCurriculum';
+import {
+  getKnttCurriculumChapters,
+  splitKnttCompoundUnitTopics,
+} from '@/lib/knttCurriculum';
 import { extractOrderedPdfPageTextAndLines } from '@/lib/pdfClient';
 import { EXAM_SUBJECTS_LIST, type ExamSubject } from '@/lib/subjects';
 import type { ClassRecord, ExamRecord } from '@/lib/types';
@@ -77,6 +80,8 @@ export function InteractiveGameStudio() {
   const [selectedChapterIdx, setSelectedChapterIdx] = useState(0);
   const [selectedUnitIdx, setSelectedUnitIdx] = useState(0);
 
+  const [knowledgeFocus, setKnowledgeFocus] = useState('');
+  const [customLessonTitle, setCustomLessonTitle] = useState('');
   const [topicPrompt, setTopicPrompt] = useState('');
   const [questionCount, setQuestionCount] = useState(10);
   const [secondsPerQuestion, setSecondsPerQuestion] = useState(20);
@@ -132,10 +137,26 @@ export function InteractiveGameStudio() {
   useEffect(() => {
     setSelectedChapterIdx(0);
     setSelectedUnitIdx(0);
+    setKnowledgeFocus('');
   }, [subject, grade, semesterFilter]);
 
   const activeChapter = knttChapters[selectedChapterIdx] || knttChapters[0];
   const activeUnit = activeChapter?.units?.[selectedUnitIdx] || activeChapter?.units?.[0];
+
+  const activeUnitSubTopics = useMemo(() => {
+    if (!activeUnit) return [] as string[];
+    const compoundTopics = splitKnttCompoundUnitTopics(activeUnit.unitName).map(
+      (topic) => `Chỉ phần: ${topic}`
+    );
+    const combined = [activeUnit.bietYccd, activeUnit.hieuYccd, activeUnit.vandungYccd]
+      .filter(Boolean)
+      .join('; ');
+    const yccdParts = combined
+      .split(/[;.\n]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 12);
+    return Array.from(new Set([...compoundTopics, ...yccdParts])).slice(0, 8);
+  }, [activeUnit]);
 
   const loadLocalGames = useCallback((): InteractiveGamePackage[] => {
     try {
@@ -388,6 +409,7 @@ export function InteractiveGameStudio() {
         form.append('mode', selectedMode);
         form.append('subject', subject);
         form.append('grade', String(grade));
+        if (knowledgeFocus.trim()) form.append('knowledgeFocus', knowledgeFocus.trim());
         form.append('questionCount', String(questionCount));
         form.append('secondsPerQuestion', String(secondsPerQuestion));
         form.append('cognitiveProfile', cognitiveProfile);
@@ -401,6 +423,11 @@ export function InteractiveGameStudio() {
           body: form,
         });
       } else {
+        const effectiveLessonName =
+          sourceMode === 'topic'
+            ? customLessonTitle.trim()
+            : activeUnit?.unitName || customLessonTitle.trim();
+
         res = await fetch('/api/games/generate', {
           method: 'POST',
           headers: {
@@ -412,8 +439,18 @@ export function InteractiveGameStudio() {
             mode: selectedMode,
             subject,
             grade,
-            chapterName: activeChapter?.chapterName || '',
-            lessonName: activeUnit?.unitName || '',
+            chapterName: sourceMode === 'kntt' ? activeChapter?.chapterName || '' : '',
+            lessonName: effectiveLessonName,
+            knowledgeFocus: knowledgeFocus.trim(),
+            unitDetails:
+              sourceMode === 'kntt' && activeUnit
+                ? {
+                    bietYccd: activeUnit.bietYccd,
+                    hieuYccd: activeUnit.hieuYccd,
+                    vandungYccd: activeUnit.vandungYccd,
+                    vandungCaoYccd: activeUnit.vandungCaoYccd,
+                  }
+                : undefined,
             topicPrompt: topicPrompt.trim(),
             uploadedRawText: uploadedText.trim(),
             questionCount,
@@ -1177,6 +1214,7 @@ export function InteractiveGameStudio() {
                         onChange={(e) => {
                           setSelectedChapterIdx(Number(e.target.value));
                           setSelectedUnitIdx(0);
+                          setKnowledgeFocus('');
                         }}
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
                       >
@@ -1193,7 +1231,10 @@ export function InteractiveGameStudio() {
                       </label>
                       <select
                         value={selectedUnitIdx}
-                        onChange={(e) => setSelectedUnitIdx(Number(e.target.value))}
+                        onChange={(e) => {
+                          setSelectedUnitIdx(Number(e.target.value));
+                          setKnowledgeFocus('');
+                        }}
                         className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium"
                       >
                         {(activeChapter?.units || []).map((unit, idx) => (
@@ -1205,36 +1246,135 @@ export function InteractiveGameStudio() {
                     </div>
                   </div>
                 ) : (
-                  <p className="text-xs text-slate-600">
-                    Chưa có mục lục chi tiết cho tổ hợp này, bạn có thể nhập ghi chú tên bài ở ô dưới.
-                  </p>
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-bold text-slate-700">
+                      Tên bài học cụ thể trong SGK {subject} Lớp {grade}
+                    </label>
+                    <input
+                      type="text"
+                      value={customLessonTitle}
+                      onChange={(e) => setCustomLessonTitle(e.target.value)}
+                      placeholder={`VD: Nhập chính xác tên bài học ${subject} ${grade} mà thầy/cô muốn ra câu hỏi...`}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
                 )}
 
                 {activeUnit && (
-                  <p className="text-[11px] text-slate-600 bg-white rounded-lg border border-blue-100 p-2.5">
-                    <b>Yêu cầu cần đạt trọng tâm:</b> {activeUnit.bietYccd} {activeUnit.hieuYccd}
-                  </p>
+                  <div className="text-[11px] text-slate-700 bg-white rounded-xl border border-blue-100 p-3 space-y-1">
+                    <p className="font-bold text-blue-900">
+                      📌 Khóa phạm vi chuẩn bài: {activeUnit.unitName} (Không ra sang bài khác trong chương)
+                    </p>
+                    <p><b>• Nhận biết:</b> {activeUnit.bietYccd}</p>
+                    <p><b>• Thông hiểu:</b> {activeUnit.hieuYccd}</p>
+                    {activeUnit.vandungYccd && <p><b>• Vận dụng:</b> {activeUnit.vandungYccd}</p>}
+                  </div>
                 )}
+
+                {/* Narrow down to a specific knowledge sub-part inside the selected lesson */}
+                <div className="rounded-xl border border-indigo-200 bg-white p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-extrabold text-indigo-950">
+                      🎯 Phần kiến thức cụ thể của bài học muốn ra (Khóa chặt 100% phạm vi)
+                    </label>
+                    {knowledgeFocus.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setKnowledgeFocus('')}
+                        className="text-[11px] font-bold text-slate-500 hover:text-red-600"
+                      >
+                        Mở rộng lại cả bài
+                      </button>
+                    )}
+                  </div>
+
+                  {activeUnitSubTopics.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setKnowledgeFocus('')}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                          !knowledgeFocus.trim()
+                            ? 'border-blue-600 bg-blue-600 text-white'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-blue-50'
+                        }`}
+                      >
+                        Toàn bộ trọng tâm bài này
+                      </button>
+                      {activeUnitSubTopics.map((sub) => {
+                        const isPicked = knowledgeFocus.trim() === sub;
+                        return (
+                          <button
+                            key={sub}
+                            type="button"
+                            onClick={() => setKnowledgeFocus(isPicked ? '' : sub)}
+                            className={`text-left rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                              isPicked
+                                ? 'border-indigo-600 bg-indigo-600 text-white'
+                                : 'border-indigo-200 bg-indigo-50/60 text-indigo-900 hover:bg-indigo-100'
+                            }`}
+                          >
+                            {sub}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <input
+                    type="text"
+                    value={knowledgeFocus}
+                    onChange={(e) => setKnowledgeFocus(e.target.value)}
+                    placeholder="Nhập đúng phần kiến thức thầy/cô muốn ra (VD: Chỉ hỏi phần Tìm cực trị hàm số, KHÔNG hỏi tính đơn điệu)..."
+                    className="w-full rounded-xl border border-indigo-200 bg-indigo-50/30 px-3 py-2 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
 
                 <input
                   type="text"
                   value={topicPrompt}
                   onChange={(e) => setTopicPrompt(e.target.value)}
-                  placeholder="Yêu cầu bổ sung cho bài này (tùy chọn, VD: Tập trung dạng tính đạo hàm hợp, thêm câu thực tế...)"
+                  placeholder="Ghi chú thêm về dạng bài hoặc bối cảnh (tùy chọn, VD: Ưu tiên bài toán thực tế, tính nhẩm nhanh)..."
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
                 />
               </div>
             )}
 
-            {/* Mode 2: Free Topic */}
+            {/* Mode 2: Free Topic / Custom Lesson Part */}
             {sourceMode === 'topic' && (
-              <div className="space-y-2.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      Tên bài học cụ thể muốn ra
+                    </label>
+                    <input
+                      type="text"
+                      value={customLessonTitle}
+                      onChange={(e) => setCustomLessonTitle(e.target.value)}
+                      placeholder={`VD: Bài 5: Tích vô hướng của hai vectơ (${subject} ${grade})`}
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold focus:border-blue-500 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-indigo-900 mb-1">
+                      🎯 Phần kiến thức cụ thể của bài học (Khóa chặt phạm vi)
+                    </label>
+                    <input
+                      type="text"
+                      value={knowledgeFocus}
+                      onChange={(e) => setKnowledgeFocus(e.target.value)}
+                      placeholder="VD: Chỉ hỏi công thức tính góc giữa hai vectơ & điều kiện vuông góc"
+                      className="w-full rounded-xl border border-indigo-300 bg-white px-3 py-2 text-xs font-semibold focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={topicPrompt}
                   onChange={(e) => setTopicPrompt(e.target.value)}
-                  placeholder={`Ví dụ: Tạo 10 câu hỏi Rung chuông vàng ôn tập Hàm số bậc hai và Phương trình quy về bậc hai cho học sinh lớp 10 (mỗi câu 20s, có bài toán thực tế nhẹ)...`}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-blue-500 focus:outline-none"
+                  placeholder={`Mô tả thêm yêu cầu câu hỏi nếu cần (VD: Độ khó tăng dần, các phương án nhiễu sát lỗi hay gặp của học sinh ${grade})...`}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs focus:border-blue-500 focus:outline-none"
                 />
                 <div className="flex flex-wrap gap-1.5">
                   {[
@@ -1246,7 +1386,7 @@ export function InteractiveGameStudio() {
                       key={chip}
                       type="button"
                       onClick={() => setTopicPrompt(chip)}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-blue-50 hover:border-blue-200"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-blue-50 hover:border-blue-200"
                     >
                       + {chip}
                     </button>
@@ -1942,6 +2082,11 @@ export function InteractiveGameStudio() {
                           className="w-36 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
                           title="Phần thưởng nếu dùng cho Hộp quà"
                         />
+                        {q.knowledge_point && (
+                          <span className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-800 max-w-xs truncate" title={q.knowledge_point}>
+                            🎯 {q.knowledge_point}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-center gap-1">

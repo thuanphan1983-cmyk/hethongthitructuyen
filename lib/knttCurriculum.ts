@@ -1883,3 +1883,185 @@ export function formatKnttCurriculumPromptReference(params: {
 
   return `TÀI LIỆU CHUẨN BẮT BUỘC — CT GDPT 2018 (BỘ SGK KẾT NỐI TRI THỨC VỚI CUỘC SỐNG) · MÔN ${params.subject.toUpperCase()} LỚP ${params.grade} · KỲ "${params.examType}":\n${lines.join('\n')}\n=> YÊU CẦU: Chỉ sử dụng đúng tên chương, bài học, đơn vị kiến thức và Yêu cầu cần đạt chuẩn KNTT nêu trên (tuyệt đối KHÔNG lấy nhầm chương trình cũ 2006 hay chương trình lớp/môn khác).`;
 }
+
+/**
+ * Tách các bài học / mảng kiến thức con khi unitName gộp nhiều bài (VD: "Bài 5–7: Dãy số, Cấp số cộng và Cấp số nhân").
+ */
+export function splitKnttCompoundUnitTopics(unitName: string): string[] {
+  const cleaned = String(unitName || '')
+    .replace(/^\s*(?:Bài|Chủ đề|Chương)\s*\d+(?:\s*[-–—]\s*\d+)?\s*[:.]\s*/i, '')
+    .replace(/\(\s*Bài\s*\d+(?:\s*[-–—]\s*\d+)?\s*\)\s*$/i, '')
+    .replace(/\(\s*Chương\s*[IVXLC]+\s*\)\s*$/i, '')
+    .trim();
+  if (!cleaned) return [];
+  const rawParts = cleaned
+    .split(/\s*(?:,|;|&|\svà\s)\s*/i)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 4);
+  if (rawParts.length <= 1) return [];
+  return Array.from(new Set(rawParts));
+}
+
+/**
+ * Tra cứu chính xác 1 bài học cụ thể trong chương trình KNTT 2018 để khóa phạm vi ra câu hỏi trò chơi,
+ * đồng thời liệt kê các bài lân cận trong cùng chương để AI KHÔNG lấy nhầm kiến thức sang bài khác.
+ */
+export function formatSingleKnttUnitPromptReference(params: {
+  subject: ExamSubject;
+  grade: number;
+  chapterName?: string;
+  lessonName?: string;
+  knowledgeFocus?: string;
+  unitDetails?: {
+    bietYccd?: string;
+    hieuYccd?: string;
+    vandungYccd?: string;
+    vandungCaoYccd?: string;
+  };
+}): {
+  matchedChapterName: string;
+  matchedUnit: KnttUnitCurriculum | null;
+  resolvedLessonTitle: string;
+  siblingUnitNames: string[];
+  promptBlock: string;
+} {
+  const allForGrade = resolveGradeChaptersForSubject(params.subject, params.grade);
+  const cleanReqLesson = (params.lessonName || '').trim();
+  const normTargetLesson = normalizeKeywordText(cleanReqLesson);
+  const normTargetChapter = normalizeKeywordText(params.chapterName || '');
+  const cleanFocus = (params.knowledgeFocus || '').trim();
+  const normFocus = normalizeKeywordText(cleanFocus);
+
+  let matchedChapter: KnttChapterCurriculum | null = null;
+  let matchedUnit: KnttUnitCurriculum | null = null;
+
+  if (allForGrade.length > 0 && normTargetLesson) {
+    // 1. Ưu tiên khớp chính xác bài trong chương đã chọn (hoặc toàn khối lớp)
+    const orderedChapters = normTargetChapter
+      ? [
+          ...allForGrade.filter((c) => normalizeKeywordText(c.chapterName) === normTargetChapter),
+          ...allForGrade.filter((c) => normalizeKeywordText(c.chapterName) !== normTargetChapter),
+        ]
+      : allForGrade;
+
+    for (const ch of orderedChapters) {
+      const exact = ch.units.find(
+        (unit) => normalizeKeywordText(unit.unitName) === normTargetLesson
+      );
+      if (exact) {
+        matchedChapter = ch;
+        matchedUnit = exact;
+        break;
+      }
+    }
+
+    if (!matchedUnit) {
+      for (const ch of orderedChapters) {
+        const partial = ch.units.find((unit) => {
+          const normU = normalizeKeywordText(unit.unitName);
+          return normU.includes(normTargetLesson) || normTargetLesson.includes(normU);
+        });
+        if (partial) {
+          matchedChapter = ch;
+          matchedUnit = partial;
+          break;
+        }
+      }
+    }
+  } else if (allForGrade.length > 0 && normTargetChapter) {
+    matchedChapter =
+      allForGrade.find((c) => normalizeKeywordText(c.chapterName) === normTargetChapter) || null;
+  }
+
+  const chapterLabel =
+    matchedChapter?.chapterName || params.chapterName?.trim() || 'Chương theo lựa chọn giáo viên';
+
+  // Nếu giáo viên truyền tên bài hẹp hơn cụm gộp (VD: "Cấp số cộng" bên trong "Bài 5–7: Dãy số, Cấp số cộng và Cấp số nhân"),
+  // giữ nguyên tên hẹp của giáo viên và đưa các bài còn lại trong cụm gộp vào danh sách loại trừ!
+  const matchedNorm = normalizeKeywordText(matchedUnit?.unitName || '');
+  const requestedIsNarrowerSubLesson =
+    Boolean(cleanReqLesson && matchedUnit) &&
+    matchedNorm !== normTargetLesson &&
+    matchedNorm.includes(normTargetLesson);
+
+  const resolvedLessonTitle = requestedIsNarrowerSubLesson
+    ? cleanReqLesson
+    : matchedUnit?.unitName || cleanReqLesson || 'Bài học theo lựa chọn giáo viên';
+
+  const biet = (params.unitDetails?.bietYccd || matchedUnit?.bietYccd || '').trim();
+  const hieu = (params.unitDetails?.hieuYccd || matchedUnit?.hieuYccd || '').trim();
+  const vandung = (params.unitDetails?.vandungYccd || matchedUnit?.vandungYccd || '').trim();
+  const vandungCao = (
+    params.unitDetails?.vandungCaoYccd ||
+    matchedUnit?.vandungCaoYccd ||
+    ''
+  ).trim();
+
+  const siblingSet = new Set<string>(
+    matchedChapter
+      ? matchedChapter.units
+          .map((unit) => unit.unitName)
+          .filter((name) => !matchedUnit || name !== matchedUnit.unitName)
+      : []
+  );
+
+  // Tách thêm các phần anh em nếu cụm bài đang chứa nhiều mục gộp mà giáo viên chỉ chọn 1 phần hẹp
+  if (matchedUnit) {
+    const compoundSubs = splitKnttCompoundUnitTopics(matchedUnit.unitName);
+    const activeSelectorNorm = normFocus || (requestedIsNarrowerSubLesson ? normTargetLesson : '');
+    if (compoundSubs.length > 1 && activeSelectorNorm) {
+      const hasMatchedSub = compoundSubs.some((sub) => {
+        const ns = normalizeKeywordText(sub);
+        return activeSelectorNorm.includes(ns) || ns.includes(activeSelectorNorm);
+      });
+      if (hasMatchedSub) {
+        for (const sub of compoundSubs) {
+          const ns = normalizeKeywordText(sub);
+          if (!activeSelectorNorm.includes(ns) && !ns.includes(activeSelectorNorm)) {
+            siblingSet.add(sub);
+          }
+        }
+      }
+    }
+  }
+
+  const siblingUnitNames = Array.from(siblingSet);
+  const otherChapters = allForGrade
+    .map((c) => c.chapterName)
+    .filter((name) => name !== chapterLabel);
+
+  const yccdLines = [
+    biet ? `  + Nhận biết (Biết): ${biet}` : '',
+    hieu ? `  + Thông hiểu (Hiểu): ${hieu}` : '',
+    vandung ? `  + Vận dụng: ${vandung}` : '',
+    vandungCao ? `  + Vận dụng cao: ${vandungCao}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const promptBlock = [
+    `PHẠM VI BÀI HỌC DUY NHẤT ĐƯỢC PHÉP RA ĐỀ (CT GDPT 2018 — SGK KẾT NỐI TRI THỨC · ${params.subject.toUpperCase()} LỚP ${params.grade}):`,
+    `- Chương: ${chapterLabel}`,
+    `- Bài học BẮT BUỘC: ${resolvedLessonTitle}`,
+    cleanFocus ? `- CHỈ TẬP TRUNG DUY NHẤT PHẦN KIẾN THỨC: "${cleanFocus}"` : '',
+    yccdLines
+      ? `- Yêu cầu cần đạt tham chiếu (chỉ dùng phần liên quan tới ${cleanFocus || resolvedLessonTitle}):\n${yccdLines}`
+      : '',
+    siblingUnitNames.length > 0
+      ? `- PHẠM VI LOẠI TRỪ (TUYỆT ĐỐI KHÔNG lấy câu hỏi thuộc các bài/phần này): ${siblingUnitNames.join('; ')}`
+      : '',
+    otherChapters.length > 0
+      ? `- KHÔNG lấy câu hỏi từ các chương khác: ${otherChapters.slice(0, 6).join('; ')}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return {
+    matchedChapterName: chapterLabel,
+    matchedUnit,
+    resolvedLessonTitle,
+    siblingUnitNames,
+    promptBlock,
+  };
+}

@@ -38,6 +38,15 @@ export async function POST(request: NextRequest) {
     let grade = 12;
     let chapterName = '';
     let lessonName = '';
+    let knowledgeFocus = '';
+    let unitDetails:
+      | {
+          bietYccd?: string;
+          hieuYccd?: string;
+          vandungYccd?: string;
+          vandungCaoYccd?: string;
+        }
+      | undefined;
     let topicPrompt = '';
     let uploadedRawText = '';
     let questionCount = 10;
@@ -53,6 +62,7 @@ export async function POST(request: NextRequest) {
       grade = Number(form.get('grade') || 12);
       chapterName = String(form.get('chapterName') || '');
       lessonName = String(form.get('lessonName') || '');
+      knowledgeFocus = String(form.get('knowledgeFocus') || '');
       topicPrompt = String(form.get('topicPrompt') || '');
       uploadedRawText = String(form.get('uploadedRawText') || '');
       questionCount = Number(form.get('questionCount') || 10);
@@ -78,6 +88,16 @@ export async function POST(request: NextRequest) {
       if (body.grade !== undefined) grade = Number(body.grade) || 12;
       if (typeof body.chapterName === 'string') chapterName = body.chapterName;
       if (typeof body.lessonName === 'string') lessonName = body.lessonName;
+      if (typeof body.knowledgeFocus === 'string') knowledgeFocus = body.knowledgeFocus;
+      if (body.unitDetails && typeof body.unitDetails === 'object') {
+        const ud = body.unitDetails as Record<string, unknown>;
+        unitDetails = {
+          bietYccd: typeof ud.bietYccd === 'string' ? ud.bietYccd : undefined,
+          hieuYccd: typeof ud.hieuYccd === 'string' ? ud.hieuYccd : undefined,
+          vandungYccd: typeof ud.vandungYccd === 'string' ? ud.vandungYccd : undefined,
+          vandungCaoYccd: typeof ud.vandungCaoYccd === 'string' ? ud.vandungCaoYccd : undefined,
+        };
+      }
       if (typeof body.topicPrompt === 'string') topicPrompt = body.topicPrompt;
       if (typeof body.uploadedRawText === 'string') uploadedRawText = body.uploadedRawText;
       if (body.questionCount !== undefined) questionCount = Number(body.questionCount) || 10;
@@ -93,9 +113,9 @@ export async function POST(request: NextRequest) {
       return auth.response;
     }
 
-    if (sourceMode === 'topic' && !topicPrompt.trim()) {
+    if (sourceMode === 'topic' && !topicPrompt.trim() && !knowledgeFocus.trim() && !lessonName.trim()) {
       return NextResponse.json(
-        { error: 'Vui lòng nhập chủ đề hoặc yêu cầu trò chơi cần tạo.' },
+        { error: 'Vui lòng nhập bài học hoặc phần kiến thức cụ thể muốn tạo trò chơi.' },
         { status: 400 }
       );
     }
@@ -113,6 +133,8 @@ export async function POST(request: NextRequest) {
       grade,
       chapterName,
       lessonName,
+      knowledgeFocus,
+      unitDetails,
       topicPrompt,
       uploadedRawText,
       questionCount,

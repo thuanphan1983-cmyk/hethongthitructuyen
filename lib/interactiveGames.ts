@@ -51,6 +51,7 @@ export interface InteractiveGameQuestion {
   correct_answer: string;
   explanation: string;
   cognitive_level?: CognitiveLevel;
+  knowledge_point?: string;
   stage_type: InteractiveGameStageType;
   points: number;
   time_limit_seconds: number;
@@ -66,6 +67,7 @@ export interface StudentPlayGameQuestion {
   prompt: string;
   options: InteractiveGameOption[];
   cognitive_level?: CognitiveLevel;
+  knowledge_point?: string;
   stage_type: InteractiveGameStageType;
   points: number;
   time_limit_seconds: number;
@@ -538,6 +540,9 @@ export function normalizeInteractiveGamePackage(
         correct_answer: correctAnswer,
         explanation: normalizeQuestionContent(String(q?.explanation || '').trim()),
         cognitive_level: normalizeCognitive(q?.cognitive_level),
+        ...(typeof q?.knowledge_point === 'string' && q.knowledge_point.trim()
+          ? { knowledge_point: q.knowledge_point.trim().slice(0, 180) }
+          : {}),
         stage_type,
         points,
         time_limit_seconds,

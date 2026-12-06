@@ -13,7 +13,10 @@ import {
   type InteractiveGameSourceMode,
 } from './interactiveGames';
 import { pickDefaultMysteryPictureTemplate } from './mysteryPictureLibrary';
-import { formatKnttCurriculumPromptReference } from './knttCurriculum';
+import {
+  formatKnttCurriculumPromptReference,
+  formatSingleKnttUnitPromptReference,
+} from './knttCurriculum';
 import { normalizeExamSubject } from './subjects';
 
 const GAME_QUESTION_OPTION_SCHEMA: Schema = {
@@ -37,6 +40,7 @@ const GAME_PACKAGE_SCHEMA: Schema = {
       items: {
         type: Type.OBJECT,
         required: [
+          'knowledge_point',
           'question_type',
           'prompt',
           'options',
@@ -47,7 +51,24 @@ const GAME_PACKAGE_SCHEMA: Schema = {
           'points',
           'gift_reward',
         ],
+        propertyOrdering: [
+          'knowledge_point',
+          'cognitive_level',
+          'stage_type',
+          'question_type',
+          'prompt',
+          'options',
+          'correct_answer',
+          'explanation',
+          'points',
+          'gift_reward',
+        ],
         properties: {
+          knowledge_point: {
+            type: Type.STRING,
+            description:
+              'Ghi rõ tên phần kiến thức cụ thể của bài học mà câu hỏi này đang kiểm tra (phải khớp đúng 100% phạm vi bài học / phần kiến thức giáo viên yêu cầu).',
+          },
           question_type: { type: Type.STRING },
           prompt: { type: Type.STRING },
           options: {
@@ -73,6 +94,13 @@ export interface GenerateInteractiveGameInput {
   grade?: number;
   chapterName?: string;
   lessonName?: string;
+  knowledgeFocus?: string;
+  unitDetails?: {
+    bietYccd?: string;
+    hieuYccd?: string;
+    vandungYccd?: string;
+    vandungCaoYccd?: string;
+  };
   topicPrompt?: string;
   uploadedRawText?: string;
   questionCount?: number;
@@ -89,6 +117,7 @@ interface RawGeminiGameResponse {
   description?: string;
   secret_picture_caption?: string;
   questions?: Array<{
+    knowledge_point?: string;
     question_type?: string;
     prompt?: string;
     options?: Array<{ label?: string; text?: string }>;
@@ -131,38 +160,87 @@ export async function generateInteractiveGameWithGemini(
   const modeGuidance = getModePromptGuidance(input.mode, questionCount);
   const persona = getSubjectExpertPersona(subject);
 
+  const cleanKnowledgeFocus = (input.knowledgeFocus || '').trim();
+  const cleanLessonName = (input.lessonName || '').trim();
+  const cleanChapterName = (input.chapterName || '').trim();
+  const cleanTopicPrompt = (input.topicPrompt || '').trim();
+
   let sourceSection = '';
+  let strictScopeTarget = '';
+
   if (input.sourceMode === 'kntt') {
-    const knttRef = formatKnttCurriculumPromptReference({
-      subject,
-      grade,
-      examType: 'Ôn tập',
-      promptText: `${input.chapterName || ''} ${input.lessonName || ''} ${input.topicPrompt || ''}`,
-    });
+    const hasSpecificUnitOrChapter = Boolean(cleanLessonName || cleanChapterName);
+    const singleUnitRef = hasSpecificUnitOrChapter
+      ? formatSingleKnttUnitPromptReference({
+          subject,
+          grade,
+          chapterName: cleanChapterName,
+          lessonName: cleanLessonName,
+          knowledgeFocus: cleanKnowledgeFocus,
+          unitDetails: input.unitDetails,
+        })
+      : null;
+
+    const knttFallbackRef =
+      !singleUnitRef
+        ? formatKnttCurriculumPromptReference({
+            subject,
+            grade,
+            examType: 'Ôn tập',
+            promptText: `${cleanKnowledgeFocus} ${cleanTopicPrompt}`.trim(),
+          })
+        : '';
+
+    const resolvedLessonTitle =
+      singleUnitRef?.resolvedLessonTitle || cleanLessonName || 'Đúng bài học đã chọn';
+
+    strictScopeTarget = cleanKnowledgeFocus
+      ? `Bài "${resolvedLessonTitle}" — CHỈ RA ĐÚNG PHẦN KIẾN THỨC: "${cleanKnowledgeFocus}"`
+      : `Bài "${resolvedLessonTitle}" (SGK ${subject} Lớp ${grade} Kết nối tri thức)`;
+
     sourceSection = `NGUỒN DỮ LIỆU 1 — BÀI HỌC SGK CT GDPT 2018 (BỘ KẾT NỐI TRI THỨC VỚI CUỘC SỐNG):
 - Môn học: ${subject} · Lớp ${grade}
-- Chương / Chủ đề: ${input.chapterName || 'Theo mạch kiến thức lớp đã chọn'}
-- Bài học cụ thể: ${input.lessonName || 'Trọng tâm bài học KNTT'}
-${input.topicPrompt?.trim() ? `- Lưu ý thêm của giáo viên: ${input.topicPrompt.trim()}` : ''}
-${knttRef ? `\n${knttRef}\n` : ''}`;
+- Chương / Chủ đề: ${singleUnitRef?.matchedChapterName || cleanChapterName || 'Theo SGK KNTT'}
+- Bài học cụ thể BẮT BUỘC: ${resolvedLessonTitle}
+${cleanKnowledgeFocus ? `- PHẦN KIẾN THỨC CỤ THỂ GIÁO VIÊN MUỐN RA (KHÓA CỨNG 100%): "${cleanKnowledgeFocus}"\n  => TẤT CẢ ${questionCount} câu hỏi PHẢI trực tiếp kiểm tra đúng nội dung "${cleanKnowledgeFocus}" thuộc bài "${resolvedLessonTitle}". TUYỆT ĐỐI KHÔNG ra câu hỏi về các phần khác hay bài học khác!` : ''}
+${cleanTopicPrompt ? `- Lưu ý / Dạng bài thêm của giáo viên: ${cleanTopicPrompt}` : ''}
+${singleUnitRef?.promptBlock ? `\n${singleUnitRef.promptBlock}\n` : knttFallbackRef ? `\n${knttFallbackRef}\n` : ''}`;
   } else if (input.sourceMode === 'upload') {
     const rawClip = String(input.uploadedRawText || '').trim().slice(0, 18000);
+    strictScopeTarget = cleanKnowledgeFocus
+      ? `Chuẩn hóa nội dung tải lên và tập trung đúng phần "${cleanKnowledgeFocus}"`
+      : 'Chuẩn hóa đúng câu hỏi từ tài liệu giáo viên tải lên';
     sourceSection = `NGUỒN DỮ LIỆU 3 — CHUẨN HÓA BỘ CÂU HỎI TẢI LÊN:
 - Nhiệm vụ: Đọc kỹ nội dung câu hỏi/tài liệu giáo viên cung cấp bên dưới (có thể là văn bản dán, trích xuất .docx/.pdf/.txt), chuẩn hóa tối đa ${questionCount} câu hỏi hay nhất thành dạng trò chơi trắc nghiệm 4 lựa chọn A, B, C, D rõ ràng kèm đáp án chính xác và lời giải ngắn gọn.
 - Giữ nguyên số liệu và tinh thần câu hỏi gốc; nếu câu gốc thiếu đáp án đúng hoặc thiếu giải thích ngắn gọn thì tự giải chính xác tuyệt đối để điền vào "correct_answer" và "explanation". Nếu câu gốc là Đúng/Sai hoặc Tự luận ngắn, hãy chuyển khéo léo thành câu hỏi trắc nghiệm 4 lựa chọn chuẩn mực bám sát dữ kiện đó.
+${cleanKnowledgeFocus ? `- LƯU Ý PHẠM VI: Ưu tiên/chỉ giữ các câu thuộc đúng phần kiến thức "${cleanKnowledgeFocus}".` : ''}
 - NỘI DUNG TẢI LÊN:
 """
 ${rawClip}
 """`;
   } else {
-    sourceSection = `NGUỒN DỮ LIỆU 2 — CHỦ ĐỀ / YÊU CẦU TỰ DO CỦA GIÁO VIÊN:
+    const effectiveLesson = cleanLessonName || cleanChapterName || '';
+    const effectiveFocus = cleanKnowledgeFocus || cleanTopicPrompt || `Ôn tập ${subject} lớp ${grade}`;
+    strictScopeTarget = effectiveLesson
+      ? `Bài "${effectiveLesson}" — Phần kiến thức: "${effectiveFocus}"`
+      : `"${effectiveFocus}" (${subject} Lớp ${grade})`;
+    sourceSection = `NGUỒN DỮ LIỆU 2 — CHỦ ĐỀ / BÀI HỌC / PHẦN KIẾN THỨC CỤ THỂ CỦA GIÁO VIÊN:
 - Môn học: ${subject} · Lớp ${grade}
-- Mô tả / Chủ đề: ${input.topicPrompt?.trim() || `Ôn tập kiến thức trọng tâm ${subject} lớp ${grade}`}
-- Nếu chủ đề liên quan CT GDPT 2018, ưu tiên ngữ liệu chuẩn bộ SGK Kết nối tri thức với cuộc sống.`;
+${effectiveLesson ? `- Bài học giáo viên muốn ra: ${effectiveLesson}` : ''}
+- PHẦN KIẾN THỨC CỤ THỂ BẮT BUỘC RA ĐỀ: ${effectiveFocus}
+${cleanTopicPrompt && cleanTopicPrompt !== effectiveFocus ? `- Chi tiết yêu cầu thêm của giáo viên: ${cleanTopicPrompt}` : ''}
+- Chuẩn SGK: Ưu tiên thuật ngữ, ký hiệu và nội dung chuẩn CT GDPT 2018 — bộ SGK Kết nối tri thức với cuộc sống (${subject} Lớp ${grade}).
+- CẢNH BÁO CHỐNG LỆCH CHỦ ĐỀ: 100% câu hỏi PHẢI xoay quanh đúng phần kiến thức "${effectiveFocus}" nêu trên. NGHIÊM CẤM trộn câu hỏi kiến thức nền bài khác hoặc chủ đề ngoài phần giáo viên đã chỉ định!`;
   }
 
   const systemInstruction = `${persona}
 Bạn đang biên soạn BỘ CÂU HỎI TRÒ CHƠI DẠY HỌC TƯƠNG TÁC trình chiếu trên lớp & giao học sinh làm tại nhà.
+
+QUY TẮC KHÓA PHẠM VI KIẾN THỨC TUYỆT ĐỐI (ƯU TIÊN SỐ 1):
+- MỤC TIÊU DUY NHẤT: ${strictScopeTarget}
+- TOÀN BỘ 100% câu hỏi sinh ra PHẢI thuộc đúng Bài học và đúng Phần kiến thức cụ thể mà giáo viên muốn ra.
+- Với MỖI câu hỏi, trước khi viết "prompt", BẮT BUỘC phải điền "knowledge_point" nêu rõ đơn vị/phần kiến thức đang hỏi (phải nằm trọn trong mục tiêu trên).
+- TUYỆT ĐỐI KHÔNG lấy câu hỏi từ bài học trước/sau trong cùng chương, chương khác, khối lớp khác, hoặc phần kiến thức mà giáo viên không yêu cầu!
 
 YÊU CẦU KỸ THUẬT & SƯ PHẠM BẮT BUỘC:
 1. Sinh đúng cấu trúc JSON theo schema. Sinh CHÍNH XÁC ${input.sourceMode === 'upload' ? `tối đa ${questionCount}` : questionCount} câu hỏi (chất lượng cao, không trùng lặp ý).
@@ -177,7 +255,7 @@ ${modeGuidance}
 
 ${sourceSection}`;
 
-  const userPrompt = `Hãy tạo ngay bộ câu hỏi trò chơi "${input.mode}" cho môn ${subject} lớp ${grade}, cấu hình ${questionCount} câu, thời lượng ${secondsPerQuestion} giây/câu, mức độ "${cognitiveProfile}". Chỉ trả về JSON hợp lệ.`;
+  const userPrompt = `Hãy tạo ngay bộ câu hỏi trò chơi "${input.mode}" cho môn ${subject} lớp ${grade}, cấu hình ${questionCount} câu, thời lượng ${secondsPerQuestion} giây/câu, mức độ "${cognitiveProfile}". BẮT BUỘC bám sát 100% phạm vi kiến thức: ${strictScopeTarget}. Không ra câu hỏi ngoài phần kiến thức này. Chỉ trả về JSON hợp lệ.`;
 
   const { data, modelUsed } = await generateStructuredJsonWithFallback<RawGeminiGameResponse>({
     teacherId: input.teacherId,
@@ -242,6 +320,7 @@ ${sourceSection}`;
       correct_answer: q?.correct_answer || 'A',
       explanation: q?.explanation || '',
       cognitive_level: q?.cognitive_level as InteractiveGamePackage['questions'][number]['cognitive_level'],
+      knowledge_point: q?.knowledge_point || cleanKnowledgeFocus || cleanLessonName || undefined,
       stage_type:
         q?.stage_type === 'speed_up' || q?.stage_type === 'boss' || q?.stage_type === 'normal'
           ? q.stage_type
