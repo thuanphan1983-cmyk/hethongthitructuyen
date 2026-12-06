@@ -22,6 +22,7 @@ import {
 import { useSupabase } from './SupabaseProvider';
 import { MathRenderer } from './MathRenderer';
 import { QuestionFigure } from './QuestionFigure';
+import { RemedialExamPanel } from './RemedialExamPanel';
 import {
   OPEN_CLASS_FILTER_ID,
   computeEssayTotal,
@@ -855,6 +856,15 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           />
         </div>
       </div>
+
+      <RemedialExamPanel
+        exam={exam}
+        questions={questions}
+        submissions={submissions}
+        classes={classes}
+        selectedClassFilter={selectedClassFilter}
+        onChangeClassFilter={setSelectedClassFilter}
+      />
 
       {/* Submissions Table */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">

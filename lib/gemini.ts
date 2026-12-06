@@ -5063,7 +5063,7 @@ QUY TẮC:
   };
 }
 
-function getSectionJsonTemplate(
+export function getSectionJsonTemplate(
   part: ExamMatrixPartKey,
   deepReasoning = false,
   conciseMode = false,
@@ -5300,7 +5300,7 @@ function hasOrphanedVisualReference(q: {
   return ORPHAN_FIGURE_REF_RE.test(q.prompt);
 }
 
-function normalizeSectionQuestions(params: {
+export function normalizeSectionQuestions(params: {
   part: ExamMatrixPartKey;
   rawSection: unknown;
   startNum: number;
