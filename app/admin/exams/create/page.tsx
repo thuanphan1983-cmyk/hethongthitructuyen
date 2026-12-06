@@ -87,7 +87,14 @@ import {
   type LessonPlan5512Document,
   type SerializedLessonPlanExamBridgePayload,
 } from '@/lib/lessonPlan5512';
-import type { CognitiveLevel, ExamParseMode, ExamRecord, ParsedExamData, QuestionPart } from '@/lib/types';
+import type {
+  CognitiveLevel,
+  ExamParseMode,
+  ExamRecord,
+  ExamSolveScope,
+  ParsedExamData,
+  QuestionPart,
+} from '@/lib/types';
 
 type MatrixSlotAuditState = 'verified' | 'adjusted' | 'warning';
 
@@ -358,6 +365,7 @@ export default function CreateExamPage() {
   queuedFilesRef.current = queuedFiles;
   const [isDragOverUpload, setIsDragOverUpload] = useState(false);
   const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
+  const [solveScope, setSolveScope] = useState<ExamSolveScope>('essay_and_vdc');
   const [parseSummary, setParseSummary] = useState<{
     fileCount: number;
     totalCount: number;
@@ -682,6 +690,7 @@ export default function CreateExamPage() {
         queuedFiles,
         subject: selectedSubject,
         parseMode,
+        solveScope,
         documentSourceHint: 'auto',
         skipMissingSolve: false,
         savedKey: inlineOrLocalKey,
@@ -1732,14 +1741,94 @@ export default function CreateExamPage() {
                     )}
                   </span>
                   <div className="space-y-1">
-                    <span className="block text-xs sm:text-sm font-bold text-slate-900">
-                      Chế độ 2: Bóc tách đề &amp; Yêu cầu AI tự giải toàn bộ
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900">
+                        Chế độ 2: Bóc tách đề &amp; AI tự giải
+                      </span>
+                      {solveScope === 'essay_and_vdc' && (
+                        <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                          Chọn lọc Tự luận &amp; VDC
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      Dùng khi file tải lên là đề trắng chưa có bảng đáp án hoặc giáo viên muốn AI tự giải chi tiết toàn bộ đề.
+                      Dùng khi file tải lên là đề trắng chưa có bảng đáp án; tự động chốt đáp án toàn bộ đề và giải chi tiết theo phạm vi bên dưới.
                     </p>
                   </div>
                 </button>
+              </div>
+
+              <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/75 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <span className="text-xs font-bold text-slate-800">
+                    Phạm vi viết lời giải chi tiết (tối ưu tốc độ tạo đề)
+                  </span>
+                  <span className="text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2 py-0.5">
+                    Khuyên dùng: Tự luận &amp; Vận dụng cao
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={parsing}
+                    onClick={() => setSolveScope('essay_and_vdc')}
+                    className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-all ${
+                      solveScope === 'essay_and_vdc'
+                        ? 'border-blue-500 bg-white ring-2 ring-blue-500/20 shadow-xs'
+                        : 'border-slate-200 bg-white/70 hover:border-slate-300'
+                    } disabled:opacity-60`}
+                  >
+                    <span
+                      className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                        solveScope === 'essay_and_vdc'
+                          ? 'border-blue-600 bg-blue-600'
+                          : 'border-slate-300 bg-white'
+                      }`}
+                    >
+                      {solveScope === 'essay_and_vdc' && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                      )}
+                    </span>
+                    <div>
+                      <span className="block text-xs font-bold text-slate-900">
+                        Chỉ giải trọn vẹn Tự luận &amp; câu Vận dụng cao (Nhanh)
+                      </span>
+                      <span className="block text-[11px] text-slate-600 leading-snug mt-0.5">
+                        Phần Tự luận (kèm thang điểm) và câu VDC được giải đầy đủ từng bước; các câu NB/TH/VD còn lại chỉ cần đáp án đúng.
+                      </span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={parsing}
+                    onClick={() => setSolveScope('all')}
+                    className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-all ${
+                      solveScope === 'all'
+                        ? 'border-blue-500 bg-white ring-2 ring-blue-500/20 shadow-xs'
+                        : 'border-slate-200 bg-white/70 hover:border-slate-300'
+                    } disabled:opacity-60`}
+                  >
+                    <span
+                      className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                        solveScope === 'all'
+                          ? 'border-blue-600 bg-blue-600'
+                          : 'border-slate-300 bg-white'
+                      }`}
+                    >
+                      {solveScope === 'all' && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                      )}
+                    </span>
+                    <div>
+                      <span className="block text-xs font-bold text-slate-900">
+                        Giải chi tiết toàn bộ mọi câu
+                      </span>
+                      <span className="block text-[11px] text-slate-600 leading-snug mt-0.5">
+                        Viết lời giải từng bước cho cả câu Nhận biết, Thông hiểu, Vận dụng (tốc độ xử lý chậm hơn).
+                      </span>
+                    </div>
+                  </button>
+                </div>
               </div>
             </div>
 

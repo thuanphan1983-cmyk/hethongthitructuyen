@@ -1577,9 +1577,9 @@ export async function renderImageFileToPage(
     ctx.drawImage(img, 0, 0, w, h);
 
     const uploadFile =
-      imageFile.size <= 750 * 1024 && w <= 1350
+      imageFile.size <= 450 * 1024 && w <= 1250
         ? new File([imageFile], `page-${pageNumber}.jpg`, { type: imageFile.type || 'image/jpeg' })
-        : await encodeCanvasForUpload(hiResCanvas, `page-${pageNumber}.jpg`, 1350, 0.8);
+        : await encodeCanvasForUpload(hiResCanvas, `page-${pageNumber}.jpg`, 1250, 0.8);
 
     return [{ pageNumber, hiResCanvas, uploadFile, sourceName: imageFile.name }];
   } finally {
@@ -1642,10 +1642,11 @@ export function renderCroppedFigureCanvas(
       if (!barrier?.isProseBoundary && !barrier?.isStrictQuestionOrOption) continue;
       if (!Array.isArray(barrier.bbox) || barrier.bbox.length !== 4) continue;
       const [by0, bx0, by1, bx1] = barrier.bbox;
-      const bsx = Math.floor((Math.min(bx0, bx1) / 1000) * hiResCanvas.width);
-      const bsy = Math.floor((Math.min(by0, by1) / 1000) * hiResCanvas.height);
-      const bex = Math.ceil((Math.max(bx0, bx1) / 1000) * hiResCanvas.width);
-      const bey = Math.ceil((Math.max(by0, by1) / 1000) * hiResCanvas.height);
+      const padM = barrier.isStrictQuestionOrOption ? 2 : 1;
+      const bsx = Math.floor((Math.min(bx0, bx1) / 1000) * hiResCanvas.width) - padM;
+      const bsy = Math.floor((Math.min(by0, by1) / 1000) * hiResCanvas.height) - padM;
+      const bex = Math.ceil((Math.max(bx0, bx1) / 1000) * hiResCanvas.width) + padM;
+      const bey = Math.ceil((Math.max(by0, by1) / 1000) * hiResCanvas.height) + padM;
       const ix0 = Math.max(sx, bsx) - sx;
       const iy0 = Math.max(sy, bsy) - sy;
       const ix1 = Math.min(ex, bex) - sx;

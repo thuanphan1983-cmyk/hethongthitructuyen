@@ -21,7 +21,12 @@ import {
   normalizeExamLabelKey,
 } from '@/lib/examGroups';
 import { normalizeExamSubject } from '@/lib/subjects';
-import type { DocumentSourceHint, ExamParseMode, ParsedExamData } from '@/lib/types';
+import type {
+  DocumentSourceHint,
+  ExamParseMode,
+  ExamSolveScope,
+  ParsedExamData,
+} from '@/lib/types';
 
 export interface QueuedExamFile {
   id: string;
@@ -808,6 +813,7 @@ export async function runQueuedExamFilesParse(params: {
   queuedFiles: QueuedExamFile[];
   subject: string;
   parseMode: ExamParseMode;
+  solveScope?: ExamSolveScope;
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
   savedKey?: string;
@@ -835,6 +841,7 @@ export async function runQueuedExamFilesParse(params: {
     queuedFiles,
     subject,
     parseMode,
+    solveScope = 'essay_and_vdc',
     documentSourceHint = 'auto',
     skipMissingSolve = false,
     savedKey = '',
@@ -1076,6 +1083,9 @@ export async function runQueuedExamFilesParse(params: {
 
     const isFastConvertMode =
       parseMode === 'extract_with_answers' && documentSourceHint !== 'handwritten';
+    const isCompactBatchMode =
+      documentSourceHint !== 'handwritten' &&
+      (parseMode === 'extract_with_answers' || solveScope === 'essay_and_vdc');
 
     const sendSliceParseRequest = async (opts: {
       slicePages: RenderedExamPage[];
@@ -1091,6 +1101,7 @@ export async function runQueuedExamFilesParse(params: {
         const formData = new FormData();
         formData.append('fileName', summaryTitleName);
         formData.append('parseMode', parseMode);
+        formData.append('solveScope', solveScope);
         formData.append('subject', subject);
         formData.append('documentSourceHint', documentSourceHint);
         if (skipMissingSolve) {
@@ -1160,13 +1171,13 @@ export async function runQueuedExamFilesParse(params: {
 
         const timeoutMs =
           opts.requestTimeoutMs ??
-          (isFastConvertMode
+          (isCompactBatchMode
             ? opts.textOnlyMode
-              ? 18_000
+              ? 16_000
               : attempt === 0
-              ? 24_000
-              : 28_000
-            : 45_000);
+              ? 22_000
+              : 26_000
+            : 42_000);
         const fetchAbortCtrl = new AbortController();
         const timeoutTimer = setTimeout(() => {
           fetchAbortCtrl.abort(
@@ -1449,7 +1460,7 @@ export async function runQueuedExamFilesParse(params: {
       const resolvedSubjectForPdf = normalizeExamSubject(subject, summaryTitleName);
       const effectiveKeyCount = Math.max(1, Math.min(5, Math.floor(availableKeyCount || 1)));
       const parallelBatchSize =
-        totalVisualPages > 1 && isFastConvertMode
+        totalVisualPages > 1 && documentSourceHint !== 'handwritten'
           ? effectiveKeyCount >= 3
             ? 3
             : effectiveKeyCount === 2
@@ -1505,7 +1516,7 @@ export async function runQueuedExamFilesParse(params: {
 
       const materializeSlicePages = async (
         sliceSlots: VisualSlot[],
-        renderTier: 'scan' | 'hires' = isFastConvertMode ? 'scan' : 'hires'
+        renderTier: 'scan' | 'hires' = documentSourceHint === 'handwritten' ? 'hires' : 'scan'
       ): Promise<RenderedExamPage[]> => {
         const renderedSlice: RenderedExamPage[] = [];
         for (const slot of sliceSlots) {
@@ -1959,7 +1970,7 @@ export async function runQueuedExamFilesParse(params: {
                 keyOffset: idx,
                 contextLabelOverride: expectedContextByPage[idx],
                 textOnlyMode: isTextOnly,
-                requestTimeoutMs: isTextOnly ? 18_000 : 25_000,
+                requestTimeoutMs: isTextOnly ? 16_000 : isCompactBatchMode ? 22_000 : 32_000,
               });
               if (isTextOnly) {
                 payload.textOnlyPage = true;

@@ -83,6 +83,7 @@ import type {
   EssayRubricStep,
   EssayStepGrade,
   ExamParseMode,
+  ExamSolveScope,
   FunctionGraphData,
   ParsedExamData,
   QuestionAuditMeta,
@@ -2226,6 +2227,279 @@ export const EXAM_LITERAL_EXTRACTION_SCHEMA: Schema = {
 };
 
 /**
+ * Schema JSON tốc độ cao cho Chế độ 2 (giải chọn lọc):
+ * BẮT BUỘC giải chi tiết & lập Rubric cho Tự luận + giải chi tiết cho câu Vận dụng cao (VDC);
+ * các câu NB/TH/VD còn lại chỉ cần đáp án đúng và để step_by_step_solution = "".
+ */
+export const EXAM_SELECTIVE_SOLVE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: [
+    'title',
+    'description',
+    'multiple_choice',
+    'true_false',
+    'short_answer',
+    'essay',
+  ],
+  properties: {
+    title: {
+      type: Type.STRING,
+      description: 'Tiêu đề đề thi trích xuất hoặc đặt chuẩn theo đề gốc.',
+    },
+    description: {
+      type: Type.STRING,
+      description: 'Mô tả ngắn gọn về đề thi (môn học, khối lớp, thời gian làm bài).',
+    },
+    subject: {
+      type: Type.STRING,
+      description:
+        'Môn học chuẩn GDPT 2018 (VD: Toán học, Vật lý, Hóa học, Sinh học, Tin học, Ngữ văn, Tiếng Anh, Lịch sử, Địa lý, GDKT & PL).',
+    },
+    multiple_choice: {
+      type: Type.ARRAY,
+      description: 'Phần I: Trắc nghiệm nhiều lựa chọn A, B, C, D.',
+      items: {
+        type: Type.OBJECT,
+        required: [
+          'question_number',
+          'points',
+          'prompt',
+          'cognitive_level',
+          'options',
+          'correct_answer',
+          'step_by_step_solution',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'cognitive_level',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'figure_handwritten',
+          'exam_label',
+          'exam_title',
+          'options',
+          'correct_answer',
+          'step_by_step_solution',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: {
+            type: Type.STRING,
+            description:
+              'Trích xuất nguyên văn đề gốc (không thêm tiền tố Câu X:), công thức bọc trong $...$ hoặc $$...$$.',
+          },
+          cognitive_level: {
+            type: Type.STRING,
+            enum: ['NB', 'TH', 'VD', 'VDC'],
+            description: 'Mức độ câu hỏi: NB (Nhận biết), TH (Thông hiểu), VD (Vận dụng), VDC (Vận dụng cao).',
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          options: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['label', 'text'],
+              properties: {
+                label: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+                text: { type: Type.STRING },
+              },
+            },
+          },
+          correct_answer: {
+            type: Type.STRING,
+            enum: ['A', 'B', 'C', 'D'],
+            description: 'Chốt chính xác đáp án đúng A, B, C hoặc D.',
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'CHỈ viết lời giải chi tiết từng bước khi cognitive_level === "VDC" (Vận dụng cao). Với NB, TH, VD BẮT BUỘC để chuỗi rỗng "" để tối ưu tốc độ.',
+          },
+        },
+      },
+    },
+    true_false: {
+      type: Type.ARRAY,
+      description: 'Phần II: Trắc nghiệm Đúng/Sai gồm 4 ý a, b, c, d.',
+      items: {
+        type: Type.OBJECT,
+        required: [
+          'question_number',
+          'points',
+          'prompt',
+          'cognitive_level',
+          'statements',
+          'step_by_step_solution',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'cognitive_level',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'figure_handwritten',
+          'exam_label',
+          'exam_title',
+          'statements',
+          'step_by_step_solution',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: { type: Type.STRING },
+          cognitive_level: {
+            type: Type.STRING,
+            enum: ['NB', 'TH', 'VD', 'VDC'],
+            description: 'Mức độ tổng thể của câu: đánh dấu "VDC" nếu chứa ý Vận dụng cao/phân hóa mạnh, còn lại dùng NB/TH/VD.',
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          statements: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['label', 'text', 'is_true'],
+              properties: {
+                label: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
+                text: { type: Type.STRING },
+                is_true: { type: Type.BOOLEAN },
+              },
+            },
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'CHỈ viết lời giải chi tiết từng ý khi cognitive_level === "VDC" (hoặc chỉ giải riêng ý VDC). Với NB, TH, VD BẮT BUỘC để chuỗi rỗng "".',
+          },
+        },
+      },
+    },
+    short_answer: {
+      type: Type.ARRAY,
+      description: 'Phần III: Trả lời ngắn.',
+      items: {
+        type: Type.OBJECT,
+        required: [
+          'question_number',
+          'points',
+          'prompt',
+          'cognitive_level',
+          'correct_answer',
+          'accepted_variants',
+          'step_by_step_solution',
+        ],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'cognitive_level',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'figure_handwritten',
+          'exam_label',
+          'exam_title',
+          'correct_answer',
+          'accepted_variants',
+          'step_by_step_solution',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: { type: Type.STRING },
+          cognitive_level: {
+            type: Type.STRING,
+            enum: ['NB', 'TH', 'VD', 'VDC'],
+            description: 'Mức độ câu hỏi: NB, TH, VD hoặc VDC (bài toán thực tế/hình không gian/tối ưu khó).',
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          correct_answer: {
+            type: Type.STRING,
+            description: 'CHỈ xuất con số duy nhất (VD: "12,5" hoặc "-3"), không kèm đơn vị.',
+          },
+          accepted_variants: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'CHỈ viết lời giải chi tiết từng bước khi cognitive_level === "VDC". Với NB, TH, VD BẮT BUỘC để chuỗi rỗng "".',
+          },
+        },
+      },
+    },
+    essay: {
+      type: Type.ARRAY,
+      description: 'Phần IV: Tự luận (LUÔN giải trọn vẹn chi tiết & lập Rubric đầy đủ).',
+      items: {
+        type: Type.OBJECT,
+        required: ['question_number', 'points', 'prompt', 'cognitive_level', 'solution', 'rubric'],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'cognitive_level',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'figure_handwritten',
+          'exam_label',
+          'exam_title',
+          'solution',
+          'rubric',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: { type: Type.STRING },
+          cognitive_level: {
+            type: Type.STRING,
+            enum: ['NB', 'TH', 'VD', 'VDC'],
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          solution: {
+            type: Type.STRING,
+            description:
+              'BẮT BUỘC viết lời giải tự luận trọn vẹn chi tiết từng bước (không giải chung chung), kèm dòng kết luận **Vậy ...** in đậm ở cuối.',
+          },
+          rubric: {
+            type: Type.ARRAY,
+            description: 'Thang điểm chấm chi tiết tới 0.25 điểm cho từng bước giải.',
+            items: {
+              type: Type.OBJECT,
+              required: ['step', 'description', 'points'],
+              properties: {
+                step: { type: Type.STRING },
+                description: { type: Type.STRING },
+                points: { type: Type.NUMBER },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
+/**
  * Schema JSON chuẩn để Gemini sinh đề thi mới từ Mô tả / Ma trận (không chứa tọa độ cắt ảnh)
  */
 export const EXAM_GENERATION_SCHEMA: Schema = buildExamSchema(false);
@@ -3282,6 +3556,7 @@ export async function parseExamWithGemini(params: {
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
   parseMode?: ExamParseMode;
+  solveScope?: ExamSolveScope;
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
   preferredModel?: string;
@@ -3292,7 +3567,10 @@ export async function parseExamWithGemini(params: {
 }): Promise<ParsedExamData> {
   const parseMode: ExamParseMode =
     params.parseMode === 'extract_and_solve' ? 'extract_and_solve' : 'extract_with_answers';
+  const solveScope: ExamSolveScope =
+    params.solveScope === 'all' ? 'all' : 'essay_and_vdc';
   const isLiteralFileAnswerMode = parseMode === 'extract_with_answers';
+  const isSelectiveSolveMode = !isLiteralFileAnswerMode && solveScope === 'essay_and_vdc';
   const documentSourceHint: DocumentSourceHint =
     params.documentSourceHint === 'printed' || params.documentSourceHint === 'handwritten'
       ? params.documentSourceHint
@@ -3318,10 +3596,10 @@ export async function parseExamWithGemini(params: {
         modelChain: GEMINI_CONVERT_MODEL_CHAIN,
         firstChunkTimeoutMs:
           documentSourceHint === 'handwritten'
-            ? 16_000
+            ? 12_000
             : hasInlineMediaInParts
-            ? 12_500
-            : 9_500,
+            ? 10_000
+            : 9_000,
         attemptTimeoutMs:
           documentSourceHint === 'handwritten'
             ? 22_000
@@ -3330,10 +3608,19 @@ export async function parseExamWithGemini(params: {
             : 14_000,
         totalBudgetMs:
           documentSourceHint === 'handwritten'
-            ? 38_000
+            ? 36_000
             : hasInlineMediaInParts
-            ? 34_000
-            : 28_000,
+            ? 32_000
+            : 26_000,
+      }
+    : isSelectiveSolveMode
+    ? {
+        useDeepReasoning: false,
+        reasons: [] as string[],
+        modelChain: GEMINI_CONVERT_MODEL_CHAIN,
+        firstChunkTimeoutMs: documentSourceHint === 'handwritten' ? 12_000 : 10_000,
+        attemptTimeoutMs: documentSourceHint === 'handwritten' ? 24_000 : 20_000,
+        totalBudgetMs: documentSourceHint === 'handwritten' ? 38_000 : 34_000,
       }
     : {
         ...detectSmartDifficultyRouting({
@@ -3399,6 +3686,22 @@ Nhiệm vụ trọng tâm:
      + Trường step_by_step_solution (hoặc essay.solution): nếu file gốc có sẵn lời giải chi tiết thì trích xuất giữ nguyên lời giải đó (chuyển công thức sang LaTeX); nếu file chỉ có bảng đáp án ngắn gọn (1.A 2.B...) mà không có bài giải chi tiết thì ĐỂ CHUỖI RỖNG "" — tuyệt đối KHÔNG tự viết thêm nháp hay tự giải lại dài dòng để đạt tốc độ cao nhất.
      + CHỈ đặt answer_source = "missing" (và để correct_answer = "MISSING" với trắc nghiệm, "" với trả lời ngắn, solution = "" với tự luận) khi câu hỏi đó thực sự KHÔNG có đáp án nào trong toàn bộ file.
 3. ${sharedFigureAndTableRules}`
+    : isSelectiveSolveMode
+    ? `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
+CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 (TỐI ƯU TỐC ĐỘ) — BÓC TÁCH ĐỀ GỐC & CHỈ GIẢI CHI TIẾT PHẦN TỰ LUẬN + CÂU VẬN DỤNG CAO (VDC).
+
+Nhiệm vụ của bạn:
+1. ${sharedLiteralRules}
+2. QUY TẮC GIẢI CHỌN LỌC ĐỂ TĂNG TỐC ĐỘ & ĐỘ CHÍNH XÁC:
+   - Nếu trong đề có đáp án gốc đánh dấu sẵn vẫn tham chiếu để đảm bảo khớp tuyệt đối.
+   - Đánh giá đúng mức độ nhận thức \`cognitive_level\` (\`NB\`, \`TH\`, \`VD\`, \`VDC\`) cho từng câu.
+   - Đối với Phần I (Trắc nghiệm nhiều lựa chọn), Phần II (Đúng/Sai), Phần III (Trả lời ngắn):
+     + Tính toán chính xác để chốt đúng \`correct_answer\`, \`statements[].is_true\`, \`accepted_variants\`.
+     + **CHỈ** viết lời giải chi tiết đầy đủ từng bước vào \`step_by_step_solution\` nếu câu thuộc mức độ **Vận dụng cao (\`cognitive_level = "VDC"\`)**.
+     + Với toàn bộ các câu **Nhận biết (\`NB\`), Thông hiểu (\`TH\`), Vận dụng (\`VD\`)** ở 3 phần trên: **TUYỆT ĐỐI chỉ xuất đáp án, đặt \`step_by_step_solution = ""\`** để tiết kiệm thời gian và phản hồi siêu nhanh!
+   - Đối với Phần IV (Tự luận \`essay\`):
+     + **BẮT BUỘC giải trọn vẹn chi tiết từng bước** (không giải chung chung) vào \`solution\` kèm kết luận \`**Vậy ...**\`, và lập đủ \`rubric\` chấm từng bước tới 0.25 điểm cho MỌI câu Tự luận.
+3. ${sharedFigureAndTableRules}`
     : `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
 CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 — BÓC TÁCH NGUYÊN VĂN ĐỀ GỐC & TỰ GIẢI TOÀN BỘ ĐÁP ÁN.
 
@@ -3419,17 +3722,21 @@ Nhiệm vụ của bạn:
     allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: params.parts,
     systemInstruction,
-    responseSchema: isLiteralFileAnswerMode ? EXAM_LITERAL_EXTRACTION_SCHEMA : EXAM_EXTRACTION_SCHEMA,
+    responseSchema: isLiteralFileAnswerMode
+      ? EXAM_LITERAL_EXTRACTION_SCHEMA
+      : isSelectiveSolveMode
+      ? EXAM_SELECTIVE_SOLVE_SCHEMA
+      : EXAM_EXTRACTION_SCHEMA,
     modelChain: routing.modelChain,
     temperature: 0.05,
     firstChunkTimeoutMs: Math.min(routing.firstChunkTimeoutMs, 16_000),
     attemptTimeoutMs: routing.attemptTimeoutMs,
     totalBudgetMs: pass1BudgetMs,
-    overloadRetryDelayMs: isLiteralFileAnswerMode ? 200 : undefined,
+    overloadRetryDelayMs: isLiteralFileAnswerMode || isSelectiveSolveMode ? 200 : undefined,
     preferredModel: params.preferredModel,
     avoidModels: params.avoidModels,
     skipAutoDiscovery: params.skipAutoDiscovery,
-    strictChainOnly: isLiteralFileAnswerMode,
+    strictChainOnly: isLiteralFileAnswerMode || isSelectiveSolveMode,
     keyOffset: params.keyOffset,
     onModelFailures: params.onModelFailures,
   });
@@ -3645,7 +3952,11 @@ Nhiệm vụ của bạn:
   // Bước 2b (Chế độ 1): CHỈ giải bổ sung câu khuyết đáp án khi không bật skipMissingSolve và còn đủ quỹ thời gian an toàn trước ngưỡng 60s Vercel
   const remainingForSolveMs = routeDeadlineAt - Date.now();
   if (!skipMissingSolve && isLiteralFileAnswerMode && missingTasks.length > 0 && remainingForSolveMs >= 7_000) {
-    if (missingTasks.length === 1 && remainingForSolveMs >= 24_000) {
+    if (
+      missingTasks.length === 1 &&
+      (solveScope === 'all' || missingTasks[0].part === 'essay') &&
+      remainingForSolveMs >= 24_000
+    ) {
       const results = await Promise.allSettled(
         missingTasks.map(async (task) => {
           const sourceQ = finalExam[task.part][task.index];
@@ -3754,11 +4065,17 @@ Nhiệm vụ của bạn:
           allowSystemKeyFallback: params.allowSystemKeyFallback,
           parts: [
             {
-              text: `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (trả JSON { "solved": [...] }):\n${JSON.stringify(missingPayload)}`,
+              text:
+                solveScope === 'essay_and_vdc'
+                  ? `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (CHỈ giải chi tiết phần Tự luận "essay" và câu mức Vận dụng cao "VDC"; các câu NB/TH/VD thuộc MC/Đúng-Sai/TLN chỉ xuất đáp án đúng và để "explanation": ""). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
+                  : `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (trả JSON { "solved": [...] }):\n${JSON.stringify(missingPayload)}`,
             },
           ],
-          systemInstruction: `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
-          modelChain: GEMINI_FREE_MODEL_CHAIN,
+          systemInstruction:
+            solveScope === 'essay_and_vdc'
+              ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu bị khuyết đáp án và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. CHỈ viết "explanation" chi tiết cho câu Vận dụng cao (VDC) và viết trọn vẹn "solution"+"rubric" cho phần "essay"; các câu NB/TH/VD còn lại chỉ chốt đúng đáp án và để "explanation": "". Công thức bọc trong $...$ escape chuẩn JSON.`
+              : `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
+          modelChain: GEMINI_CONVERT_MODEL_CHAIN,
           temperature: 0.1,
           firstChunkTimeoutMs: Math.min(9_500, remainingForSolveMs),
           totalBudgetMs: Math.max(8_000, remainingForSolveMs - 2_000),

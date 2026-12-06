@@ -4,6 +4,7 @@ export type CognitiveLevel = 'NB' | 'TH' | 'VD' | 'VDC';
 
 export type ExamParseMode = 'extract_with_answers' | 'extract_and_solve';
 export type DocumentSourceHint = 'auto' | 'printed' | 'handwritten';
+export type ExamSolveScope = 'essay_and_vdc' | 'all';
 
 export type AnswerSource = 'file' | 'ai';
 

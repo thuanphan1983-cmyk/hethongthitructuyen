@@ -8,7 +8,7 @@ import {
 } from '@/lib/docxParser';
 import { parseExamWithGemini } from '@/lib/gemini';
 import { buildGeminiErrorPayload } from '@/lib/geminiError';
-import type { DocumentSourceHint, ExamParseMode } from '@/lib/types';
+import type { DocumentSourceHint, ExamParseMode, ExamSolveScope } from '@/lib/types';
 
 export const maxDuration = 60;
 export const runtime = 'nodejs';
@@ -33,14 +33,20 @@ interface UploadManifestEntry {
 function buildDocxLeadInstructions(
   fileName: string,
   subjectLabel: string,
-  isFileAnswerPriority: boolean
+  isFileAnswerPriority: boolean,
+  solveScope: ExamSolveScope = 'essay_and_vdc'
 ): string[] {
+  const isSelective = solveScope === 'essay_and_vdc';
   return [
     isFileAnswerPriority
       ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}" và bảo toàn 100% nguyên văn câu hỏi, phương án, công thức LaTeX ($...$, $$...$$).`
+      : isSelective
+      ? `[CHẾ ĐỘ 2 (GIẢI CHỌN LỌC NHANH) - CHỈ GIẢI TRỌN VẸN TỰ LUẬN & VDC] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc; CHỈ giải trọn vẹn phần Tự luận (kèm Rubric) và các câu Vận dụng cao (VDC), các câu NB/TH/VD còn lại chỉ cần đáp án đúng (để step_by_step_solution="").`
       : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Phân tích đề thi ${subjectLabel} từ tài liệu Word (.docx) "${fileName}", giữ nguyên văn câu hỏi gốc và tự giải chi tiết toàn bộ đáp án.`,
     isFileAnswerPriority
       ? `Lưu ý 1 (Ưu tiên tuyệt đối đáp án sẵn trong file — KHÔNG tự giải lại): Quét kỹ cuối đề xem có Bảng đáp án (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, biểu điểm Tự luận) / Hướng dẫn giải chi tiết không, đồng thời kiểm tra dấu gạch chân <u>, in đậm <strong> và mục dấu hiệu màu/tô nền bên dưới. Khớp đúng question_number với từng câu hỏi, gán answer_source="file" (nếu file chỉ có bảng đáp án ngắn gọn thì để step_by_step_solution="" để tăng tốc tối đa). Chỉ gán answer_source="missing" nếu câu hoàn toàn không có đáp án trong file.`
+      : isSelective
+      ? `Lưu ý 1 (Giải chọn lọc & kiểm chứng): CHỈ viết lời giải chi tiết cho Tự luận (solution + rubric) và các câu Vận dụng cao (cognitive_level="VDC"); các câu NB/TH/VD thuộc Trắc nghiệm/Đúng-Sai/Trả lời ngắn chỉ xuất đáp án đúng và để step_by_step_solution="" (nếu đề có đáp án gốc sẵn vẫn tham chiếu để khớp 100%).`
       : `Lưu ý 1 (Tự giải & kiểm chứng): Giải chi tiết từng bước toàn bộ câu hỏi và lập Rubric tự luận (nếu đề có đánh dấu đáp án sẵn vẫn tham chiếu để đảm bảo khớp).`,
     `Lưu ý 2 (Bảo toàn 100% ảnh gốc từ XML/media Word): Trong HTML có các thẻ <img src="DOCX_IMG_k" /> nằm đúng vị trí từng câu hỏi. Nếu ảnh đó là công thức ngắn inline -> chuyển thành LaTeX $...$ và KHÔNG gán source_image_ref. Nếu ảnh đó là bảng biến thiên, đồ thị hàm số, hình học, sơ đồ hoặc biểu đồ -> BẮT BUỘC điền source_image_ref="DOCX_IMG_k" cho câu đó (KHÔNG vẽ lại SVG hay ASCII).`,
   ];
@@ -169,6 +175,13 @@ export async function POST(request: NextRequest) {
         : '';
     const parseMode: ExamParseMode =
       rawParseMode === 'extract_and_solve' ? 'extract_and_solve' : 'extract_with_answers';
+    const rawSolveScope =
+      typeof formData.get('solveScope') === 'string'
+        ? String(formData.get('solveScope')).trim()
+        : 'essay_and_vdc';
+    const solveScope: ExamSolveScope =
+      rawSolveScope === 'all' ? 'all' : 'essay_and_vdc';
+    const isSelectiveSolve = solveScope === 'essay_and_vdc';
     const isFileAnswerPriority = parseMode === 'extract_with_answers';
     const rawDocHint =
       typeof formData.get('documentSourceHint') === 'string'
@@ -215,6 +228,8 @@ export async function POST(request: NextRequest) {
       parts.push({
         text: isFileAnswerPriority
           ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ NHIỀU TỆP/ẢNH GỐC THEO ĐÚNG THỨ TỰ${chunkNote}] Xử lý tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Chỉ xuất các câu hỏi xuất hiện trong các trang được gửi ở lượt này, bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét kỹ bảng đáp án / hướng dẫn giải (kể cả trong mục tham chiếu trang cuối nếu được đính kèm) để khớp vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG giải lại câu đã có đáp án sẵn; chỉ đặt "missing" nếu hoàn toàn khuyết đáp án). Với đề in sẵn (PDF/ảnh in/Word): đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page + figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại hình chuẩn SGK (bảng số liệu trích Markdown với figure_page=0).`
+          : isSelectiveSolve
+          ? `[CHẾ ĐỘ 2 (TỐC ĐỘ CAO — GIẢI CHỌN LỌC) TỪ NHIỀU TỆP/ẢNH${chunkNote}] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự. Chỉ xuất câu hỏi thuộc các trang lượt này, bảo toàn nguyên văn & LaTeX; CHỈ giải trọn vẹn chi tiết & lập Rubric cho Tự luận ("essay") và viết lời giải chi tiết cho câu Vận dụng cao ("VDC"); các câu NB/TH/VD còn lại chỉ cần chốt đúng đáp án và để step_by_step_solution="". Với đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay: đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại chuẩn SGK. Bảng số liệu trích Markdown, cấm SVG/ASCII.`
           : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ TỪ NHIỀU TỆP/ẢNH THEO ĐÚNG THỨ TỰ${chunkNote}] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Chỉ xuất các câu hỏi xuất hiện trong các trang được gửi ở lượt này, bảo toàn nguyên văn đề bài & công thức LaTeX, tự giải chi tiết và kiểm chứng đáp án (lập Rubric Tự luận). Với đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại thành hình chuẩn SGK. Bảng số liệu trích Markdown, cấm tự vẽ SVG/ASCII trong lượt này.`,
       });
 
@@ -259,7 +274,7 @@ export async function POST(request: NextRequest) {
               startImageIndex: nextDocxImageIndex,
               leadInstructions: [
                 `[Tệp #${item.order}: Tài liệu Word (.docx) "${item.name}"]`,
-                ...buildDocxLeadInstructions(item.name, subjectLabel, isFileAnswerPriority),
+                ...buildDocxLeadInstructions(item.name, subjectLabel, isFileAnswerPriority, solveScope),
               ],
             });
             nextDocxImageIndex = extracted.nextImageIndex;
@@ -332,6 +347,8 @@ export async function POST(request: NextRequest) {
       parts.push({
         text: isFileAnswerPriority
           ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ NHIỀU TỆP] Đọc tổng hợp ${directFiles.length} tệp đề thi ${subjectLabel} theo đúng thứ tự từ Tệp #1 đến Tệp #${directFiles.length}, bảo toàn 100% nguyên văn câu hỏi & khớp đáp án sẵn (answer_source="file", chỉ đặt "missing" nếu hoàn toàn không có đáp án).`
+          : isSelectiveSolve
+          ? `[CHẾ ĐỘ 2 (TỐC ĐỘ CAO — GIẢI CHỌN LỌC) TỪ NHIỀU TỆP] Đọc tổng hợp ${directFiles.length} tệp đề thi ${subjectLabel} theo đúng thứ tự; CHỈ giải trọn vẹn chi tiết & Rubric cho Tự luận và các câu Vận dụng cao (VDC), các câu NB/TH/VD còn lại chỉ cần chốt đáp án đúng và để step_by_step_solution="".`
           : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ TỪ NHIỀU TỆP] Đọc tổng hợp ${directFiles.length} tệp đề thi ${subjectLabel} theo đúng thứ tự từ Tệp #1 đến Tệp #${directFiles.length}, bảo toàn nguyên văn câu hỏi và tự giải chi tiết toàn bộ.`,
       });
       let directPageSeq = 1;
@@ -352,7 +369,7 @@ export async function POST(request: NextRequest) {
               startImageIndex: nextDocxImageIndex,
               leadInstructions: [
                 `[Tệp #${idx + 1}: Tài liệu Word (.docx) "${dName}"]`,
-                ...buildDocxLeadInstructions(dName, subjectLabel, isFileAnswerPriority),
+                ...buildDocxLeadInstructions(dName, subjectLabel, isFileAnswerPriority, solveScope),
               ],
             });
             nextDocxImageIndex = extracted.nextImageIndex;
@@ -397,6 +414,8 @@ export async function POST(request: NextRequest) {
       parts.push({
         text: isFileAnswerPriority
           ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc toàn bộ ${pageFiles.length} trang đề thi ${subjectLabel} "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét toàn bộ bảng đáp án cuối đề (1.A 2.B..., 1a-Đ 1b-S..., Trả lời ngắn, Tự luận), hướng dẫn giải sẵn hoặc đáp án đánh dấu trực tiếp để khớp thẳng vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG tự giải lại câu đã có đáp án; chỉ đặt answer_source="missing" nếu câu hoàn toàn không có đáp án trong file). Bảng số liệu trích thành bảng Markdown chuẩn (|...| xuống dòng từng hàng) trong prompt với figure_page=0, figure_bbox=[], figure_handwritten=false. Với đề in sẵn: đặt figure_handwritten=false và trả figure_page + figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) giữ nguyên 100% ảnh gốc. CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại thành hình chuẩn SGK; cấm tự vẽ SVG/ASCII.`
+          : isSelectiveSolve
+          ? `[CHẾ ĐỘ 2 (TỐC ĐỘ CAO — GIẢI CHỌN LỌC)] Đọc toàn bộ ${pageFiles.length} trang đề thi ${subjectLabel} "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bảo toàn 100% nguyên văn câu hỏi, số liệu và công thức LaTeX ($...$, $$...$$). CHỈ viết lời giải chi tiết trọn vẹn + Rubric cho phần Tự luận ("essay") và viết lời giải chi tiết cho các câu Vận dụng cao ("VDC"); các câu NB/TH/VD còn lại chỉ cần chốt đáp án đúng và để step_by_step_solution="". Nếu câu hỏi chỉ có BẢNG SỐ LIỆU, trích xuất đầy đủ thành bảng Markdown chuẩn trong prompt và đặt figure_page = 0, figure_bbox = [], figure_handwritten = false. Với hình in sẵn: đặt figure_handwritten=false cùng figure_page + figure_bbox=[ymin, xmin, ymax, xmax] giữ nguyên ảnh gốc. CHỈ khi là hình vẽ tay: đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại hình chuẩn SGK. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII trong lượt này.`
           : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Đọc toàn bộ ${pageFiles.length} trang đề thi ${subjectLabel} "${fileName}" theo thứ tự Trang 1..Trang ${pageFiles.length}. Bảo toàn 100% nguyên văn câu hỏi, số liệu và công thức LaTeX ($...$, $$...$$); tự giải chi tiết từng bước và kiểm chứng đáp án cho toàn bộ các câu (lập Rubric cho Tự luận). Nếu câu hỏi chỉ có BẢNG SỐ LIỆU, trích xuất đầy đủ thành bảng Markdown chuẩn trong prompt và đặt figure_page = 0, figure_bbox = [], figure_handwritten = false. Với hình in sẵn: đặt figure_handwritten=false cùng figure_page + figure_bbox=[ymin, xmin, ymax, xmax] giữ nguyên ảnh gốc. CHỈ khi là hình vẽ tay: đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại hình chuẩn SGK. TUYỆT ĐỐI KHÔNG vẽ SVG hay ASCII trong lượt này.`,
       });
 
@@ -433,7 +452,8 @@ export async function POST(request: NextRequest) {
         leadInstructions: buildDocxLeadInstructions(
           fileName,
           subjectLabel,
-          isFileAnswerPriority
+          isFileAnswerPriority,
+          solveScope
         ),
       });
       extracted.docxImageMap.forEach((v, k) => docxImageMap.set(k, v));
@@ -449,6 +469,8 @@ export async function POST(request: NextRequest) {
         parts.push({
           text: isFileAnswerPriority
             ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc toàn bộ các trang file PDF "${fileName}", bảo toàn 100% nguyên văn câu hỏi & bảng số liệu (Markdown |...| với figure_page=0, figure_bbox=[]), quét bảng đáp án / hướng dẫn giải cuối file để khớp thẳng answer_source="file" mà KHÔNG tự giải lại (chỉ gán "missing" cho câu khuyết đáp án). Đề in sẵn đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page + figure_bbox=[ymin, xmin, ymax, xmax] (0–1000); chỉ đặt figure_handwritten=true nếu gặp hình vẽ tay (sketch) cần dựng lại chuẩn SGK; cấm tự vẽ SVG/ASCII.`
+            : isSelectiveSolve
+            ? `[CHẾ ĐỘ 2 (TỐC ĐỘ CAO — GIẢI CHỌN LỌC)] Đọc toàn bộ các trang file PDF đề thi ${subjectLabel} "${fileName}", bảo toàn nguyên văn từng câu hỏi theo 4 phần; CHỈ giải trọn vẹn chi tiết & Rubric cho Tự luận ("essay") và viết lời giải chi tiết cho câu Vận dụng cao ("VDC"), các câu NB/TH/VD còn lại chỉ cần chốt đúng đáp án và để step_by_step_solution="". Bảng số liệu trích Markdown với figure_page=0, figure_bbox=[]. Đề in sẵn đặt figure_handwritten=false giữ ảnh gốc qua figure_page + figure_bbox=[ymin, xmin, ymax, xmax] (0–1000); chỉ đặt figure_handwritten=true nếu gặp hình vẽ tay để dựng lại chuẩn SGK.`
             : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Hãy đọc toàn bộ các trang của file PDF đề thi ${subjectLabel} "${fileName}", bảo toàn nguyên văn từng câu hỏi theo 4 phần, tự giải đáp án và lập Rubric cho phần tự luận. Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị, trích xuất thành bảng Markdown chuẩn (mỗi hàng 1 dòng |...|) trong prompt và ĐẶT figure_page=0, figure_bbox=[], figure_handwritten=false. Đề in sẵn đặt figure_handwritten=false giữ nguyên ảnh gốc qua figure_page + figure_bbox=[ymin, xmin, ymax, xmax] (0–1000); chỉ đặt figure_handwritten=true nếu gặp hình vẽ tay để dựng lại chuẩn SGK.`,
         });
         parts.push({
@@ -463,6 +485,8 @@ export async function POST(request: NextRequest) {
         parts.push({
           text: isFileAnswerPriority
             ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ FILE GỐC] Đọc đề thi ${subjectLabel} từ hình ảnh "${fileName}" (Trang 1), bảo toàn 100% nguyên văn câu hỏi, lấy đúng đáp án có sẵn trong ảnh nếu có (answer_source="file") mà không tự giải lại (chỉ gán "missing" nếu không có đáp án). Bảng số liệu trích sang Markdown với figure_page=0, figure_bbox=[]. Nếu hình in sẵn: đặt figure_handwritten=false và trả figure_page=1, figure_bbox=[ymin, xmin, ymax, xmax] (0–1000) giữ nguyên ảnh gốc. Nếu là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page=1, figure_bbox để dựng lại thành hình chuẩn SGK; cấm SVG/ASCII.`
+            : isSelectiveSolve
+            ? `[CHẾ ĐỘ 2 (TỐC ĐỘ CAO — GIẢI CHỌN LỌC)] Đọc nội dung đề thi ${subjectLabel} từ hình ảnh "${fileName}" (Trang 1), bảo toàn nguyên văn các câu hỏi; CHỈ giải trọn vẹn chi tiết & Rubric cho Tự luận ("essay") và viết lời giải chi tiết cho câu Vận dụng cao ("VDC"), các câu NB/TH/VD còn lại chỉ cần chốt đúng đáp án và để step_by_step_solution="". Bảng số liệu trích Markdown với figure_page=0, figure_bbox=[]. Với hình in sẵn: đặt figure_handwritten=false cùng figure_page=1, figure_bbox=[ymin, xmin, ymax, xmax] giữ nguyên ảnh gốc; với hình vẽ tay: đặt figure_handwritten=true cùng figure_page=1, figure_bbox để dựng lại hình chuẩn SGK.`
             : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ] Hãy đọc nội dung đề thi ${subjectLabel} từ hình ảnh "${fileName}" (Trang 1), bảo toàn nguyên văn các câu hỏi theo 4 phần, tự giải đáp án đúng và lập Rubric cho phần tự luận. Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị, trích xuất thành bảng Markdown chuẩn (mỗi hàng 1 dòng |...|) trong prompt và ĐẶT figure_page=0, figure_bbox=[] (không cắt ảnh bảng). Với hình in sẵn: đặt figure_handwritten=false cùng figure_page=1, figure_bbox=[ymin, xmin, ymax, xmax] giữ nguyên ảnh gốc; với hình vẽ tay: đặt figure_handwritten=true cùng figure_page=1, figure_bbox để dựng lại hình chuẩn SGK.`,
         });
         parts.push({
@@ -504,6 +528,7 @@ export async function POST(request: NextRequest) {
       apiKey: clientApiKey,
       apiKeys: auth.clientApiKeys,
       parseMode,
+      solveScope,
       documentSourceHint,
       skipMissingSolve,
       preferredModel: preferredModelRaw || undefined,

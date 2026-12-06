@@ -154,10 +154,10 @@ export function refineFigureBboxOnRgba(
       by1 > ymin - 4 &&
       by1 <= ymin + Math.min(220, curH * 0.5) &&
       by1 - by0 <= 60 &&
-      ymax - (by1 + 2) >= minRemH
+      ymax - (by1 + 4) >= minRemH
     ) {
-      ymin = Math.max(ymin, by1 + 3);
-      limitYmin = Math.max(limitYmin, Math.ceil(by1) + 2);
+      ymin = Math.max(ymin, by1 + 5);
+      limitYmin = Math.max(limitYmin, Math.ceil(by1) + 4);
       trimmedTopBands.push([by0, by1]);
     }
   }
@@ -179,10 +179,10 @@ export function refineFigureBboxOnRgba(
       by0 < ymax + 4 &&
       by0 >= ymax - Math.min(220, curH * 0.5) &&
       by1 - by0 <= 60 &&
-      by0 - 2 - ymin >= minRemH
+      by0 - 4 - ymin >= minRemH
     ) {
-      ymax = Math.min(ymax, by0 - 3);
-      limitYmax = Math.min(limitYmax, Math.floor(by0) - 2);
+      ymax = Math.min(ymax, by0 - 5);
+      limitYmax = Math.min(limitYmax, Math.floor(by0) - 4);
       trimmedBottomBands.push([by0, by1]);
     }
   }
@@ -200,10 +200,10 @@ export function refineFigureBboxOnRgba(
       bx1 > xmin - 4 &&
       bx1 <= xmin + Math.min(180, curW * 0.42) &&
       by1 - by0 <= 55 &&
-      xmax - (bx1 + 2) >= 48
+      xmax - (bx1 + 4) >= 48
     ) {
-      xmin = Math.max(xmin, bx1 + 3);
-      limitXmin = Math.max(limitXmin, Math.ceil(bx1) + 2);
+      xmin = Math.max(xmin, bx1 + 5);
+      limitXmin = Math.max(limitXmin, Math.ceil(bx1) + 4);
     }
   }
   for (const { barrier, by0, bx0, by1, bx1 } of [...normBarriers].sort((a, b) => b.bx0 - a.bx0)) {
@@ -218,10 +218,10 @@ export function refineFigureBboxOnRgba(
       bx0 < xmax + 4 &&
       bx0 >= xmax - Math.min(180, curW * 0.42) &&
       by1 - by0 <= 55 &&
-      bx0 - 2 - xmin >= 48
+      bx0 - 4 - xmin >= 48
     ) {
-      xmax = Math.min(xmax, bx0 - 3);
-      limitXmax = Math.min(limitXmax, Math.floor(bx0) - 2);
+      xmax = Math.min(xmax, bx0 - 5);
+      limitXmax = Math.min(limitXmax, Math.floor(bx0) - 4);
     }
   }
 
@@ -264,23 +264,23 @@ export function refineFigureBboxOnRgba(
     const hasVertOverlap = yOverlap > 0 && (yOverlap / Math.max(1, ymax - ymin) >= 0.14 || yOverlap >= 30);
 
     if (hasHorizOverlap) {
-      if (by1 <= ymin + 12) {
-        limitYmin = Math.max(limitYmin, Math.min(ymin, Math.ceil(by1) + 2));
-      } else if (by0 >= ymax - 12) {
-        limitYmax = Math.min(limitYmax, Math.max(ymax, Math.floor(by0) - 2));
+      if (by1 <= ymin + 14) {
+        limitYmin = Math.max(limitYmin, Math.min(ymin, Math.ceil(by1) + 4));
+      } else if (by0 >= ymax - 14) {
+        limitYmax = Math.min(limitYmax, Math.max(ymax, Math.floor(by0) - 4));
       }
     }
     if (hasVertOverlap) {
-      if (bx1 <= xmin + 12) {
-        limitXmin = Math.max(limitXmin, Math.min(xmin, Math.ceil(bx1) + 2));
-      } else if (bx0 >= xmax - 12) {
-        limitXmax = Math.min(limitXmax, Math.max(xmax, Math.floor(bx0) - 2));
+      if (bx1 <= xmin + 14) {
+        limitXmin = Math.max(limitXmin, Math.min(xmin, Math.ceil(bx1) + 4));
+      } else if (bx0 >= xmax - 14) {
+        limitXmax = Math.min(limitXmax, Math.max(xmax, Math.floor(bx0) - 4));
       }
     }
   }
 
   // Pha 2: Quét vùng halo xung quanh hộp AI trong ranh giới an toàn [limitYmin..limitYmax, limitXmin..limitXmax]
-  const halo = 84; // 8.4% mỗi chiều để cứu trọn chú giải biểu đồ, mũi tên, nhãn đỉnh, ±∞ bị cắt hụt nhẹ mà không vượt hành lang text
+  const halo = 104; // ~10.4% mỗi chiều để cứu trọn chú giải biểu đồ, mũi tên, nhãn đỉnh, ±∞ bị cắt hụt mà không vượt hành lang text
   const scanYmin = Math.max(limitYmin, ymin - halo);
   const scanXmin = Math.max(limitXmin, xmin - halo);
   const scanYmax = Math.min(limitYmax, ymax + halo);
@@ -406,16 +406,38 @@ export function refineFigureBboxOnRgba(
     }
   }
 
-  // Gom các glyph hoàn toàn nằm ngoài vùng lõi theo hàng ngang để loại bỏ dòng chữ đề bài câu khác
-  const outerSmallComps = comps.filter((c) => {
-    if (c.touchesCore) return false;
+  // Gom các glyph rời nằm ngoài vùng đồ họa chính theo hàng ngang để loại bỏ dòng chữ đề bài câu khác
+  // - Trên PDF có lớp text chuẩn (`normBarriers.length > 0`), chỉ xét các hàng nằm ngoài vùng lõi nhằm bảo toàn tuyệt đối tiêu đề/nhãn trục bên trong hình.
+  // - Trên ảnh chụp/scan (`normBarriers.length === 0`), kiểm tra thêm dải chữ nằm cách biệt rõ rệt phía trên/dưới khối đồ họa chính kể cả khi lọt vào mép hộp AI.
+  const bigGraphics = comps.filter((c) => {
     const bw = c.maxX - c.minX + 1;
     const bh = c.maxY - c.minY + 1;
-    return bw <= maxGlyphW && bh <= maxGlyphH;
+    return (
+      bw >= scanW * 0.22 ||
+      bh >= scanH * 0.22 ||
+      c.pixelCount >= Math.max(180, Math.round(totalScanPx * 0.012))
+    );
+  });
+  const bigMinY = bigGraphics.length > 0 ? Math.min(...bigGraphics.map((c) => c.minY)) : scanH;
+  const bigMaxY = bigGraphics.length > 0 ? Math.max(...bigGraphics.map((c) => c.maxY)) : -1;
+  const proseRowClearGapPx = Math.max(7, Math.round(5.5 * scaleFactor));
+  const maxProseWordW = Math.min(scanW * 0.18, Math.round(maxGlyphW * 1.9));
+
+  const candidateProseGlyphs = comps.filter((c) => {
+    const bw = c.maxX - c.minX + 1;
+    const bh = c.maxY - c.minY + 1;
+    if (bh > maxGlyphH) return false;
+    if (!c.touchesCore) return bw <= maxGlyphW;
+    if (normBarriers.length === 0 && bigGraphics.length > 0) {
+      const outsideBig =
+        c.maxY <= bigMinY - proseRowClearGapPx || c.minY >= bigMaxY + proseRowClearGapPx;
+      return outsideBig && bw <= maxProseWordW;
+    }
+    return false;
   });
   const proseRowBuckets: LocalComp[][] = [];
   const maxCenterDiff = Math.max(10, Math.round(9 * scaleFactor));
-  for (const c of [...outerSmallComps].sort((a, b) => (a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2)) {
+  for (const c of [...candidateProseGlyphs].sort((a, b) => (a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2)) {
     const cy = (c.minY + c.maxY) / 2;
     const bucket = proseRowBuckets.find((b) => {
       const ref = b[0];
@@ -426,17 +448,29 @@ export function refineFigureBboxOnRgba(
   }
   const outerProseCompIds = new Set<number>();
   for (const row of proseRowBuckets) {
-    if (row.length < 4) continue;
+    if (row.length < 3) continue;
     const spanW = Math.max(...row.map((c) => c.maxX)) - Math.min(...row.map((c) => c.minX));
-    if (spanW >= scanW * 0.16) {
+    const strictlyOutsideBig =
+      bigGraphics.length > 0 &&
+      (Math.max(...row.map((c) => c.maxY)) <= bigMinY - proseRowClearGapPx ||
+        Math.min(...row.map((c) => c.minY)) >= bigMaxY + proseRowClearGapPx);
+    const minReqSpan =
+      normBarriers.length > 0
+        ? scanW * 0.22
+        : strictlyOutsideBig
+        ? row.length >= 4
+          ? scanW * 0.14
+          : scanW * 0.22
+        : scanW * 0.18;
+    if ((row.length >= 4 || (normBarriers.length === 0 && strictlyOutsideBig)) && spanW >= minReqSpan) {
       for (const c of row) outerProseCompIds.add(c.id);
     }
   }
 
   // Giữ toàn bộ thành phần chạm vùng lõi + cứu các nhãn/đỉnh/mũi tên/chú giải tách rời nhẹ sát mép (scale chuẩn 300 DPI)
-  const rescueGapPx = Math.max(20, Math.round(Math.min(pageW, pageH) * 0.042));
-  const maxRescueLabelW = Math.max(220, Math.round(scanW * 0.5));
-  const maxRescueLabelH = Math.max(140, Math.round(scanH * 0.4));
+  const rescueGapPx = Math.max(28, Math.round(Math.min(pageW, pageH) * 0.056));
+  const maxRescueLabelW = Math.max(250, Math.round(scanW * 0.55));
+  const maxRescueLabelH = Math.max(160, Math.round(scanH * 0.45));
 
   let inkLeft = scanW;
   let inkRight = -1;
@@ -450,7 +484,7 @@ export function refineFigureBboxOnRgba(
     if (!keep && coreTouchComps.length > 0) {
       const bw = c.maxX - c.minX + 1;
       const bh = c.maxY - c.minY + 1;
-      if (bw <= maxRescueLabelW && bh <= maxRescueLabelH && c.pixelCount >= 3) {
+      if (bw <= maxRescueLabelW && bh <= maxRescueLabelH && c.pixelCount >= 2) {
         const dx =
           c.maxX < locCoreSx
             ? locCoreSx - c.maxX
@@ -498,8 +532,8 @@ export function refineFigureBboxOnRgba(
   const absBottom = keptAny ? scanSy + inkBottom : coreEy;
 
   // Thêm vùng đệm trắng cân đối quanh biên nét mực thật, nhưng tuyệt đối tôn trọng ranh giới đề/hình khác
-  // Đệm trắng an toàn 8–13px quanh biên nét mực thật, tuyệt đối không vượt hành lang văn bản
-  const padPx = Math.max(8, Math.min(13, Math.round(Math.min(pageW, pageH) * 0.0052)));
+  // Đệm trắng an toàn 10–15px quanh biên nét mực thật, tuyệt đối không vượt hành lang văn bản
+  const padPx = Math.max(10, Math.min(15, Math.round(Math.min(pageW, pageH) * 0.0062)));
   const minBoundSx = Math.floor((limitXmin / 1000) * pageW);
   const minBoundSy = Math.floor((limitYmin / 1000) * pageH);
   const maxBoundEx = Math.min(pageW, Math.ceil((limitXmax / 1000) * pageW));
@@ -698,9 +732,15 @@ export function cleanEdgeArtifactsOnRgba(
       bh <= thinDividerWidthLimit &&
       bw >= width * 0.35 &&
       (c.maxY <= outerDividerBandY || c.minY >= height - 1 - outerDividerBandY);
+    const isSmallWordLikeBlock =
+      bw < minMainSpanW &&
+      bh < minMainSpanH &&
+      bw <= width * 0.14 &&
+      bh <= Math.round(26 * preScaleFactor);
     if (
       !isOuterThinVertDivider &&
       !isOuterThinHorizDivider &&
+      !isSmallWordLikeBlock &&
       (c.pixelCount >= minMainPixels || bw >= minMainSpanW || bh >= minMainSpanH)
     ) {
       c.isMain = true;
@@ -722,13 +762,13 @@ export function cleanEdgeArtifactsOnRgba(
   // Độ sâu dải biên kiểm tra chữ câu lân cận & wrap-text: chỉ xóa thành phần chữ/mẩu thừa thật sự tách rời,
   // TUYỆT ĐỐI bảo toàn nhãn đỉnh đơn lẻ (S, A, B, C), nhãn trục (x, y, O), số (-1, 2) và ±∞ gần hình.
   const scaleFactor = Math.max(1, Math.min(2.6, Math.max(width, height) / 420));
-  const edgeX = Math.min(Math.round(width * 0.18), Math.round(28 * scaleFactor));
-  const edgeRightX = Math.min(Math.round(width * 0.18), Math.round(28 * scaleFactor));
-  const edgeTopY = Math.min(Math.round(height * 0.24), Math.round(36 * scaleFactor));
-  const edgeBottomY = Math.min(Math.round(height * 0.24), Math.round(36 * scaleFactor));
+  const edgeX = Math.min(Math.round(width * 0.22), Math.round(36 * scaleFactor));
+  const edgeRightX = Math.min(Math.round(width * 0.22), Math.round(36 * scaleFactor));
+  const edgeTopY = Math.min(Math.round(height * 0.28), Math.round(46 * scaleFactor));
+  const edgeBottomY = Math.min(Math.round(height * 0.28), Math.round(46 * scaleFactor));
   const borderTouchPx = Math.max(1, Math.round(1.5 * scaleFactor));
   const borderClipGapPx = Math.round(9 * scaleFactor);
-  const maxStrayGlyphW = Math.min(width * 0.3, Math.round(34 * scaleFactor));
+  const maxStrayGlyphW = Math.min(width * 0.3, Math.round(48 * scaleFactor));
   const maxStrayGlyphH = Math.min(height * 0.22, Math.round(26 * scaleFactor));
 
   const toErase = new Set<number>();
@@ -819,7 +859,7 @@ export function cleanEdgeArtifactsOnRgba(
 
   // 2. Phát hiện dòng chữ câu trên/câu dưới (CHỈ chạy trên ảnh scan không có lớp văn bản để tránh xóa nhầm chú giải/số trục biểu đồ)
   const checkHorizontalTextRun = (list: ConnectedComponent[], isTop: boolean) => {
-    if (list.length < 4) return;
+    if (list.length < 3) return;
     // Phân cụm theo cao độ tâm Y để tránh xóa nhầm 2 nhãn trục xa nhau
     const rowBuckets: ConnectedComponent[][] = [];
     const sorted = [...list].sort((a, b) => (a.minY + a.maxY) / 2 - (b.minY + b.maxY) / 2);
@@ -836,7 +876,7 @@ export function cleanEdgeArtifactsOnRgba(
 
     const minClearRows = Math.max(4, Math.round(4 * scaleFactor));
     for (const row of rowBuckets) {
-      if (row.length < 4) continue;
+      if (row.length < 3) continue;
       let spanMinX = width;
       let spanMaxX = -1;
       for (const c of row) {
@@ -844,7 +884,10 @@ export function cleanEdgeArtifactsOnRgba(
         if (c.maxX > spanMaxX) spanMaxX = c.maxX;
       }
       const spanW = spanMaxX - spanMinX;
-      if (!(spanW >= width * 0.24 || (row.length >= 5 && spanW >= width * 0.16))) continue;
+      const isLine =
+        (row.length >= 4 && spanW >= width * 0.15) ||
+        (row.length >= 3 && spanW >= width * 0.22);
+      if (!isLine) continue;
 
       const bandBorderY = isTop
         ? Math.max(...row.map((c) => c.maxY))
@@ -898,7 +941,7 @@ export function cleanEdgeArtifactsOnRgba(
     if (list.length < 3) return;
     const minCY = Math.min(...list.map((c) => c.minY));
     const maxCY = Math.max(...list.map((c) => c.maxY));
-    if (maxCY - minCY < height * 0.18) return;
+    if (maxCY - minCY < height * 0.12) return;
     const innerBoundX = isLeft
       ? Math.max(...list.map((c) => c.maxX))
       : Math.min(...list.map((c) => c.minX));
