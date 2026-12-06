@@ -711,7 +711,7 @@ export function ExamEditor({
           realism_ok: true,
           independent_match: true,
           summary: `✓ Đã giải chuyên sâu & kiểm chứng · Mức: ${COGNITIVE_LEVEL_LABEL_VI[lvl]}`,
-          note: `Đã giải lại độc lập và kiểm chứng đáp án bằng ${modelUsed || 'gemini-2.5-pro'}.`,
+          note: `Đã giải lại độc lập và kiểm chứng đáp án bằng ${modelUsed || 'gemini-2.5-flash'}.`,
           checked_at: new Date().toISOString(),
         },
         ...(targetQ.figure_url ? { figure_url: targetQ.figure_url } : {}),
@@ -740,8 +740,8 @@ export function ExamEditor({
       setRegenerateNotice({
         type: 'success',
         text: examUsesPython
-          ? `Đã giải lại chuyên sâu bằng Python & Gemini (${modelUsed || 'gemini-2.5-pro (Python)'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`
-          : `Đã giải lại chuyên sâu (${modelUsed || 'gemini-2.5-pro'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`,
+          ? `Đã giải lại chuyên sâu bằng Python & Gemini (${modelUsed || 'gemini-2.5-flash (Python)'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`
+          : `Đã giải lại chuyên sâu (${modelUsed || 'gemini-2.5-flash'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`,
       });
     } catch (err) {
       setRegenerateNotice({

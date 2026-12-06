@@ -613,9 +613,9 @@ ${buildDigitalInstructionBlock(ctx, allPeriodNums)}`;
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.25,
     maxOutputTokens: 8192,
-    firstChunkTimeoutMs: 12_000,
+    firstChunkTimeoutMs: 9_500,
     totalBudgetMs: 42_000,
-    overloadRetryDelayMs: 1_500,
+    overloadRetryDelayMs: 0,
   });
 
   const rawOutlines = Array.isArray(data.periodOutlines) ? data.periodOutlines : [];
@@ -719,8 +719,8 @@ ${buildDigitalInstructionBlock(ctx, targetPeriods)}`;
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.25,
     maxOutputTokens: 12288,
-    firstChunkTimeoutMs: 22_000,
-    totalBudgetMs: 50_000,
+    firstChunkTimeoutMs: 10_000,
+    totalBudgetMs: 45_000,
   });
 
   const normalizedBatchDoc = normalizeLessonPlan5512({
@@ -852,8 +852,8 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.25,
     maxOutputTokens: 16384,
-    firstChunkTimeoutMs: 22_000,
-    totalBudgetMs: 55_000,
+    firstChunkTimeoutMs: 10_000,
+    totalBudgetMs: 48_000,
   });
 
   const normalized = normalizeLessonPlan5512({
@@ -969,7 +969,7 @@ export async function extractPpctSyllabusWithGemini(params: {
       modelChain: GEMINI_MATRIX_MODEL_CHAIN,
       temperature: 0.1,
       maxOutputTokens: 8192,
-      firstChunkTimeoutMs: 22_000,
+      firstChunkTimeoutMs: 10_000,
       totalBudgetMs: 45_000,
     });
 
@@ -1293,9 +1293,9 @@ NHIỆM VỤ LẦN NÀY (GIAI ĐOẠN 1/2 — LẬP KHUNG KẾ HOẠCH DẠY TH�
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.25,
     maxOutputTokens: 8192,
-    firstChunkTimeoutMs: 12_000,
+    firstChunkTimeoutMs: 9_500,
     totalBudgetMs: 42_000,
-    overloadRetryDelayMs: 1_500,
+    overloadRetryDelayMs: 0,
   });
 
   const rawOutlines = Array.isArray(data.sessionOutlines) ? data.sessionOutlines : [];
@@ -1473,7 +1473,8 @@ ${nlsPerSessionRules}`;
       allowSystemKeyFallback: params.allowSystemKeyFallback,
     });
     const poolKeys = poolRes.keys;
-    const parallelMode = poolKeys.length >= 2;
+    // Chạy tuần tự từng tiết kèm xoay API Key để không bắn dồn nhiều request cùng lúc làm nặng lỗi 429
+    const parallelMode = false;
     const corePreamble = buildCoreSystemPreamble(ctx);
     const nlsEnabled =
       ctx.digitalScope !== 'none' &&
@@ -1694,9 +1695,9 @@ ${nlsPerSessionRules}`;
         modelChain: GEMINI_MATRIX_MODEL_CHAIN,
         temperature: attempt === 1 ? 0.25 : 0.2,
         maxOutputTokens: 16384,
-        firstChunkTimeoutMs: 10_000,
+        firstChunkTimeoutMs: 9_500,
         totalBudgetMs: attempt === 1 ? 36_000 : Math.min(28_000, remainingLambdaMs),
-        overloadRetryDelayMs: 1_500,
+        overloadRetryDelayMs: 0,
       });
 
       finalModelUsed = modelUsed;

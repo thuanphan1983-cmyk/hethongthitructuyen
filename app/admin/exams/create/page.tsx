@@ -749,8 +749,8 @@ export default function CreateExamPage() {
         signal?.addEventListener('abort', onAbort, { once: true });
       });
 
-    // Tự động xoay vòng Key & thử lại nhanh trong 3–5 giây (tối đa 2 lần)
-    const retryDelays = [3200, 4500];
+    // Tự động thử lại nhẹ tối đa 1 lần khi 429/503/504 tạm thời (tránh bắn dồn request gây nghẽn thêm)
+    const retryDelays = [1500];
     let lastPayload: T = {} as T;
     let lastStatus = 0;
 

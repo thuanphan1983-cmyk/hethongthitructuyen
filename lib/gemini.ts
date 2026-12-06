@@ -101,16 +101,14 @@ export interface GeminiModelAttempt {
 
 export type GeminiModelCandidate = string | GeminiModelAttempt;
 
-// Chuỗi Model ổn định mặc định: ưu tiên gemini-2.5-flash -> gemini-2.5-flash-lite -> latest -> 3.1-flash-lite (bỏ 3.5)
+// Chuỗi Model ổn định mặc định: ưu tiên gemini-2.5-flash -> gemini-2.5-flash-lite (+ chốt cuối gemini-flash-lite-latest cho key AQ.Ab8...)
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-flash-latest',
-  'gemini-3.1-flash-lite',
 ] as const;
 
-// Chuỗi Model tinh gọn chuyên dùng cho Chuyển PDF / Ảnh sang Word: ưu tiên gemini-2.5-flash -> gemini-2.5-flash-lite (chỉ mở gemini-flash-lite-latest làm chốt an toàn cuối khi key mới trả 404 không hỗ trợ 2.5)
+// Chuỗi Model tinh gọn chuyên dùng cho Chuyển PDF / Ảnh sang Word: ưu tiên gemini-2.5-flash -> gemini-2.5-flash-lite (giữ gemini-flash-lite-latest làm chốt cuối cho key AQ.Ab8...)
 export const GEMINI_CONVERT_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
@@ -121,33 +119,25 @@ export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-flash-latest',
-  'gemini-3.1-flash-lite',
 ] as const;
 
 export const GEMINI_STANDARD_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
-  { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
+  { model: 'gemini-2.5-flash', thinkingBudget: 2048 },
   { model: 'gemini-2.5-flash-lite' },
   { model: 'gemini-flash-lite-latest' },
-  { model: 'gemini-flash-latest' },
-  { model: 'gemini-3.1-flash-lite' },
 ] as const;
 
 export const GEMINI_DEEP_REASONING_CHAIN: readonly GeminiModelAttempt[] = [
-  { model: 'gemini-2.5-pro', thinkingBudget: 8192 },
-  { model: 'gemini-2.5-flash', thinkingBudget: 8192 },
+  { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
+  { model: 'gemini-2.5-flash' },
   { model: 'gemini-2.5-flash-lite' },
   { model: 'gemini-flash-lite-latest' },
-  { model: 'gemini-flash-latest' },
-  { model: 'gemini-3.1-flash-lite' },
 ] as const;
 
 export const GEMINI_ESSAY_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-flash-latest',
-  'gemini-3.1-flash-lite',
 ] as const;
 
 export const GEMINI_MODEL = GEMINI_FREE_MODEL_CHAIN[0];
@@ -323,6 +313,12 @@ function classifyGeminiAttemptFailure(error: unknown): {
     return { kind: 'not_found', detail, rawMsg };
   }
   if (
+    status === 504 ||
+    isTimeoutErrorMessage(rawMsg)
+  ) {
+    return { kind: 'timeout', detail, rawMsg };
+  }
+  if (
     status === 503 ||
     /\b503\b|unavailable|overloaded|high demand|incomplete json segment|response body is empty|premature close|terminated|unexpected end/i.test(
       rawMsg
@@ -332,9 +328,6 @@ function classifyGeminiAttemptFailure(error: unknown): {
   }
   if (isRateLimitOrOverloadMessage(rawMsg) || status === 429) {
     return { kind: 'rate_limit', detail, rawMsg };
-  }
-  if (isTimeoutErrorMessage(rawMsg)) {
-    return { kind: 'timeout', detail, rawMsg };
   }
   return { kind: 'other', detail, rawMsg };
 }
@@ -350,36 +343,25 @@ async function discoverModelsAcrossKeys(
   discoveredByKey: Map<string, string[]>;
 }> {
   const discoveredByKey = new Map<string, string[]>();
-  let models: GeminiModelCandidate[] = Array.from(baseChain);
+  const models: GeminiModelCandidate[] = Array.from(baseChain);
 
   if (skipAutoDiscovery || strictChainOnly) {
     return { models, discoveredByKey };
   }
 
-  const realKeys = orderedKeys.filter((k) => k !== DIRECT_AI_CLIENT_SENTINEL);
-  if (realKeys.length === 0) {
+  // Chỉ kiểm tra nhẹ tối đa 1 Key đầu tiên (cached 10 phút) thay vì bắn đồng loạt nhiều GET /models cùng lúc
+  const firstRealKey = orderedKeys.find((k) => k !== DIRECT_AI_CLIENT_SENTINEL);
+  if (!firstRealKey) {
     return { models, discoveredByKey };
   }
 
-  const discoveredLists = await Promise.all(
-    realKeys.map((k) => getAvailableGeminiModels(k, taskMode).catch(() => [] as string[]))
-  );
-  const unionDiscovered: string[] = [];
-  realKeys.forEach((k, idx) => {
-    const list = discoveredLists[idx] || [];
-    if (list.length > 0) {
-      discoveredByKey.set(k, list);
-      list.forEach((m) => {
-        if (!unionDiscovered.includes(m)) unionDiscovered.push(m);
-      });
-    }
-  });
-  if (unionDiscovered.length > 0) {
-    models = mergeDiscoveredWithConfiguredChain(
-      unionDiscovered,
-      baseChain,
-      { strictChainOnly }
-    ) as GeminiModelCandidate[];
+  const list = await getAvailableGeminiModels(firstRealKey, taskMode).catch(() => [] as string[]);
+  if (list.length > 0) {
+    discoveredByKey.set(firstRealKey, list);
+    const merged = mergeDiscoveredWithConfiguredChain(list, baseChain, {
+      strictChainOnly: true,
+    }) as GeminiModelCandidate[];
+    return { models: merged.length > 0 ? merged : models, discoveredByKey };
   }
 
   return { models, discoveredByKey };
@@ -428,9 +410,9 @@ function recordFailedAttemptCooldownAndTrace(params: {
   } else if (kind === 'per_day') {
     markKeyCooldown(params.currentKey, 'per_day', Date.now(), detail.displayText);
     markKeyModelCooldown(params.currentKey, params.model, 'per_day', Date.now(), detail.displayText);
-  } else if (kind === 'overload') {
+  } else if (kind === 'overload' || kind === 'timeout') {
     markKeyCooldown(params.currentKey, 'overload', Date.now(), detail.displayText);
-    markKeyModelCooldown(params.currentKey, params.model, 'overload', Date.now(), detail.displayText);
+    markKeyModelCooldown(params.currentKey, params.model, kind, Date.now(), detail.displayText);
   } else if (kind === 'rate_limit') {
     markKeyCooldown(params.currentKey, 'per_minute', Date.now(), detail.displayText);
     markKeyModelCooldown(params.currentKey, params.model, 'per_minute', Date.now(), detail.displayText);
@@ -447,7 +429,8 @@ function reorderModelChainWithHints(
   const avoidSet = new Set(
     (avoidModels || []).map((m) => (m || '').trim()).filter(Boolean)
   );
-  const pref = (preferredModel || '').trim();
+  const rawPref = (preferredModel || '').trim();
+  const pref = rawPref && isAllowedGenerativeGeminiModel(rawPref) ? rawPref : '';
   const modelNameOf = (c: GeminiModelCandidate) => (typeof c === 'string' ? c : c.model);
 
   if (avoidSet.size === 0 && !pref) {
@@ -457,7 +440,7 @@ function reorderModelChainWithHints(
   const nonAvoided = models.filter((c) => !avoidSet.has(modelNameOf(c)));
   const avoided = models.filter((c) => avoidSet.has(modelNameOf(c)));
 
-  if (pref && avoidSet.size > 0 && !avoidSet.has(pref)) {
+  if (pref && !avoidSet.has(pref)) {
     const prefIdx = nonAvoided.findIndex((c) => modelNameOf(c) === pref);
     if (prefIdx > 0) {
       const [picked] = nonAvoided.splice(prefIdx, 1);
@@ -865,10 +848,9 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     params.avoidModels
   );
 
-  const totalBudgetMs = params.totalBudgetMs ?? 52_000;
+  const totalBudgetMs = params.totalBudgetMs ?? 45_000;
   const deadlineAt = Date.now() + totalBudgetMs;
-  const perMinuteDelayMs = params.overloadRetryDelayMs ?? 3_500;
-  const firstChunkLimit = params.firstChunkTimeoutMs ?? 20_000;
+  const firstChunkLimit = Math.min(10_000, Math.max(8_000, params.firstChunkTimeoutMs ?? 9_000));
 
   for (let i = 0; i < models.length; i += 1) {
     const candidate = models[i];
@@ -924,6 +906,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
 
     let nonFallbackableCount = 0;
     let consecutiveTimeoutsOnModel = 0;
+    let consecutiveOverloadsOnModel = 0;
     let consecutiveNotFoundOnModel = 0;
     const hasInlineMedia = cleanParts.some((p) => 'inlineData' in p);
 
@@ -956,10 +939,10 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         !isLastModel && remainingMs > reserveForBackupModels + 4_000
           ? remainingMs - reserveForBackupModels
           : remainingMs;
-      const attemptCapLimit = params.attemptTimeoutMs ?? 20_000;
+      const attemptCapLimit = Math.min(params.attemptTimeoutMs ?? 16_000, 20_000);
       const singleKeyMinBudget = Math.min(
         attemptCapLimit,
-        hasInlineMedia ? 14_000 : 11_000
+        hasInlineMedia ? 13_000 : 10_000
       );
       const singleKeyBudgetCap = !isLastKey
         ? Math.min(
@@ -968,7 +951,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
           )
         : params.attemptTimeoutMs
         ? Math.min(usableBudgetForAttempt, params.attemptTimeoutMs)
-        : usableBudgetForAttempt;
+        : Math.min(usableBudgetForAttempt, 18_000);
       const overallMs = Math.max(Math.min(usableBudgetForAttempt, singleKeyBudgetCap), 2500);
       // Google Gemini API từ chối HTTP 400 nếu X-Server-Timeout / httpOptions.timeout < 10s
       const serverHttpTimeoutMs = Math.max(overallMs, 10_500);
@@ -991,31 +974,15 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         () => controller.abort(new Error(`Timeout after ${overallMs}ms`)),
         overallMs
       );
-      const maxFirstChunkCap = params.firstChunkTimeoutMs
-        ? Math.min(params.firstChunkTimeoutMs, attemptCapLimit)
-        : hasInlineMedia
-        ? 16_000
-        : 12_000;
-      const minFirstChunkFloor = params.firstChunkTimeoutMs
-        ? Math.min(4_500, params.firstChunkTimeoutMs)
-        : hasInlineMedia
-        ? 11_000
-        : 5_500;
-      const effectiveFirstChunkLimit =
-        candidateKeys.length > 1 || !isLastModel || Boolean(params.attemptTimeoutMs)
-          ? Math.min(
-              firstChunkLimit,
-              maxFirstChunkCap,
-              Math.max(minFirstChunkFloor, Math.floor(overallMs * 0.85))
-            )
-          : firstChunkLimit;
-      let firstChunkTimer: ReturnType<typeof setTimeout> | null =
-        Boolean(params.firstChunkTimeoutMs) || !isLastModel || !isLastKey
-          ? setTimeout(
-              () => controller.abort(new Error(`First chunk timeout on ${model}`)),
-              Math.min(overallMs, effectiveFirstChunkLimit)
-            )
-          : null;
+      const effectiveFirstChunkLimit = Math.min(
+        firstChunkLimit,
+        attemptCapLimit,
+        Math.max(Math.min(8_000, overallMs), Math.floor(overallMs * 0.9))
+      );
+      let firstChunkTimer: ReturnType<typeof setTimeout> | null = setTimeout(
+        () => controller.abort(new Error(`First chunk timeout on ${model}`)),
+        Math.min(overallMs, effectiveFirstChunkLimit)
+      );
 
       const clearTimers = () => {
         clearTimeout(overallTimer);
@@ -1179,6 +1146,15 @@ export async function generateStructuredJsonWithFallback<T>(params: {
           nonFallbackableCount += 1;
         }
 
+        if (kind === 'overload') {
+          consecutiveOverloadsOnModel += 1;
+          if (consecutiveOverloadsOnModel >= 2 && !isLastModel) {
+            break;
+          }
+        } else {
+          consecutiveOverloadsOnModel = 0;
+        }
+
         if (kind === 'timeout') {
           consecutiveTimeoutsOnModel += 1;
           // Sau 2 lượt key liên tiếp bị timeout trên cùng 1 model, chuyển ngay sang model nhanh hơn (gemini-2.5-flash-lite) thay vì đốt hết tổng thời gian
@@ -1195,15 +1171,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         }
 
         if (kind === 'rate_limit' || kind === 'overload') {
-          const msLeft = deadlineAt - Date.now();
-          if (
-            !isLastModel &&
-            candidateKeys.length === 1 &&
-            perMinuteDelayMs > 0 &&
-            msLeft > perMinuteDelayMs + 4_000
-          ) {
-            await sleep(Math.min(perMinuteDelayMs, msLeft - 4_000));
-          }
+          // Chuyển ngay lập tức sang model dự phòng (gemini-2.5-flash-lite) mà không ngủ 3.5s gây trễ & dồn nghẽn
           break;
         }
 
@@ -1342,15 +1310,13 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     options?.skipAutoDiscovery
   );
 
-  const deadlineAt = Date.now() + (payload.totalBudgetMs ?? 55_000);
-  const perMinuteDelayMs = payload.perMinuteDelayMs ?? 3_500;
+  const deadlineAt = Date.now() + (payload.totalBudgetMs ?? 45_000);
 
   const attemptTrace: GeminiAttemptTrace[] = [];
   const authFailedKeys = new Set<string>();
   const keyModelSkipSet = new Set<string>();
   let stopSmartModelChain = false;
   let lastError: unknown = null;
-  let retriedSingleKeyPerMinute = false;
 
   for (let i = 0; i < models.length; i += 1) {
     const candidate = models[i];
@@ -1358,10 +1324,27 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
     const model = candidateObj ? candidateObj.model : (candidate as string);
     const isLastModel = i === models.length - 1;
 
+    const hasRemainingAlternativeAfter = models.slice(i + 1).some((laterCand) => {
+      const laterName = typeof laterCand === 'string' ? laterCand : laterCand.model;
+      return orderedActiveKeys.some(
+        (ak) =>
+          !authFailedKeys.has(ak) &&
+          !keyModelSkipSet.has(`${ak}::${laterName}`) &&
+          (ak === DIRECT_AI_CLIENT_SENTINEL || !getActiveKeyModelCooldown(ak, laterName))
+      );
+    });
+
     const candidateKeys = orderedActiveKeys.filter((k) => {
       if (authFailedKeys.has(k)) return false;
       if (keyModelSkipSet.has(`${k}::${model}`)) return false;
       if (k !== DIRECT_AI_CLIENT_SENTINEL && isKeyModelDeprecated(k, model)) return false;
+      if (
+        k !== DIRECT_AI_CLIENT_SENTINEL &&
+        hasRemainingAlternativeAfter &&
+        getActiveKeyModelCooldown(k, model)
+      ) {
+        return false;
+      }
       const keyDiscovered = discoveredByKey.get(k);
       if (keyDiscovered && keyDiscovered.length > 0 && !keyDiscovered.includes(model)) {
         return false;
@@ -1372,6 +1355,8 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
 
     let nonFallbackableCount = 0;
     let consecutiveNotFoundOnModel = 0;
+    let consecutiveTimeoutsOnModel = 0;
+    let consecutiveOverloadsOnModel = 0;
 
     for (let kIdx = 0; kIdx < candidateKeys.length; kIdx += 1) {
       const currentKey = candidateKeys[kIdx];
@@ -1401,7 +1386,7 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
         if (typeof payload.perAttemptTimeoutMs === 'number' && payload.perAttemptTimeoutMs > 0) {
           return Math.min(budgetLeft, payload.perAttemptTimeoutMs);
         }
-        return Math.min(budgetLeft, model === 'gemini-2.5-pro' ? 22_000 : 18_000);
+        return Math.min(budgetLeft, 15_000);
       };
 
       const runSingleAttempt = async (
@@ -1543,6 +1528,24 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
           consecutiveNotFoundOnModel = 0;
         }
 
+        if (kind === 'overload') {
+          consecutiveOverloadsOnModel += 1;
+          if (consecutiveOverloadsOnModel >= 2 && !isLastModel) {
+            break;
+          }
+        } else {
+          consecutiveOverloadsOnModel = 0;
+        }
+
+        if (kind === 'timeout') {
+          consecutiveTimeoutsOnModel += 1;
+          if (consecutiveTimeoutsOnModel >= 2 && !isLastModel) {
+            break;
+          }
+        } else {
+          consecutiveTimeoutsOnModel = 0;
+        }
+
         if (!shouldFallbackModel(err) && kind !== 'auth') {
           nonFallbackableCount += 1;
         }
@@ -1552,40 +1555,8 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
           continue;
         }
 
-        // Nếu chỉ có 1 key duy nhất bị 429 RPM / 503 overload trên model đầu -> chờ ngắn 3.5s thử lại 1 lần trước khi hạ model
         if (kind === 'rate_limit' || kind === 'overload') {
-          const msLeft = deadlineAt - Date.now();
-          const allowSameRetry =
-            candidateKeys.length === 1 &&
-            !retriedSingleKeyPerMinute &&
-            (candidateObj?.allowPerMinuteRetry ??
-              (payload.allowSameModelPerMinuteRetry !== false && i === 0));
-          if (allowSameRetry && msLeft > perMinuteDelayMs + 6_000) {
-            retriedSingleKeyPerMinute = true;
-            await sleep(perMinuteDelayMs);
-            const retryBudget = Math.max(
-              4_000,
-              deadlineAt - Date.now() - (isLastModel ? 1_000 : 6_000)
-            );
-            try {
-              return await runSingleAttempt(Math.min(retryBudget, 18_000));
-            } catch (retryErr) {
-              lastError = retryErr;
-              const retryOutcome = recordFailedAttemptCooldownAndTrace({
-                attemptTrace,
-                authFailedKeys,
-                keyModelSkipSet,
-                currentKey,
-                keyIndex: kIdx,
-                model,
-                error: retryErr,
-              });
-              console.warn(
-                `[Gemini Smart] Retry ${model} thất bại (${retryOutcome.kind}):`,
-                retryOutcome.detail.displayText.slice(0, 220)
-              );
-            }
-          }
+          // Chuyển ngay sang model dự phòng (gemini-2.5-flash-lite) không chờ gây nghẽn
           break;
         }
 
@@ -3285,8 +3256,8 @@ export function detectSmartDifficultyRouting(
       modelChain: input.forceDeepReasoning
         ? GEMINI_DEEP_REASONING_CHAIN
         : GEMINI_STANDARD_REASONING_CHAIN,
-      firstChunkTimeoutMs: 20_000,
-      totalBudgetMs: 55_000,
+      firstChunkTimeoutMs: 10_000,
+      totalBudgetMs: 45_000,
     };
   }
 
@@ -3294,8 +3265,8 @@ export function detectSmartDifficultyRouting(
     useDeepReasoning: false,
     reasons: [],
     modelChain: input.standardModelChain || GEMINI_MATRIX_MODEL_CHAIN,
-    firstChunkTimeoutMs: 18_000,
-    totalBudgetMs: 48_000,
+    firstChunkTimeoutMs: 9_000,
+    totalBudgetMs: 42_000,
   };
 }
 
@@ -3786,7 +3757,7 @@ Nhiệm vụ của bạn:
           systemInstruction: `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
           modelChain: GEMINI_FREE_MODEL_CHAIN,
           temperature: 0.1,
-          firstChunkTimeoutMs: Math.min(12_000, remainingForSolveMs),
+          firstChunkTimeoutMs: Math.min(9_500, remainingForSolveMs),
           totalBudgetMs: Math.max(8_000, remainingForSolveMs - 2_000),
         });
 
@@ -4180,7 +4151,7 @@ ${JSON.stringify(targets, null, 2)}`;
       responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
       modelChain: GEMINI_FREE_MODEL_CHAIN,
       temperature: 0.1,
-      firstChunkTimeoutMs: 14_000,
+      firstChunkTimeoutMs: 9_500,
       totalBudgetMs: params.totalBudgetMs ?? 24_000,
     });
 
@@ -4292,8 +4263,8 @@ BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "g
     responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
     modelChain: GEMINI_FREE_MODEL_CHAIN,
     temperature: 0.1,
-    firstChunkTimeoutMs: 16_000,
-    totalBudgetMs: 42_000,
+    firstChunkTimeoutMs: 9_500,
+    totalBudgetMs: 38_000,
   });
 
   let modelUsed = primaryRes.modelUsed;
@@ -4318,10 +4289,10 @@ BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "g
         ],
         systemInstruction: HANDWRITTEN_SGK_SYSTEM_RULES,
         responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
-        modelChain: ['gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-flash-lite-latest'],
+        modelChain: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest'],
         temperature: 0.2,
-        firstChunkTimeoutMs: 16_000,
-        totalBudgetMs: 28_000,
+        firstChunkTimeoutMs: 9_500,
+        totalBudgetMs: 26_000,
       });
       const retryCandidate = retryRes.data?.figures?.[0] || {};
       const retryCompiled = compileHandwrittenSgkFigure(retryCandidate, { prompt: params.prompt });
@@ -4871,7 +4842,7 @@ QUY TẮC:
     systemInstruction,
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.1,
-    firstChunkTimeoutMs: 15_000,
+    firstChunkTimeoutMs: 9_500,
     totalBudgetMs: 30_000,
   });
 
@@ -5594,7 +5565,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode, res
         modelChain: routing.modelChain,
         temperature: 0.1,
         maxOutputTokens: 16_384,
-        firstChunkTimeoutMs: 14_000,
+        firstChunkTimeoutMs: 9_500,
         totalBudgetMs: 26_000,
       });
 
@@ -5660,7 +5631,7 @@ Hãy biên soạn lại ĐÚNG ${orphanIndices.length} câu hỏi này ở cùng
         systemInstruction,
         modelChain: routing.modelChain,
         temperature: 0.15,
-        firstChunkTimeoutMs: 12_000,
+        firstChunkTimeoutMs: 9_000,
         totalBudgetMs: 25_000,
       });
 
@@ -5876,8 +5847,8 @@ ${schemaExamples}
     modelChain: GEMINI_MATRIX_MODEL_CHAIN,
     temperature: 0.1,
     maxOutputTokens: 16_384,
-    firstChunkTimeoutMs: 18_000,
-    totalBudgetMs: 48_000,
+    firstChunkTimeoutMs: 9_500,
+    totalBudgetMs: 42_000,
   });
 
   let finalModelUsed = initialModelUsed;
@@ -6241,7 +6212,7 @@ ${JSON.stringify(repairPayloads, null, 2)}`;
           systemInstruction,
           modelChain: routing.modelChain,
           temperature: 0.15,
-          firstChunkTimeoutMs: 14_000,
+          firstChunkTimeoutMs: 9_500,
           totalBudgetMs: 28_000,
         });
 
@@ -6602,28 +6573,22 @@ function getAuditModelChain(
   const isStem = subjectUsesPythonCodeExecution(subject);
   if (isStem && expectedLevel === 'VDC') {
     return [
-      { model: 'gemini-2.5-flash', thinkingBudget: 4096 },
+      { model: 'gemini-2.5-flash', thinkingBudget: 2048 },
       'gemini-2.5-flash-lite',
       'gemini-flash-lite-latest',
-      'gemini-flash-latest',
-      'gemini-3.1-flash-lite',
     ];
   }
   if (isStem && (expectedLevel === 'VD' || part === 'short_answer' || part === 'true_false')) {
     return [
-      { model: 'gemini-2.5-flash', thinkingBudget: 2048 },
+      { model: 'gemini-2.5-flash', thinkingBudget: 1024 },
       'gemini-2.5-flash-lite',
       'gemini-flash-lite-latest',
-      'gemini-flash-latest',
-      'gemini-3.1-flash-lite',
     ];
   }
   return [
     'gemini-2.5-flash',
     'gemini-2.5-flash-lite',
     'gemini-flash-lite-latest',
-    'gemini-flash-latest',
-    'gemini-3.1-flash-lite',
   ];
 }
 
@@ -6960,7 +6925,7 @@ async function reconcileQuestionConflictWithGemini(params: {
   const isStem = subjectUsesPythonCodeExecution(params.subject);
   const reconcileChain: readonly GeminiModelCandidate[] = isStem
     ? GEMINI_DEEP_REASONING_CHAIN
-    : ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.5-flash-lite'];
+    : ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest'];
 
   const systemInstruction = `Bạn là CHỦ TỊCH HỘI ĐỒNG THẨM ĐỊNH CHUYÊN MÔN môn ${params.subject}.
 QUÁ TRÌNH KIỂM CHỨNG ĐỘC LẬP ĐÃ PHÁT HIỆN VẤN ĐỀ / MÂU THUẪN ĐÁP ÁN:
@@ -7021,7 +6986,7 @@ ${fullTpl}`;
     modelChain: reconcileChain,
     temperature: 0.1,
     maxOutputTokens: 8_192,
-    firstChunkTimeoutMs: 16_000,
+    firstChunkTimeoutMs: 9_500,
     totalBudgetMs: 28_000,
   });
 
@@ -7220,8 +7185,8 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       modelChain: auditChain,
       temperature: 0.1,
       maxOutputTokens: 8_192,
-      firstChunkTimeoutMs: Math.min(expectedLevel === 'VDC' ? 18_000 : 14_000, params.totalBudgetMs ?? 18_000),
-      totalBudgetMs: params.totalBudgetMs ?? (expectedLevel === 'VDC' ? 32_000 : 25_000),
+      firstChunkTimeoutMs: Math.min(expectedLevel === 'VDC' ? 10_000 : 9_000, params.totalBudgetMs ?? 10_000),
+      totalBudgetMs: params.totalBudgetMs ?? (expectedLevel === 'VDC' ? 30_000 : 24_000),
     });
 
     const rawRealismOk = rawBlind?.realism_ok !== false;
@@ -7622,7 +7587,7 @@ ${getSectionJsonTemplate(params.part, !useFastCodeAudit, useFastCodeAudit, resol
     modelChain: draftChain,
     temperature: 0.15,
     maxOutputTokens: useFastCodeAudit ? 4_096 : 8_192,
-    firstChunkTimeoutMs: useFastCodeAudit ? 12_000 : expectedLevel === 'VDC' ? 16_000 : 12_000,
+    firstChunkTimeoutMs: useFastCodeAudit ? 9_000 : expectedLevel === 'VDC' ? 10_000 : 9_000,
     totalBudgetMs: useFastCodeAudit ? 24_000 : expectedLevel === 'VDC' ? 28_000 : 22_000,
   });
 
@@ -7975,7 +7940,7 @@ ${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, 
     modelChain: draftChain,
     temperature: 0.15,
     maxOutputTokens: useFastCodeAudit ? 8_192 : 16_384,
-    firstChunkTimeoutMs: 14_000,
+    firstChunkTimeoutMs: 9_500,
     totalBudgetMs: 28_000,
   });
 
@@ -8019,7 +7984,7 @@ ${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, 
         modelChain: GEMINI_MATRIX_MODEL_CHAIN,
         temperature: 0.15,
         maxOutputTokens: 12_288,
-        firstChunkTimeoutMs: 12_000,
+        firstChunkTimeoutMs: 9_000,
         totalBudgetMs: 20_000,
       });
 
@@ -8217,7 +8182,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
         modelChain: GEMINI_MATRIX_MODEL_CHAIN,
         temperature: 0.1,
         maxOutputTokens: 12_288,
-        firstChunkTimeoutMs: 14_000,
+        firstChunkTimeoutMs: 9_500,
         totalBudgetMs: Math.min(22_000, verifyBudgetLeft),
       });
 
@@ -8575,7 +8540,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     systemInstruction,
     modelChain: routing.modelChain,
     temperature: 0.15,
-    firstChunkTimeoutMs: routing.useDeepReasoning ? 15_000 : 12_000,
+    firstChunkTimeoutMs: routing.useDeepReasoning ? 10_000 : 9_000,
     totalBudgetMs: routing.useDeepReasoning ? 26_000 : 22_000,
   });
 
@@ -9151,7 +9116,7 @@ const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
     model: 'gemini-2.5-flash',
     useCodeExecution: true,
     label: 'gemini-2.5-flash (Python)',
-    allowPerMinuteRetry: true,
+    allowPerMinuteRetry: false,
   },
   {
     model: 'gemini-2.5-flash',
@@ -9173,18 +9138,12 @@ const GEMINI_STEM_ESSAY_GRADING_CHAIN: readonly GeminiModelAttempt[] = [
     useCodeExecution: false,
     label: 'gemini-flash-lite-latest',
   },
-  {
-    model: 'gemini-flash-latest',
-    useCodeExecution: true,
-    label: 'gemini-flash-latest (Python)',
-  },
 ] as const;
 
 const GEMINI_NON_STEM_ESSAY_GRADING_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-flash-latest',
 ] as const;
 
 interface RawEssayGradePayload {
@@ -9460,10 +9419,9 @@ ${stemCriteria}
           maxOutputTokens: 4096,
           tools: [{ codeExecution: {} }],
         },
-        totalBudgetMs: 54_000,
-        perMinuteDelayMs: 4_000,
-        perAttemptTimeoutMs: (model, remainingMs) =>
-          Math.min(remainingMs, model === 'gemini-2.5-pro' ? 24_000 : 18_000),
+        totalBudgetMs: 45_000,
+        perMinuteDelayMs: 0,
+        perAttemptTimeoutMs: (_model, remainingMs) => Math.min(remainingMs, 16_000),
         transformResponse: (response) => extractEssayGradeCodeExecResponse(response),
       },
       GEMINI_STEM_ESSAY_GRADING_CHAIN,
@@ -9537,8 +9495,8 @@ ${domainInstructions}
     temperature: 0.1,
     maxOutputTokens: 4096,
     modelChain: GEMINI_NON_STEM_ESSAY_GRADING_CHAIN,
-    firstChunkTimeoutMs: 24_000,
-    totalBudgetMs: 55_000,
+    firstChunkTimeoutMs: 10_000,
+    totalBudgetMs: 45_000,
   });
 
   return normalizeEssayGradeResult({

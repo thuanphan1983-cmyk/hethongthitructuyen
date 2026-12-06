@@ -401,14 +401,14 @@ export function SimilarExamModal({
           }>(response);
 
           if (
-            (response.status === 503 || response.status === 429) &&
+            (response.status === 503 || response.status === 504 || response.status === 429) &&
             !controller.signal.aborted &&
             !isDailyQuotaExhaustedError({ message: payload.error, code: payload.code })
           ) {
             setProgressText(
-              `Model chính đang bận, tự động chuyển model dự phòng cho Đề ${vIdx + 1}/${initialCp.variantCount} - ${job.partLabel}...`
+              `Model chính đang bận, tự động chuyển Key / model dự phòng cho Đề ${vIdx + 1}/${initialCp.variantCount} - ${job.partLabel}...`
             );
-            await new Promise((resolve) => setTimeout(resolve, 1200));
+            await new Promise((resolve) => setTimeout(resolve, 800));
             response = await callApi();
             payload = await parseJsonResponse(response);
           }

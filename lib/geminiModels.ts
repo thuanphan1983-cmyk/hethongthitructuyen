@@ -28,24 +28,33 @@ if (!globalForModelsCache.__geminiAvailableModelsCache) {
   globalForModelsCache.__geminiAvailableModelsCache = availableModelsCache;
 }
 
-// Tuyệt đối loại bỏ các model cũ/thử nghiệm/hết hạn/chuyên ảnh/đa phương thức limit=0 (3.5–3.9, 4-*, -image, omni, argon/carbon)
-const DISALLOWED_MODEL_RE =
-  /(?:^gemini-pro$|^gemini-1\.0|gemini-3\.[5-9]|gemini-4-|argon|carbon|neon|xenon|helios|vision|image|omni|learnlm|embedding|imagen|veo|tts|native-audio|\baudio\b|\blive\b|\baqa\b|robotics|computer-use|deep-research|nano|gemma|bison|gecko)/i;
+// Chỉ cho phép cặp model chính/dự phòng ổn định + chốt an toàn cho key mới AQ.Ab8...:
+// gemini-2.5-flash -> gemini-2.5-flash-lite -> gemini-flash-lite-latest
+export const CANONICAL_GEMINI_PRIMARY_MODEL = 'gemini-2.5-flash';
+export const CANONICAL_GEMINI_FALLBACK_MODEL = 'gemini-2.5-flash-lite';
+export const CANONICAL_GEMINI_EMERGENCY_MODEL = 'gemini-flash-lite-latest';
+
+const ALLOWED_CANONICAL_MODEL_SET = new Set([
+  CANONICAL_GEMINI_PRIMARY_MODEL,
+  CANONICAL_GEMINI_FALLBACK_MODEL,
+  CANONICAL_GEMINI_EMERGENCY_MODEL,
+]);
+
+export function normalizeCanonicalGeminiModelName(name?: string): string {
+  return (name || '').replace(/^(\/?models\/)+/i, '').trim().toLowerCase();
+}
 
 export function isAllowedGenerativeGeminiModel(name: string): boolean {
-  const clean = (name || '').replace(/^models\//, '').trim();
-  if (!clean || !/^gemini-/i.test(clean)) return false;
-  if (DISALLOWED_MODEL_RE.test(clean)) return false;
-  return true;
+  const clean = normalizeCanonicalGeminiModelName(name);
+  if (!clean) return false;
+  return ALLOWED_CANONICAL_MODEL_SET.has(clean);
 }
 
 function getVersionScore(name: string): number {
   const lower = name.toLowerCase();
-  if (lower.startsWith('gemini-2.5')) return 500;
-  if (lower.includes('-latest')) return 480;
-  if (lower.startsWith('gemini-2.0')) return 400;
-  if (lower.startsWith('gemini-1.5')) return 200;
-  if (/^gemini-[4-9]/.test(lower) || /^gemini-3\./.test(lower)) return 450;
+  if (lower === CANONICAL_GEMINI_PRIMARY_MODEL) return 500;
+  if (lower === CANONICAL_GEMINI_FALLBACK_MODEL) return 450;
+  if (lower === CANONICAL_GEMINI_EMERGENCY_MODEL) return 400;
   return 100;
 }
 
@@ -56,24 +65,14 @@ function getStabilityScore(name: string): number {
   return 50;
 }
 
-function computeModelPriorityScore(name: string, taskMode: GeminiTaskMode): number {
-  const lower = name.toLowerCase();
-  const isFlashLite = lower.includes('flash-lite');
-  const isFlash = !isFlashLite && lower.includes('flash');
-  const isPro = !isFlashLite && !isFlash && lower.includes('pro');
-
+function computeModelPriorityScore(name: string, _taskMode: GeminiTaskMode): number {
+  const lower = normalizeCanonicalGeminiModelName(name);
   const versionScore = getVersionScore(lower);
   const stabilityScore = getStabilityScore(lower);
-
-  if (taskMode === 'deep') {
-    // Tác vụ chuyên sâu: pro -> flash -> flash-lite
-    const familyScore = isPro ? 3000 : isFlash ? 2000 : isFlashLite ? 1000 : 500;
-    return familyScore + versionScore + stabilityScore;
-  }
-
-  // Tác vụ nhanh & xác thực Key: flash-lite / flash -> pro
-  const familyScore = isFlashLite ? 3000 : isFlash ? 2500 : isPro ? 500 : 1000;
-  return familyScore + versionScore + stabilityScore;
+  if (lower === CANONICAL_GEMINI_PRIMARY_MODEL) return 3000 + versionScore + stabilityScore;
+  if (lower === CANONICAL_GEMINI_FALLBACK_MODEL) return 2500 + versionScore + stabilityScore;
+  if (lower === CANONICAL_GEMINI_EMERGENCY_MODEL) return 2000 + versionScore + stabilityScore;
+  return 500 + versionScore + stabilityScore;
 }
 
 export function filterAndRankDiscoveredModels(
@@ -212,23 +211,17 @@ export function mergeDiscoveredWithConfiguredChain<
     }
   }
 
-  // Nếu chế độ khóa nghiêm ngặt đúng chuỗi đã cấu hình (VD: gemini-2.5-flash -> gemini-2.5-flash-lite), không tự chèn thêm alias -latest hay 3.x
+  // Nếu chế độ khóa nghiêm ngặt đúng chuỗi đã cấu hình (VD: gemini-2.5-flash -> gemini-2.5-flash-lite), không tự chèn thêm
   if (options?.strictChainOnly) {
     return merged.length > 0 ? merged : Array.from(configuredChain);
   }
 
-  // 2. Chỉ bổ sung tối đa 1 model ổn định thuộc họ 2.0/2.5/-latest nếu chuỗi cấu hình quá ngắn (tránh chèn model thử nghiệm 3.x/4.x)
-  let extraCount = 0;
+  // 2. Chỉ bổ sung model thuộc tập chuẩn được phép (tuyệt đối không chèn model lỗi thời/404/Pro)
   for (const modelName of discoveredModels) {
-    if (added.has(modelName)) continue;
-    const isStableKnownTextModel =
-      /^gemini-(?:2\.0|2\.5)-(?:flash|pro)(?:-lite)?$/i.test(modelName) ||
-      /^gemini-(?:flash|flash-lite)-latest$/i.test(modelName);
-    if (!isStableKnownTextModel && merged.length > 0) continue;
+    if (added.has(modelName) || !isAllowedGenerativeGeminiModel(modelName)) continue;
     added.add(modelName);
     merged.push(modelName);
-    extraCount += 1;
-    if (extraCount >= 1 && merged.length >= 2) break;
+    if (merged.length >= 3) break;
   }
 
   return merged.length > 0 ? merged : Array.from(configuredChain);

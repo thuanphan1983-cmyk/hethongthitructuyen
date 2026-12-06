@@ -674,11 +674,11 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     responseSchema: MATRIX_7991_SCHEMA,
     modelChain: GEMINI_CONVERT_MODEL_CHAIN,
     strictChainOnly: true,
-    overloadRetryDelayMs: 300,
+    overloadRetryDelayMs: 0,
     temperature: 0.15,
     maxOutputTokens: 8192,
-    firstChunkTimeoutMs: 14_000,
-    attemptTimeoutMs: 22_000,
+    firstChunkTimeoutMs: 9_500,
+    attemptTimeoutMs: 16_000,
     totalBudgetMs: 42_000,
   });
 

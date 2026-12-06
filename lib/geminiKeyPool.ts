@@ -6,7 +6,7 @@ export const COOLDOWN_PER_MINUTE_MS = 10 * 1000; // 10 giây (tránh khóa key q
 export const COOLDOWN_OVERLOAD_MS = 8 * 1000; // 8 giây
 export const COOLDOWN_AUTH_MS = 60 * 60 * 1000; // 1 giờ
 
-export type KeyCooldownReason = 'per_day' | 'per_minute' | 'overload' | 'auth';
+export type KeyCooldownReason = 'per_day' | 'per_minute' | 'overload' | 'timeout' | 'auth';
 
 export interface CooldownKeyEntry {
   reason: KeyCooldownReason;
@@ -78,11 +78,11 @@ export function markKeyModelCooldown(
       ? COOLDOWN_AUTH_MS
       : reason === 'zero_limit'
       ? DEPRECATED_KEY_MODEL_TTL_MS
-      : reason === 'overload'
-      ? 15 * 1000
-      : 35 * 1000;
+      : reason === 'overload' || reason === 'timeout'
+      ? COOLDOWN_OVERLOAD_MS
+      : COOLDOWN_PER_MINUTE_MS;
   cooldownKeyModels.set(`${k}::${m}`, {
-    reason: reason === 'zero_limit' ? 'per_day' : reason,
+    reason: reason === 'zero_limit' ? 'per_day' : reason === 'timeout' ? 'overload' : reason,
     markedAt: now,
     expiresAt: now + ttlMs,
     statusLabel: `${model}: ${reason}`,

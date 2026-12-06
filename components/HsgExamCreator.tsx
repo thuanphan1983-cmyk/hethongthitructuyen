@@ -407,7 +407,7 @@ export function HsgExamCreator({
     const { queue, displayFileName } = initialState;
     let currentExam = initialState.currentExam;
     const completedLabels = [...initialState.completedLabels];
-    let lastModel = initialState.lastModel || 'gemini-2.5-pro (Python)';
+    let lastModel = initialState.lastModel || 'gemini-2.5-flash (Python)';
     let activeIdx = initialState.nextIndex;
 
     cancelRef.current = false;
@@ -741,7 +741,7 @@ export function HsgExamCreator({
           nextIndex: 0,
           currentExam,
           completedLabels: [],
-          lastModel: 'gemini-2.5-pro (Python)',
+          lastModel: 'gemini-2.5-flash (Python)',
         },
         savedKey,
         renderedPages
@@ -767,7 +767,7 @@ export function HsgExamCreator({
     if (avoidTopics.length === 0 && initialState.avoidTopics.length > 0) {
       avoidTopics = [...initialState.avoidTopics];
     }
-    let lastModel = initialState.lastModel || 'gemini-2.5-pro (Python)';
+    let lastModel = initialState.lastModel || 'gemini-2.5-flash (Python)';
     let activeIdx = initialState.nextIndex;
 
     cancelRef.current = false;
@@ -1019,7 +1019,7 @@ export function HsgExamCreator({
           workingExam: initialExam,
           completedLabels: [],
           avoidTopics: [],
-          lastModel: 'gemini-2.5-pro (Python)',
+          lastModel: 'gemini-2.5-flash (Python)',
         },
         savedKey
       );

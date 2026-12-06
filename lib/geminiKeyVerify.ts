@@ -20,8 +20,6 @@ const DEFAULT_VERIFY_KEY_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
-  'gemini-flash-latest',
-  'gemini-2.0-flash',
 ] as const;
 
 export interface GeminiKeyProbeOutcome {
@@ -59,7 +57,7 @@ async function probeSingleModelWithKey(
     trimmedKey
   )}`;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10_000);
+  const timeoutId = setTimeout(() => controller.abort(), 9_000);
 
   try {
     const res = await fetch(endpoint, {
@@ -198,12 +196,11 @@ export async function probeGeminiKeyHealth(apiKey: string): Promise<GeminiKeyPro
         : []),
       ...(suggestedModel && suggestedModel !== 'gemini-2.5-flash' ? [suggestedModel] : []),
       'gemini-flash-lite-latest',
-      'gemini-flash-latest',
       ...discoveredFast.filter((m) => m !== 'gemini-2.5-flash'),
     ])
   )
-    .filter((m) => m && m !== 'gemini-2.5-flash')
-    .slice(0, 4);
+    .filter((m) => m && m !== 'gemini-2.5-flash' && isAllowedGenerativeGeminiModel(m))
+    .slice(0, 3);
 
   const probeTraces = [`[gemini-2.5-flash] ${primary.displayText}`];
   let totalLatency = primary.latencyMs;

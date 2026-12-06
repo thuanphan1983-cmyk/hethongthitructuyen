@@ -39,15 +39,14 @@ import type {
 
 const HSG_CODE_EXECUTION_ATTEMPTS: readonly GeminiModelAttempt[] = [
   {
-    model: 'gemini-2.5-pro',
-    useCodeExecution: true,
-    label: 'gemini-2.5-pro (Python)',
-    allowPerMinuteRetry: true,
-  },
-  {
     model: 'gemini-2.5-flash',
     useCodeExecution: true,
     label: 'gemini-2.5-flash (Python)',
+  },
+  {
+    model: 'gemini-2.5-flash',
+    useCodeExecution: false,
+    label: 'gemini-2.5-flash (Vision)',
   },
   {
     model: 'gemini-2.5-flash-lite',
@@ -58,6 +57,11 @@ const HSG_CODE_EXECUTION_ATTEMPTS: readonly GeminiModelAttempt[] = [
     model: 'gemini-2.5-flash-lite',
     useCodeExecution: false,
     label: 'gemini-2.5-flash-lite',
+  },
+  {
+    model: 'gemini-flash-lite-latest',
+    useCodeExecution: false,
+    label: 'gemini-flash-lite-latest',
   },
 ];
 
@@ -191,10 +195,9 @@ export async function generateCodeExecutionJsonWithValve<T>(params: {
         temperature: params.temperature ?? 0.05,
         tools: [{ codeExecution: {} }],
       },
-      totalBudgetMs: params.totalBudgetMs ?? 54_000,
-      perMinuteDelayMs: 4_000,
-      perAttemptTimeoutMs: (model, remainingMs) =>
-        Math.min(remainingMs, model === 'gemini-2.5-pro' ? 24_000 : 18_000),
+      totalBudgetMs: params.totalBudgetMs ?? 45_000,
+      perMinuteDelayMs: 0,
+      perAttemptTimeoutMs: (_model, remainingMs) => Math.min(remainingMs, 16_000),
       transformResponse: (response, model, candidate) => {
         const { cleanText, usedPythonTool } = extractCleanTextFromResponse(response);
         if (!cleanText.trim()) {
@@ -366,7 +369,7 @@ ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
     responseSchema: EXAM_LITERAL_EXTRACTION_SCHEMA,
     modelChain: GEMINI_FREE_MODEL_CHAIN,
     temperature: 0.05,
-    firstChunkTimeoutMs: 18_000,
+    firstChunkTimeoutMs: 10_000,
     totalBudgetMs: 42_000,
   });
 
@@ -632,7 +635,7 @@ Trả về JSON hợp lệ theo mẫu:
     systemInstruction,
     modelChain: GEMINI_FREE_MODEL_CHAIN,
     temperature: 0.2,
-    firstChunkTimeoutMs: 14_000,
+    firstChunkTimeoutMs: 9_500,
     totalBudgetMs: 28_000,
   });
 
@@ -834,8 +837,8 @@ ${jsonTemplate}`;
       systemInstruction,
       modelChain: GEMINI_DEEP_REASONING_CHAIN,
       temperature: 0.25,
-      firstChunkTimeoutMs: 22_000,
-      totalBudgetMs: 54_000,
+      firstChunkTimeoutMs: 10_000,
+      totalBudgetMs: 45_000,
     });
     rawQ = deepResult.data;
     modelUsed = deepResult.modelUsed;
@@ -1074,8 +1077,8 @@ ${jsonTemplate}`;
       systemInstruction,
       modelChain: GEMINI_DEEP_REASONING_CHAIN,
       temperature: 0.2,
-      firstChunkTimeoutMs: 22_000,
-      totalBudgetMs: 54_000,
+      firstChunkTimeoutMs: 10_000,
+      totalBudgetMs: 45_000,
     });
     rawSolved = deepResult.data;
     modelUsed = deepResult.modelUsed;
