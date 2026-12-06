@@ -23,6 +23,7 @@ import {
   Wand2,
   KeyRound,
   TableProperties,
+  Gamepad2,
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 import { Navbar } from '@/components/Navbar';
@@ -581,7 +582,7 @@ export default function HomePage() {
         {/* Teacher Workflow Modules */}
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-slate-900">Chức năng dành cho Giáo viên</h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <Link
               href="/admin/classes"
               className="group rounded-xl border border-slate-200 bg-white p-5 shadow-sm hover:border-blue-300 hover:shadow-md transition-all"
@@ -686,19 +687,42 @@ export default function HomePage() {
                 Xem đối chiếu ảnh viết tay với nhận xét AI, sửa điểm tay và xuất file Excel (.xlsx).
               </p>
             </Link>
+
+            <Link
+              href="/admin/games"
+              className="group rounded-xl border border-orange-200 bg-white p-5 shadow-sm hover:border-orange-400 hover:shadow-md transition-all"
+            >
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-orange-50 text-orange-600 mb-3">
+                <Gamepad2 className="h-5 w-5" />
+              </div>
+              <h3 className="font-semibold text-slate-900 group-hover:text-orange-700">
+                8. Trò chơi &amp; Hoạt động
+              </h3>
+              <p className="mt-1.5 text-xs text-slate-600 leading-relaxed">
+                Rung chuông vàng, Đường lên đỉnh, Lật hộp quà từ SGK KNTT 2018; trình chiếu &amp; giao về nhà.
+              </p>
+            </Link>
           </div>
         </section>
 
         {/* Active Exam Rooms for Students */}
         <section className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-bold text-slate-900">Phòng thi dành cho Học sinh</h2>
-            <Link
-              href="/admin/exams/assign"
-              className="text-xs font-semibold text-blue-600 hover:underline"
-            >
-              Cấu hình giao đề &rarr;
-            </Link>
+            <div className="flex items-center gap-4">
+              <Link
+                href="/play"
+                className="text-xs font-semibold text-orange-600 hover:underline"
+              >
+                Cổng trò chơi về nhà (/play) &rarr;
+              </Link>
+              <Link
+                href="/admin/exams/assign"
+                className="text-xs font-semibold text-blue-600 hover:underline"
+              >
+                Cấu hình giao đề &rarr;
+              </Link>
+            </div>
           </div>
 
           {loading ? (

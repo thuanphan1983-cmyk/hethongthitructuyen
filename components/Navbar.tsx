@@ -17,6 +17,7 @@ import {
   KeyRound,
   LogOut,
   UserCog,
+  Gamepad2,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 
@@ -25,6 +26,7 @@ const BASE_NAV_ITEMS = [
   { href: '/admin/classes', label: 'Lớp & Học sinh', icon: Users, exact: false },
   { href: '/admin/lesson-plans', label: 'Soạn Giáo án & Năng lực số', icon: BookOpenCheck, exact: false },
   { href: '/admin/matrix', label: 'Tạo Ma trận & Đặc tả', icon: TableProperties, exact: false },
+  { href: '/admin/games', label: 'Trò chơi & Hoạt động', icon: Gamepad2, exact: false },
   { href: '/admin/exams/create', label: 'Tạo đề AI', icon: FilePlus2, exact: false },
   { href: '/admin/convert-to-word', label: 'Chuyển PDF / Ảnh sang Word', icon: FileType2, exact: false },
   { href: '/admin/exams', label: 'Kho đề thi', icon: FolderKanban, exact: true },

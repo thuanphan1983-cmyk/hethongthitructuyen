@@ -24,6 +24,13 @@ import {
   type LessonPlan5512Document,
 } from './lessonPlan5512';
 import {
+  generateGameShareCode,
+  normalizeInteractiveGamePackage,
+  type InteractiveGameAttempt,
+  type InteractiveGameAttemptAnswer,
+  type InteractiveGamePackage,
+} from './interactiveGames';
+import {
   MAX_TEACHER_GEMINI_KEYS,
   maskGeminiApiKey,
   normalizeGeminiApiKeysList,
@@ -406,6 +413,48 @@ export async function ensureTeacherIsolationSchemaNeon(
       `);
       await sql.query(
         `CREATE INDEX IF NOT EXISTS idx_lesson_plans_teacher ON lesson_plans(teacher_id, updated_at DESC)`
+      );
+      await sql.query(`
+        CREATE TABLE IF NOT EXISTS interactive_games (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          share_code text NOT NULL UNIQUE,
+          teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}',
+          title text NOT NULL,
+          subject text NOT NULL DEFAULT 'Toán học',
+          grade integer NOT NULL DEFAULT 12,
+          mode text NOT NULL DEFAULT 'golden_bell',
+          homework_enabled boolean NOT NULL DEFAULT true,
+          game_data jsonb NOT NULL,
+          created_at timestamp with time zone DEFAULT now(),
+          updated_at timestamp with time zone DEFAULT now()
+        )
+      `);
+      await sql.query(
+        `CREATE INDEX IF NOT EXISTS idx_interactive_games_teacher ON interactive_games(teacher_id, updated_at DESC)`
+      );
+      await sql.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_interactive_games_share_code_upper ON interactive_games(UPPER(BTRIM(share_code)))`
+      );
+      await sql.query(`
+        CREATE TABLE IF NOT EXISTS interactive_game_attempts (
+          id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+          game_id uuid NOT NULL REFERENCES interactive_games(id) ON DELETE CASCADE,
+          share_code text NOT NULL,
+          teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}',
+          student_name text NOT NULL,
+          class_name text NOT NULL DEFAULT '',
+          mode_played text NOT NULL DEFAULT 'golden_bell',
+          score integer NOT NULL DEFAULT 0,
+          max_score integer NOT NULL DEFAULT 0,
+          correct_count integer NOT NULL DEFAULT 0,
+          total_questions integer NOT NULL DEFAULT 0,
+          duration_seconds integer NOT NULL DEFAULT 0,
+          answers jsonb NOT NULL DEFAULT '{}'::jsonb,
+          submitted_at timestamp with time zone DEFAULT now()
+        )
+      `);
+      await sql.query(
+        `CREATE INDEX IF NOT EXISTS idx_interactive_game_attempts_game ON interactive_game_attempts(game_id, submitted_at DESC)`
       );
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_exam_assignments_teacher ON exam_assignments(teacher_id)`);
       await sql.query(`CREATE INDEX IF NOT EXISTS idx_submissions_teacher ON submissions(teacher_id)`);
@@ -3417,4 +3466,284 @@ export async function deleteLessonPlanNeon(
     `DELETE FROM lesson_plans WHERE id = $1::uuid AND teacher_id = $2`,
     [planId, teacherId]
   );
+}
+
+function mapInteractiveGameRow(row: Record<string, unknown>): InteractiveGamePackage {
+  let payload: Partial<InteractiveGamePackage> = {};
+  if (row.game_data && typeof row.game_data === 'object') {
+    payload = row.game_data as Partial<InteractiveGamePackage>;
+  } else if (typeof row.game_data === 'string') {
+    try {
+      payload = JSON.parse(row.game_data) as Partial<InteractiveGamePackage>;
+    } catch {
+      payload = {};
+    }
+  }
+  return normalizeInteractiveGamePackage({
+    ...payload,
+    id: String(row.id || payload.id || ''),
+    share_code: typeof row.share_code === 'string' && row.share_code.trim() ? row.share_code : payload.share_code,
+    teacher_id: typeof row.teacher_id === 'string' ? row.teacher_id : payload.teacher_id,
+    title: typeof row.title === 'string' && row.title.trim() ? row.title : payload.title,
+    subject:
+      typeof row.subject === 'string' && row.subject.trim()
+        ? (row.subject as InteractiveGamePackage['subject'])
+        : payload.subject,
+    grade: typeof row.grade === 'number' ? row.grade : payload.grade,
+    mode:
+      typeof row.mode === 'string' && row.mode.trim()
+        ? (row.mode as InteractiveGamePackage['mode'])
+        : payload.mode,
+    homework_enabled:
+      typeof row.homework_enabled === 'boolean' ? row.homework_enabled : payload.homework_enabled,
+    created_at: row.created_at ? String(row.created_at) : payload.created_at,
+    updated_at: row.updated_at ? String(row.updated_at) : payload.updated_at,
+    ...(row.attempt_count !== undefined ? { attempt_count: Number(row.attempt_count) || 0 } : {}),
+    ...(row.avg_score !== undefined && row.avg_score !== null
+      ? { avg_score: Math.round(Number(row.avg_score) * 10) / 10 }
+      : {}),
+  });
+}
+
+function mapInteractiveGameAttemptRow(row: Record<string, unknown>): InteractiveGameAttempt {
+  let answers: Record<string, InteractiveGameAttemptAnswer> = {};
+  if (row.answers && typeof row.answers === 'object') {
+    answers = row.answers as Record<string, InteractiveGameAttemptAnswer>;
+  } else if (typeof row.answers === 'string') {
+    try {
+      answers = JSON.parse(row.answers) as Record<string, InteractiveGameAttemptAnswer>;
+    } catch {
+      answers = {};
+    }
+  }
+  return {
+    id: String(row.id || ''),
+    game_id: String(row.game_id || ''),
+    share_code: String(row.share_code || ''),
+    teacher_id: typeof row.teacher_id === 'string' ? row.teacher_id : undefined,
+    student_name: String(row.student_name || 'Học sinh'),
+    class_name: String(row.class_name || ''),
+    mode_played: (row.mode_played as InteractiveGameAttempt['mode_played']) || 'golden_bell',
+    score: Number(row.score) || 0,
+    max_score: Number(row.max_score) || 0,
+    correct_count: Number(row.correct_count) || 0,
+    total_questions: Number(row.total_questions) || 0,
+    duration_seconds: Number(row.duration_seconds) || 0,
+    answers,
+    submitted_at: row.submitted_at ? String(row.submitted_at) : new Date().toISOString(),
+  };
+}
+
+export async function listInteractiveGamesNeon(
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<InteractiveGamePackage[]> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `
+    SELECT g.id, g.share_code, g.teacher_id, g.title, g.subject, g.grade, g.mode,
+           g.homework_enabled, g.game_data, g.created_at, g.updated_at,
+           COUNT(a.id)::integer AS attempt_count,
+           AVG(a.score) AS avg_score
+    FROM interactive_games g
+    LEFT JOIN interactive_game_attempts a ON a.game_id = g.id
+    WHERE g.teacher_id = $1
+    GROUP BY g.id
+    ORDER BY g.updated_at DESC
+    `,
+    [teacherId]
+  );
+  return (rows as Record<string, unknown>[]).map(mapInteractiveGameRow);
+}
+
+export async function getInteractiveGameByIdNeon(
+  idOrCode: string,
+  teacherId?: string
+): Promise<InteractiveGamePackage | null> {
+  const clean = (idOrCode || '').trim();
+  if (!clean) return null;
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+
+  const isUuid = UUID_RE.test(clean);
+  let rows: Record<string, unknown>[];
+  if (teacherId) {
+    rows = (await sql.query(
+      isUuid
+        ? `SELECT id, share_code, teacher_id, title, subject, grade, mode, homework_enabled, game_data, created_at, updated_at
+           FROM interactive_games WHERE id = $1::uuid AND teacher_id = $2 LIMIT 1`
+        : `SELECT id, share_code, teacher_id, title, subject, grade, mode, homework_enabled, game_data, created_at, updated_at
+           FROM interactive_games WHERE UPPER(BTRIM(share_code)) = UPPER($1) AND teacher_id = $2 LIMIT 1`,
+      [clean, teacherId]
+    )) as Record<string, unknown>[];
+  } else {
+    rows = (await sql.query(
+      isUuid
+        ? `SELECT id, share_code, teacher_id, title, subject, grade, mode, homework_enabled, game_data, created_at, updated_at
+           FROM interactive_games WHERE id = $1::uuid LIMIT 1`
+        : `SELECT id, share_code, teacher_id, title, subject, grade, mode, homework_enabled, game_data, created_at, updated_at
+           FROM interactive_games WHERE UPPER(BTRIM(share_code)) = UPPER($1) LIMIT 1`,
+      [clean]
+    )) as Record<string, unknown>[];
+  }
+
+  if (!rows[0]) return null;
+  return mapInteractiveGameRow(rows[0]);
+}
+
+export async function saveInteractiveGameNeon(
+  game: InteractiveGamePackage,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<InteractiveGamePackage> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const normalized = normalizeInteractiveGamePackage({ ...game, teacher_id: teacherId });
+  const jsonStr = JSON.stringify(normalized);
+
+  if (normalized.id && UUID_RE.test(normalized.id)) {
+    const updated = await sql.query(
+      `
+      UPDATE interactive_games
+      SET title = $1,
+          subject = $2,
+          grade = $3,
+          mode = $4,
+          homework_enabled = $5,
+          game_data = $6::jsonb,
+          updated_at = NOW()
+      WHERE id = $7::uuid AND teacher_id = $8
+      RETURNING id, share_code, teacher_id, title, subject, grade, mode, homework_enabled, game_data, created_at, updated_at
+      `,
+      [
+        normalized.title,
+        normalized.subject,
+        normalized.grade,
+        normalized.mode,
+        normalized.homework_enabled,
+        jsonStr,
+        normalized.id,
+        teacherId,
+      ]
+    );
+    if (updated[0]) {
+      return mapInteractiveGameRow(updated[0] as Record<string, unknown>);
+    }
+  }
+
+  let candidateCode = normalized.share_code || generateGameShareCode(normalized.subject);
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const dup = await sql.query(
+      `SELECT 1 FROM interactive_games WHERE UPPER(BTRIM(share_code)) = UPPER($1) LIMIT 1`,
+      [candidateCode]
+    );
+    if (dup.length === 0) break;
+    candidateCode = generateGameShareCode(normalized.subject);
+  }
+
+  const finalPayload = { ...normalized, share_code: candidateCode };
+  const inserted = await sql.query(
+    `
+    INSERT INTO interactive_games (
+      share_code, teacher_id, title, subject, grade, mode, homework_enabled, game_data, created_at, updated_at
+    )
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NOW(), NOW())
+    RETURNING id, share_code, teacher_id, title, subject, grade, mode, homework_enabled, game_data, created_at, updated_at
+    `,
+    [
+      candidateCode,
+      teacherId,
+      finalPayload.title,
+      finalPayload.subject,
+      finalPayload.grade,
+      finalPayload.mode,
+      finalPayload.homework_enabled,
+      JSON.stringify(finalPayload),
+    ]
+  );
+  if (!inserted[0]) {
+    throw new Error('Không thể lưu trò chơi vào cơ sở dữ liệu.');
+  }
+  return mapInteractiveGameRow(inserted[0] as Record<string, unknown>);
+}
+
+export async function deleteInteractiveGameNeon(
+  gameId: string,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<void> {
+  if (!UUID_RE.test(gameId)) return;
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(
+    `DELETE FROM interactive_games WHERE id = $1::uuid AND teacher_id = $2`,
+    [gameId, teacherId]
+  );
+}
+
+export async function submitInteractiveGameAttemptNeon(params: {
+  gameId: string;
+  shareCode: string;
+  teacherId: string;
+  studentName: string;
+  className: string;
+  modePlayed: InteractiveGamePackage['mode'];
+  score: number;
+  maxScore: number;
+  correctCount: number;
+  totalQuestions: number;
+  durationSeconds: number;
+  answers: Record<string, InteractiveGameAttemptAnswer>;
+}): Promise<InteractiveGameAttempt> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const inserted = await sql.query(
+    `
+    INSERT INTO interactive_game_attempts (
+      game_id, share_code, teacher_id, student_name, class_name, mode_played,
+      score, max_score, correct_count, total_questions, duration_seconds, answers, submitted_at
+    )
+    VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, NOW())
+    RETURNING id, game_id, share_code, teacher_id, student_name, class_name, mode_played,
+              score, max_score, correct_count, total_questions, duration_seconds, answers, submitted_at
+    `,
+    [
+      params.gameId,
+      params.shareCode,
+      params.teacherId,
+      params.studentName.trim() || 'Học sinh',
+      params.className.trim(),
+      params.modePlayed,
+      params.score,
+      params.maxScore,
+      params.correctCount,
+      params.totalQuestions,
+      Math.max(0, Math.round(params.durationSeconds || 0)),
+      JSON.stringify(params.answers || {}),
+    ]
+  );
+  if (!inserted[0]) {
+    throw new Error('Không thể ghi nhận kết quả trò chơi.');
+  }
+  return mapInteractiveGameAttemptRow(inserted[0] as Record<string, unknown>);
+}
+
+export async function listInteractiveGameAttemptsNeon(
+  gameId: string,
+  teacherId: string = ROOT_TEACHER_ID
+): Promise<InteractiveGameAttempt[]> {
+  if (!UUID_RE.test(gameId)) return [];
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = await sql.query(
+    `
+    SELECT a.id, a.game_id, a.share_code, a.teacher_id, a.student_name, a.class_name,
+           a.mode_played, a.score, a.max_score, a.correct_count, a.total_questions,
+           a.duration_seconds, a.answers, a.submitted_at
+    FROM interactive_game_attempts a
+    JOIN interactive_games g ON g.id = a.game_id
+    WHERE a.game_id = $1::uuid AND g.teacher_id = $2
+    ORDER BY a.submitted_at DESC
+    `,
+    [gameId, teacherId]
+  );
+  return (rows as Record<string, unknown>[]).map(mapInteractiveGameAttemptRow);
 }
