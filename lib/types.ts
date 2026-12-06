@@ -300,6 +300,7 @@ export interface ParsedExamData {
     essay?: string;
   };
   parse_mode?: ExamParseMode;
+  pure_convert?: boolean;
   model_used?: string;
   skipped_deep_solve?: boolean;
 }

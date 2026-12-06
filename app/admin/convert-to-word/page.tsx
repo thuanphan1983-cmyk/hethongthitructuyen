@@ -44,7 +44,6 @@ import {
 } from '@/lib/subjects';
 import type {
   DocumentSourceHint,
-  ExamParseMode,
   ParsedExamData,
 } from '@/lib/types';
 
@@ -55,21 +54,21 @@ const SOURCE_TYPE_OPTIONS: Array<{
   icon: 'auto' | 'printed' | 'handwritten';
 }> = [
   {
-    value: 'auto',
-    title: 'Tự động nhận diện (Khuyên dùng)',
-    desc: 'Giữ nguyên chữ & ảnh gốc với trang PDF/ảnh in; riêng hình vẽ tay tự dựng lại chuẩn SGK.',
-    icon: 'auto',
+    value: 'printed',
+    title: 'PDF / Ảnh in gốc (Khuyên dùng)',
+    desc: 'Giữ nguyên 100% nội dung gốc và cắt chuẩn xác từng hình ảnh, đồ thị, BBT trực tiếp từ file PDF/ảnh.',
+    icon: 'printed',
   },
   {
-    value: 'printed',
-    title: 'PDF / Ảnh in, soạn sẵn',
-    desc: 'Bảo toàn 100% nội dung văn bản, cấu trúc và hình ảnh gốc trong file khi xuất .docx.',
-    icon: 'printed',
+    value: 'auto',
+    title: 'Tự động phân biệt in & viết tay',
+    desc: 'Giữ nguyên chữ & ảnh với trang PDF/ảnh in; riêng hình phác tay tự dựng lại chuẩn SGK.',
+    icon: 'auto',
   },
   {
     value: 'handwritten',
     title: 'Ảnh / File viết tay',
-    desc: 'Đọc chữ + công thức viết tay chuẩn OMML/LaTeX và vẽ lại toàn bộ hình thành hình chuẩn SGK.',
+    desc: 'Đọc chữ + công thức viết tay chuẩn OMML/LaTeX và vẽ lại hình minh họa thành hình chuẩn SGK.',
     icon: 'handwritten',
   },
 ];
@@ -78,9 +77,7 @@ export default function ConvertToWordPage() {
   const { db, teacherSession, hasEffectiveGeminiKey, openGeminiKeyModal } = useSupabase();
 
   const [selectedSubject, setSelectedSubject] = useState<ExamSubject>('Toán học');
-  const [sourceHint, setSourceHint] = useState<DocumentSourceHint>('auto');
-  const [preserveFileOnly, setPreserveFileOnly] = useState<boolean>(true);
-  const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
+  const [sourceHint, setSourceHint] = useState<DocumentSourceHint>('printed');
   const [queuedFiles, setQueuedFiles] = useState<QueuedExamFile[]>([]);
 
   const [converting, setConverting] = useState(false);
@@ -182,9 +179,10 @@ export default function ConvertToWordPage() {
       const result = await runQueuedExamFilesParse({
         queuedFiles,
         subject: selectedSubject,
-        parseMode,
+        parseMode: 'extract_with_answers',
         documentSourceHint: sourceHint,
-        skipMissingSolve: parseMode === 'extract_with_answers' && preserveFileOnly,
+        skipMissingSolve: true,
+        pureConvert: true,
         savedKey,
         availableKeyCount,
         resumeCheckpoint: activeCheckpoint,
@@ -429,42 +427,12 @@ export default function ConvertToWordPage() {
 
             <div className="space-y-1.5">
               <label className="block text-xs font-bold uppercase tracking-wide text-slate-600">
-                3. Xử lý đáp án &amp; lời giải khi chuyển sang Word
+                3. Chế độ chuyển đổi nguyên bản sang Word
               </label>
-              <select
-                value={
-                  parseMode === 'extract_and_solve'
-                    ? 'solve_all'
-                    : preserveFileOnly
-                    ? 'preserve_only'
-                    : 'fill_missing'
-                }
-                disabled={converting}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val === 'solve_all') {
-                    setParseMode('extract_and_solve');
-                    setPreserveFileOnly(false);
-                  } else if (val === 'fill_missing') {
-                    setParseMode('extract_with_answers');
-                    setPreserveFileOnly(false);
-                  } else {
-                    setParseMode('extract_with_answers');
-                    setPreserveFileOnly(true);
-                  }
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium text-slate-800 focus:border-blue-500 focus:outline-none disabled:bg-slate-50"
-              >
-                <option value="preserve_only">
-                  Giữ nguyên văn theo file gốc (khớp đáp án sẵn nếu có · Nhanh nhất)
-                </option>
-                <option value="fill_missing">
-                  Giữ nguyên văn gốc + AI tự giải bổ sung câu thiếu đáp án
-                </option>
-                <option value="solve_all">
-                  Giữ nguyên văn đề + AI giải chi tiết toàn bộ các câu
-                </option>
-              </select>
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs leading-relaxed text-emerald-900">
+                <strong className="font-bold">Không giải câu hỏi · Tập trung 100% giống bản gốc:</strong>{' '}
+                Bảo toàn nguyên văn đề bài, công thức OMML/LaTeX, bảng biểu và tự động cắt chuẩn xác toàn bộ hình ảnh từ file PDF/ảnh gốc.
+              </div>
             </div>
           </div>
 
@@ -749,23 +717,30 @@ export default function ConvertToWordPage() {
                       defaultMode="exam_only"
                       buttonLabel={
                         examGroups.length >= 2
-                          ? `Tải 1 file Word gồm ${examGroups.length} đề (nội dung gốc) (.docx)`
-                          : 'Tải Word nội dung gốc (.docx)'
+                          ? `Tải 1 file Word gồm ${examGroups.length} đề (nguyên bản) (.docx)`
+                          : 'Tải file Word (.docx)'
                       }
                       onError={(msg) => setErrorText(msg)}
                     />
-                    <ExportWordButton
-                      exam={convertedExam}
-                      db={db}
-                      size="md"
-                      defaultMode="full"
-                      buttonLabel={
-                        examGroups.length >= 2
-                          ? `Tải 1 file Word gồm ${examGroups.length} đề (+ Đáp án) (.docx)`
-                          : 'Tải Word kèm Đáp án (.docx)'
-                      }
-                      onError={(msg) => setErrorText(msg)}
-                    />
+                    {[
+                      ...convertedExam.multiple_choice,
+                      ...convertedExam.true_false,
+                      ...convertedExam.short_answer,
+                      ...convertedExam.essay,
+                    ].some((q) => q.answer_source === 'file') && (
+                      <ExportWordButton
+                        exam={convertedExam}
+                        db={db}
+                        size="md"
+                        defaultMode="full"
+                        buttonLabel={
+                          examGroups.length >= 2
+                            ? `Tải Word ${examGroups.length} đề (+ Đáp án có sẵn) (.docx)`
+                            : 'Tải Word (+ Đáp án có sẵn) (.docx)'
+                        }
+                        onError={(msg) => setErrorText(msg)}
+                      />
+                    )}
                   </div>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3.5 py-2 text-xs font-semibold text-blue-700 shrink-0">

@@ -431,7 +431,11 @@ export function refineFigureBboxOnRgba(
     if (normBarriers.length === 0 && bigGraphics.length > 0) {
       const outsideBig =
         c.maxY <= bigMinY - proseRowClearGapPx || c.minY >= bigMaxY + proseRowClearGapPx;
-      return outsideBig && bw <= maxProseWordW;
+      // Nếu thành phần nằm trọn trong hộp lõi do PDF operator/AI khoanh (touchesCore), tránh gọt nhầm nhãn trục/chỉ số đồ thị
+      const farOutsideInk =
+        c.maxY <= coreInkMinY - proseRowClearGapPx * 1.6 ||
+        c.minY >= coreInkMaxY + proseRowClearGapPx * 1.6;
+      return outsideBig && farOutsideInk && bw <= maxProseWordW;
     }
     return false;
   });
@@ -448,21 +452,21 @@ export function refineFigureBboxOnRgba(
   }
   const outerProseCompIds = new Set<number>();
   for (const row of proseRowBuckets) {
-    if (row.length < 3) continue;
+    if (row.length < 4) continue;
     const spanW = Math.max(...row.map((c) => c.maxX)) - Math.min(...row.map((c) => c.minX));
     const strictlyOutsideBig =
       bigGraphics.length > 0 &&
       (Math.max(...row.map((c) => c.maxY)) <= bigMinY - proseRowClearGapPx ||
         Math.min(...row.map((c) => c.minY)) >= bigMaxY + proseRowClearGapPx);
+    // Phân biệt dòng văn bản đề/đáp án thật (>= 6 ký tự rời trải rộng >= 36% chiều rộng) với hàng nhãn số trên trục Ox (-2, -1, 0, 1, 2)
     const minReqSpan =
       normBarriers.length > 0
-        ? scanW * 0.22
+        ? scanW * 0.24
         : strictlyOutsideBig
-        ? row.length >= 4
-          ? scanW * 0.14
-          : scanW * 0.22
-        : scanW * 0.18;
-    if ((row.length >= 4 || (normBarriers.length === 0 && strictlyOutsideBig)) && spanW >= minReqSpan) {
+        ? scanW * 0.36
+        : scanW * 0.28;
+    const minGlyphCount = normBarriers.length === 0 && strictlyOutsideBig ? 6 : 4;
+    if (row.length >= minGlyphCount && spanW >= minReqSpan) {
       for (const c of row) outerProseCompIds.add(c.id);
     }
   }

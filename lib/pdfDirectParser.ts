@@ -64,6 +64,7 @@ export interface ClassifyPdfPageInput {
   documentSourceHint: DocumentSourceHint;
   subject: ExamSubject;
   skipMissingSolve?: boolean;
+  pureConvert?: boolean;
   hasTrailingAnswerKey?: boolean;
   fallbackTitle?: string;
 }
@@ -470,6 +471,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
   operatorMeta?: PdfOperatorSummary;
   subject: ExamSubject;
   fallbackTitle?: string;
+  pureConvert?: boolean;
 }): ParsedExamData | null {
   const rawTextLines = params.textLines || [];
   if (rawTextLines.length === 0) return null;
@@ -738,6 +740,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
     const colMaxX = twoColSplitX !== null && blk.col === 0 ? twoColSplitX + 8 : 1000;
 
     let matchedFigBox: PdfNormBox | undefined;
+    const matchedFigIndices: number[] = [];
     for (let fIdx = 0; fIdx < candidateFigs.length; fIdx += 1) {
       if (assignedFigureBoxes.has(fIdx)) continue;
       const box = candidateFigs[fIdx];
@@ -749,12 +752,41 @@ export function tryParseDigitalPdfPageDirectly(params: {
         boxCx >= colMinX &&
         boxCx <= colMaxX
       ) {
-        if (matchedFigBox) {
-          // Nhiều hơn 1 hình rời trong 1 câu -> nhường Vision AI xác định chắc chắn
-          return null;
-        }
-        matchedFigBox = box;
-        assignedFigureBoxes.add(fIdx);
+        matchedFigIndices.push(fIdx);
+      }
+    }
+
+    if (matchedFigIndices.length === 1) {
+      const fIdx = matchedFigIndices[0];
+      matchedFigBox = candidateFigs[fIdx];
+      assignedFigureBoxes.add(fIdx);
+    } else if (matchedFigIndices.length >= 2) {
+      // Nếu 2 mảnh đồ họa/chú giải nằm cạnh nhau trong cùng hành lang câu mà KHÔNG có dòng chữ đề ngăn cách ở giữa -> gộp thành 1 khung cắt chuẩn
+      const matchedBoxes = matchedFigIndices.map((idx) => candidateFigs[idx]);
+      const minY = Math.min(...matchedBoxes.map((b) => b[0]));
+      const minX = Math.min(...matchedBoxes.map((b) => b[1]));
+      const maxY = Math.max(...matchedBoxes.map((b) => b[2]));
+      const maxX = Math.max(...matchedBoxes.map((b) => b[3]));
+      const hasVerticalProseSplit = filteredLines.some((ln) => {
+        const lCy = (ln.bbox[0] + ln.bbox[2]) / 2;
+        const lCx = (ln.bbox[1] + ln.bbox[3]) / 2;
+        const t = cleanLineStr(ln.text);
+        if (t.length < 18) return false;
+        return (
+          lCy > minY + 12 &&
+          lCy < maxY - 12 &&
+          lCx >= colMinX &&
+          lCx <= colMaxX &&
+          matchedBoxes.some((b) => lCy > b[2] + 4) &&
+          matchedBoxes.some((b) => lCy < b[0] - 4)
+        );
+      });
+      if (!hasVerticalProseSplit && maxY - minY <= 360) {
+        matchedFigBox = [minY, minX, maxY, maxX];
+        matchedFigIndices.forEach((idx) => assignedFigureBoxes.add(idx));
+      } else {
+        // Có chữ xen giữa nhiều hình -> nhường Vision AI ánh xạ chính xác từng hình
+        return null;
       }
     }
 
@@ -871,9 +903,12 @@ export function tryParseDigitalPdfPageDirectly(params: {
 
   return {
     title: params.fallbackTitle || 'Tài liệu chuyển đổi trực tiếp từ PDF',
-    description: `Trích xuất trực tiếp từ lớp văn bản & hình PDF (Trang ${params.pageNumber})`,
+    description: params.pureConvert
+      ? ''
+      : `Trích xuất trực tiếp từ lớp văn bản & hình PDF (Trang ${params.pageNumber})`,
     subject: params.subject,
     parse_mode: 'extract_with_answers',
+    ...(params.pureConvert ? { pure_convert: true } : {}),
     ...(Object.keys(partHeadings).length > 0 ? { part_headings: partHeadings } : {}),
     multiple_choice: mc,
     true_false: tf,
@@ -970,7 +1005,9 @@ export function classifyPdfPageExtractionStrategy(
     }
 
     const canUseDirectLocalQuestions =
-      input.skipMissingSolve !== false || Boolean(input.hasTrailingAnswerKey);
+      Boolean(input.pureConvert) ||
+      input.skipMissingSolve !== false ||
+      Boolean(input.hasTrailingAnswerKey);
     if (isCleanDigitalText && canUseDirectLocalQuestions) {
       const directExam = tryParseDigitalPdfPageDirectly({
         pageNumber: input.pageNumber,
@@ -980,6 +1017,7 @@ export function classifyPdfPageExtractionStrategy(
         operatorMeta: ops,
         subject: input.subject,
         fallbackTitle: input.fallbackTitle,
+        pureConvert: input.pureConvert,
       });
       if (directExam) {
         return {

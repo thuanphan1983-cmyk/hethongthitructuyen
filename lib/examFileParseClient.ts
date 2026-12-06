@@ -650,6 +650,7 @@ export function mergeParsedExamChunks(
     description: first.description || '',
     subject: first.subject || fallbackSubject,
     parse_mode: first.parse_mode,
+    ...(chunks.some((c) => Boolean(c.pure_convert)) ? { pure_convert: true } : {}),
     ...(Object.keys(mergedPartHeadings).length > 0
       ? { part_headings: mergedPartHeadings }
       : {}),
@@ -816,6 +817,7 @@ export async function runQueuedExamFilesParse(params: {
   solveScope?: ExamSolveScope;
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
+  pureConvert?: boolean;
   savedKey?: string;
   availableKeyCount?: number;
   resumeCheckpoint?: ExamParseResumeCheckpoint | null;
@@ -844,6 +846,7 @@ export async function runQueuedExamFilesParse(params: {
     solveScope = 'essay_and_vdc',
     documentSourceHint = 'auto',
     skipMissingSolve = false,
+    pureConvert = false,
     savedKey = '',
     availableKeyCount = 1,
     resumeCheckpoint = null,
@@ -1104,8 +1107,11 @@ export async function runQueuedExamFilesParse(params: {
         formData.append('solveScope', solveScope);
         formData.append('subject', subject);
         formData.append('documentSourceHint', documentSourceHint);
-        if (skipMissingSolve) {
+        if (skipMissingSolve || pureConvert) {
           formData.append('skipMissingSolve', 'true');
+        }
+        if (pureConvert) {
+          formData.append('pureConvert', 'true');
         }
         if (opts.textOnlyMode) {
           formData.append('textOnlyMode', 'true');
@@ -1505,7 +1511,8 @@ export async function runQueuedExamFilesParse(params: {
           parseMode,
           documentSourceHint,
           subject: resolvedSubjectForPdf,
-          skipMissingSolve,
+          skipMissingSolve: Boolean(pureConvert || skipMissingSolve),
+          pureConvert,
           hasTrailingAnswerKey: Boolean(trailingAnswerKeyHint),
           fallbackTitle: summaryTitleName,
         });

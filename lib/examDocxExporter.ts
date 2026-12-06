@@ -1513,7 +1513,9 @@ function buildSingleExamDocxChildren(
   }
 
   const isExtractedFromFile =
-    exam.parse_mode === 'extract_with_answers' || exam.parse_mode === 'extract_and_solve';
+    exam.parse_mode === 'extract_with_answers' ||
+    exam.parse_mode === 'extract_and_solve' ||
+    Boolean(exam.pure_convert);
   const showScoreScale = !isExtractedFromFile || totalPoints === 10;
 
   docChildren.push(
@@ -1750,8 +1752,13 @@ function buildSingleExamDocxChildren(
           );
         }
         for (const { q, num } of grp.items) {
+          const alreadyHasPointTag = /\(\s*[\d.,]+\s*điểm\s*\)/i.test(q.prompt || '');
+          const hideDefaultPureConvertPoint =
+            Boolean(exam.pure_convert) && q.points === 1 && !q.rubric?.length;
           const promptWithPoints = `${stripLeadingQuestionLabel(q.prompt || '')}${
-            q.points ? ` *(${q.points} điểm)*` : ''
+            q.points && !alreadyHasPointTag && !hideDefaultPureConvertPoint
+              ? ` *(${q.points} điểm)*`
+              : ''
           }`;
           docChildren.push(
             ...buildQuestionContentElements(

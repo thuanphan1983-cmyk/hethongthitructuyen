@@ -2500,6 +2500,205 @@ export const EXAM_SELECTIVE_SOLVE_SCHEMA: Schema = {
 };
 
 /**
+ * Schema JSON chuyên biệt cho Chế độ Chuyển đổi nguyên bản PDF/Ảnh -> Word (KHÔNG giải câu hỏi):
+ * dồn toàn bộ năng lực vào bảo toàn 100% văn bản, công thức LaTeX, bảng biểu và tọa độ figure_bbox chuẩn xác.
+ */
+export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: [
+    'title',
+    'description',
+    'multiple_choice',
+    'true_false',
+    'short_answer',
+    'essay',
+  ],
+  properties: {
+    title: {
+      type: Type.STRING,
+      description: 'Tiêu đề tài liệu / đề thi trích xuất chính xác từ file gốc.',
+    },
+    description: {
+      type: Type.STRING,
+      description: 'Mô tả ngắn trích xuất đúng từ đầu file (môn học, lớp, thời gian làm bài nếu có).',
+    },
+    subject: {
+      type: Type.STRING,
+      description:
+        'Môn học chuẩn GDPT 2018 (VD: Toán học, Vật lý, Hóa học, Sinh học, Tin học, Ngữ văn, Tiếng Anh, Lịch sử, Địa lý, GDKT & PL).',
+    },
+    multiple_choice: {
+      type: Type.ARRAY,
+      description: 'Phần I: Danh sách câu hỏi trắc nghiệm nhiều lựa chọn A, B, C, D.',
+      items: {
+        type: Type.OBJECT,
+        required: ['question_number', 'points', 'prompt', 'options'],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'figure_handwritten',
+          'exam_label',
+          'exam_title',
+          'options',
+          'correct_answer',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: {
+            type: Type.STRING,
+            description:
+              'Trích xuất nguyên văn 100% nội dung câu hỏi từ file gốc (không thêm tiền tố Câu X:), giữ nguyên công thức LaTeX $...$ / $$...$$ và bảng biểu.',
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          options: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['label', 'text'],
+              properties: {
+                label: { type: Type.STRING, enum: ['A', 'B', 'C', 'D'] },
+                text: { type: Type.STRING },
+              },
+            },
+          },
+          correct_answer: {
+            type: Type.STRING,
+            enum: ['A', 'B', 'C', 'D', 'MISSING'],
+            description:
+              'CHỈ điền A/B/C/D nếu file gốc đã đánh dấu sẵn hoặc có sẵn đáp án trong trang; tuyệt đối KHÔNG tự giải -> để "MISSING".',
+          },
+        },
+      },
+    },
+    true_false: {
+      type: Type.ARRAY,
+      description: 'Phần II: Danh sách câu hỏi Đúng/Sai gồm các ý a, b, c, d.',
+      items: {
+        type: Type.OBJECT,
+        required: ['question_number', 'points', 'prompt', 'statements'],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'figure_handwritten',
+          'exam_label',
+          'exam_title',
+          'statements',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: {
+            type: Type.STRING,
+            description:
+              'Trích xuất nguyên văn 100% phần dẫn & nội dung trước/sau hình của câu Đúng/Sai.',
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          statements: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['label', 'text'],
+              properties: {
+                label: { type: Type.STRING, enum: ['a', 'b', 'c', 'd'] },
+                text: { type: Type.STRING },
+                is_true: { type: Type.BOOLEAN },
+              },
+            },
+          },
+        },
+      },
+    },
+    short_answer: {
+      type: Type.ARRAY,
+      description: 'Phần III: Danh sách câu hỏi Trả lời ngắn.',
+      items: {
+        type: Type.OBJECT,
+        required: ['question_number', 'points', 'prompt'],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'figure_handwritten',
+          'exam_label',
+          'exam_title',
+          'correct_answer',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: {
+            type: Type.STRING,
+            description: 'Trích xuất nguyên văn 100% câu hỏi (không thêm dòng Đáp số: ....).',
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          correct_answer: {
+            type: Type.STRING,
+            description: 'CHỈ điền nếu file gốc ghi sẵn đáp số; tuyệt đối KHÔNG tự giải -> để "".',
+          },
+        },
+      },
+    },
+    essay: {
+      type: Type.ARRAY,
+      description: 'Phần IV: Danh sách câu hỏi Tự luận / Bài tập tự luận.',
+      items: {
+        type: Type.OBJECT,
+        required: ['question_number', 'points', 'prompt'],
+        propertyOrdering: [
+          'question_number',
+          'points',
+          'prompt',
+          'shared_passage_id',
+          'shared_passage_title',
+          'shared_passage',
+          'source_image_ref',
+          'figure_page',
+          'figure_bbox',
+          'figure_handwritten',
+          'exam_label',
+          'exam_title',
+          'solution',
+        ],
+        properties: {
+          question_number: { type: Type.INTEGER },
+          points: { type: Type.NUMBER },
+          prompt: {
+            type: Type.STRING,
+            description: 'Trích xuất nguyên văn 100% toàn bộ câu hỏi & ý a), b), c) từ file gốc.',
+          },
+          ...FIGURE_SCHEMA_FIELDS,
+          solution: {
+            type: Type.STRING,
+            description: 'CHỈ trích giữ nguyên văn lời giải nếu file gốc có in sẵn; tuyệt đối KHÔNG tự giải -> để "".',
+          },
+        },
+      },
+    },
+  },
+};
+
+/**
  * Schema JSON chuẩn để Gemini sinh đề thi mới từ Mô tả / Ma trận (không chứa tọa độ cắt ảnh)
  */
 export const EXAM_GENERATION_SCHEMA: Schema = buildExamSchema(false);
@@ -3559,6 +3758,7 @@ export async function parseExamWithGemini(params: {
   solveScope?: ExamSolveScope;
   documentSourceHint?: DocumentSourceHint;
   skipMissingSolve?: boolean;
+  pureConvert?: boolean;
   preferredModel?: string;
   avoidModels?: string[];
   skipAutoDiscovery?: boolean;
@@ -3575,7 +3775,8 @@ export async function parseExamWithGemini(params: {
     params.documentSourceHint === 'printed' || params.documentSourceHint === 'handwritten'
       ? params.documentSourceHint
       : 'auto';
-  const skipMissingSolve = Boolean(params.skipMissingSolve);
+  const pureConvert = Boolean(params.pureConvert);
+  const skipMissingSolve = pureConvert || Boolean(params.skipMissingSolve);
 
   const textSnippet = params.parts
     .map((p) => (typeof p.text === 'string' ? p.text : ''))
@@ -3673,7 +3874,18 @@ export async function parseExamWithGemini(params: {
    - TUYỆT ĐỐI KHÔNG chèn thẻ <br>, <br/> vào chuỗi JSON (dùng ký tự xuống dòng thật \\n), và không để sót thẻ <img src="DOCX_IMG_..." /> bên trong "prompt".`;
 
   const persona = getSubjectExpertPersona(resolvedSubject, 'parse');
-  const systemInstruction = isLiteralFileAnswerMode
+  const systemInstruction = pureConvert
+    ? `Bạn là chuyên gia số hóa tài liệu và trích xuất đề thi ${persona}.
+CHẾ ĐỘ ĐANG CHẠY: CHUYỂN ĐỔI NGUYÊN BẢN TÀI LIỆU PDF / ẢNH SANG WORD (100% GIỐNG BẢN GỐC · TUYỆT ĐỐI KHÔNG GIẢI CÂU HỎI).
+
+Nhiệm vụ trọng tâm duy nhất:
+1. ${sharedLiteralRules}
+2. KHÔNG GIẢI BÀI TẬP — DỒN 100% TẬP TRUNG VÀO ĐỘ CHÍNH XÁC NỘI DUNG & HÌNH ẢNH GỐC:
+   - Không giải đề, không suy luận đáp án và không viết lời giải nháp dài dòng.
+   - CHỈ ghi lại đáp án hoặc lời giải nếu nó ĐÃ IN RÕ RÀNG sẵn ngay trong tài liệu gốc (VD phương án khoanh tròn/gạch chân, bảng đáp án sẵn, hoặc bài giải có sẵn); nếu chưa có đáp án -> trắc nghiệm để "MISSING", trả lời ngắn/tự luận để "".
+   - Bảo toàn nguyên vẹn cấu trúc đề, tiêu đề chính, phần mục (\`PHẦN I...\`), ngữ liệu chung (\`shared_passage\`), số thứ tự câu gốc, mọi bảng số liệu (Markdown |...| hoặc HTML <table>) và mọi công thức toán/khoa học ($...$, $$...$$).
+3. ${sharedFigureAndTableRules}`
+    : isLiteralFileAnswerMode
     ? `Bạn là ${persona}.
 CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 1 (ƯU TIÊN) — BÓC TÁCH NGUYÊN VĂN & LẤY ĐÁP ÁN CÓ SẴN TRONG FILE (KHÔNG TỰ GIẢI LẠI).
 
@@ -3722,7 +3934,9 @@ Nhiệm vụ của bạn:
     allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: params.parts,
     systemInstruction,
-    responseSchema: isLiteralFileAnswerMode
+    responseSchema: pureConvert
+      ? EXAM_PURE_CONVERT_SCHEMA
+      : isLiteralFileAnswerMode
       ? EXAM_LITERAL_EXTRACTION_SCHEMA
       : isSelectiveSolveMode
       ? EXAM_SELECTIVE_SOLVE_SCHEMA
@@ -3732,11 +3946,11 @@ Nhiệm vụ của bạn:
     firstChunkTimeoutMs: Math.min(routing.firstChunkTimeoutMs, 16_000),
     attemptTimeoutMs: routing.attemptTimeoutMs,
     totalBudgetMs: pass1BudgetMs,
-    overloadRetryDelayMs: isLiteralFileAnswerMode || isSelectiveSolveMode ? 200 : undefined,
+    overloadRetryDelayMs: pureConvert || isLiteralFileAnswerMode || isSelectiveSolveMode ? 200 : undefined,
     preferredModel: params.preferredModel,
     avoidModels: params.avoidModels,
     skipAutoDiscovery: params.skipAutoDiscovery,
-    strictChainOnly: isLiteralFileAnswerMode || isSelectiveSolveMode,
+    strictChainOnly: pureConvert || isLiteralFileAnswerMode || isSelectiveSolveMode,
     keyOffset: params.keyOffset,
     onModelFailures: params.onModelFailures,
   });
@@ -3773,7 +3987,7 @@ Nhiệm vụ của bạn:
       (Array.isArray(q.figure_bbox) && q.figure_bbox.length === 4) ||
       Boolean(typeof q.source_image_ref === 'string' && q.source_image_ref.trim());
     const coercedHandwritten =
-      documentSourceHint === 'printed'
+      documentSourceHint === 'printed' || (pureConvert && documentSourceHint !== 'handwritten')
         ? false
         : documentSourceHint === 'handwritten' && hasVisualRegion
         ? true
@@ -3794,9 +4008,9 @@ Nhiệm vụ của bạn:
           const rawAns = String(q?.correct_answer ?? '').trim().toUpperCase();
           const hasValidMcAns = ['A', 'B', 'C', 'D'].includes(rawAns);
           const isMissing =
-            isLiteralFileAnswerMode &&
+            (pureConvert || isLiteralFileAnswerMode) &&
             (rawRec.answer_source === 'missing' || !hasValidMcAns);
-          if (isMissing) {
+          if (isMissing && !pureConvert) {
             missingTasks.push({
               part: 'multiple_choice',
               index: idx,
@@ -3809,7 +4023,15 @@ Nhiệm vụ của bạn:
               : undefined;
           return {
             ...(merged as unknown as typeof q),
-            answer_source: isLiteralFileAnswerMode ? (isMissing ? undefined : 'file') : 'ai',
+            answer_source: pureConvert
+              ? hasValidMcAns
+                ? 'file'
+                : undefined
+              : isLiteralFileAnswerMode
+              ? isMissing
+                ? undefined
+                : 'file'
+              : 'ai',
             ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
             ...(Array.isArray(q.options)
               ? {
@@ -3827,10 +4049,13 @@ Nhiệm vụ của bạn:
           const rawRec = q as unknown as Record<string, unknown>;
           const merged = withMergedVerification(rawRec);
           const hasStatements = Array.isArray(q?.statements) && q.statements.length > 0;
-          const isMissing =
-            isLiteralFileAnswerMode &&
-            (rawRec.answer_source === 'missing' || !hasStatements);
-          if (isMissing) {
+          const hasExplicitTfBool =
+            hasStatements &&
+            q.statements.some((st) => typeof (st as { is_true?: unknown })?.is_true === 'boolean');
+          const isMissing = pureConvert
+            ? !hasExplicitTfBool
+            : isLiteralFileAnswerMode && (rawRec.answer_source === 'missing' || !hasStatements);
+          if (isMissing && !pureConvert) {
             missingTasks.push({
               part: 'true_false',
               index: idx,
@@ -3843,7 +4068,15 @@ Nhiệm vụ của bạn:
               : undefined;
           return {
             ...(merged as unknown as typeof q),
-            answer_source: isLiteralFileAnswerMode ? (isMissing ? undefined : 'file') : 'ai',
+            answer_source: pureConvert
+              ? hasExplicitTfBool
+                ? 'file'
+                : undefined
+              : isLiteralFileAnswerMode
+              ? isMissing
+                ? undefined
+                : 'file'
+              : 'ai',
             ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
             ...(Array.isArray(q.statements)
               ? {
@@ -3862,9 +4095,9 @@ Nhiệm vụ của bạn:
           const merged = withMergedVerification(rawRec);
           const hasSaAns = Boolean(String(q?.correct_answer ?? '').trim());
           const isMissing =
-            isLiteralFileAnswerMode &&
+            (pureConvert || isLiteralFileAnswerMode) &&
             (rawRec.answer_source === 'missing' || !hasSaAns);
-          if (isMissing) {
+          if (isMissing && !pureConvert) {
             missingTasks.push({
               part: 'short_answer',
               index: idx,
@@ -3877,7 +4110,15 @@ Nhiệm vụ của bạn:
               : undefined;
           return {
             ...(merged as unknown as typeof q),
-            answer_source: isLiteralFileAnswerMode ? (isMissing ? undefined : 'file') : 'ai',
+            answer_source: pureConvert
+              ? hasSaAns
+                ? 'file'
+                : undefined
+              : isLiteralFileAnswerMode
+              ? isMissing
+                ? undefined
+                : 'file'
+              : 'ai',
             ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
           };
         })
@@ -3890,9 +4131,9 @@ Nhiệm vụ của bạn:
             Boolean(String(q?.solution ?? '').trim()) ||
             (Array.isArray(q?.rubric) && q.rubric.length > 0);
           const isMissing =
-            isLiteralFileAnswerMode &&
+            (pureConvert || isLiteralFileAnswerMode) &&
             (rawRec.answer_source === 'missing' || !hasEssaySolutionOrRubric);
-          if (isMissing) {
+          if (isMissing && !pureConvert) {
             missingTasks.push({
               part: 'essay',
               index: idx,
@@ -3905,7 +4146,15 @@ Nhiệm vụ của bạn:
               : undefined;
           return {
             ...(merged as unknown as typeof q),
-            answer_source: isLiteralFileAnswerMode ? (isMissing ? undefined : 'file') : 'ai',
+            answer_source: pureConvert
+              ? hasEssaySolutionOrRubric
+                ? 'file'
+                : undefined
+              : isLiteralFileAnswerMode
+              ? isMissing
+                ? undefined
+                : 'file'
+              : 'ai',
             ...(fallbackRef ? { source_image_ref: fallbackRef } : {}),
           };
         })
@@ -3916,6 +4165,7 @@ Nhiệm vụ của bạn:
   let finalExam: ParsedExamData = {
     ...normalized,
     parse_mode: parseMode,
+    ...(pureConvert ? { pure_convert: true } : {}),
     model_used: modelUsed,
     skipped_deep_solve: skipMissingSolve || (isLiteralFileAnswerMode && missingTasks.length === 0),
     multiple_choice: normalized.multiple_choice.map((q) => ({
@@ -3935,8 +4185,13 @@ Nhiệm vụ của bạn:
   };
 
   // Bước 2a: Nếu đề có hình vẽ tay (figure_handwritten === true), dựng lại sang SVG chuẩn SGK trước trong ngân sách còn lại của route (< 60s Vercel)
+  // Ở chế độ chuyển đổi nguyên bản (pureConvert) với tài liệu in/mặc định: KHÔNG vẽ lại SVG để bảo toàn 100% ảnh cắt từ file gốc.
   const remainingForHandwrittenMs = routeDeadlineAt - Date.now();
-  if (documentSourceHint !== 'printed' && remainingForHandwrittenMs >= 8_000) {
+  if (
+    documentSourceHint !== 'printed' &&
+    (!pureConvert || documentSourceHint === 'handwritten') &&
+    remainingForHandwrittenMs >= 8_000
+  ) {
     finalExam = await reconstructHandwrittenFiguresInExamWithGemini({
       exam: finalExam,
       sourceParts: params.parts,

@@ -9,6 +9,7 @@ import {
   type FigureTextLineBarrier,
 } from './figureCleanup';
 import {
+  hasNonVariationQuestionTable,
   hasQuestionTable,
   mentionsStandaloneVisualFigure,
 } from './questionContent';
@@ -361,13 +362,16 @@ const PDF_OPS_DEFAULT = {
   endPath: 28,
   clip: 29,
   eoClip: 30,
+  shadingFill: 62,
   paintFormXObjectBegin: 74,
   paintFormXObjectEnd: 75,
   beginGroup: 76,
   endGroup: 77,
   paintImageMaskXObject: 83,
+  paintImageMaskXObjectGroup: 84,
   paintImageXObject: 85,
   paintInlineImageXObject: 86,
+  paintInlineImageXObjectGroup: 87,
   paintImageXObjectRepeat: 88,
   paintImageMaskXObjectRepeat: 89,
   constructPath: 91,
@@ -415,7 +419,50 @@ function intersectClipBoxes(a: PdfNormBox | null, b: PdfNormBox | null): PdfNorm
   return [ymin, xmin, ymax, xmax];
 }
 
-function mergeNearbyPdfBoxes(boxes: PdfNormBox[], gap = 28): PdfNormBox[] {
+function hasBarrierBetweenPdfBoxes(
+  a: PdfNormBox,
+  b: PdfNormBox,
+  barriers: FigureTextLineBarrier[] = []
+): boolean {
+  if (barriers.length === 0) return false;
+  const minY = Math.min(a[0], b[0]);
+  const maxY = Math.max(a[2], b[2]);
+  const minX = Math.min(a[1], b[1]);
+  const maxX = Math.max(a[3], b[3]);
+  const verticalGapTop = Math.min(a[2], b[2]);
+  const verticalGapBot = Math.max(a[0], b[0]);
+  const horizGapLeft = Math.min(a[3], b[3]);
+  const horizGapRight = Math.max(a[1], b[1]);
+
+  for (const bar of barriers) {
+    if (!bar.isProseBoundary && !bar.isStrictQuestionOrOption) continue;
+    const [by0, bx0, by1, bx1] = bar.bbox;
+    // Có dòng chữ đề/đáp án chen giữa 2 hình theo chiều dọc
+    if (verticalGapBot > verticalGapTop + 2) {
+      const bCy = (by0 + by1) / 2;
+      const xOv = Math.min(maxX, bx1) - Math.max(minX, bx0);
+      if (bCy >= verticalGapTop - 2 && bCy <= verticalGapBot + 2 && xOv >= 14) {
+        return true;
+      }
+    }
+    // Có dòng chữ đề/cột chữ chen giữa 2 hình theo chiều ngang
+    if (horizGapRight > horizGapLeft + 2) {
+      const bCx = (bx0 + bx1) / 2;
+      const yOv = Math.min(maxY, by1) - Math.max(minY, by0);
+      if (bCx >= horizGapLeft - 2 && bCx <= horizGapRight + 2 && yOv >= 8) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function mergePdfGraphicBoxes(
+  boxes: PdfNormBox[],
+  hGap = 36,
+  vGap = 22,
+  barriers: FigureTextLineBarrier[] = []
+): PdfNormBox[] {
   const list = boxes.map((b) => [...b] as PdfNormBox);
   let merged = true;
   while (merged && list.length > 1) {
@@ -424,26 +471,113 @@ function mergeNearbyPdfBoxes(boxes: PdfNormBox[], gap = 28): PdfNormBox[] {
       for (let j = i + 1; j < list.length; j += 1) {
         const a = list[i];
         const b = list[j];
-        if (
-          a[0] - gap <= b[2] &&
-          a[2] + gap >= b[0] &&
-          a[1] - gap <= b[3] &&
-          a[3] + gap >= b[1]
-        ) {
-          list[i] = [
-            Math.min(a[0], b[0]),
-            Math.min(a[1], b[1]),
-            Math.max(a[2], b[2]),
-            Math.max(a[3], b[3]),
-          ];
-          list.splice(j, 1);
-          merged = true;
-          break;
-        }
+        const closeInY = a[0] - vGap <= b[2] && a[2] + vGap >= b[0];
+        const closeInX = a[1] - hGap <= b[3] && a[3] + hGap >= b[1];
+        if (!closeInY || !closeInX) continue;
+        const candW = Math.max(a[3], b[3]) - Math.min(a[1], b[1]);
+        const candH = Math.max(a[2], b[2]) - Math.min(a[0], b[0]);
+        if (candW >= 860 || candH >= 820) continue;
+        if (hasBarrierBetweenPdfBoxes(a, b, barriers)) continue;
+        list[i] = [
+          Math.min(a[0], b[0]),
+          Math.min(a[1], b[1]),
+          Math.max(a[2], b[2]),
+          Math.max(a[3], b[3]),
+        ];
+        list.splice(j, 1);
+        merged = true;
+        break;
       }
     }
   }
   return list;
+}
+
+function mergeNearbyPdfBoxes(boxes: PdfNormBox[], gap = 28): PdfNormBox[] {
+  return mergePdfGraphicBoxes(boxes, gap, gap);
+}
+
+/**
+ * Mở rộng chính xác khung hình PDF từ các nét vector/ảnh gốc để ôm trọn cả nhãn đỉnh (S, A, B, C, O),
+ * số trên trục tọa độ (-1, 2), ±∞ và chú giải biểu đồ nằm sát quanh hình mà vẫn chặn cứng tại ranh giới văn bản đề bài.
+ */
+export function attachDiagramTextLabelsToPdfBoxes(
+  opMeta: PdfOperatorSummary,
+  textLines: FigureTextLineBarrier[]
+): PdfOperatorSummary {
+  if (!opMeta.inspected) return opMeta;
+  const baseGraphicBoxes = mergePdfGraphicBoxes(
+    [...opMeta.imageBoxes, ...opMeta.vectorBoxes],
+    44,
+    22,
+    textLines
+  );
+  if (baseGraphicBoxes.length === 0 || textLines.length === 0) {
+    return {
+      ...opMeta,
+      detectedFigureBoxes: baseGraphicBoxes,
+    };
+  }
+
+  const splitX = detectTwoColumnSplitX(textLines);
+  const proseBarriers = textLines.filter(
+    (ln) => ln.isProseBoundary || ln.isStrictQuestionOrOption
+  );
+
+  const labelCandidates = textLines.filter((ln) => {
+    if (ln.isProseBoundary || ln.isStrictQuestionOrOption) return false;
+    const t = ln.text.replace(/\s+/g, ' ').trim();
+    if (!t || t.length > 36) return false;
+    if (/^(?:Câu|Bài|Question|Phần|Mục|Trang|Page|HẾT|---)/i.test(t)) return false;
+    if (/^[A-D]\s*\./.test(t) || /^[a-d]\s*\)/.test(t)) return false;
+    const words = t.match(/[A-Za-zÀ-ỹ]{2,}/g) || [];
+    if (words.length >= 3 && /[?:.!]$/.test(t) && !/%$/.test(t)) return false;
+    const bh = ln.bbox[2] - ln.bbox[0];
+    const bw = ln.bbox[3] - ln.bbox[1];
+    return bh > 0 && bh <= 52 && bw > 0 && bw <= 380;
+  });
+
+  const crossesProse = (candBox: PdfNormBox): boolean =>
+    proseBarriers.some((pb) => {
+      const xOv = Math.min(candBox[3], pb.bbox[3]) - Math.max(candBox[1], pb.bbox[1]);
+      const yOv = Math.min(candBox[2], pb.bbox[2]) - Math.max(candBox[0], pb.bbox[0]);
+      return xOv > 4 && yOv > 3;
+    });
+
+  const expandedBoxes = baseGraphicBoxes.map((origBox) => {
+    let cur: PdfNormBox = [...origBox] as PdfNormBox;
+    const origCrossesSplit =
+      splitX !== null && origBox[1] < splitX - 30 && origBox[3] > splitX + 30;
+    const colMinX = splitX !== null && !origCrossesSplit && (origBox[1] + origBox[3]) / 2 > splitX ? splitX - 6 : 0;
+    const colMaxX = splitX !== null && !origCrossesSplit && (origBox[1] + origBox[3]) / 2 <= splitX ? splitX + 6 : 1000;
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (const lbl of labelCandidates) {
+        const [ly0, lx0, ly1, lx1] = lbl.bbox;
+        if (lx0 < colMinX || lx1 > colMaxX) continue;
+        const dx = lx1 < cur[1] ? cur[1] - lx1 : lx0 > cur[3] ? lx0 - cur[3] : 0;
+        const dy = ly1 < cur[0] ? cur[0] - ly1 : ly0 > cur[2] ? ly0 - cur[2] : 0;
+        if (dx > 34 || dy > 26) continue;
+        const candidate: PdfNormBox = [
+          Math.max(0, Math.min(cur[0], ly0 - 2)),
+          Math.max(0, Math.min(cur[1], lx0 - 2)),
+          Math.min(1000, Math.max(cur[2], ly1 + 2)),
+          Math.min(1000, Math.max(cur[3], lx1 + 2)),
+        ];
+        if (candidate[3] - candidate[1] >= 860 || candidate[2] - candidate[0] >= 740) continue;
+        if (hasBarrierBetweenPdfBoxes(cur, lbl.bbox, proseBarriers)) continue;
+        if (crossesProse(candidate)) continue;
+        cur = candidate;
+      }
+    }
+    return cur;
+  });
+
+  const mergedFinal = mergePdfGraphicBoxes(expandedBoxes, 16, 14, proseBarriers);
+  return {
+    ...opMeta,
+    detectedFigureBoxes: mergedFinal,
+  };
 }
 
 export async function extractPdfPageOperators(
@@ -512,8 +646,13 @@ export async function extractPdfPageOperators(
     const paintImgOp = opsMap.paintImageXObject ?? PDF_OPS_DEFAULT.paintImageXObject;
     const paintInlineImgOp = opsMap.paintInlineImageXObject ?? PDF_OPS_DEFAULT.paintInlineImageXObject;
     const paintMaskOp = opsMap.paintImageMaskXObject ?? PDF_OPS_DEFAULT.paintImageMaskXObject;
+    const paintMaskGroupOp =
+      opsMap.paintImageMaskXObjectGroup ?? PDF_OPS_DEFAULT.paintImageMaskXObjectGroup;
+    const paintInlineImgGroupOp =
+      opsMap.paintInlineImageXObjectGroup ?? PDF_OPS_DEFAULT.paintInlineImageXObjectGroup;
     const paintImgRepeatOp = opsMap.paintImageXObjectRepeat ?? PDF_OPS_DEFAULT.paintImageXObjectRepeat;
     const paintMaskRepeatOp = opsMap.paintImageMaskXObjectRepeat ?? PDF_OPS_DEFAULT.paintImageMaskXObjectRepeat;
+    const shadingFillOp = opsMap.shadingFill ?? PDF_OPS_DEFAULT.shadingFill;
     const paintPathOps = new Set<number>([
       opsMap.stroke ?? PDF_OPS_DEFAULT.stroke,
       opsMap.closeStroke ?? PDF_OPS_DEFAULT.closeStroke,
@@ -536,7 +675,7 @@ export async function extractPdfPageOperators(
     let isFullPageScanImage = false;
     let hasInlineEquationImages = false;
     let fractionBarCount = 0;
-    const imageBoxes: PdfNormBox[] = [];
+    const rawImageBoxes: PdfNormBox[] = [];
     const rawVectorPrimitives: PdfNormBox[] = [];
 
     const toClippedNormBox = (curCtm: number[], x0: number, y0: number, x1: number, y1: number): PdfNormBox | null => {
@@ -551,10 +690,10 @@ export async function extractPdfPageOperators(
       const area = bw * bh;
       if (area > 520_000 || (bw >= 720 && bh >= 680)) {
         isFullPageScanImage = true;
-      } else if (bh <= 34 && bw <= 220 && bh >= 5 && bw >= 6) {
+      } else if ((bh <= 28 && bw <= 165 && bh >= 5 && bw >= 6) || (bh <= 20 && bw <= 220 && bh >= 5)) {
         hasInlineEquationImages = true;
-      } else if (bw >= 44 && bh >= 36) {
-        imageBoxes.push(box);
+      } else if (bw >= 30 && bh >= 24) {
+        rawImageBoxes.push(box);
       }
     };
 
@@ -596,7 +735,13 @@ export async function extractPdfPageOperators(
         if (trArr && trArr.length >= 6 && trArr.every(Number.isFinite)) {
           ctm = mulPdfCtm(ctm, trArr.slice(0, 6));
         }
-      } else if (fn === paintImgOp || fn === paintInlineImgOp || fn === paintMaskOp) {
+      } else if (
+        fn === paintImgOp ||
+        fn === paintInlineImgOp ||
+        fn === paintMaskOp ||
+        fn === paintMaskGroupOp ||
+        fn === paintInlineImgGroupOp
+      ) {
         recordImageBox(toClippedNormBox(ctm, 0, 0, 1, 1));
       } else if ((fn === paintImgRepeatOp || fn === paintMaskRepeatOp) && Array.isArray(args) && args.length >= 4) {
         const sx = Number(args[1]) || 1;
@@ -719,6 +864,16 @@ export async function extractPdfPageOperators(
           }
         }
         pendingPathBox = null;
+      } else if (fn === shadingFillOp) {
+        if (currentClipBox) {
+          const cw = currentClipBox[3] - currentClipBox[1];
+          const ch = currentClipBox[2] - currentClipBox[0];
+          const isPageFrame = cw >= 820 && ch >= 820;
+          if (!isPageFrame && cw >= 12 && ch >= 12) {
+            rawVectorPrimitives.push(currentClipBox);
+          }
+        }
+        pendingPathBox = null;
       } else if (fn === clipOp || fn === eoClipOp) {
         if (pendingPathBox) {
           const cw = pendingPathBox[3] - pendingPathBox[1];
@@ -733,13 +888,19 @@ export async function extractPdfPageOperators(
       }
     }
 
-    const clusteredVectors = mergeNearbyPdfBoxes(rawVectorPrimitives, 28).filter((b) => {
+    const imageBoxes = mergePdfGraphicBoxes(rawImageBoxes, 22, 16).filter((b) => {
       const w = b[3] - b[1];
       const h = b[2] - b[0];
-      return w >= 58 && h >= 44 && w < 860 && h < 860;
+      return w >= 44 && h >= 34 && w < 860 && h < 860;
     });
 
-    const detectedFigureBoxes = mergeNearbyPdfBoxes([...imageBoxes, ...clusteredVectors], 18);
+    const clusteredVectors = mergePdfGraphicBoxes(rawVectorPrimitives, 34, 24).filter((b) => {
+      const w = b[3] - b[1];
+      const h = b[2] - b[0];
+      return w >= 54 && h >= 40 && w < 860 && h < 860;
+    });
+
+    const detectedFigureBoxes = mergePdfGraphicBoxes([...imageBoxes, ...clusteredVectors], 32, 18);
 
     return {
       inspected: true,
@@ -1206,12 +1367,13 @@ async function renderSinglePdfPageToCanvasAndData(params: {
     if (params.cachedText) {
       textInfo = params.cachedText;
     } else {
-      const opMeta = await extractPdfPageOperators(page, baseViewport, params.opsMap);
+      const rawOpMeta = await extractPdfPageOperators(page, baseViewport, params.opsMap);
       const tRes = await extractOrderedPdfPageTextAndLines(
         page,
         baseViewport,
-        opMeta.detectedFigureBoxes
+        rawOpMeta.detectedFigureBoxes
       );
+      const opMeta = attachDiagramTextLabelsToPdfBoxes(rawOpMeta, tRes.textLines);
       textInfo = { ...tRes, operatorMeta: opMeta };
     }
     const detectedHeadings = detectExamHeadingsFromTextLines(textInfo.textLines);
@@ -1320,12 +1482,13 @@ export async function openPdfDocumentForStreaming(
       const page = await pdf.getPage(p);
       try {
         const baseViewport = page.getViewport({ scale: 1.0 });
-        const opMeta = await extractPdfPageOperators(page, baseViewport, opsMap);
+        const rawOpMeta = await extractPdfPageOperators(page, baseViewport, opsMap);
         const tRes = await extractOrderedPdfPageTextAndLines(
           page,
           baseViewport,
-          opMeta.detectedFigureBoxes
+          rawOpMeta.detectedFigureBoxes
         );
+        const opMeta = attachDiagramTextLabelsToPdfBoxes(rawOpMeta, tRes.textLines);
         textCache.set(p, { ...tRes, operatorMeta: opMeta });
         if (tRes.text) {
           trailingTextScanEntries.push({ pageNumber: p, extractedText: tRes.text });
@@ -1381,12 +1544,13 @@ export async function openPdfDocumentForStreaming(
       const page = await pdf.getPage(localPageNumber);
       try {
         const baseViewport = page.getViewport({ scale: 1.0 });
-        const opMeta = await extractPdfPageOperators(page, baseViewport, opsMap);
+        const rawOpMeta = await extractPdfPageOperators(page, baseViewport, opsMap);
         const tRes = await extractOrderedPdfPageTextAndLines(
           page,
           baseViewport,
-          opMeta.detectedFigureBoxes
+          rawOpMeta.detectedFigureBoxes
         );
+        const opMeta = attachDiagramTextLabelsToPdfBoxes(rawOpMeta, tRes.textLines);
         cached = { ...tRes, operatorMeta: opMeta };
         textCache.set(localPageNumber, cached);
       } finally {
@@ -1904,23 +2068,28 @@ function computeQuestionTerritoryOnPage(
       .join(' ');
 
     let score = 0;
-    if (qContext.question_number != null && a.qNum === qContext.question_number) {
-      score += 12;
+    const qNumMatches = qContext.question_number != null && a.qNum === qContext.question_number;
+    if (qNumMatches) {
+      score += 10;
     }
     let wordHits = 0;
     for (const w of promptWords) {
       if (regionText.includes(w)) {
         wordHits += 1;
-        score += 4;
+        score += 6;
       }
     }
-    // Khớp ngữ nghĩa tối thiểu nếu số câu khác nhau hoặc trùng số câu ở nhiều đề
-    if (rawCy !== null && rawCy >= a.bbox[0] - 4 && rawCy <= candBotY + 8) {
-      if (rawCol === null || rawCol === a.col || a.isFullWidth) {
-        score += 3;
-      }
+    const rawInAnchorBand =
+      rawCy !== null &&
+      rawCy >= a.bbox[0] - 4 &&
+      rawCy <= candBotY + 8 &&
+      (rawCol === null || rawCol === a.col || a.isFullWidth);
+    if (rawInAnchorBand) {
+      score += 4;
     }
-    const minValid = score >= 12 || wordHits >= 3;
+    const minValid =
+      wordHits >= 2 ||
+      (qNumMatches && (promptWords.length <= 2 || rawInAnchorBand));
     if (minValid && score > bestScore) {
       bestScore = score;
       bestAnchor = a;
@@ -2266,6 +2435,140 @@ function computeBoxIoU(
   return inter / (areaA + areaB - inter);
 }
 
+function clampBoxExtensionAgainstBarriers(
+  opUnion: PdfNormBox,
+  desiredBox: PdfNormBox,
+  barriers: FigureTextLineBarrier[]
+): PdfNormBox {
+  let [y0, x0, y1, x1] = desiredBox;
+  for (const b of barriers) {
+    if (!b.isProseBoundary && !b.isStrictQuestionOrOption) continue;
+    const [by0, bx0, by1, bx1] = b.bbox;
+    const xOv = Math.min(x1, bx1) - Math.max(x0, bx0);
+    const yOv = Math.min(y1, by1) - Math.max(y0, by0);
+    if (xOv > 10 && by1 <= opUnion[0] + 2 && y0 < by1 + 3) {
+      y0 = Math.max(y0, Math.min(opUnion[0], Math.ceil(by1) + 4));
+    }
+    if (xOv > 10 && by0 >= opUnion[2] - 2 && y1 > by0 - 3) {
+      y1 = Math.min(y1, Math.max(opUnion[2], Math.floor(by0) - 4));
+    }
+    if (yOv > 6 && bx1 <= opUnion[1] + 2 && x0 < bx1 + 3) {
+      x0 = Math.max(x0, Math.min(opUnion[1], Math.ceil(bx1) + 4));
+    }
+    if (yOv > 6 && bx0 >= opUnion[3] - 2 && x1 > bx0 - 3) {
+      x1 = Math.min(x1, Math.max(opUnion[3], Math.floor(bx0) - 4));
+    }
+  }
+  return [y0, x0, y1, x1];
+}
+
+/**
+ * Căn chỉnh khung `figure_bbox` do AI ước lượng khớp trực tiếp vào khung vector / ảnh gốc
+ * phát hiện từ PDF operators (+ nhãn đỉnh/trục gắn kèm), vừa tránh cắt cụt nét vẽ vừa loại bỏ chữ thừa ở rìa.
+ */
+export function reconcileQuestionBboxWithPdfOperators(
+  rawBox: PdfNormBox,
+  candidateOpBoxes: PdfNormBox[] | undefined,
+  territory: { topY: number; bottomY: number; colX0: number; colX1: number; confident: boolean } | undefined,
+  peerBoxes: PdfNormBox[],
+  barriers: FigureTextLineBarrier[],
+  isScannedPage: boolean
+): PdfNormBox {
+  if (isScannedPage || !candidateOpBoxes || candidateOpBoxes.length === 0) {
+    return rawBox;
+  }
+
+  const rawArea = Math.max(1, (rawBox[2] - rawBox[0]) * (rawBox[3] - rawBox[1]));
+  const inTerritory = (b: PdfNormBox) => {
+    if (!territory?.confident) {
+      const dx = b[3] < rawBox[1] ? rawBox[1] - b[3] : b[1] > rawBox[3] ? b[1] - rawBox[3] : 0;
+      const dy = b[2] < rawBox[0] ? rawBox[0] - b[2] : b[0] > rawBox[2] ? b[0] - rawBox[2] : 0;
+      return dx <= 75 && dy <= 75;
+    }
+    const cy = (b[0] + b[2]) / 2;
+    const cx = (b[1] + b[3]) / 2;
+    return (
+      cy >= territory.topY - 12 &&
+      cy <= territory.bottomY + 12 &&
+      cx >= territory.colX0 - 12 &&
+      cx <= territory.colX1 + 12
+    );
+  };
+
+  const rawPadded: PdfNormBox = [
+    Math.max(0, rawBox[0] - 18),
+    Math.max(0, rawBox[1] - 18),
+    Math.min(1000, rawBox[2] + 18),
+    Math.min(1000, rawBox[3] + 18),
+  ];
+
+  const scoredMatches = candidateOpBoxes
+    .filter(inTerritory)
+    .map((op) => {
+      const ix0 = Math.max(rawBox[1], op[1]);
+      const iy0 = Math.max(rawBox[0], op[0]);
+      const ix1 = Math.min(rawBox[3], op[3]);
+      const iy1 = Math.min(rawBox[2], op[2]);
+      const inter = ix1 > ix0 && iy1 > iy0 ? (ix1 - ix0) * (iy1 - iy0) : 0;
+      const opArea = Math.max(1, (op[2] - op[0]) * (op[3] - op[1]));
+      const iou = computeBoxIoU(rawBox, op);
+      const smallRatio = inter / Math.min(rawArea, opArea);
+      const opCy = (op[0] + op[2]) / 2;
+      const opCx = (op[1] + op[3]) / 2;
+      const centerInPaddedRaw =
+        opCy >= rawPadded[0] &&
+        opCy <= rawPadded[2] &&
+        opCx >= rawPadded[1] &&
+        opCx <= rawPadded[3];
+      const maxPeerIou = peerBoxes.reduce((mx, pb) => Math.max(mx, computeBoxIoU(pb, op)), 0);
+      const ownedCloserByPeer = maxPeerIou > iou + 0.12 && maxPeerIou >= 0.3;
+      const isMatch =
+        !ownedCloserByPeer && (iou >= 0.22 || smallRatio >= 0.45 || centerInPaddedRaw);
+      return { op, iou, smallRatio, isMatch };
+    })
+    .filter((m) => m.isMatch)
+    .sort((a, b) => b.iou - a.iou || b.smallRatio - a.smallRatio);
+
+  if (scoredMatches.length === 0) {
+    return rawBox;
+  }
+
+  const primaryOp = scoredMatches[0].op;
+  const acceptedOps: PdfNormBox[] = [primaryOp];
+  for (const m of scoredMatches.slice(1)) {
+    if (!hasBarrierBetweenPdfBoxes(primaryOp, m.op, barriers)) {
+      acceptedOps.push(m.op);
+    }
+  }
+
+  const opUnion: PdfNormBox = [
+    Math.min(...acceptedOps.map((b) => b[0])),
+    Math.min(...acceptedOps.map((b) => b[1])),
+    Math.max(...acceptedOps.map((b) => b[2])),
+    Math.max(...acceptedOps.map((b) => b[3])),
+  ];
+
+  // Bám sát opUnion ±12 (chống cắt hụt & chống AI khoanh thừa ra dòng chữ đề/đáp án bên ngoài)
+  const haloSlack = 12;
+  const desiredBox: PdfNormBox = [
+    Math.max(0, Math.max(opUnion[0] - haloSlack, Math.min(opUnion[0] - 4, rawBox[0]))),
+    Math.max(0, Math.max(opUnion[1] - haloSlack, Math.min(opUnion[1] - 4, rawBox[1]))),
+    Math.min(1000, Math.min(opUnion[2] + haloSlack, Math.max(opUnion[2] + 4, rawBox[2]))),
+    Math.min(1000, Math.min(opUnion[3] + haloSlack, Math.max(opUnion[3] + 4, rawBox[3]))),
+  ];
+
+  const clipped = clampBoxExtensionAgainstBarriers(opUnion, desiredBox, barriers);
+  if (territory?.confident) {
+    return [
+      Math.max(territory.topY, clipped[0]),
+      Math.max(territory.colX0, clipped[1]),
+      Math.min(territory.bottomY, clipped[2]),
+      Math.min(territory.colX1, clipped[3]),
+    ];
+  }
+  return clipped;
+}
+
 /**
  * Tự động cắt toàn bộ hình minh họa theo tọa độ Gemini trả về từ ảnh trang PDF/Ảnh gốc độ phân giải cao,
  * kết hợp đối chiếu 1-1 hành lang câu hỏi (1 cột & 2 cột) để tránh cắt nhầm hình giữa các câu.
@@ -2294,8 +2597,20 @@ export async function attachCroppedFiguresFromPages(
     figure_bbox?: number[];
   };
 
-  const hasDuplicateTableOnly = (q: CropTarget) =>
-    hasQuestionTable(q.prompt) && !mentionsStandaloneVisualFigure(q.prompt);
+  const hasDuplicateTableOnly = (q: CropTarget) => {
+    if (!hasNonVariationQuestionTable(q.prompt) || mentionsStandaloneVisualFigure(q.prompt)) {
+      return false;
+    }
+    const rawBbox = normalizeFigureBbox(q.figure_bbox, 0);
+    if (rawBbox) {
+      const pIdx = Number(q.figure_page) || 0;
+      const pObj = pIdx >= 1 ? pages.find((p) => p.pageNumber === pIdx) || pages[pIdx - 1] : pages.length === 1 ? pages[0] : undefined;
+      if (pObj?.operatorMeta?.imageBoxes?.some((ib) => computeBoxIoU(ib, rawBbox) >= 0.25)) {
+        return false;
+      }
+    }
+    return true;
+  };
 
   const needsCrop = (q: CropTarget) =>
     !hasDuplicateTableOnly(q) &&
@@ -2547,9 +2862,18 @@ export async function attachCroppedFiguresFromPages(
       figureBoxes: pageObj.operatorMeta?.detectedFigureBoxes,
     });
     const ter = territoryMap.get(q as CropTarget);
+    const operatorAlignedBbox = reconcileQuestionBboxWithPdfOperators(
+      rawNormalized,
+      pageObj.operatorMeta?.detectedFigureBoxes,
+      ter,
+      peersOnPage,
+      enrichedBarriers,
+      Boolean(pageObj.operatorMeta?.isFullPageScanImage) || !pageObj.hasTextLayer
+    );
+
     const corridorCtx = deriveCorridorContextForQuestion(
       enrichedBarriers,
-      rawNormalized,
+      operatorAlignedBbox,
       {
         question_number: q.question_number,
         prompt: q.prompt,
@@ -2561,7 +2885,7 @@ export async function attachCroppedFiguresFromPages(
 
     const refinedBbox = refineOrRecoverFigureBboxOnCanvas(
       pageCanvas,
-      rawNormalized,
+      operatorAlignedBbox,
       peersOnPage,
       enrichedBarriers,
       corridorCtx
