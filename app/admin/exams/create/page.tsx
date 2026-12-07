@@ -39,7 +39,12 @@ import {
   type GeneratedSimilarExamSummary,
 } from '@/components/SimilarExamModal';
 import { useSupabase } from '@/components/SupabaseProvider';
-import { examQuestionsToParsedData } from '@/lib/examMapper';
+import {
+  buildSimilarExamTitles,
+  examQuestionsToParsedData,
+  parseSimilarTitleTemplate,
+} from '@/lib/examMapper';
+import { generateSimilarExamVariantClient } from '@/lib/similarExamClient';
 import {
   isDailyQuotaExhaustedError,
   sanitizeFriendlyErrorMessage,
@@ -368,8 +373,12 @@ export default function CreateExamPage() {
   const queuedFilesRef = useRef<QueuedExamFile[]>([]);
   queuedFilesRef.current = queuedFiles;
   const [isDragOverUpload, setIsDragOverUpload] = useState(false);
+  const [uploadActionMode, setUploadActionMode] = useState<
+    'extract_with_answers' | 'extract_and_solve' | 'generate_similar'
+  >('extract_with_answers');
   const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
   const [solveScope, setSolveScope] = useState<ExamSolveScope>('essay_and_vdc');
+  const [similarFileVariantCount, setSimilarFileVariantCount] = useState<number>(1);
   const [fileCustomDescription, setFileCustomDescription] = useState<string>('');
   const [parseSummary, setParseSummary] = useState<{
     fileCount: number;
@@ -380,6 +389,7 @@ export default function CreateExamPage() {
     mode: ExamParseMode;
     processedFiles: string[];
     warnings: string[];
+    generatedSimilarCount?: number;
   } | null>(null);
   const [sourcePages, setSourcePages] = useState<RenderedExamPage[]>([]);
   const [parsing, setParsing] = useState(false);
@@ -688,6 +698,7 @@ export default function CreateExamPage() {
     setSavedExamId(null);
     setSaveMessage(null);
     setEditingExamId(null);
+    setLastSimilarCreated(null);
 
     try {
       const savedKeys = getSavedGeminiKeys(teacherSession?.teacherId);
@@ -697,6 +708,151 @@ export default function CreateExamPage() {
         inlineOrLocalKey ? 1 : 0,
         1
       );
+
+      if (uploadActionMode === 'generate_similar') {
+        const result = await runQueuedExamFilesParse({
+          queuedFiles,
+          subject: selectedSubject,
+          parseMode: 'extract_with_answers',
+          solveScope,
+          documentSourceHint: 'auto',
+          skipMissingSolve: true,
+          customInstruction: fileCustomDescription.trim() || undefined,
+          savedKey: inlineOrLocalKey,
+          availableKeyCount,
+          onStatus: (msg) => setParsingStatus(`Bước 1/2 (Đọc đề gốc): ${msg}`),
+          onProgress: (p) => {
+            if (p.totalPages > 0 && p.message) {
+              setParsingStatus(`Bước 1/2 (Đọc đề gốc): ${p.message} (${p.percent}%)`);
+            }
+          },
+          onNeedGeminiKey: (msg) => openGeminiKeyModal(msg),
+        });
+
+        const sourceExam = result.exam;
+        const count = Math.max(1, Math.min(5, similarFileVariantCount));
+        const existingTitles = existingExams.map((ex) => ex.title);
+        const tpl = parseSimilarTitleTemplate(sourceExam.title, existingTitles);
+        const targetTitles =
+          count === 1
+            ? [
+                existingTitles.some(
+                  (t) => t.toLowerCase() === `${sourceExam.title} (tương tự)`.toLowerCase()
+                )
+                  ? buildSimilarExamTitles({
+                      prefix: tpl.prefix,
+                      startNumber: tpl.startNumber,
+                      padLength: tpl.padLength,
+                      count: 1,
+                      existingTitles,
+                    })[0]
+                  : `${sourceExam.title} (Tương tự)`,
+              ]
+            : buildSimilarExamTitles({
+                prefix: tpl.prefix,
+                startNumber: tpl.startNumber,
+                padLength: tpl.padLength,
+                count,
+                existingTitles,
+              });
+
+        const generatedVariants: Array<{ exam: ParsedExamData; modelUsed: string }> = [];
+        const avoidTopics: string[] = [];
+
+        for (let vIdx = 0; vIdx < count; vIdx += 1) {
+          const variant = await generateSimilarExamVariantClient({
+            sourceExam,
+            targetTitle: targetTitles[vIdx] || `${sourceExam.title} (Tương tự ${vIdx + 1})`,
+            variantIndex: vIdx + 1,
+            totalVariants: count,
+            variationMode: 'numbers_and_expressions',
+            solveScope,
+            customInstruction: fileCustomDescription,
+            geminiApiKey: inlineOrLocalKey,
+            avoidTopics,
+            onProgress: (p) => {
+              setParsingStatus(
+                `Bước 2/2 (Sinh đề tương tự - đổi số liệu): ${p.message} (${p.percent}%)`
+              );
+            },
+          });
+          generatedVariants.push(variant);
+        }
+
+        setSourcePages(result.sourcePages);
+        setGeneratedModelInfo(null);
+
+        const primaryVariant = generatedVariants[0];
+        if (count === 1) {
+          setExamData(primaryVariant.exam);
+          setParseSummary({
+            ...result.summary,
+            modelUsed: primaryVariant.modelUsed,
+            generatedSimilarCount: 1,
+          });
+          setSaveMessage({
+            type: 'success',
+            text: `Đã đọc file gốc (${result.summary.totalCount} câu) và sinh 1 đề tương tự mới (thay số liệu, giữ cấu trúc & mức độ).`,
+          });
+        } else {
+          const sourceFilename = result.summary.processedFiles.join(', ') || null;
+          const savedSource = await saveExamWithQuestions(db, {
+            editingExamId: null,
+            examData: {
+              ...sourceExam,
+              subject: normalizeExamSubject(
+                sourceExam.subject || selectedSubject,
+                `${sourceExam.title} ${sourceExam.description}`
+              ),
+            },
+            sourceFilename,
+          });
+          const savedSummaries: GeneratedSimilarExamSummary[] = [];
+          for (const item of generatedVariants) {
+            const savedVar = await saveExamWithQuestions(db, {
+              editingExamId: null,
+              examData: {
+                ...item.exam,
+                subject: normalizeExamSubject(
+                  item.exam.subject || selectedSubject,
+                  `${item.exam.title} ${item.exam.description}`
+                ),
+              },
+              sourceFilename: sourceFilename
+                ? `Tương tự file gốc (${sourceFilename})`
+                : 'Tương tự file gốc',
+            });
+            savedSummaries.push({
+              examId: savedVar.examId,
+              title: item.exam.title,
+              questionCount: savedVar.questionCount,
+              modelUsed: item.modelUsed,
+            });
+          }
+
+          await loadExistingExams();
+          setExamData(primaryVariant.exam);
+          if (savedSummaries[0]) {
+            setSavedExamId(savedSummaries[0].examId);
+            setEditingExamId(savedSummaries[0].examId);
+          }
+          setLastSimilarCreated({
+            sourceId: savedSource.examId,
+            created: savedSummaries,
+          });
+          setParseSummary({
+            ...result.summary,
+            modelUsed: generatedVariants[generatedVariants.length - 1].modelUsed,
+            generatedSimilarCount: count,
+          });
+          setSaveMessage({
+            type: 'success',
+            text: `Đã lưu đề gốc và sinh thành công ${count} đề tương tự (khác số liệu). Bạn có thể bấm nút bên dưới để giao tất cả vào 1 link ngay.`,
+          });
+        }
+        return;
+      }
+
       const result = await runQueuedExamFilesParse({
         queuedFiles,
         subject: selectedSubject,
@@ -1754,51 +1910,54 @@ export default function CreateExamPage() {
 
         {/* Tab 1: Upload Zone */}
         {examTrack === 'standard2018' && createMode === 'upload' && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5">
-            {/* Tùy chọn 2 chế độ bóc tách file */}
-            <div className="space-y-2.5">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm space-y-3.5">
+            {/* Tùy chọn gọn 3 chế độ xử lý file */}
+            <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                  Chọn chế độ bóc tách đề từ file
+                  Chọn chế độ xử lý file
                 </p>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                  Khuyên dùng Chế độ 1 nếu file đã có sẵn đáp án
+                <span className="text-[11px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-0.5">
+                  Khuyên dùng Chế độ 1 nếu file đã có đáp án
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 <button
                   type="button"
                   disabled={parsing}
-                  onClick={() => setParseMode('extract_with_answers')}
-                  className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-all ${
-                    parseMode === 'extract_with_answers'
+                  onClick={() => {
+                    setUploadActionMode('extract_with_answers');
+                    setParseMode('extract_with_answers');
+                  }}
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                    uploadActionMode === 'extract_with_answers'
                       ? 'border-emerald-500 bg-emerald-50/70 ring-2 ring-emerald-500/20 shadow-xs'
                       : 'border-slate-200 bg-white hover:border-slate-300'
                   } disabled:opacity-60`}
                 >
                   <span
-                    className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                      parseMode === 'extract_with_answers'
+                    className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                      uploadActionMode === 'extract_with_answers'
                         ? 'border-emerald-600 bg-emerald-600'
                         : 'border-slate-300 bg-white'
                     }`}
                   >
-                    {parseMode === 'extract_with_answers' && (
+                    {uploadActionMode === 'extract_with_answers' && (
                       <span className="h-1.5 w-1.5 rounded-full bg-white" />
                     )}
                   </span>
-                  <div className="space-y-1">
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs sm:text-sm font-bold text-slate-900">
-                        Chế độ 1 (Ưu tiên): Bóc tách đề &amp; Lấy đáp án có sẵn trong file
+                      <span className="text-xs font-bold text-slate-900">
+                        1. Giữ đề &amp; Đáp án file
                       </span>
-                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                      <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                         Nhanh 5x
                       </span>
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      AI không tự giải lại — giữ 100% nguyên văn câu hỏi, hình vẽ và ghép đúng đáp án/lời giải sẵn có ở cuối file (chỉ giải bổ sung nếu có câu bị khuyết đáp án).
+                    <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                      Giữ nguyên câu hỏi, hình vẽ &amp; ghép đáp án sẵn có (chỉ giải bù câu thiếu).
                     </p>
                   </div>
                 </button>
@@ -1806,113 +1965,137 @@ export default function CreateExamPage() {
                 <button
                   type="button"
                   disabled={parsing}
-                  onClick={() => setParseMode('extract_and_solve')}
-                  className={`flex items-start gap-3 rounded-xl border p-4 text-left transition-all ${
-                    parseMode === 'extract_and_solve'
+                  onClick={() => {
+                    setUploadActionMode('extract_and_solve');
+                    setParseMode('extract_and_solve');
+                  }}
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                    uploadActionMode === 'extract_and_solve'
                       ? 'border-blue-500 bg-blue-50/70 ring-2 ring-blue-500/20 shadow-xs'
                       : 'border-slate-200 bg-white hover:border-slate-300'
                   } disabled:opacity-60`}
                 >
                   <span
-                    className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                      parseMode === 'extract_and_solve'
+                    className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                      uploadActionMode === 'extract_and_solve'
                         ? 'border-blue-600 bg-blue-600'
                         : 'border-slate-300 bg-white'
                     }`}
                   >
-                    {parseMode === 'extract_and_solve' && (
+                    {uploadActionMode === 'extract_and_solve' && (
                       <span className="h-1.5 w-1.5 rounded-full bg-white" />
                     )}
                   </span>
-                  <div className="space-y-1">
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs sm:text-sm font-bold text-slate-900">
-                        Chế độ 2: Bóc tách đề &amp; AI tự giải
+                      <span className="text-xs font-bold text-slate-900">
+                        2. Giữ đề &amp; AI tự giải
                       </span>
-                      {solveScope === 'essay_and_vdc' && (
-                        <span className="rounded-full bg-blue-600 px-2 py-0.5 text-[10px] font-bold text-white">
-                          Chọn lọc Tự luận &amp; VDC
-                        </span>
-                      )}
+                      <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        Đề trắng
+                      </span>
                     </div>
-                    <p className="text-xs text-slate-600 leading-relaxed">
-                      Dùng khi file tải lên là đề trắng chưa có bảng đáp án; tự động chốt đáp án toàn bộ đề và giải chi tiết theo phạm vi bên dưới.
+                    <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                      Bóc tách nguyên văn đề chưa có đáp án và AI tự giải theo phạm vi chọn.
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={parsing}
+                  onClick={() => setUploadActionMode('generate_similar')}
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
+                    uploadActionMode === 'generate_similar'
+                      ? 'border-indigo-500 bg-indigo-50/75 ring-2 ring-indigo-500/20 shadow-xs'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  } disabled:opacity-60`}
+                >
+                  <span
+                    className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                      uploadActionMode === 'generate_similar'
+                        ? 'border-indigo-600 bg-indigo-600'
+                        : 'border-slate-300 bg-white'
+                    }`}
+                  >
+                    {uploadActionMode === 'generate_similar' && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-slate-900">
+                        3. Ra đề tương tự file gốc
+                      </span>
+                      <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        Đổi số liệu
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                      Giữ đúng cấu trúc, dạng toán &amp; độ khó file gốc nhưng thay mới toàn bộ số liệu.
                     </p>
                   </div>
                 </button>
               </div>
 
-              <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/75 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                  <span className="text-xs font-bold text-slate-800">
-                    Phạm vi viết lời giải chi tiết (tối ưu tốc độ tạo đề)
-                  </span>
-                  <span className="text-[11px] font-medium text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2 py-0.5">
-                    Khuyên dùng: Tự luận &amp; Vận dụng cao
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={parsing}
-                    onClick={() => setSolveScope('essay_and_vdc')}
-                    className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-all ${
-                      solveScope === 'essay_and_vdc'
-                        ? 'border-blue-500 bg-white ring-2 ring-blue-500/20 shadow-xs'
-                        : 'border-slate-200 bg-white/70 hover:border-slate-300'
-                    } disabled:opacity-60`}
-                  >
-                    <span
-                      className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+              {/* Thanh cấu hình gọn 1 dòng: Phạm vi lời giải & Số đề tương tự */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/75 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-700">Lời giải chi tiết:</span>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                    <button
+                      type="button"
+                      disabled={parsing}
+                      onClick={() => setSolveScope('essay_and_vdc')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
                         solveScope === 'essay_and_vdc'
-                          ? 'border-blue-600 bg-blue-600'
-                          : 'border-slate-300 bg-white'
+                          ? 'bg-blue-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      {solveScope === 'essay_and_vdc' && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                      )}
-                    </span>
-                    <div>
-                      <span className="block text-xs font-bold text-slate-900">
-                        Chỉ giải trọn vẹn Tự luận &amp; câu Vận dụng cao (Nhanh)
-                      </span>
-                      <span className="block text-[11px] text-slate-600 leading-snug mt-0.5">
-                        Phần Tự luận (kèm thang điểm) và câu VDC được giải đầy đủ từng bước; các câu NB/TH/VD còn lại chỉ cần đáp án đúng.
-                      </span>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={parsing}
-                    onClick={() => setSolveScope('all')}
-                    className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-all ${
-                      solveScope === 'all'
-                        ? 'border-blue-500 bg-white ring-2 ring-blue-500/20 shadow-xs'
-                        : 'border-slate-200 bg-white/70 hover:border-slate-300'
-                    } disabled:opacity-60`}
-                  >
-                    <span
-                      className={`mt-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border ${
+                      Tự luận &amp; VDC (Nhanh)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={parsing}
+                      onClick={() => setSolveScope('all')}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
                         solveScope === 'all'
-                          ? 'border-blue-600 bg-blue-600'
-                          : 'border-slate-300 bg-white'
+                          ? 'bg-blue-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      {solveScope === 'all' && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                      )}
-                    </span>
-                    <div>
-                      <span className="block text-xs font-bold text-slate-900">
-                        Giải chi tiết toàn bộ mọi câu
-                      </span>
-                      <span className="block text-[11px] text-slate-600 leading-snug mt-0.5">
-                        Viết lời giải từng bước cho cả câu Nhận biết, Thông hiểu, Vận dụng (tốc độ xử lý chậm hơn).
-                      </span>
-                    </div>
-                  </button>
+                      Mọi câu (Chi tiết)
+                    </button>
+                  </div>
                 </div>
+
+                {uploadActionMode === 'generate_similar' ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-indigo-900">Số đề tạo ra:</span>
+                    <div className="inline-flex rounded-lg border border-indigo-200 bg-white p-0.5">
+                      {[1, 2, 3, 4, 5].map((qty) => (
+                        <button
+                          key={qty}
+                          type="button"
+                          disabled={parsing}
+                          onClick={() => setSimilarFileVariantCount(qty)}
+                          className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors disabled:opacity-60 ${
+                            similarFileVariantCount === qty
+                              ? 'bg-indigo-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-indigo-700'
+                          }`}
+                        >
+                          {qty} đề
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <span className="text-[11px] font-medium text-blue-700">
+                    Khuyên dùng: Tự luận &amp; VDC (các câu còn lại giữ đáp án chuẩn)
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1940,7 +2123,7 @@ export default function CreateExamPage() {
                   handleAddFilesToQueue(e.dataTransfer.files);
                 }
               }}
-              className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-9 text-center cursor-pointer transition-colors ${
+              className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-5 py-6 text-center cursor-pointer transition-colors ${
                 parsing
                   ? 'border-blue-400 bg-blue-50/40'
                   : isDragOverUpload
@@ -1950,31 +2133,30 @@ export default function CreateExamPage() {
             >
               {parsing ? (
                 <>
-                  <Loader2 className="h-10 w-10 animate-spin text-blue-600 mb-3" />
+                  <Loader2 className="h-9 w-9 animate-spin text-blue-600 mb-2.5" />
                   <p className="text-sm font-bold text-blue-800">
-                    {parsingStatus || 'Gemini AI đang đọc tài liệu & bóc tách đề thi...'}
+                    {parsingStatus || 'Gemini AI đang xử lý tài liệu...'}
                   </p>
                   <p className="text-xs text-slate-600 mt-1">
-                    Hình minh họa sẽ được giữ nguyên bản từ file Word hoặc cắt sắc nét từ các trang PDF/ảnh gốc theo đúng thứ tự.
+                    {uploadActionMode === 'generate_similar'
+                      ? 'Đọc chuẩn cấu trúc & hình vẽ từ file gốc, sau đó sinh đề mới thay toàn bộ số liệu.'
+                      : 'Hình minh họa được giữ nguyên từ Word hoặc cắt sắc nét từ trang PDF/ảnh gốc.'}
                   </p>
                 </>
               ) : (
                 <>
-                  <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-blue-100 text-blue-600 mb-3">
-                    <FileUp className="h-6 w-6" />
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-100 text-blue-600 mb-2">
+                    <FileUp className="h-5 w-5" />
                   </div>
                   <p className="text-sm font-bold text-slate-800">
-                    Nhấn để chọn hoặc kéo thả nhiều file / nhiều ảnh đề thi (.pdf, .docx, .jpg, .png...)
+                    Nhấn để chọn hoặc kéo thả file / ảnh đề thi (.pdf, .docx, .jpg, .png...)
                   </p>
-                  <p className="text-xs text-slate-500 mt-1 flex items-center gap-1 justify-center">
-                    <Sparkles className="h-3.5 w-3.5 text-blue-600 shrink-0" />
-                    <span>
-                      File Word (.docx) tự chuyển công thức Word Equation (OMML) sang LaTeX + giữ nguyên ảnh/SVG &amp; bảng XML trước khi gửi AI ({parseMode === 'extract_with_answers' ? 'Ưu tiên lấy đáp án sẵn' : 'AI tự giải theo cấu hình'})
-                    </span>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Hỗ trợ tách hình PDF, giữ công thức Word Equation (OMML) &amp; xử lý ghép nhiều trang ảnh.
                   </p>
                   {queuedFiles.length > 0 && (
-                    <span className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-blue-100/90 px-3 py-1 text-[11px] font-semibold text-blue-800">
-                      + Đã chọn {queuedFiles.length} tệp/ảnh — có thể chọn hoặc kéo thả thêm để cộng dồn
+                    <span className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-blue-100/90 px-3 py-0.5 text-[11px] font-semibold text-blue-800">
+                      + Đã chọn {queuedFiles.length} tệp/ảnh — có thể chọn thêm để ghép chung
                     </span>
                   )}
                 </>
@@ -1996,15 +2178,12 @@ export default function CreateExamPage() {
             </label>
 
             {queuedFiles.length > 0 && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-xs sm:text-sm font-bold text-slate-800">
-                      Danh sách tệp/ảnh đã chọn ({queuedFiles.filter((f) => !f.error).length}/{queuedFiles.length} hợp lệ · Tổng{' '}
+                      Danh sách tệp/ảnh ({queuedFiles.filter((f) => !f.error).length}/{queuedFiles.length} hợp lệ · Tổng{' '}
                       {formatUploadFileSize(queuedFiles.reduce((s, f) => s + f.size, 0))})
-                    </p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      Sắp xếp thứ tự 1, 2, 3... theo đúng trình tự trang đề trước khi bấm gửi AI xử lý.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2012,7 +2191,7 @@ export default function CreateExamPage() {
                       type="button"
                       disabled={parsing}
                       onClick={handleClearQueuedFiles}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 disabled:opacity-50 transition-colors"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 disabled:opacity-50 transition-colors"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                       <span>Xóa tất cả</span>
@@ -2021,16 +2200,24 @@ export default function CreateExamPage() {
                       type="button"
                       disabled={parsing || queuedFiles.filter((f) => !f.error).length === 0}
                       onClick={handleParseQueuedFiles}
-                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-1.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 transition-colors"
+                      className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-xs font-bold text-white shadow-sm disabled:opacity-60 transition-colors ${
+                        uploadActionMode === 'generate_similar'
+                          ? 'bg-indigo-600 hover:bg-indigo-700'
+                          : 'bg-blue-600 hover:bg-blue-700'
+                      }`}
                     >
                       {parsing ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : uploadActionMode === 'generate_similar' ? (
+                        <Wand2 className="h-4 w-4" />
                       ) : (
                         <Sparkles className="h-4 w-4" />
                       )}
                       <span>
                         {parsing
-                          ? 'Đang gửi AI xử lý...'
+                          ? 'Đang xử lý...'
+                          : uploadActionMode === 'generate_similar'
+                          ? `Ra ${similarFileVariantCount} đề tương tự từ ${queuedFiles.filter((f) => !f.error).length} tệp/ảnh`
                           : `Tạo đề từ ${queuedFiles.filter((f) => !f.error).length} tệp/ảnh`}
                       </span>
                     </button>
@@ -2148,20 +2335,15 @@ export default function CreateExamPage() {
                   ))}
                 </ul>
 
-                {/* Mô tả / Yêu cầu xử lý riêng sau khi đưa file lên */}
-                <div className="rounded-xl border border-indigo-200 bg-white p-3.5 space-y-2.5">
+                {/* Mô tả / Yêu cầu xử lý riêng (gọn) */}
+                <div className="rounded-xl border border-indigo-200 bg-white p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <label
-                        htmlFor="file-custom-description"
-                        className="block text-xs sm:text-sm font-bold text-slate-900"
-                      >
-                        Mô tả &amp; Yêu cầu cho AI sau khi tải file lên (tùy chọn)
-                      </label>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        Chỉ định rõ phần nào / mức độ nào cần giải chi tiết hoặc bỏ giải chi tiết, cách lấy đáp án hoặc lưu ý riêng cho bộ tệp vừa chọn.
-                      </p>
-                    </div>
+                    <label
+                      htmlFor="file-custom-description"
+                      className="text-xs font-bold text-slate-900"
+                    >
+                      Mô tả / Yêu cầu thêm cho AI (tùy chọn)
+                    </label>
                     {fileCustomDescription.trim().length > 0 && (
                       <button
                         type="button"
@@ -2177,19 +2359,19 @@ export default function CreateExamPage() {
                   <div className="flex flex-wrap gap-1.5">
                     {[
                       {
-                        label: 'Chỉ giải TN & TLN mức VDC (bỏ NB/TH/VD & Đúng/Sai)',
+                        label: 'Chỉ giải TN & TLN (VDC)',
                         text: 'Không cần giải chi tiết các câu trắc nghiệm, đúng sai, trả lời ngắn mức nhận biết, thông hiểu, vận dụng; chỉ cần giải chi tiết phần trắc nghiệm và trả lời ngắn mức vận dụng cao (VDC).',
                       },
                       {
-                        label: 'Chỉ giải Tự luận & câu VDC',
+                        label: 'Chỉ giải Tự luận & VDC',
                         text: 'Chỉ giải chi tiết phần Tự luận (kèm Rubric) và các câu mức Vận dụng cao (VDC); các câu Nhận biết, Thông hiểu, Vận dụng còn lại chỉ cần chốt đáp án đúng.',
                       },
                       {
-                        label: 'Chỉ giải phần Tự luận',
+                        label: 'Chỉ giải Tự luận',
                         text: 'Các câu trắc nghiệm nhiều lựa chọn, đúng/sai và trả lời ngắn chỉ cần chốt đáp án đúng (không viết lời giải chi tiết); chỉ giải chi tiết phần Tự luận.',
                       },
                       {
-                        label: 'Chỉ bóc đề & đáp án gốc (không viết lời giải)',
+                        label: 'Không viết lời giải',
                         text: 'Chỉ trích xuất nguyên văn toàn bộ câu hỏi, hình ảnh và đáp án có sẵn từ file (nếu có), không cần tự giải chi tiết.',
                       },
                     ].map((preset) => (
@@ -2198,7 +2380,7 @@ export default function CreateExamPage() {
                         type="button"
                         disabled={parsing}
                         onClick={() => setFileCustomDescription(preset.text)}
-                        className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
                           fileCustomDescription.trim() === preset.text
                             ? 'border-indigo-500 bg-indigo-50 text-indigo-800'
                             : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/60'
@@ -2211,32 +2393,37 @@ export default function CreateExamPage() {
 
                   <textarea
                     id="file-custom-description"
-                    rows={3}
+                    rows={2}
                     disabled={parsing}
                     value={fileCustomDescription}
                     onChange={(e) => setFileCustomDescription(e.target.value)}
-                    placeholder="VD: Không cần giải chi tiết các câu trắc nghiệm, đúng sai, trả lời ngắn mức vận dụng; chỉ cần giải chi tiết phần trắc nghiệm và trả lời ngắn VDC..."
-                    className="w-full rounded-xl border border-slate-300 bg-slate-50/50 px-3 py-2 text-xs sm:text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none disabled:opacity-60"
+                    placeholder="VD: Chỉ giải chi tiết câu VDC và Tự luận; các câu còn lại chỉ chốt đáp án..."
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50/50 px-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none disabled:opacity-60"
                   />
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <span className="text-[11px] text-slate-500">
-                      Hỗ trợ trọn vẹn file <strong>PDF</strong> (cắt hình chuẩn xác), <strong>Word .docx</strong> (giữ công thức Equation OMML, bảng &amp; SVG/ảnh) và <strong>Ảnh chụp đề</strong>.
-                    </span>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
                     <button
                       type="button"
                       disabled={parsing || queuedFiles.filter((f) => !f.error).length === 0}
                       onClick={handleParseQueuedFiles}
-                      className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-60 transition-colors shrink-0"
+                      className={`inline-flex items-center gap-2 rounded-lg px-4 py-1.5 text-xs sm:text-sm font-bold text-white shadow-sm disabled:opacity-60 transition-colors shrink-0 ${
+                        uploadActionMode === 'generate_similar'
+                          ? 'bg-indigo-600 hover:bg-indigo-700'
+                          : 'bg-blue-600 hover:bg-blue-700'
+                      }`}
                     >
                       {parsing ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : uploadActionMode === 'generate_similar' ? (
+                        <Wand2 className="h-4 w-4" />
                       ) : (
                         <Sparkles className="h-4 w-4" />
                       )}
                       <span>
                         {parsing
-                          ? 'Đang xử lý tệp...'
+                          ? 'Đang xử lý...'
+                          : uploadActionMode === 'generate_similar'
+                          ? `Ra ${similarFileVariantCount} đề tương tự từ ${queuedFiles.filter((f) => !f.error).length} tệp/ảnh`
                           : `Tạo đề từ ${queuedFiles.filter((f) => !f.error).length} tệp/ảnh`}
                       </span>
                     </button>
@@ -2251,14 +2438,18 @@ export default function CreateExamPage() {
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
                     <span>
-                      Đã bóc tách{' '}
+                      Đã xử lý{' '}
                       <strong className="font-bold">
                         {parseSummary.processedFiles.length > 1
                           ? `${parseSummary.processedFiles.length} tệp (${parseSummary.processedFiles.join(', ')})`
                           : parseSummary.processedFiles[0] || 'đề thi'}
                       </strong>{' '}
                       ({parseSummary.totalCount} câu · <code className="font-mono font-semibold">{parseSummary.modelUsed}</code>):{' '}
-                      {parseSummary.mode === 'extract_with_answers' ? (
+                      {parseSummary.generatedSimilarCount && parseSummary.generatedSimilarCount > 0 ? (
+                        <>
+                          đã tạo <strong className="text-indigo-800">{parseSummary.generatedSimilarCount} đề tương tự</strong> mới (thay đổi toàn bộ số liệu, giữ nguyên cấu trúc &amp; độ khó đề gốc).
+                        </>
+                      ) : parseSummary.mode === 'extract_with_answers' ? (
                         parseSummary.skippedDeepSolve && parseSummary.fileCount === parseSummary.totalCount ? (
                           <>
                             <strong className="text-emerald-800">{parseSummary.fileCount}/{parseSummary.totalCount} câu</strong> đã lấy đúng <strong>&quot;Đáp án từ file gốc&quot;</strong> (bỏ qua bước tự giải lại để hiển thị tức thì).
