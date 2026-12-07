@@ -531,8 +531,14 @@ export async function generateMatrix7991WithGemini(
     .map((c) => `${c.code} (${c.name})`)
     .join(', ');
 
-  const isPeriodicStandard =
-    !shouldRebalanceToRatios && subject !== 'Ngữ văn' && durationMinutes >= 35;
+  const promptLowerForLevel = (params.promptText || '').toLowerCase();
+  const hasExplicitLevelSpecInPrompt =
+    /\b\d+\s*(câu|ý|lệnh)?\s*(nb|nhận\s*biết|biết|th|thông\s*hiểu|hiểu|vd|vận\s*dụng(\s*cao)?|vdc)\b/i.test(
+      promptLowerForLevel
+    ) ||
+    /(trắc\s*nghiệm|nhiều\s*lựa\s*chọn|đúng[\s\/-]*sai|trả\s*lời\s*ngắn|tự\s*luận|phần\s*(i|1|ii|2|iii|3|iv|4))[^\n.;]{0,100}\b(nb|nhận\s*biết|th|thông\s*hiểu|vd|vận\s*dụng|vdc)\b/i.test(
+      promptLowerForLevel
+    );
 
   const formatConstraintLines: string[] = [];
   if (enabledFormats.mc) {
@@ -541,9 +547,7 @@ export async function generateMatrix7991WithGemini(
         ? ` — YÊU CẦU BẮT BUỘC ĐÚNG ${requestedCounts.mc} CÂU TN`
         : '';
     formatConstraintLines.push(
-      isPeriodicStandard
-        ? `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu${reqMcNote}): 100% câu hỏi CHỈ điền vào biet và hieu (ĐẶT vandung=0, vandungCao=0).`
-        : `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu${reqMcNote}): ĐIỀN SỐ CÂU vào các mức phù hợp để góp phần đạt tỉ lệ ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}.`
+      `- "mc" (TNKQ Nhiều lựa chọn, ${pointsConfig.mcPerItem}đ/câu${reqMcNote}): TUÂN THỦ 100% mô tả của giáo viên về số câu ở từng mức (cho phép cả Vận dụng / Vận dụng cao nếu mô tả có yêu cầu); nếu mô tả không chỉ định riêng thì phân bổ hợp lý các mức để tổng toàn bài đạt tỉ lệ ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}. KHÔNG tự ý ép 8 NB + 4 TH.`
     );
   } else {
     formatConstraintLines.push('- "mc" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
@@ -555,9 +559,7 @@ export async function generateMatrix7991WithGemini(
         ? ` — YÊU CẦU BẮT BUỘC ĐÚNG ${requestedCounts.tf} CÂU ĐÚNG-SAI = ${requestedCounts.tf * 4} LỆNH HỎI`
         : '';
     formatConstraintLines.push(
-      isPeriodicStandard
-        ? `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh là BỘI SỐ CỦA 4${reqTfNote}): BẮT BUỘC MỖI CÂU gồm đúng 1 ý Biết + 2 ý Hiểu + 1 ý Vận dụng (đặt vandungCao=0).`
-        : `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh phải là BỘI SỐ CỦA 4${reqTfNote}): ĐIỀN SỐ LỆNH HỎI (SỐ Ý) vào biet/hieu/vandung/vandungCao sao cho tổng % toàn bài khớp mục tiêu ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}.`
+      `- "tf" (TNKQ Đúng - Sai, 4 ý/câu, quy đổi ${pointsConfig.tfPerCommand}đ/lệnh hỏi, tổng số lệnh là BỘI SỐ CỦA 4${reqTfNote}): ĐIỀN CHÍNH XÁC số lệnh theo từng mức nếu mô tả của giáo viên có chỉ định (KHÔNG tự ý ép 1 NB + 2 TH + 1 VD); nếu mô tả không chỉ định riêng thì phân bổ để tổng % toàn bài khớp mục tiêu ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}.`
     );
   } else {
     formatConstraintLines.push('- "tf" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
@@ -569,9 +571,7 @@ export async function generateMatrix7991WithGemini(
         ? ` — YÊU CẦU BẮT BUỘC ĐÚNG ${requestedCounts.sa} CÂU TLN`
         : '';
     formatConstraintLines.push(
-      isPeriodicStandard
-        ? `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu${reqSaNote}): CHỈ điền vào ${includeVdc ? 'vandung và vandungCao' : 'vandung'}; ĐẶT biet=0, hieu=0.`
-        : `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu${reqSaNote}): ĐIỀN SỐ CÂU vào các mức phù hợp (ưu tiên Hiểu / Vận dụng / Vận dụng cao để khớp đúng tỉ lệ % mục tiêu).`
+      `- "sa" (TNKQ Trả lời ngắn, ${pointsConfig.saPerItem}đ/câu${reqSaNote}): ĐIỀN CHÍNH XÁC số câu ở từng mức (kể cả Biết / Hiểu / Vận dụng / Vận dụng cao) đúng theo mô tả của giáo viên; nếu mô tả không chỉ định riêng thì phân bổ để góp phần đạt tỉ lệ ${targetRatios.biet}-${targetRatios.hieu}-${targetRatios.vandung}-${targetRatios.vandungCao}. KHÔNG tự ý ép 3 VD + 1 VDC.`
     );
   } else {
     formatConstraintLines.push('- "sa" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
@@ -587,9 +587,7 @@ export async function generateMatrix7991WithGemini(
         ? pointsConfig.esTotalTarget
         : 10;
     formatConstraintLines.push(
-      isPeriodicStandard
-        ? `- "es" (Tự luận, tổng điểm mục tiêu ${targetEsPts}đ${reqEsNote}): CHỈ điền vào ${includeVdc ? 'vandung và vandungCao' : 'vandung'}; ĐẶT biet=0, hieu=0. Ghi rõ điểm trong "esPoints" để TỔNG ĐIỂM TOÀN BÀI ĐẠT CHÍNH XÁC 10,00 ĐIỂM!`
-        : `- "es" (Tự luận, tổng điểm mục tiêu ${targetEsPts}đ${reqEsNote}): ĐIỀN ĐÚNG SỐ CÂU vào biet/hieu/vandung/vandungCao và "esPoints" sao cho tổng điểm tự luận đạt ${targetEsPts}đ và tổng điểm toàn bài đạt 10,00đ!`
+      `- "es" (Tự luận, tổng điểm mục tiêu ${targetEsPts}đ${reqEsNote}): ĐIỀN ĐÚNG SỐ CÂU vào biet/hieu/vandung/vandungCao (kể cả Biết / Hiểu nếu mô tả yêu cầu) và "esPoints" đúng theo mô tả của giáo viên sao cho tổng điểm tự luận đạt ${targetEsPts}đ và tổng điểm toàn bài đạt 10,00đ! KHÔNG tự ý ép 2 VD + 1 VDC.`
     );
   } else {
     formatConstraintLines.push('- "es" ĐANG TẮT -> đặt TẤT CẢ biet=0, hieu=0, vandung=0, vandungCao=0.');
@@ -612,9 +610,7 @@ export async function generateMatrix7991WithGemini(
       : `ĐẶC THÙ MÔN ${subject.toUpperCase()} THEO CV 7991 (SGK KẾT NỐI TRI THỨC):
 - Chia rõ các Chương / Chủ đề và Bài học chuẩn Chương trình GDPT 2018 — Bộ SGK Kết nối tri thức với cuộc sống đúng lớp ${grade} và đúng kỳ "${examType}".`;
 
-  const periodicAllocationRuleBlock = isPeriodicStandard
-    ? `\nQUY TẮC PHÂN BỔ MỨC ĐỘ NHẬN THỨC CHUẨN THEO TỪNG DẠNG THỨC CÂU HỎI (BẮT BUỘC):\n${PERIODIC_FORMAT_COGNITIVE_RULES}`
-    : `\nMỤC TIÊU TỶ LỆ NHẬN THỨC BẮT BUỘC TOÀN BÀI: Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}% - Vận dụng cao ${targetRatios.vandungCao}% (Tổng = 100%). Hãy sắp xếp độ khó tăng dần hợp lí từ TNKQ -> Đúng/Sai -> Trả lời ngắn -> Tự luận để điểm số thực tế đạt sát tỷ lệ mục tiêu.`;
+  const periodicAllocationRuleBlock = `\nNGUYÊN TẮC PHÂN BỔ MỨC ĐỘ NHẬN THỨC (TUÂN THỦ MÔ TẢ 100%):\n${PERIODIC_FORMAT_COGNITIVE_RULES}\n- Tỉ lệ tham chiếu khi mô tả không ghi rõ số câu theo từng phần: Biết ${targetRatios.biet}% - Hiểu ${targetRatios.hieu}% - Vận dụng ${targetRatios.vandung}% - Vận dụng cao ${targetRatios.vandungCao}% (Tổng = 100%). TUYỆT ĐỐI KHÔNG tự ý áp khuôn cố định (8 NB + 4 TH, 1 NB + 2 TH + 1 VD, 3 VD + 1 VDC, 2 VD + 1 VDC) trái với mô tả của người ra đề.`;
 
   const knttCurriculumRef = formatKnttCurriculumPromptReference({
     subject,
@@ -700,9 +696,12 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     ? reconcileMatrixRequestedCounts(merged, requestedCounts, enabledFormats, pointsConfig)
     : merged;
 
-  const finalDoc = shouldRebalanceToRatios
-    ? rebalanceMatrixToTargetRatios(withExactCounts, targetRatios)
-    : balanceMatrixCountsIfNeeded(enforceAiFormatCognitiveRules(withExactCounts));
+  const shouldSkipRatioRebalance =
+    hasExplicitLevelSpecInPrompt && params.matchTargetRatios !== true;
+  const finalDoc =
+    shouldRebalanceToRatios && !shouldSkipRatioRebalance
+      ? rebalanceMatrixToTargetRatios(withExactCounts, targetRatios)
+      : balanceMatrixCountsIfNeeded(withExactCounts);
 
   return {
     matrix: finalDoc,

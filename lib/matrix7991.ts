@@ -278,7 +278,7 @@ export function getDefaultMatrix7991Profile(
     enabledFormats: { mc: true, tf: true, sa: true, es: true },
     pointsConfig: { mcPerItem: 0.25, tfPerCommand: 0.25, saPerItem: 0.5, esTotalTarget: 3.0 },
     defaultDurationMinutes: subject === 'Toán học' ? 90 : 45,
-    structureLabel: 'Chuẩn định kì 7/3: 12 Nhiều lựa chọn (8 NB + 4 TH = 3,0đ) + 2 Đúng-Sai (mỗi câu 1 NB-2 TH-1 VD = 2,0đ) + 4 Trả lời ngắn (3 VD + 1 VDC = 2,0đ) + 3 Tự luận (2 VD + 1 VDC = 3,0đ)',
+    structureLabel: 'Mẫu tham khảo 4 phần: 12 Nhiều lựa chọn (3,0đ) + 2 Đúng-Sai (2,0đ) + 4 Trả lời ngắn (2,0đ) + 3 Tự luận (3,0đ) — mức độ theo ma trận/mô tả',
   };
 }
 
@@ -872,10 +872,10 @@ export function computeMatrix7991Totals(doc: Matrix7991Document): Matrix7991Comp
 }
 
 export const PERIODIC_FORMAT_COGNITIVE_RULES = [
-  '- Phần I — Trắc nghiệm nhiều lựa chọn (mc): 100% câu hỏi chỉ thuộc mức Biết (NB) và Hiểu (TH), KHÔNG xếp Vận dụng / Vận dụng cao. Với đề 12 câu: mặc định 8 Biết + 4 Hiểu (tỉ lệ ~2:1).',
-  '- Phần II — Trắc nghiệm Đúng – Sai (tf, 4 ý/câu): BẮT BUỘC mỗi câu Đúng – Sai gồm đúng 1 ý Biết + 2 ý Hiểu + 1 ý Vận dụng (tức ĐS_a: Biết; ĐS_b,c: Hiểu; ĐS_d: Vận dụng; 0 ý Vận dụng cao). VD: 2 câu = 2 Biết – 4 Hiểu – 2 Vận dụng; 4 câu = 4 Biết – 8 Hiểu – 4 Vận dụng.',
-  '- Phần III — Trắc nghiệm Trả lời ngắn (sa): Chỉ gồm mức Vận dụng (VD) và Vận dụng cao (VDC), KHÔNG xếp Biết hay Hiểu. Với đề 4 câu: 3 Vận dụng + 1 Vận dụng cao (nếu tắt Vận dụng cao thì 4 Vận dụng).',
-  '- Phần IV — Tự luận (es, trừ môn Ngữ văn): Chỉ gồm mức Vận dụng (VD) và Vận dụng cao (VDC), KHÔNG xếp Biết hay Hiểu. Với đề 3 câu (3,0đ): 2 Vận dụng + 1 Vận dụng cao (nếu tắt Vận dụng cao thì 3 Vận dụng).',
+  '- Phần I — Trắc nghiệm nhiều lựa chọn (mc): Phân bổ số câu đúng theo mức độ Biết / Hiểu / Vận dụng / Vận dụng cao trong ma trận hoặc mô tả của người ra đề (KHÔNG tự ý ép 8 NB + 4 TH hay cấm VD/VDC).',
+  '- Phần II — Trắc nghiệm Đúng – Sai (tf, 4 ý/câu): Phân bổ số lệnh hỏi theo từng mức độ đúng như ma trận hoặc mô tả của người ra đề (KHÔNG tự ý ép 1 NB + 2 TH + 1 VD khi ma trận/mô tả quy định khác).',
+  '- Phần III — Trắc nghiệm Trả lời ngắn (sa): Phân bổ đầy đủ các mức độ Biết / Hiểu / Vận dụng / Vận dụng cao đúng theo ma trận hoặc mô tả (KHÔNG tự ý ép 3 VD + 1 VDC hay loại bỏ NB/TH).',
+  '- Phần IV — Tự luận (es): Phân bổ số câu và điểm số từng mức độ đúng theo ma trận hoặc mô tả của người ra đề (KHÔNG tự ý ép 2 VD + 1 VDC).',
 ].join('\n');
 
 export function buildUnitTfCommandSequence(
@@ -1872,6 +1872,89 @@ export function reconcileMatrixRequestedCounts(
     });
   }
 
+  const ratioWeights: MatrixCognitiveCounts = {
+    biet: Math.max(0, Number(doc.targetRatios?.biet) || 0),
+    hieu: Math.max(0, Number(doc.targetRatios?.hieu) || 0),
+    vandung: Math.max(0, Number(doc.targetRatios?.vandung) || 0),
+    vandungCao: includeVdc ? Math.max(0, Number(doc.targetRatios?.vandungCao) || 0) : 0,
+  };
+  const ratioSum =
+    ratioWeights.biet + ratioWeights.hieu + ratioWeights.vandung + ratioWeights.vandungCao;
+  const activeRatioWeights: MatrixCognitiveCounts =
+    ratioSum > 0
+      ? ratioWeights
+      : { biet: 40, hieu: 30, vandung: 20, vandungCao: includeVdc ? 10 : 0 };
+  const activeRatioSum =
+    activeRatioWeights.biet +
+    activeRatioWeights.hieu +
+    activeRatioWeights.vandung +
+    activeRatioWeights.vandungCao || 100;
+  const activeLevelOrder: MatrixCognitiveLevelKey[] = includeVdc
+    ? ['biet', 'hieu', 'vandung', 'vandungCao']
+    : ['biet', 'hieu', 'vandung'];
+
+  const pickLevelByRatioDeficit = (
+    fmt: 'mc' | 'tf' | 'sa' | 'es'
+  ): MatrixCognitiveLevelKey => {
+    const totals = units.reduce(
+      (acc, u) => ({
+        biet: acc.biet + u[fmt].biet,
+        hieu: acc.hieu + u[fmt].hieu,
+        vandung: acc.vandung + u[fmt].vandung,
+        vandungCao: acc.vandungCao + u[fmt].vandungCao,
+      }),
+      { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 }
+    );
+    const totalAfter =
+      totals.biet + totals.hieu + totals.vandung + totals.vandungCao + 1;
+    let bestLv: MatrixCognitiveLevelKey = activeLevelOrder[0];
+    let bestDeficit = -Infinity;
+    for (const lv of activeLevelOrder) {
+      if (activeRatioWeights[lv] <= 0) continue;
+      const targetCnt = (totalAfter * activeRatioWeights[lv]) / activeRatioSum;
+      const deficit = targetCnt - totals[lv];
+      if (deficit > bestDeficit) {
+        bestDeficit = deficit;
+        bestLv = lv;
+      }
+    }
+    return bestLv;
+  };
+
+  const pickShrinkLevelForRow = (
+    fmt: 'mc' | 'tf' | 'sa' | 'es',
+    row: MatrixCognitiveCounts
+  ): MatrixCognitiveLevelKey | null => {
+    const totals = units.reduce(
+      (acc, u) => ({
+        biet: acc.biet + u[fmt].biet,
+        hieu: acc.hieu + u[fmt].hieu,
+        vandung: acc.vandung + u[fmt].vandung,
+        vandungCao: acc.vandungCao + u[fmt].vandungCao,
+      }),
+      { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 }
+    );
+    const totalCur = totals.biet + totals.hieu + totals.vandung + totals.vandungCao;
+    let bestLv: MatrixCognitiveLevelKey | null = null;
+    let bestSurplus = -Infinity;
+    const shrinkCandidateOrder: MatrixCognitiveLevelKey[] = [
+      'vandungCao',
+      'vandung',
+      'hieu',
+      'biet',
+    ];
+    for (const lv of shrinkCandidateOrder) {
+      if (row[lv] <= 0) continue;
+      const targetCnt = (totalCur * activeRatioWeights[lv]) / activeRatioSum;
+      const surplus = totals[lv] - targetCnt;
+      if (surplus > bestSurplus) {
+        bestSurplus = surplus;
+        bestLv = lv;
+      }
+    }
+    return bestLv;
+  };
+
   const adjustSimpleFormat = (
     fmt: 'mc' | 'sa' | 'es',
     targetTotal: number
@@ -1885,10 +1968,6 @@ export function reconcileMatrixRequestedCounts(
     }
 
     if (current > cleanTarget) {
-      const shrinkOrder: MatrixCognitiveLevelKey[] =
-        fmt === 'mc'
-          ? ['vandungCao', 'vandung', 'hieu', 'biet']
-          : ['vandungCao', 'biet', 'hieu', 'vandung'];
       while (current > cleanTarget) {
         let bestIdx = -1;
         let maxCnt = 0;
@@ -1901,15 +1980,9 @@ export function reconcileMatrixRequestedCounts(
         }
         if (bestIdx < 0 || maxCnt <= 0) break;
         const row = units[bestIdx][fmt];
-        let decremented = false;
-        for (const lv of shrinkOrder) {
-          if (row[lv] > 0) {
-            row[lv] -= 1;
-            decremented = true;
-            break;
-          }
-        }
-        if (!decremented) break;
+        const lv = pickShrinkLevelForRow(fmt, row);
+        if (!lv) break;
+        row[lv] -= 1;
         current -= 1;
       }
       return;
@@ -1922,17 +1995,8 @@ export function reconcileMatrixRequestedCounts(
           ? idxCursor % units.length
           : units.length - 1 - (idxCursor % units.length);
       const row = units[unitIdx][fmt];
-      if (fmt === 'mc') {
-        if (idxCursor % 3 === 2) row.hieu += 1;
-        else row.biet += 1;
-      } else {
-        const currentVdc = units.reduce((s, u) => s + u[fmt].vandungCao, 0);
-        if (includeVdc && current === cleanTarget - 1 && currentVdc === 0 && cleanTarget >= 2) {
-          row.vandungCao += 1;
-        } else {
-          row.vandung += 1;
-        }
-      }
+      const nextLv = pickLevelByRatioDeficit(fmt);
+      row[nextLv] += 1;
       idxCursor += 1;
       current += 1;
     }
@@ -1945,22 +2009,6 @@ export function reconcileMatrixRequestedCounts(
     const targetCmds = Math.max(0, Math.round(requestedCounts.tf)) * 4;
     let currentCmds = units.reduce((s, u) => s + sumCognitive4(u.tf), 0);
     while (currentCmds > targetCmds) {
-      let removedBlock = false;
-      if (currentCmds - targetCmds >= 4) {
-        for (let i = units.length - 1; i >= 0; i -= 1) {
-          const t = units[i].tf;
-          if (t.biet >= 1 && t.hieu >= 2 && t.vandung >= 1) {
-            t.biet -= 1;
-            t.hieu -= 2;
-            t.vandung -= 1;
-            currentCmds -= 4;
-            removedBlock = true;
-            break;
-          }
-        }
-      }
-      if (removedBlock) continue;
-
       let bestIdx = -1;
       let maxCnt = 0;
       for (let i = units.length - 1; i >= 0; i -= 1) {
@@ -1972,13 +2020,9 @@ export function reconcileMatrixRequestedCounts(
       }
       if (bestIdx < 0 || maxCnt <= 0) break;
       const t = units[bestIdx].tf;
-      const order: MatrixCognitiveLevelKey[] = ['vandungCao', 'vandung', 'hieu', 'biet'];
-      for (const lv of order) {
-        if (t[lv] > 0) {
-          t[lv] -= 1;
-          break;
-        }
-      }
+      const lv = pickShrinkLevelForRow('tf', t);
+      if (!lv) break;
+      t[lv] -= 1;
       currentCmds -= 1;
     }
 
@@ -1992,13 +2036,10 @@ export function reconcileMatrixRequestedCounts(
           bestIdx = i;
         }
       }
-      if (targetCmds - currentCmds >= 4) {
-        units[bestIdx].tf.biet += 1;
-        units[bestIdx].tf.hieu += 2;
-        units[bestIdx].tf.vandung += 1;
-        currentCmds += 4;
-      } else {
-        units[bestIdx].tf.hieu += 1;
+      const addCount = Math.min(4, targetCmds - currentCmds);
+      for (let k = 0; k < addCount; k += 1) {
+        const lv = pickLevelByRatioDeficit('tf');
+        units[bestIdx].tf[lv] += 1;
         currentCmds += 1;
       }
     }
