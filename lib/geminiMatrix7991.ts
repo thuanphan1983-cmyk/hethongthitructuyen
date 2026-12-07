@@ -696,8 +696,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     ? reconcileMatrixRequestedCounts(merged, requestedCounts, enabledFormats, pointsConfig)
     : merged;
 
-  const shouldSkipRatioRebalance =
-    hasExplicitLevelSpecInPrompt && params.matchTargetRatios !== true;
+  const shouldSkipRatioRebalance = hasExplicitLevelSpecInPrompt;
   const finalDoc =
     shouldRebalanceToRatios && !shouldSkipRatioRebalance
       ? rebalanceMatrixToTargetRatios(withExactCounts, targetRatios)
