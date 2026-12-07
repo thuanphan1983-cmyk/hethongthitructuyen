@@ -269,6 +269,32 @@ export function tryParseAnswerKeyPageDirectly(params: {
     return null;
   }
 
+  // Nếu trang chứa LỜI GIẢI CHI TIẾT / HƯỚNG DẪN CHẤM TỰ LUẬN (có lập luận/công thức giải chứ không chỉ bảng key A/B/C/D ngắn gọn)
+  // -> BẮT BUỘC nhường AI để bóc trọn vẹn 100% lời giải chi tiết từng câu + đáp án thay vì xóa lời giải!
+  const solutionNarrativeCueRe =
+    /(?:Ta\s+có|Suy\s+ra|Do\s+đó|Khi\s+đó|Từ\s+(?:đó|đồ\s+thị|bảng\s+biến\s+thiên|giả\s+thiết)|Vậy\s+|Phương\s+pháp|ĐKXĐ|Điều\s+kiện|Xét\s+(?:hàm|phương\s+trình|tam\s+giác|hình)|Thay\s+vào|Áp\s+dụng|\\frac|\\int|\\sum|\\sqrt)/i;
+  let detailedSolutionLineCount = 0;
+  for (const ln of lines) {
+    const t = cleanLineStr(ln.text);
+    if (!t || t.length < 28) continue;
+    if (/^(?:BẢNG\s*ĐÁP\s*ÁN|HƯỚNG\s*DẪN|LỜI\s*GIẢI|PHẦN\s+[IVX]|MÃ\s*ĐỀ)/i.test(t) && !solutionNarrativeCueRe.test(t)) {
+      continue;
+    }
+    if (
+      solutionNarrativeCueRe.test(t) ||
+      (/[=<>≤≥]/.test(t) && t.length >= 34) ||
+      /(?:[a-d]\)\s*(?:Đúng|Sai)[\s.,:;].{12,})/i.test(t)
+    ) {
+      detailedSolutionLineCount += 1;
+    }
+  }
+  const hasEssayAnswerHeader = /(?:^|\n|\s)(?:PHẦN\s*(?:IV|2)\b.*Tự\s*luận|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM)\s*(?:CHI\s*TIẾT|TỰ\s*LUẬN)|Tự\s*luận)\b/i.test(
+    rawText
+  );
+  if (detailedSolutionLineCount >= 2 || (hasEssayAnswerHeader && detailedSolutionLineCount >= 1)) {
+    return null;
+  }
+
   const mc: MultipleChoiceQuestionInput[] = [];
   const tf: TrueFalseQuestionInput[] = [];
   const sa: ShortAnswerQuestionInput[] = [];

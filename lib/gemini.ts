@@ -2600,6 +2600,16 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
       description:
         'Môn học chuẩn GDPT 2018 (VD: Toán học, Vật lý, Hóa học, Sinh học, Tin học, Ngữ văn, Tiếng Anh, Lịch sử, Địa lý, GDKT & PL).',
     },
+    part_headings: {
+      type: Type.OBJECT,
+      description: 'Giữ nguyên nguyên văn tiêu đề các phần từ file gốc nếu có.',
+      properties: {
+        multiple_choice: { type: Type.STRING },
+        true_false: { type: Type.STRING },
+        short_answer: { type: Type.STRING },
+        essay: { type: Type.STRING },
+      },
+    },
     multiple_choice: {
       type: Type.ARRAY,
       description: 'Phần I: Danh sách câu hỏi trắc nghiệm nhiều lựa chọn A, B, C, D.',
@@ -2620,7 +2630,9 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
           'exam_label',
           'exam_title',
           'options',
+          'answer_source',
           'correct_answer',
+          'step_by_step_solution',
         ],
         properties: {
           question_number: { type: Type.INTEGER },
@@ -2642,11 +2654,22 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
               },
             },
           },
+          answer_source: {
+            type: Type.STRING,
+            enum: ['file', 'missing'],
+            description:
+              'Đặt "file" nếu trong file gốc có sẵn đáp án hoặc lời giải chi tiết; "missing" nếu không có.',
+          },
           correct_answer: {
             type: Type.STRING,
             enum: ['A', 'B', 'C', 'D', 'MISSING'],
             description:
-              'CHỈ điền A/B/C/D nếu file gốc đã đánh dấu sẵn hoặc có sẵn đáp án trong trang; tuyệt đối KHÔNG tự giải -> để "MISSING".',
+              'CHỈ điền A/B/C/D nếu file gốc đã đánh dấu sẵn hoặc có sẵn đáp án/lời giải trong trang; tuyệt đối KHÔNG tự giải -> để "MISSING".',
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'CHỈ trích giữ nguyên văn lời giải chi tiết nếu file gốc có in sẵn; tuyệt đối KHÔNG tự viết lời giải mới -> để "".',
           },
         },
       },
@@ -2671,6 +2694,8 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
           'exam_label',
           'exam_title',
           'statements',
+          'answer_source',
+          'step_by_step_solution',
         ],
         properties: {
           question_number: { type: Type.INTEGER },
@@ -2692,6 +2717,17 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
                 is_true: { type: Type.BOOLEAN },
               },
             },
+          },
+          answer_source: {
+            type: Type.STRING,
+            enum: ['file', 'missing'],
+            description:
+              'Đặt "file" nếu trong file gốc có sẵn đáp án hoặc lời giải chi tiết cho câu này.',
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'CHỈ trích giữ nguyên văn lời giải chi tiết từng ý nếu file gốc có in sẵn; KHÔNG tự giải -> để "".',
           },
         },
       },
@@ -2715,7 +2751,10 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
           'figure_handwritten',
           'exam_label',
           'exam_title',
+          'answer_source',
           'correct_answer',
+          'accepted_variants',
+          'step_by_step_solution',
         ],
         properties: {
           question_number: { type: Type.INTEGER },
@@ -2725,9 +2764,22 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
             description: 'Trích xuất nguyên văn 100% câu hỏi (không thêm dòng Đáp số: ....).',
           },
           ...FIGURE_SCHEMA_FIELDS,
+          answer_source: {
+            type: Type.STRING,
+            enum: ['file', 'missing'],
+          },
           correct_answer: {
             type: Type.STRING,
             description: 'CHỈ điền nếu file gốc ghi sẵn đáp số; tuyệt đối KHÔNG tự giải -> để "".',
+          },
+          accepted_variants: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+          step_by_step_solution: {
+            type: Type.STRING,
+            description:
+              'CHỈ trích giữ nguyên văn lời giải chi tiết nếu file gốc có in sẵn; KHÔNG tự giải -> để "".',
           },
         },
       },
@@ -2751,7 +2803,9 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
           'figure_handwritten',
           'exam_label',
           'exam_title',
+          'answer_source',
           'solution',
+          'rubric',
         ],
         properties: {
           question_number: { type: Type.INTEGER },
@@ -2761,9 +2815,26 @@ export const EXAM_PURE_CONVERT_SCHEMA: Schema = {
             description: 'Trích xuất nguyên văn 100% toàn bộ câu hỏi & ý a), b), c) từ file gốc.',
           },
           ...FIGURE_SCHEMA_FIELDS,
+          answer_source: {
+            type: Type.STRING,
+            enum: ['file', 'missing'],
+          },
           solution: {
             type: Type.STRING,
             description: 'CHỈ trích giữ nguyên văn lời giải nếu file gốc có in sẵn; tuyệt đối KHÔNG tự giải -> để "".',
+          },
+          rubric: {
+            type: Type.ARRAY,
+            description: 'Biểu điểm chấm trích từ file gốc nếu có; để [] nếu file gốc không in biểu điểm.',
+            items: {
+              type: Type.OBJECT,
+              required: ['step', 'description', 'points'],
+              properties: {
+                step: { type: Type.STRING },
+                description: { type: Type.STRING },
+                points: { type: Type.NUMBER },
+              },
+            },
           },
         },
       },
@@ -3397,7 +3468,8 @@ export function normalizeFunctionGraphData(raw: unknown): FunctionGraphData | un
 export function normalizeParsedExam(
   raw: ParsedExamData,
   fallbackTitle?: string,
-  explicitSubject?: string
+  explicitSubject?: string,
+  options?: { preserveOriginalBlankRubric?: boolean }
 ): ParsedExamData {
   const resolvedSubject = normalizeExamSubject(
     explicitSubject || raw?.subject,
@@ -3693,6 +3765,8 @@ export function normalizeParsedExam(
       rubric:
         rubric.length > 0
           ? rubric
+          : options?.preserveOriginalBlankRubric
+          ? []
           : [{ step: 'Bước 1', description: 'Trình bày lời giải đúng và đủ', points }],
       ...(answerSource ? { answer_source: answerSource } : {}),
     };
@@ -4035,14 +4109,15 @@ export async function parseExamWithGemini(params: {
   const systemInstruction = (
     pureConvert
       ? `Bạn là chuyên gia số hóa tài liệu và trích xuất đề thi ${persona}.
-CHẾ ĐỘ ĐANG CHẠY: CHUYỂN ĐỔI NGUYÊN BẢN TÀI LIỆU PDF / ẢNH SANG WORD (100% GIỐNG BẢN GỐC · TUYỆT ĐỐI KHÔNG GIẢI CÂU HỎI).
+CHẾ ĐỘ ĐANG CHẠY: CHUYỂN ĐỔI NGUYÊN BẢN TÀI LIỆU PDF / ẢNH SANG WORD (100% GIỐNG BẢN GỐC · BẢO TOÀN ĐỦ ĐỀ & LỜI GIẢI CÓ SẴN TRONG FILE).
 
 Nhiệm vụ trọng tâm duy nhất:
 1. ${sharedLiteralRules}
-2. KHÔNG GIẢI BÀI TẬP — DỒN 100% TẬP TRUNG VÀO ĐỘ CHÍNH XÁC NỘI DUNG & HÌNH ẢNH GỐC:
-   - Không giải đề, không suy luận đáp án và không viết lời giải nháp dài dòng.
-   - CHỈ ghi lại đáp án hoặc lời giải nếu nó ĐÃ IN RÕ RÀNG sẵn ngay trong tài liệu gốc (VD phương án khoanh tròn/gạch chân, bảng đáp án sẵn, hoặc bài giải có sẵn); nếu chưa có đáp án -> trắc nghiệm để "MISSING", trả lời ngắn/tự luận để "".
-   - Bảo toàn nguyên vẹn cấu trúc đề, tiêu đề chính, phần mục (\`PHẦN I...\`), ngữ liệu chung (\`shared_passage\`), số thứ tự câu gốc, mọi bảng số liệu (Markdown |...| hoặc HTML <table>) và mọi công thức toán/khoa học ($...$, $$...$$).
+2. BẢO TOÀN NGUYÊN BẢN 100% NỘI DUNG, BỐ CỤC & LỜI GIẢI CHI TIẾT CÓ SẴN (KHÔNG TỰ Ý THAY ĐỔI HAY GIẢI THÊM):
+   - Tuyệt đối KHÔNG tự giải đề mới hoặc viết thêm lời giải khi tài liệu gốc không có lời giải.
+   - NẾU tài liệu gốc ĐÃ CÓ sẵn đáp án hoặc phần HƯỚNG DẪN GIẢI CHI TIẾT TỪNG CÂU (kèm ngay sau câu hỏi hoặc ở các trang cuối): BẮT BUỘC đặt \`answer_source = "file"\`, giữ đúng \`correct_answer\` / \`statements[].is_true\` VÀ chép NGUYÊN VĂN 100% toàn bộ lời giải chi tiết từng câu vào \`step_by_step_solution\` (với TN, Đúng/Sai, TLN) hoặc \`solution\` + \`rubric\` (nếu có biểu điểm, với Tự luận), giữ nguyên công thức LaTeX & bảng số liệu — tuyệt đối KHÔNG rút gọn hay bỏ sót phần giải chi tiết!
+   - Nếu câu hỏi chưa có đáp án/lời giải trong file gốc -> để \`answer_source = "missing"\`, trắc nghiệm \`"MISSING"\`, trả lời ngắn/tự luận \`""\`, \`step_by_step_solution = ""\`.
+   - Bảo toàn nguyên vẹn cấu trúc đề, tiêu đề chính, tên từng phần mục vào \`part_headings\` (VD: \`PHẦN I...\`, \`PHẦN II...\`), ngữ liệu chung (\`shared_passage\`), số thứ tự câu gốc, mọi bảng số liệu (Markdown |...| hoặc HTML <table>) và mọi công thức toán/khoa học ($...$, $$...$$).
 3. ${sharedFigureAndTableRules}`
       : isLiteralFileAnswerMode
       ? `Bạn là ${persona}.
@@ -4185,9 +4260,13 @@ Nhiệm vụ của bạn:
           const merged = withMergedVerification(rawRec);
           const rawAns = String(q?.correct_answer ?? '').trim().toUpperCase();
           const hasValidMcAns = ['A', 'B', 'C', 'D'].includes(rawAns);
+          const hasMcFileSolution = Boolean(
+            String(rawRec.step_by_step_solution ?? rawRec.explanation ?? '').trim()
+          );
           const isMissing =
             (pureConvert || isLiteralFileAnswerMode) &&
-            (rawRec.answer_source === 'missing' || !hasValidMcAns);
+            ((rawRec.answer_source === 'missing' && !hasMcFileSolution) ||
+              (!hasValidMcAns && !hasMcFileSolution));
           if (isMissing && !pureConvert) {
             missingTasks.push({
               part: 'multiple_choice',
@@ -4202,7 +4281,7 @@ Nhiệm vụ của bạn:
           return {
             ...(merged as unknown as typeof q),
             answer_source: pureConvert
-              ? hasValidMcAns
+              ? hasValidMcAns || hasMcFileSolution
                 ? 'file'
                 : undefined
               : isLiteralFileAnswerMode
@@ -4230,9 +4309,14 @@ Nhiệm vụ của bạn:
           const hasExplicitTfBool =
             hasStatements &&
             q.statements.some((st) => typeof (st as { is_true?: unknown })?.is_true === 'boolean');
+          const hasTfFileSolution = Boolean(
+            String(rawRec.step_by_step_solution ?? rawRec.explanation ?? '').trim()
+          );
           const isMissing = pureConvert
-            ? !hasExplicitTfBool
-            : isLiteralFileAnswerMode && (rawRec.answer_source === 'missing' || !hasStatements);
+            ? !hasExplicitTfBool && !hasTfFileSolution
+            : isLiteralFileAnswerMode &&
+              ((rawRec.answer_source === 'missing' && !hasTfFileSolution) ||
+                (!hasStatements && !hasTfFileSolution));
           if (isMissing && !pureConvert) {
             missingTasks.push({
               part: 'true_false',
@@ -4247,7 +4331,7 @@ Nhiệm vụ của bạn:
           return {
             ...(merged as unknown as typeof q),
             answer_source: pureConvert
-              ? hasExplicitTfBool
+              ? hasExplicitTfBool || hasTfFileSolution
                 ? 'file'
                 : undefined
               : isLiteralFileAnswerMode
@@ -4272,9 +4356,13 @@ Nhiệm vụ của bạn:
           const rawRec = q as unknown as Record<string, unknown>;
           const merged = withMergedVerification(rawRec);
           const hasSaAns = Boolean(String(q?.correct_answer ?? '').trim());
+          const hasSaFileSolution = Boolean(
+            String(rawRec.step_by_step_solution ?? rawRec.explanation ?? '').trim()
+          );
           const isMissing =
             (pureConvert || isLiteralFileAnswerMode) &&
-            (rawRec.answer_source === 'missing' || !hasSaAns);
+            ((rawRec.answer_source === 'missing' && !hasSaFileSolution) ||
+              (!hasSaAns && !hasSaFileSolution));
           if (isMissing && !pureConvert) {
             missingTasks.push({
               part: 'short_answer',
@@ -4289,7 +4377,7 @@ Nhiệm vụ của bạn:
           return {
             ...(merged as unknown as typeof q),
             answer_source: pureConvert
-              ? hasSaAns
+              ? hasSaAns || hasSaFileSolution
                 ? 'file'
                 : undefined
               : isLiteralFileAnswerMode
@@ -4339,7 +4427,9 @@ Nhiệm vụ của bạn:
       : [],
   };
 
-  const normalized = normalizeParsedExam(prepped, params.fallbackTitle, resolvedSubject);
+  const normalized = normalizeParsedExam(prepped, params.fallbackTitle, resolvedSubject, {
+    preserveOriginalBlankRubric: pureConvert || isLiteralFileAnswerMode,
+  });
   let finalExam: ParsedExamData = {
     ...normalized,
     parse_mode: parseMode,

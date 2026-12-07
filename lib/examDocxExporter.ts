@@ -1276,13 +1276,23 @@ function buildAnswersAndSolutionsChildren(
     children.push(
       new Paragraph({
         ...defaultParagraphProps({ before: 80, after: 40, keepNext: true }),
-        children: [makeTextRun('Phần I. Trắc nghiệm nhiều lựa chọn', { bold: true })],
+        children: [
+          makeTextRun(
+            exam.part_headings?.multiple_choice || 'Phần I. Trắc nghiệm nhiều lựa chọn',
+            { bold: true }
+          ),
+        ],
       })
     );
     exam.multiple_choice.forEach((q, idx) => {
       const num = q.question_number || idx + 1;
-      const headerRun = makeTextRun(`Câu ${num} (Chọn ${q.correct_answer}): `, { bold: true });
       const exp = (q.explanation || '').trim();
+      const hasKnownAnswer =
+        Boolean(q.correct_answer) && (!exam.pure_convert || q.answer_source === 'file');
+      const headerRun = makeTextRun(
+        hasKnownAnswer ? `Câu ${num} (Chọn ${q.correct_answer}): ` : `Câu ${num}: `,
+        { bold: true }
+      );
       if (exp) {
         children.push(
           ...buildRichParagraphs(exp, imageCache, {
@@ -1291,11 +1301,18 @@ function buildAnswersAndSolutionsChildren(
             after: 40,
           })
         );
-      } else {
+      } else if (hasKnownAnswer) {
         children.push(
           new Paragraph({
             ...defaultParagraphProps({ before: 40, after: 40 }),
             children: [headerRun, makeTextRun('Đáp án đúng là phương án '), makeTextRun(q.correct_answer, { bold: true }), makeTextRun('.')],
+          })
+        );
+      } else {
+        children.push(
+          new Paragraph({
+            ...defaultParagraphProps({ before: 40, after: 40 }),
+            children: [headerRun, makeTextRun('(Chưa có đáp án trong tài liệu gốc)')],
           })
         );
       }
@@ -1306,15 +1323,25 @@ function buildAnswersAndSolutionsChildren(
     children.push(
       new Paragraph({
         ...defaultParagraphProps({ before: 100, after: 40, keepNext: true }),
-        children: [makeTextRun('Phần II. Trắc nghiệm Đúng / Sai', { bold: true })],
+        children: [
+          makeTextRun(
+            exam.part_headings?.true_false || 'Phần II. Trắc nghiệm Đúng / Sai',
+            { bold: true }
+          ),
+        ],
       })
     );
     exam.true_false.forEach((q, idx) => {
       const num = q.question_number || idx + 1;
-      const summary = (q.statements || [])
-        .map((st) => `${st.label}) ${st.is_true ? 'Đúng' : 'Sai'}`)
-        .join(' ; ');
-      const headerRun = makeTextRun(`Câu ${num} (${summary}): `, { bold: true });
+      const hasKnownAnswer = !exam.pure_convert || q.answer_source === 'file';
+      const summary = hasKnownAnswer
+        ? (q.statements || [])
+            .map((st) => `${st.label}) ${st.is_true ? 'Đúng' : 'Sai'}`)
+            .join(' ; ')
+        : '';
+      const headerRun = makeTextRun(summary ? `Câu ${num} (${summary}): ` : `Câu ${num}: `, {
+        bold: true,
+      });
       const exp = (q.explanation || '').trim();
       if (exp) {
         children.push(
@@ -1339,12 +1366,21 @@ function buildAnswersAndSolutionsChildren(
     children.push(
       new Paragraph({
         ...defaultParagraphProps({ before: 100, after: 40, keepNext: true }),
-        children: [makeTextRun('Phần III. Trắc nghiệm trả lời ngắn', { bold: true })],
+        children: [
+          makeTextRun(
+            exam.part_headings?.short_answer || 'Phần III. Trắc nghiệm trả lời ngắn',
+            { bold: true }
+          ),
+        ],
       })
     );
     exam.short_answer.forEach((q, idx) => {
       const num = q.question_number || idx + 1;
-      const headerRun = makeTextRun(`Câu ${num} (Đáp số: ${q.correct_answer}): `, { bold: true });
+      const ansStr = String(q.correct_answer ?? '').trim();
+      const headerRun = makeTextRun(
+        ansStr ? `Câu ${num} (Đáp số: ${ansStr}): ` : `Câu ${num}: `,
+        { bold: true }
+      );
       const exp = (q.explanation || '').trim();
       if (exp) {
         children.push(
@@ -1375,9 +1411,10 @@ function buildAnswersAndSolutionsChildren(
         ...defaultParagraphProps({ before: 100, after: 40, keepNext: true }),
         children: [
           makeTextRun(
-            isPureEssay
-              ? 'HƯỚNG DẪN CHẤM & LỜI GIẢI CHI TIẾT'
-              : 'Phần IV. Tự luận (Hướng dẫn giải & Thang điểm Rubric)',
+            exam.part_headings?.essay ||
+              (isPureEssay
+                ? 'HƯỚNG DẪN CHẤM & LỜI GIẢI CHI TIẾT'
+                : 'Phần IV. Tự luận (Hướng dẫn giải & Thang điểm Rubric)'),
             { bold: true }
           ),
         ],
@@ -1385,7 +1422,14 @@ function buildAnswersAndSolutionsChildren(
     );
     exam.essay.forEach((q, idx) => {
       const num = q.question_number || idx + 1;
-      const headerRun = makeTextRun(`Câu ${num} (${q.points} điểm): `, { bold: true });
+      const hideDefaultPureConvertPoint =
+        Boolean(exam.pure_convert) && q.points === 1 && !q.rubric?.length;
+      const headerRun = makeTextRun(
+        hideDefaultPureConvertPoint || !q.points
+          ? `Câu ${num}: `
+          : `Câu ${num} (${q.points} điểm): `,
+        { bold: true }
+      );
       const sol = (q.solution || '').trim();
       if (sol) {
         children.push(

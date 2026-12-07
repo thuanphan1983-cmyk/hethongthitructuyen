@@ -1137,7 +1137,8 @@ export function ExamEditor({
             <section className="space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold text-slate-900">
-                  PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn
+                  {exam.part_headings?.multiple_choice ||
+                    'PHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn'}
                 </h2>
                 {showAddBtn && !previewOnly && (
                   <button
@@ -1352,7 +1353,7 @@ export function ExamEditor({
           <section className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
-                PHẦN II. Câu trắc nghiệm đúng sai
+                {exam.part_headings?.true_false || 'PHẦN II. Câu trắc nghiệm đúng sai'}
               </h2>
               {showAddBtn && !previewOnly && (
                 <button
@@ -1549,7 +1550,7 @@ export function ExamEditor({
           <section className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
-                PHẦN III. Câu trắc nghiệm trả lời ngắn
+                {exam.part_headings?.short_answer || 'PHẦN III. Câu trắc nghiệm trả lời ngắn'}
               </h2>
               {showAddBtn && !previewOnly && (
                 <button
@@ -1751,7 +1752,7 @@ export function ExamEditor({
             <section className="space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold text-slate-900">
-                  PHẦN IV. Tự luận &amp; Thang điểm Rubric từng bước
+                  {exam.part_headings?.essay || 'PHẦN IV. Tự luận & Thang điểm Rubric từng bước'}
                 </h2>
                 {showAddBtn && !previewOnly && (
                   <button
@@ -2109,19 +2110,35 @@ export function ExamEditor({
         return (
           <>
             {renderMcPartSection(
-              exam.multiple_choice.map((q, idx) => ({ q, idx, displayNum: idx + 1 })),
+              exam.multiple_choice.map((q, idx) => ({
+                q,
+                idx,
+                displayNum: q.question_number || idx + 1,
+              })),
               true
             )}
             {renderTfPartSection(
-              exam.true_false.map((q, idx) => ({ q, idx, displayNum: idx + 1 })),
+              exam.true_false.map((q, idx) => ({
+                q,
+                idx,
+                displayNum: q.question_number || idx + 1,
+              })),
               true
             )}
             {renderSaPartSection(
-              exam.short_answer.map((q, idx) => ({ q, idx, displayNum: idx + 1 })),
+              exam.short_answer.map((q, idx) => ({
+                q,
+                idx,
+                displayNum: q.question_number || idx + 1,
+              })),
               true
             )}
             {renderEssayPartSection(
-              exam.essay.map((q, idx) => ({ q, idx, displayNum: idx + 1 })),
+              exam.essay.map((q, idx) => ({
+                q,
+                idx,
+                displayNum: q.question_number || idx + 1,
+              })),
               true
             )}
           </>

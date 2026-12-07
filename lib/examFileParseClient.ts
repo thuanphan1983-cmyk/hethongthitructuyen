@@ -205,7 +205,7 @@ function isAnswerOnlyQuestionStub(item: ChunkQuestionBase): boolean {
   return false;
 }
 
-function mergeAnswerStubIntoQuestion<T extends ChunkQuestionBase>(
+export function mergeAnswerStubIntoQuestion<T extends ChunkQuestionBase>(
   existing: T,
   stub: T
 ): T {
@@ -261,23 +261,43 @@ function mergeAnswerStubIntoQuestion<T extends ChunkQuestionBase>(
   }
 
   const existingExp = typeof existingRec.explanation === 'string' ? existingRec.explanation.trim() : '';
-  const stubExp = typeof stubRec.explanation === 'string' ? stubRec.explanation.trim() : '';
-  if (stubExp && stubExp.length > existingExp.length) {
+  const stubExp =
+    (typeof stubRec.explanation === 'string' && stubRec.explanation.trim()) ||
+    (typeof stubRec.step_by_step_solution === 'string' && stubRec.step_by_step_solution.trim()) ||
+    '';
+  const existingIsFile = existing.answer_source === 'file';
+  const stubIsFile = stub.answer_source === 'file';
+  if (
+    stubExp &&
+    ((!existingIsFile && stubIsFile) || !existingExp || stubExp.length > existingExp.length)
+  ) {
     merged.explanation = stubExp;
+    if (stubIsFile) merged.answer_source = 'file';
   }
 
   const existingSol = typeof existingRec.solution === 'string' ? existingRec.solution.trim() : '';
-  const stubSol = typeof stubRec.solution === 'string' ? stubRec.solution.trim() : '';
-  if (stubSol && stubSol.length > existingSol.length) {
+  const stubSol =
+    (typeof stubRec.solution === 'string' && stubRec.solution.trim()) ||
+    (typeof stubRec.step_by_step_solution === 'string' && stubRec.step_by_step_solution.trim()) ||
+    (typeof stubRec.explanation === 'string' && stubRec.explanation.trim()) ||
+    '';
+  if (
+    stubSol &&
+    ((!existingIsFile && stubIsFile) || !existingSol || stubSol.length > existingSol.length)
+  ) {
     merged.solution = stubSol;
+    if (stubIsFile) merged.answer_source = 'file';
   }
 
   if (
     Array.isArray(stubRec.rubric) &&
     stubRec.rubric.length > 0 &&
-    (!Array.isArray(existingRec.rubric) || existingRec.rubric.length <= 1)
+    ((!existingIsFile && stubIsFile) ||
+      !Array.isArray(existingRec.rubric) ||
+      existingRec.rubric.length <= 1)
   ) {
     merged.rubric = stubRec.rubric;
+    if (stubIsFile) merged.answer_source = 'file';
   }
 
   return merged as unknown as T;
@@ -381,13 +401,31 @@ function mergeSplitQuestionFragments<T extends ChunkQuestionBase>(existing: T, i
       merged[field] = existingRec[field];
     }
   }
-  const eSol = String(existingRec.step_by_step_solution || existingRec.solution || '').trim();
-  const iSol = String(incomingRec.step_by_step_solution || incomingRec.solution || '').trim();
-  if ('step_by_step_solution' in existingRec || 'step_by_step_solution' in incomingRec) {
-    merged.step_by_step_solution = iSol.length > eSol.length ? iSol : eSol;
+  const eExp = String(existingRec.explanation || existingRec.step_by_step_solution || '').trim();
+  const iExp = String(incomingRec.explanation || incomingRec.step_by_step_solution || '').trim();
+  if ('explanation' in existingRec || 'explanation' in incomingRec || 'step_by_step_solution' in existingRec || 'step_by_step_solution' in incomingRec) {
+    const pickedExp =
+      preferIncomingMeta && iExp
+        ? iExp
+        : iExp.length > eExp.length
+        ? iExp
+        : eExp;
+    if ('explanation' in existingRec || 'explanation' in incomingRec) {
+      merged.explanation = pickedExp;
+    }
+    if ('step_by_step_solution' in existingRec || 'step_by_step_solution' in incomingRec) {
+      merged.step_by_step_solution = pickedExp;
+    }
   }
+  const eSol = String(existingRec.solution || '').trim();
+  const iSol = String(incomingRec.solution || '').trim();
   if ('solution' in existingRec || 'solution' in incomingRec) {
-    merged.solution = iSol.length > eSol.length ? iSol : eSol;
+    merged.solution =
+      preferIncomingMeta && iSol
+        ? iSol
+        : iSol.length > eSol.length
+        ? iSol
+        : eSol;
   }
 
   return merged as unknown as T;
@@ -1344,7 +1382,15 @@ export async function runQueuedExamFilesParse(params: {
         formData.append('solveScope', solveScope);
         formData.append('subject', subject);
         formData.append('documentSourceHint', documentSourceHint);
-        if (skipMissingSolve || pureConvert) {
+        const hasDocumentProvidedAnswers =
+          parseMode === 'extract_with_answers' &&
+          (Boolean(trailingAnswerKeyHint) ||
+            queuedFiles.some((f) =>
+              /(?:đáp\s*án|dap\s*an|lời\s*giải|loi\s*giai|hướng\s*dẫn\s*(?:giải|chấm)|key|solution)/i.test(
+                f.name || ''
+              )
+            ));
+        if (skipMissingSolve || pureConvert || hasDocumentProvidedAnswers) {
           formData.append('skipMissingSolve', 'true');
         }
         if (pureConvert) {

@@ -709,39 +709,52 @@ export default function ConvertToWordPage() {
                 </div>
 
                 {!converting ? (
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <ExportWordButton
-                      exam={convertedExam}
-                      db={db}
-                      size="md"
-                      defaultMode="exam_only"
-                      buttonLabel={
-                        examGroups.length >= 2
-                          ? `Tải 1 file Word gồm ${examGroups.length} đề (nguyên bản) (.docx)`
-                          : 'Tải file Word (.docx)'
-                      }
-                      onError={(msg) => setErrorText(msg)}
-                    />
-                    {[
+                  (() => {
+                    const hasFileAnswersOrSolutions = [
                       ...convertedExam.multiple_choice,
                       ...convertedExam.true_false,
                       ...convertedExam.short_answer,
                       ...convertedExam.essay,
-                    ].some((q) => q.answer_source === 'file') && (
-                      <ExportWordButton
-                        exam={convertedExam}
-                        db={db}
-                        size="md"
-                        defaultMode="full"
-                        buttonLabel={
-                          examGroups.length >= 2
-                            ? `Tải Word ${examGroups.length} đề (+ Đáp án có sẵn) (.docx)`
-                            : 'Tải Word (+ Đáp án có sẵn) (.docx)'
-                        }
-                        onError={(msg) => setErrorText(msg)}
-                      />
-                    )}
-                  </div>
+                    ].some(
+                      (q) =>
+                        q.answer_source === 'file' ||
+                        Boolean((('explanation' in q ? q.explanation : q.solution) || '').trim())
+                    );
+                    return (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <ExportWordButton
+                          exam={convertedExam}
+                          db={db}
+                          size="md"
+                          defaultMode={hasFileAnswersOrSolutions ? 'full' : 'exam_only'}
+                          buttonLabel={
+                            hasFileAnswersOrSolutions
+                              ? examGroups.length >= 2
+                                ? `Tải Word ${examGroups.length} đề (Đề + Giải chi tiết) (.docx)`
+                                : 'Tải file Word (Đề + Giải chi tiết) (.docx)'
+                              : examGroups.length >= 2
+                              ? `Tải 1 file Word gồm ${examGroups.length} đề (nguyên bản) (.docx)`
+                              : 'Tải file Word (.docx)'
+                          }
+                          onError={(msg) => setErrorText(msg)}
+                        />
+                        {hasFileAnswersOrSolutions && (
+                          <ExportWordButton
+                            exam={convertedExam}
+                            db={db}
+                            size="md"
+                            defaultMode="exam_only"
+                            buttonLabel={
+                              examGroups.length >= 2
+                                ? `Chỉ tải ${examGroups.length} đề (không đáp án) (.docx)`
+                                : 'Chỉ tải Phần Đề (.docx)'
+                            }
+                            onError={(msg) => setErrorText(msg)}
+                          />
+                        )}
+                      </div>
+                    );
+                  })()
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-white px-3.5 py-2 text-xs font-semibold text-blue-700 shrink-0">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
