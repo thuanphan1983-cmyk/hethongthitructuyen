@@ -123,6 +123,18 @@ export async function POST(request: NextRequest) {
         ? String(formData.get('knownExamLabels')).trim().slice(0, 600)
         : '';
     const isAnswerSectionPage = formData.get('isAnswerSectionPage') === 'true';
+    const partContextHint =
+      typeof formData.get('partContextHint') === 'string'
+        ? String(formData.get('partContextHint')).trim().slice(0, 60)
+        : '';
+    const prevPageTailText =
+      typeof formData.get('prevPageTailText') === 'string'
+        ? String(formData.get('prevPageTailText')).trim().slice(0, 900)
+        : '';
+    const nextPageHeadText =
+      typeof formData.get('nextPageHeadText') === 'string'
+        ? String(formData.get('nextPageHeadText')).trim().slice(0, 900)
+        : '';
     const preferredModelRaw =
       typeof formData.get('preferredModel') === 'string'
         ? String(formData.get('preferredModel')).trim().slice(0, 80)
@@ -238,19 +250,36 @@ export async function POST(request: NextRequest) {
       const chunkNote = chunkLabel ? ` — Đợt ${chunkLabel}` : '';
       parts.push({
         text: pureConvert
-          ? `[CHUYỂN ĐỔI NGUYÊN BẢN SANG WORD — KHÔNG GIẢI${chunkNote}] Xử lý ${manifestItems.length} tệp/ảnh đính kèm của "${rawOriginalName || fileName}" theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d, bảng số liệu (Markdown |...| hoặc <table>) và công thức LaTeX ($...$, $$...$$). TUYỆT ĐỐI KHÔNG tự giải bài tập hay bịa lời giải (chỉ chép nếu file gốc có in sẵn đáp án/bài giải). Với tài liệu/đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) và khoanh figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) THẬT CHUẨN XÁC ôm trọn hình vẽ, đường nét, trục và chữ chú thích của chính câu đó, không dính chữ đề hay đáp án câu khác.`
+          ? `[CHUYỂN ĐỔI NGUYÊN BẢN SANG WORD — KHÔNG GIẢI${chunkNote}] Xử lý ${manifestItems.length} tệp/ảnh đính kèm của "${rawOriginalName || fileName}" theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. BẮT BUỘC trích xuất ĐẦY ĐỦ 100% TẤT CẢ câu hỏi xuất hiện trên các trang thuộc MỌI PHẦN (multiple_choice, true_false, short_answer, essay), tuyệt đối không dừng giữa chừng hay bỏ sót câu cuối trang. Bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d, bảng số liệu (Markdown |...| hoặc <table>) và công thức LaTeX ($...$, $$...$$). TUYỆT ĐỐI KHÔNG tự giải bài tập hay bịa lời giải (chỉ chép nếu file gốc có in sẵn đáp án/bài giải). Với tài liệu/đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) và khoanh figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) THẬT CHUẨN XÁC ôm trọn hình vẽ, đường nét, trục và chữ chú thích của chính câu đó, không dính chữ đề hay đáp án câu khác.`
           : isFileAnswerPriority
-          ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ NHIỀU TỆP/ẢNH GỐC THEO ĐÚNG THỨ TỰ${chunkNote}] Xử lý tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Chỉ xuất các câu hỏi xuất hiện trong các trang được gửi ở lượt này, bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét kỹ bảng đáp án / hướng dẫn giải (kể cả trong mục tham chiếu trang cuối nếu được đính kèm) để khớp vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG giải lại câu đã có đáp án sẵn; chỉ đặt "missing" nếu hoàn toàn khuyết đáp án). Với đề in sẵn (PDF/ảnh in/Word): đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page + figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại hình chuẩn SGK (bảng số liệu trích Markdown với figure_page=0).`
+          ? `[CHẾ ĐỘ 1 - LẤY ĐÁP ÁN TỪ NHIỀU TỆP/ẢNH GỐC THEO ĐÚNG THỨ TỰ${chunkNote}] Xử lý tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Xuất ĐẦY ĐỦ 100% mọi câu hỏi xuất hiện trong các trang được gửi ở lượt này (đủ cả 4 phần nếu có), bảo toàn 100% nguyên văn câu hỏi, phương án A/B/C/D, ý a/b/c/d và công thức LaTeX ($...$, $$...$$). Quét kỹ bảng đáp án / hướng dẫn giải (kể cả trong mục tham chiếu trang cuối nếu được đính kèm) để khớp vào correct_answer / statements / step_by_step_solution với answer_source="file" (KHÔNG giải lại câu đã có đáp án sẵn; chỉ đặt "missing" nếu hoàn toàn khuyết đáp án). Với đề in sẵn (PDF/ảnh in/Word): đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page + figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại hình chuẩn SGK (bảng số liệu trích Markdown với figure_page=0).`
           : isSelectiveSolve
-          ? `[CHẾ ĐỘ 2 (TỐC ĐỘ CAO — GIẢI CHỌN LỌC) TỪ NHIỀU TỆP/ẢNH${chunkNote}] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự. Chỉ xuất câu hỏi thuộc các trang lượt này, bảo toàn nguyên văn & LaTeX; CHỈ giải trọn vẹn chi tiết & lập Rubric cho Tự luận ("essay") và viết lời giải chi tiết cho câu Vận dụng cao ("VDC"); các câu NB/TH/VD còn lại chỉ cần chốt đúng đáp án và để step_by_step_solution="". Với đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay: đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại chuẩn SGK. Bảng số liệu trích Markdown, cấm SVG/ASCII.`
-          : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ TỪ NHIỀU TỆP/ẢNH THEO ĐÚNG THỨ TỰ${chunkNote}] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Chỉ xuất các câu hỏi xuất hiện trong các trang được gửi ở lượt này, bảo toàn nguyên văn đề bài & công thức LaTeX, tự giải chi tiết và kiểm chứng đáp án (lập Rubric Tự luận). Với đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại thành hình chuẩn SGK. Bảng số liệu trích Markdown, cấm tự vẽ SVG/ASCII trong lượt này.`,
+          ? `[CHẾ ĐỘ 2 (TỐC ĐỘ CAO — GIẢI CHỌN LỌC) TỪ NHIỀU TỆP/ẢNH${chunkNote}] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự. Xuất ĐẦY ĐỦ 100% mọi câu hỏi thuộc các trang lượt này (đủ mọi phần), bảo toàn nguyên văn & LaTeX; CHỈ giải trọn vẹn chi tiết & lập Rubric cho Tự luận ("essay") và viết lời giải chi tiết cho câu Vận dụng cao ("VDC"); các câu NB/TH/VD còn lại chỉ cần chốt đúng đáp án và để step_by_step_solution="". Với đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay: đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại chuẩn SGK. Bảng số liệu trích Markdown, cấm SVG/ASCII.`
+          : `[CHẾ ĐỘ 2 - TỰ GIẢI TOÀN BỘ TỪ NHIỀU TỆP/ẢNH THEO ĐÚNG THỨ TỰ${chunkNote}] Đọc tổng hợp ${manifestItems.length} tệp/ảnh đính kèm của đề thi ${subjectLabel} ("${rawOriginalName || fileName}") theo đúng thứ tự từ Tệp #1 đến Tệp #${manifestItems.length}. Xuất ĐẦY ĐỦ 100% mọi câu hỏi xuất hiện trong các trang được gửi ở lượt này, bảo toàn nguyên văn đề bài & công thức LaTeX, tự giải chi tiết và kiểm chứng đáp án (lập Rubric Tự luận). Với đề in sẵn: đặt figure_handwritten=false để giữ 100% ảnh gốc qua figure_page (1..${Math.max(1, pageFiles.length)}) & figure_bbox=[ymin, xmin, ymax, xmax] (0..1000) hoặc source_image_ref="DOCX_IMG_k". CHỈ khi là hình vẽ tay (nét bút tay/sketch): đặt figure_handwritten=true kèm figure_page + figure_bbox để dựng lại thành hình chuẩn SGK. Bảng số liệu trích Markdown, cấm tự vẽ SVG/ASCII trong lượt này.`,
       });
 
-      if (examContextLabel || examHeadingHints || isAnswerSectionPage || knownExamLabels) {
+      if (
+        examContextLabel ||
+        examHeadingHints ||
+        isAnswerSectionPage ||
+        knownExamLabels ||
+        partContextHint ||
+        prevPageTailText ||
+        nextPageHeadText
+      ) {
         parts.push({
           text: [
             examContextLabel
               ? `[NHÃN ĐỀ ĐANG DỞ — đề cuối cùng của các trang đã xử lý trước đó là "${examContextLabel}". Các câu ở đầu trang này nếu chưa thấy tiêu đề đề mới thì vẫn thuộc đề này.]`
+              : '',
+            partContextHint
+              ? `[PHẦN MỤC ĐANG DỞ TỪ TRANG TRƯỚC]: Các câu ở đầu trang này (trước khi gặp tiêu đề PHẦN I/II/III/IV mới) đang thuộc mảng "${partContextHint}". BẮT BUỘC phân đúng chúng vào "${partContextHint}". Nếu trên trang này có các câu không ghi A/B/C/D hoặc không ghi a/b/c/d và đang nối tiếp sau "${partContextHint}", tuyệt đối không bỏ sót.`
+              : '',
+            prevPageTailText
+              ? `[NGỮ CẢNH CUỐI TRANG TRƯỚC — CHỈ dùng để hiểu/nối phần đầu câu bị vắt từ trang trước sang đầu trang này, KHÔNG lặp lại câu đã trọn vẹn ở trang trước]:\n"""${prevPageTailText}"""`
+              : '',
+            nextPageHeadText
+              ? `[NGỮ CẢNH ĐẦU TRANG SAU — dùng để biết câu cuối trang này có ý nối sang trang sau hay không]:\n"""${nextPageHeadText}"""`
               : '',
             knownExamLabels
               ? `[DANH SÁCH CÁC ĐỀ ĐÃ NHẬN DIỆN TỪ ĐẦU FILE]: ${knownExamLabels}`

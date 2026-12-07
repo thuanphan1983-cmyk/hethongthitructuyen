@@ -158,17 +158,38 @@ export function detectAnswerSectionPage(
     return false;
   }
 
+  const hasTrueFalsePromptBlock =
+    /(?:^|\s)a\s*\)\s*(?!(?:Đúng|Sai|Đ|S)(?:\s*[,;.:]|\s+(?:vì|do|ta\s+có)|$))\S[\s\S]{3,180}(?:\s|^)b\s*\)\s*(?!(?:Đúng|Sai|Đ|S)(?:\s*[,;.:]|\s+(?:vì|do|ta\s+có)|$))\S[\s\S]{3,180}(?:\s|^)c\s*\)\s*\S/i.test(
+      text
+    );
+  const hasExamSectionPartHeader =
+    /(?:^|\s)(?:PHẦN\s+(?:I{1,3}|IV|[1-4])\s*[.:]\s*(?:Câu\s+trắc\s+nghiệm|Trắc\s+nghiệm|Tự\s+luận|Đúng\s*[-–/]?\s*Sai|Trả\s+lời\s+ngắn)|CÂU\s+TRẮC\s+NGHIỆM\s+(?:NHIỀU\s+PHƯƠNG\s+ÁN|ĐÚNG\s+SAI|TRẢ\s+LỜI\s+NGẮN))/i.test(
+      text
+    );
+
   const topAnswerHeading = Boolean(headings?.some((h) => h.isAnswerSection && h.y <= 320));
   const hasExplicitAnswerBanner =
     /(?:BẢNG\s*ĐÁP\s*ÁN|ĐÁP\s*ÁN\s*(?:VÀ|&)?\s*(?:LỜI|HƯỚNG\s*DẪN)\s*GIẢI|HƯỚNG\s*DẪN\s*(?:GIẢI|CHẤM)\s*(?:CHI\s*TIẾT|ĐỀ)|LỜI\s*GIẢI\s*CHI\s*TIẾT)/i.test(
       text.slice(0, 500)
     );
   const compactKeyHits = (
-    text.match(/(?:\b\d{1,2}\s*[.:-]\s*[A-D]\b|\b\d{1,2}\s*[a-d]\s*[-–:]\s*[ĐS]\b|Chọn\s+[A-D]\b)/gi) || []
+    text.match(
+      /(?:\b\d{1,2}\s*[.:-]\s*[A-D](?=\s+\d|\s*[;,|)]|\s*$)|\b\d{1,2}\s*[a-d]\s*[-–:]\s*[ĐS]\b|Chọn\s+[A-D]\b)/gi
+    ) || []
   ).length;
   const solutionStarters = (
-    text.match(/(?:^|\s)(?:Câu\s+\d+\s*[.:]\s*(?:Chọn|Đáp\s*án|Ta\s+có|Lời\s+giải))/gi) || []
+    text.match(/(?:^|\s)(?:Câu\s+\d+\s*[.:]\s*(?:Chọn|Đáp\s*án|Ta\s+có|Lời\s+giải)|Lời\s+giải\s*[:.])/gi) ||
+    []
   ).length;
+
+  // Trang có mệnh đề Đúng/Sai hoặc tiêu đề Phần I/II/III/IV là trang đề thi trừ khi mang đậm cấu trúc lời giải/đáp án
+  if (
+    (hasTrueFalsePromptBlock || hasExamSectionPartHeader) &&
+    compactKeyHits < 5 &&
+    solutionStarters < 3
+  ) {
+    return false;
+  }
 
   return (
     topAnswerHeading ||

@@ -51,6 +51,8 @@ export interface PdfPageStrategyResult {
   figureCandidates?: PdfNormBox[];
 }
 
+export type PdfQuestionPart = 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
+
 export interface ClassifyPdfPageInput {
   pageNumber: number;
   extractedText: string;
@@ -67,14 +69,16 @@ export interface ClassifyPdfPageInput {
   pureConvert?: boolean;
   hasCustomInstruction?: boolean;
   hasTrailingAnswerKey?: boolean;
+  initialActivePart?: PdfQuestionPart | null;
   fallbackTitle?: string;
 }
 
-const QUESTION_START_RE = /^(?:Câu|Bài|Question)\s+(\d{1,3})\s*[.:]\s*(.*)$/i;
+const QUESTION_START_RE = /^(?:Câu|Bài|Question)\s+(\d{1,3})\s*(?:[.:)]|\s+[-–]\s+)\s*(.*)$/i;
+const STANDALONE_ROMAN_PART_RE = /^(?:PHẦN|Phần)\s+(I{1,3}|IV|[1-4])\.?$/i;
 const PART_HEADER_RE =
-  /^(?:PHẦN|Phần)\s+(?:I{1,3}|IV|[1-4])\b.*|^(?:A|B|C|D)\.\s*(?:PHẦN\s*)?(?:TRẮC\s*NGHIỆM|TỰ\s*LUẬN)/i;
+  /^(?:(?:PHẦN|Phần)\s+(?:I{1,3}|IV|[1-4])\b.*|(?:A|B|C|D|I{1,3}|IV|[1-4])\.\s*(?:PHẦN\s*)?(?:TRẮC\s*NGHIỆM|CÂU\s*TRẮC\s*NGHIỆM|ĐÚNG\s*[-–/]?\s*SAI|TRẢ\s*LỜI\s*NGẮN|TỰ\s*LUẬN).*|(?:CÂU\s*TRẮC\s*NGHIỆM|TRẮC\s*NGHIỆM)\s+(?:NHIỀU\s*(?:PHƯƠNG\s*ÁN|LỰA\s*CHỌN)|ĐÚNG\s*[-–/]?\s*SAI|TRẢ\s*LỜI\s*NGẮN).*)/i;
 const INLINE_CHOICE_TOKEN_RE = /(?:^|\s)([A-D])\s*\.\s+/g;
-const INLINE_TF_TOKEN_RE = /(?:^|\s)([a-d])\s*\)\s+/g;
+const INLINE_TF_TOKEN_RE = /(?:^|\s)([a-d])\s*\)(?:\s+|(?=[A-ZÀ-Ỹ\\"(]))/g;
 const PHONETICS_UNDERLINE_CUE_RE =
   /underlined\s+part|differs\s+from\s+the\s+other\s+three\s+in\s+pronunciation|phần\s+gạch\s+chân|từ\s+có\s+phần\s+gạch\s+chân/i;
 const COVER_OR_TOC_BANNER_RE =
@@ -125,7 +129,7 @@ function isPureEmptyOrCoverPage(input: ClassifyPdfPageInput): boolean {
 
   const hasAnyQ =
     input.textLines.some((l) => QUESTION_START_RE.test(cleanLineStr(l.text))) ||
-    /(?:^|\n)\s*(?:Câu|Bài|Question)\s+\d+/i.test(input.extractedText);
+    /(?:^|\n)\s*(?:Câu|Bài|Question|PHẦN)\s+(?:\d+|I{1,3}|IV)\b/i.test(input.extractedText);
   if (hasAnyQ) {
     return false;
   }
@@ -134,7 +138,14 @@ function isPureEmptyOrCoverPage(input: ClassifyPdfPageInput): boolean {
     return true;
   }
 
+  const isEarlyCoverOrTocPage =
+    input.pageNumber <= 1 ||
+    (input.pageNumber === 2 &&
+      nonSpace.length < 240 &&
+      /^(?:\s)*(?:MỤC\s*LỤC|LỜI\s*NÓI\s*ĐẦU)/im.test(input.extractedText));
+
   if (
+    isEarlyCoverOrTocPage &&
     nonSpace.length < 650 &&
     !input.isAnswerSectionPage &&
     COVER_OR_TOC_BANNER_RE.test(input.extractedText)
@@ -153,7 +164,7 @@ function detectCurrentPartFromLine(
 ): 'multiple_choice' | 'true_false' | 'short_answer' | 'essay' | null {
   const t = cleanLineStr(lineText).toLowerCase();
   if (!t) return null;
-  if (/^(?:phần|a\.|b\.|c\.|i+\.)?\s*(?:phần\s*)?(?:i|1)?\s*[.:]?\s*.*(?:nhiều\s*lựa\s*chọn|trắc\s*nghiệm\s*khách\s*quan|khoanh\s*tròn)/i.test(t)) {
+  if (/^(?:phần|a\.|b\.|c\.|i+\.)?\s*(?:phần\s*)?(?:i|1)?\s*[.:]?\s*.*(?:nhiều\s*(?:phương\s*án\s*)?lựa\s*chọn|trắc\s*nghiệm\s*khách\s*quan|khoanh\s*tròn)/i.test(t)) {
     return 'multiple_choice';
   }
   if (/^(?:phần|b\.|c\.|i+\.)?\s*(?:phần\s*)?(?:ii|2)?\s*[.:]?\s*.*(?:đúng\s*[-–/]?\s*sai)/i.test(t)) {
@@ -424,22 +435,118 @@ export function tryParseAnswerKeyPageDirectly(params: {
   };
 }
 
+function detectTwoLinePartHeader(
+  lineText: string,
+  nextLineText?: string
+): { part: PdfQuestionPart; headingText: string; consumedNext: boolean } | null {
+  const cur = cleanLineStr(lineText);
+  const direct = detectCurrentPartFromLine(cur);
+  if (direct) {
+    return { part: direct, headingText: cur, consumedNext: false };
+  }
+  if (nextLineText && STANDALONE_ROMAN_PART_RE.test(cur)) {
+    const nxt = cleanLineStr(nextLineText);
+    const combined = `${cur} ${nxt}`.trim();
+    const mergedPart = detectCurrentPartFromLine(combined);
+    if (mergedPart) {
+      return { part: mergedPart, headingText: combined, consumedNext: true };
+    }
+  }
+  return null;
+}
+
 export function extractPartHeadingsFromTextLines(
   textLines: FigureTextLineBarrier[] | undefined
 ): NonNullable<ParsedExamData['part_headings']> {
   const headings: NonNullable<ParsedExamData['part_headings']> = {};
-  for (const line of textLines || []) {
-    const t = cleanLineStr(line.text);
+  const lines = textLines || [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const t = cleanLineStr(lines[i]?.text || '');
     if (!t || t.length > 140) continue;
-    if (!PART_HEADER_RE.test(t) && !/^(?:I{1,3}|IV|[A-D])\.\s*(?:TRẮC\s*NGHIỆM|TỰ\s*LUẬN|ĐỌC\s*HIỂU|LÀM\s*VĂN|PHONETICS|READING|WRITING|USE\s*OF\s*ENGLISH)/i.test(t)) {
-      continue;
-    }
-    const part = detectCurrentPartFromLine(t);
-    if (part && !headings[part]) {
-      headings[part] = t;
+    const nextT = i + 1 < lines.length ? cleanLineStr(lines[i + 1]?.text || '') : '';
+    const isHeaderCandidate =
+      PART_HEADER_RE.test(t) ||
+      STANDALONE_ROMAN_PART_RE.test(t) ||
+      /^(?:I{1,3}|IV|[A-D])\.\s*(?:TRẮC\s*NGHIỆM|TỰ\s*LUẬN|ĐỌC\s*HIỂU|LÀM\s*VĂN|PHONETICS|READING|WRITING|USE\s*OF\s*ENGLISH)/i.test(
+        t
+      );
+    if (!isHeaderCandidate) continue;
+    const hit = detectTwoLinePartHeader(t, nextT);
+    if (hit && !headings[hit.part]) {
+      headings[hit.part] = hit.headingText;
+      if (hit.consumedNext) i += 1;
     }
   }
   return headings;
+}
+
+/**
+ * Suy ra Phần/Mục hiện hành ở cuối trang PDF (theo đúng thứ tự đọc 1 hoặc 2 cột)
+ * để truyền ngữ cảnh nối tiếp sang trang tiếp theo (tránh rớt phần III/IV khi sang trang mới).
+ */
+export function detectEndingActivePartFromTextLines(
+  textLines: FigureTextLineBarrier[] | undefined,
+  initialPart?: PdfQuestionPart | null
+): PdfQuestionPart | null {
+  const raw = textLines || [];
+  let activePart: PdfQuestionPart | null = initialPart ?? null;
+  if (raw.length === 0) return activePart;
+
+  const twoColSplitX = detectSimpleTwoColumnSplitX(raw);
+  const ordered = [...raw].sort((a, b) => {
+    if (twoColSplitX !== null) {
+      const colA = (a.bbox[1] + a.bbox[3]) / 2 <= twoColSplitX ? 0 : 1;
+      const colB = (b.bbox[1] + b.bbox[3]) / 2 <= twoColSplitX ? 0 : 1;
+      const crossA = a.bbox[1] < twoColSplitX - 35 && a.bbox[3] > twoColSplitX + 35;
+      const crossB = b.bbox[1] < twoColSplitX - 35 && b.bbox[3] > twoColSplitX + 35;
+      if (crossA && !crossB && a.bbox[0] < b.bbox[0]) return -1;
+      if (!crossA && crossB && b.bbox[0] < a.bbox[0]) return 1;
+      if (!crossA && !crossB && colA !== colB) return colA - colB;
+    }
+    return a.bbox[0] - b.bbox[0] || a.bbox[1] - b.bbox[1];
+  });
+
+  let sawQuestionSinceHeader = false;
+  let blockHasMcTokens = 0;
+  let blockHasTfTokens = 0;
+
+  for (let i = 0; i < ordered.length; i += 1) {
+    const t = cleanLineStr(ordered[i]?.text || '');
+    if (!t) continue;
+    const nextT = i + 1 < ordered.length ? cleanLineStr(ordered[i + 1]?.text || '') : '';
+    if (
+      PART_HEADER_RE.test(t) ||
+      STANDALONE_ROMAN_PART_RE.test(t) ||
+      /^(?:I{1,3}|IV|[A-D])\.\s*(?:TRẮC\s*NGHIỆM|TỰ\s*LUẬN|ĐỌC\s*HIỂU|LÀM\s*VĂN)/i.test(t)
+    ) {
+      const hit = detectTwoLinePartHeader(t, nextT);
+      if (hit) {
+        activePart = hit.part;
+        sawQuestionSinceHeader = false;
+        blockHasMcTokens = 0;
+        blockHasTfTokens = 0;
+        if (hit.consumedNext) i += 1;
+        continue;
+      }
+    }
+    if (QUESTION_START_RE.test(t)) {
+      sawQuestionSinceHeader = true;
+      blockHasMcTokens = 0;
+      blockHasTfTokens = 0;
+      continue;
+    }
+    if (sawQuestionSinceHeader || activePart === null) {
+      const mcTok = splitInlineChoices(t);
+      if (mcTok) blockHasMcTokens += mcTok.length;
+      const tfTok = splitInlineTfStatements(t);
+      if (tfTok) blockHasTfTokens += tfTok.length;
+      if (activePart === null) {
+        if (blockHasMcTokens >= 3) activePart = 'multiple_choice';
+        else if (blockHasTfTokens >= 3) activePart = 'true_false';
+      }
+    }
+  }
+  return activePart;
 }
 
 function detectSimpleTwoColumnSplitX(lines: FigureTextLineBarrier[]): number | null {
@@ -473,6 +580,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
   subject: ExamSubject;
   fallbackTitle?: string;
   pureConvert?: boolean;
+  initialActivePart?: PdfQuestionPart | null;
 }): ParsedExamData | null {
   const rawTextLines = params.textLines || [];
   if (rawTextLines.length === 0) return null;
@@ -522,7 +630,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
     lines: Array<{ text: string; bbox: PdfNormBox }>;
   }
 
-  let activePart: 'multiple_choice' | 'true_false' | 'short_answer' | 'essay' | null = null;
+  let activePart: PdfQuestionPart | null = params.initialActivePart ?? null;
   let activeExamLabel = '';
   let activeExamTitle = '';
   let activeSharedPassage = '';
@@ -553,11 +661,20 @@ export function tryParseDigitalPdfPageDirectly(params: {
       continue;
     }
 
-    if (PART_HEADER_RE.test(t)) {
-      const pHint = detectCurrentPartFromLine(t);
-      if (pHint) {
-        activePart = pHint;
-        if (!partHeadings[pHint]) partHeadings[pHint] = t;
+    if (PART_HEADER_RE.test(t) || STANDALONE_ROMAN_PART_RE.test(t)) {
+      const nextT =
+        i + 1 < filteredLines.length ? cleanLineStr(filteredLines[i + 1]?.text || '') : '';
+      const hit = detectTwoLinePartHeader(t, nextT);
+      if (hit) {
+        activePart = hit.part;
+        if (!partHeadings[hit.part]) partHeadings[hit.part] = hit.headingText;
+        if (hit.consumedNext) i += 1;
+      } else {
+        const pHint = detectCurrentPartFromLine(t);
+        if (pHint) {
+          activePart = pHint;
+          if (!partHeadings[pHint]) partHeadings[pHint] = t;
+        }
       }
       continue;
     }
@@ -572,12 +689,16 @@ export function tryParseDigitalPdfPageDirectly(params: {
           /(?:Read\s+the\s+following\s+(?:passage|advertisement|announcement|leaflet)|Đọc\s+(?:văn\s*bản|đoạn\s*(?:văn|trích))|Dựa\s+vào\s+(?:thông\s*tin|đoạn\s*tư\s*liệu|bảng\s*số\s*liệu))/i.test(
             joinedOrphan
           ) && joinedOrphan.length >= 80;
+        const looksLikeBannerMeta =
+          /^(?:SỞ\s+GD|BỘ\s+GD|UBND|TRƯỜNG\s+|PHÒNG\s+GD|KỲ\s+THI|ĐỀ\s+(?:THI|KIỂM\s+TRA|CHÍNH\s+THỨC|MINH\s+HỌA|THAM\s+KHẢO|ÔN\s+TẬP)|MÔN\s*[: ]|THỜI\s+GIAN\s+LÀM\s+BÀI|HỌ\s*(?:VÀ)?\s*TÊN|SỐ\s+BÁO\s+DANH|MÃ\s+ĐỀ)/i.test(
+            joinedOrphan
+          );
         if (looksLikePassageLead) {
           passageCounter += 1;
           activeSharedId = `pdf-p${params.pageNumber}-pass-${passageCounter}`;
           activeSharedTitle = orphanLinesBeforeFirstQ[0].slice(0, 140);
           activeSharedPassage = joinedOrphan;
-        } else if (joinedOrphan.length >= 20) {
+        } else if (params.pageNumber >= 2 && !looksLikeBannerMeta && joinedOrphan.length >= 20) {
           // Có đoạn văn/câu bị vắt từ trang trước sang trước Câu 1 trên trang này -> nhường AI nối chuẩn ngữ cảnh
           return null;
         }
@@ -667,7 +788,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
       const inlineMc = splitInlineChoices(lineTxt);
       const startsWithMc = /^[A-D]\s*\.\s+/.test(lineTxt);
       const inlineTf = splitInlineTfStatements(lineTxt);
-      const startsWithTf = /^[a-d]\s*\)\s+/.test(lineTxt);
+      const startsWithTf = /^[a-d]\s*\)(?:\s+|(?=[A-ZÀ-Ỹ\\"(]))/.test(lineTxt);
 
       if (
         blk.partHint !== 'true_false' &&
@@ -696,7 +817,7 @@ export function tryParseDigitalPdfPageDirectly(params: {
         (startsWithTf || (inlineTf && (inTfArea || inlineTf.length >= 2)))
       ) {
         inTfArea = true;
-        const firstTokPos = lineTxt.search(/(?:^|\s)[a-d]\s*\)\s+/);
+        const firstTokPos = lineTxt.search(/(?:^|\s)[a-d]\s*\)(?:\s+|(?=[A-ZÀ-Ỹ\\"(]))/);
         if (firstTokPos > 0) {
           const pre = lineTxt.slice(0, firstTokPos).trim();
           if (pre && !lastTfLabel) {
@@ -1020,6 +1141,7 @@ export function classifyPdfPageExtractionStrategy(
         subject: input.subject,
         fallbackTitle: input.fallbackTitle,
         pureConvert: input.pureConvert,
+        initialActivePart: input.initialActivePart,
       });
       if (directExam) {
         return {

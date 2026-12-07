@@ -116,6 +116,13 @@ export const GEMINI_CONVERT_MODEL_CHAIN = [
   'gemini-flash-lite-latest',
 ] as const;
 
+// Chuỗi chuyển đổi nguyên bản / trích xuất tốc độ cao: tắt suy luận thừa (thinkingBudget: 0) trên gemini-2.5-flash để đọc trọn trang không timeout
+export const GEMINI_FAST_CONVERT_MODEL_CHAIN: readonly GeminiModelAttempt[] = [
+  { model: 'gemini-2.5-flash', thinkingBudget: 0 },
+  { model: 'gemini-2.5-flash-lite' },
+  { model: 'gemini-flash-lite-latest' },
+] as const;
+
 export const GEMINI_MATRIX_MODEL_CHAIN = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
@@ -852,6 +859,11 @@ export async function generateStructuredJsonWithFallback<T>(params: {
   const totalBudgetMs = params.totalBudgetMs ?? 45_000;
   const deadlineAt = Date.now() + totalBudgetMs;
   const firstChunkLimit = Math.min(10_000, Math.max(8_000, params.firstChunkTimeoutMs ?? 9_000));
+  let lastTruncatedFallback: {
+    data: T;
+    modelUsed: string;
+    rawLength: number;
+  } | null = null;
 
   for (let i = 0; i < models.length; i += 1) {
     const candidate = models[i];
@@ -864,7 +876,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     const thinkingConfig = !isFlashLite
       ? thinkingLevel
         ? { thinkingLevel }
-        : typeof thinkingBudget === 'number' && thinkingBudget > 0
+        : typeof thinkingBudget === 'number' && thinkingBudget >= 0
         ? { thinkingBudget }
         : undefined
       : undefined;
@@ -1010,9 +1022,11 @@ export async function generateStructuredJsonWithFallback<T>(params: {
         };
 
         let rawText = '';
+        let usedStream = false;
         const streamedChunks: string[] = [];
 
         if (typeof aiClient.models.generateContentStream === 'function') {
+          usedStream = true;
           try {
             const readStream = async () => {
               const stream = await aiClient.models.generateContentStream({
@@ -1067,6 +1081,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
                     abortPromise,
                   ]);
                   rawText = unaryResp.text || '';
+                  usedStream = false;
                   recovered = Boolean(rawText);
                 } catch {
                   // Tiếp tục cứu phần stream đã nhận nếu có
@@ -1102,7 +1117,63 @@ export async function generateStructuredJsonWithFallback<T>(params: {
           throw new Error(`Model ${model} returned empty response text.`);
         }
 
-        const data = safeParseJson<T>(rawText);
+        let parsedMeta = safeParseJsonWithMeta<T>(rawText);
+        // Nếu JSON bị cắt cụt giữa chừng khi stream (phải repair ngoặc đóng), thử gọi unary với maxOutputTokens lớn hơn trước khi chốt
+        if (
+          parsedMeta.wasTruncatedRepair &&
+          usedStream &&
+          deadlineAt - Date.now() > 4_500 &&
+          typeof aiClient.models.generateContent === 'function'
+        ) {
+          try {
+            const unaryResp = await Promise.race([
+              aiClient.models.generateContent({
+                model,
+                contents: [{ role: 'user', parts: cleanParts }],
+                config: {
+                  ...requestConfig,
+                  maxOutputTokens: Math.max(Number(requestConfig.maxOutputTokens || 16_384), 32_768),
+                },
+              }),
+              abortPromise,
+            ]);
+            const unaryText = unaryResp.text || '';
+            if (unaryText) {
+              const unaryMeta = safeParseJsonWithMeta<T>(unaryText);
+              if (!unaryMeta.wasTruncatedRepair || unaryText.length > rawText.length) {
+                parsedMeta = unaryMeta;
+                rawText = unaryText;
+              }
+            }
+          } catch {
+            // Tiếp tục dùng phần sửa tốt nhất hoặc thử model/key kế tiếp
+          }
+        }
+
+        const usedLabel = thinkingConfig
+          ? thinkingLevel
+            ? `${model} (thinking ${String(thinkingLevel).toLowerCase()})`
+            : thinkingBudget && thinkingBudget > 0
+            ? `${model} (thinking ${thinkingBudget})`
+            : model
+          : model;
+
+        if (parsedMeta.wasTruncatedRepair) {
+          if (!lastTruncatedFallback || rawText.length > lastTruncatedFallback.rawLength) {
+            lastTruncatedFallback = {
+              data: parsedMeta.data,
+              modelUsed: usedLabel,
+              rawLength: rawText.length,
+            };
+          }
+          if ((!isLastModel || !isLastKey) && deadlineAt - Date.now() > 6_000) {
+            throw new Error(
+              `JSON output from ${model} appeared truncated mid-stream; retrying backup attempt.`
+            );
+          }
+        }
+
+        const data = parsedMeta.data;
         if (isRealKey) {
           clearKeyCooldown(currentKey);
           clearKeyModelCooldown(currentKey, model);
@@ -1112,11 +1183,6 @@ export async function generateStructuredJsonWithFallback<T>(params: {
             attemptTrace.map((t) => ({ model: t.model, kind: t.kind }))
           );
         }
-        const usedLabel = thinkingConfig
-          ? thinkingLevel
-            ? `${model} (thinking ${String(thinkingLevel).toLowerCase()})`
-            : `${model} (thinking ${thinkingBudget})`
-          : model;
         return { data, modelUsed: usedLabel };
       } catch (error) {
         lastError = error;
@@ -1188,6 +1254,13 @@ export async function generateStructuredJsonWithFallback<T>(params: {
     if (stopModelChain || deadlineAt - Date.now() <= 3000) {
       break;
     }
+  }
+
+  if (lastTruncatedFallback) {
+    return {
+      data: lastTruncatedFallback.data,
+      modelUsed: lastTruncatedFallback.modelUsed,
+    };
   }
 
   reconcileFalsePerDayCooldowns(orderedActiveKeys, attemptTrace);
@@ -1419,8 +1492,8 @@ export async function callGeminiSmart<TTransformed = GenerateContentResponse>(
             const isFlashLite = model.toLowerCase().includes('flash-lite');
             if (
               !isFlashLite &&
-              candidateObj?.thinkingBudget &&
-              candidateObj.thinkingBudget > 0
+              typeof candidateObj?.thinkingBudget === 'number' &&
+              candidateObj.thinkingBudget >= 0
             ) {
               baseConfig.thinkingConfig = { thinkingBudget: candidateObj.thinkingBudget };
             } else if (!isFlashLite && candidateObj?.thinkingLevel) {
@@ -3085,7 +3158,10 @@ export function repairTruncatedJson(rawText: string): string {
   return `${fallback.replace(/,\s*$/, '')}${simpleClosing}`;
 }
 
-export function safeParseJson<T>(rawText: string): T {
+export function safeParseJsonWithMeta<T>(rawText: string): {
+  data: T;
+  wasTruncatedRepair: boolean;
+} {
   const stripped = (rawText || '')
     .replace(/```(?:json)?\s*/gi, '')
     .replace(/```/g, '')
@@ -3107,19 +3183,29 @@ export function safeParseJson<T>(rawText: string): T {
 
   const direct = tryParseJsonCandidate<T>(clipped) ?? tryParseJsonCandidate<T>(fromStart);
   if (direct !== null) {
-    return sanitizeDeepStrings(direct);
+    return {
+      data: sanitizeDeepStrings(direct),
+      wasTruncatedRepair: false,
+    };
   }
 
   const repairedJson = repairTruncatedJson(fromStart);
   const repaired = tryParseJsonCandidate<T>(repairedJson);
   if (repaired !== null) {
-    return sanitizeDeepStrings(repaired);
+    return {
+      data: sanitizeDeepStrings(repaired),
+      wasTruncatedRepair: true,
+    };
   }
 
   throw new GeminiApiError(
     'Dữ liệu AI trả về không phải JSON hợp lệ sau khi làm sạch. Vui lòng thử phân tích lại.',
     502
   );
+}
+
+export function safeParseJson<T>(rawText: string): T {
+  return safeParseJsonWithMeta<T>(rawText).data;
 }
 
 export function safeParseGeminiJson<T>(rawText: string): T {
@@ -3858,7 +3944,7 @@ export async function parseExamWithGemini(params: {
     ? {
         useDeepReasoning: false,
         reasons: [] as string[],
-        modelChain: GEMINI_CONVERT_MODEL_CHAIN,
+        modelChain: GEMINI_FAST_CONVERT_MODEL_CHAIN,
         firstChunkTimeoutMs:
           documentSourceHint === 'handwritten'
             ? 12_000
@@ -3867,16 +3953,16 @@ export async function parseExamWithGemini(params: {
             : 9_000,
         attemptTimeoutMs:
           documentSourceHint === 'handwritten'
-            ? 22_000
+            ? 24_000
             : hasInlineMediaInParts
-            ? 16_500
-            : 14_000,
+            ? 19_000
+            : 16_000,
         totalBudgetMs:
           documentSourceHint === 'handwritten'
-            ? 36_000
+            ? 38_000
             : hasInlineMediaInParts
-            ? 32_000
-            : 26_000,
+            ? 34_000
+            : 28_000,
       }
     : isSelectiveSolveMode || customRule.hasCustomSolveRule
     ? {
@@ -3912,7 +3998,7 @@ export async function parseExamWithGemini(params: {
    - Giữ nguyên toàn bộ 4 phương án A, B, C, D, 4 ý Đúng/Sai a, b, c, d và mọi bảng số liệu từ file gốc.${subjectSpecificParseNote}
    - TUYỆT ĐỐI KHÔNG tự ý sửa số liệu, KHÔNG thay đổi cách diễn đạt, KHÔNG viết lại đề và KHÔNG cắt bớt dữ kiện hay ý hỏi của đề gốc.
    - ĐỌC TRỌN VẸN VĂN BẢN CẢ PHÍA TRÊN VÀ PHÍA DƯỚI HÌNH / BIỂU ĐỒ: Khi một câu hỏi có đoạn dẫn kết thúc bằng ": " ("như sau:", "hình bên:", "biểu đồ sau:") phía trên hình/biểu đồ rồi PHÍA DƯỚI (hoặc bên cạnh) hình mới có câu hỏi tính toán hoặc các ý nhỏ a), b), c): BẮT BUỘC nối ĐẦY ĐỦ cả phần mở đầu LẪN toàn bộ phần câu hỏi/các ý nhỏ phía dưới hình vào "prompt" (TUYỆT ĐỐI KHÔNG dừng cụt ngay trước hình!). Chỉ đưa 4 mệnh đề vào "statements" khi đó thực sự là câu Đúng/Sai; nếu là câu Tự luận có các ý a), b), c) thì giữ đầy đủ trong "essay[].prompt".
-   - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về [].
+   - Phân chia đúng 4 phần chuẩn: multiple_choice (Phần I), true_false (Phần II), short_answer (Phần III — không thêm dòng "Đáp số: ...." vào prompt), essay (Phần IV). Phần nào không có thì trả về []. BẮT BUỘC quét từ dòng đầu đến dòng cuối của từng trang/tài liệu và xuất ĐỦ 100% số lượng câu hỏi của TẤT CẢ các phần (tuyệt đối KHÔNG dừng giữa chừng hay bỏ sót các câu Phần II Đúng/Sai, Phần III Trả lời ngắn, Phần IV Tự luận ở nửa sau hoặc các trang cuối).
    - TÀI LIỆU NHIỀU ĐỀ (BẮT BUỘC TÁCH ĐÚNG RANH GIỚI TỪNG ĐỀ): Nếu file chứa nhiều đề/phiếu liên tiếp (ĐỀ SỐ 1, ĐỀ SỐ 2, ..., ĐỀ SỐ 10 hoặc có Mã đề), thì với MỌI câu hãy điền \`exam_label\` (nhãn ngắn đúng như file, VD "ĐỀ SỐ 3") và \`exam_title\` (tiêu đề đầy đủ của đề đó). \`question_number\` PHẢI GIỮ ĐÚNG SỐ CÂU IN TRÊN GIẤY (nếu đề gốc đánh số nối tiếp qua các phần như Phần II Câu 13..16 hoặc Phần III Câu 17..22 thì giữ nguyên đúng 13..16 và 17..22, KHÔNG tự đánh lại từ 1; nếu đề gốc đánh lại từ Câu 1 ở mỗi phần thì giữ từ 1; chỉ khởi đầu lại khi sang một ĐỀ MỚI trong tài liệu nhiều đề, TUYỆT ĐỐI KHÔNG cộng dồn xuyên nhiều đề thành Câu 1 → Câu 120). Câu thuộc đề nào thì mang nhãn của đề đó theo đúng thứ tự xuất hiện, giữ đúng tiêu đề gốc của từng đề vào exam_title (không đặt chung tiêu đề sách cho tất cả); nếu trang bắt đầu giữa một đề (không thấy tiêu đề) hãy dùng "NHÃN ĐỀ ĐANG DỞ" được cung cấp. Nếu trang là BẢNG ĐÁP ÁN / HƯỚNG DẪN GIẢI không in lại đề gốc đầy đủ, gắn đúng exam_label của đề được giải, giữ nguyên question_number, điền đáp án/lời giải và đặt prompt = "[ĐÁP ÁN] Câu <số>". Trang bìa/mục lục/tiêu đề tổng của cả bộ KHÔNG phải là câu hỏi. Nếu file chỉ có đúng 1 đề thì để \`exam_label\` và \`exam_title\` rỗng.`;
 
   const sourceTypeRule =
@@ -4030,6 +4116,7 @@ Nhiệm vụ của bạn:
       : EXAM_EXTRACTION_SCHEMA,
     modelChain: routing.modelChain,
     temperature: 0.05,
+    maxOutputTokens: pureConvert ? 32_768 : 24_576,
     firstChunkTimeoutMs: Math.min(routing.firstChunkTimeoutMs, 16_000),
     attemptTimeoutMs: routing.attemptTimeoutMs,
     totalBudgetMs: pass1BudgetMs,
