@@ -260,34 +260,39 @@ function allocateTable1Widths(
   const sumLevelCols = levelCount;
   const narrowColsTotal = dynCount + sumLevelCols;
 
-  const ttWidth = isPortrait ? (narrowColsTotal >= 18 ? 300 : 330) : 400;
+  const ttWidth = isPortrait ? (narrowColsTotal >= 18 ? 290 : 320) : 380;
+  // 2 cột bên phải: Điểm đơn vị kiến thức | Tỉ lệ % điểm (đã bỏ cột Điểm theo Chương)
   const rightWidths = isPortrait
     ? narrowColsTotal >= 18
-      ? [460, 480, 460]
-      : [560, 580, 540]
+      ? [490, 470]
+      : [560, 520]
     : narrowColsTotal >= 18
-    ? [560, 580, 520]
-    : [660, 680, 620];
+    ? [600, 560]
+    : [680, 640];
   const rightSum = rightWidths.reduce((s, w) => s + w, 0);
 
   let perNarrow: number;
   if (isPortrait) {
-    if (narrowColsTotal >= 18) perNarrow = 308;
-    else if (narrowColsTotal >= 15) perNarrow = 355;
-    else if (narrowColsTotal >= 12) perNarrow = 395;
-    else if (narrowColsTotal >= 9) perNarrow = 440;
-    else perNarrow = 490;
+    if (narrowColsTotal >= 18) perNarrow = 326;
+    else if (narrowColsTotal >= 15) perNarrow = 378;
+    else if (narrowColsTotal >= 12) perNarrow = 420;
+    else if (narrowColsTotal >= 9) perNarrow = 465;
+    else perNarrow = 520;
   } else {
-    if (narrowColsTotal >= 18) perNarrow = 370;
-    else if (narrowColsTotal >= 15) perNarrow = 440;
-    else if (narrowColsTotal >= 12) perNarrow = 510;
-    else if (narrowColsTotal >= 9) perNarrow = 580;
-    else perNarrow = 660;
+    if (narrowColsTotal >= 18) perNarrow = 400;
+    else if (narrowColsTotal >= 15) perNarrow = 475;
+    else if (narrowColsTotal >= 12) perNarrow = 545;
+    else if (narrowColsTotal >= 9) perNarrow = 615;
+    else perNarrow = 700;
   }
 
   const narrowSum = narrowColsTotal * perNarrow;
   const textBudget = Math.max(1800, geom.usableWidthTwips - ttWidth - narrowSum - rightSum);
-  const chapterWidth = Math.round(textBudget * 0.42);
+  // Thu gọn cột Chủ đề / Chương (~24% phần chữ) để nhường chỗ rộng cho cột Đơn vị kiến thức và các cột mức độ/điểm
+  const rawChapterWidth = isPortrait
+    ? Math.max(740, Math.min(1250, Math.round(textBudget * 0.25)))
+    : Math.max(1150, Math.min(1850, Math.round(textBudget * 0.24)));
+  const chapterWidth = Math.min(rawChapterWidth, Math.round(textBudget * 0.32));
   const unitWidth = textBudget - chapterWidth;
 
   const rawWidths = [
@@ -307,27 +312,30 @@ function allocateTable2Widths(
 ): number[] {
   const isPortrait = geom.orientation === 'portrait';
   const dynCount = activeFormatsCount * levelCount;
-  const ttWidth = isPortrait ? (dynCount >= 14 ? 300 : 330) : 400;
+  const ttWidth = isPortrait ? (dynCount >= 14 ? 290 : 320) : 380;
 
   let perDyn: number;
   if (isPortrait) {
-    if (dynCount >= 14) perDyn = 345;
-    else if (dynCount >= 12) perDyn = 400;
-    else if (dynCount >= 9) perDyn = 460;
-    else if (dynCount >= 6) perDyn = 530;
-    else perDyn = 620;
+    if (dynCount >= 14) perDyn = 365;
+    else if (dynCount >= 12) perDyn = 415;
+    else if (dynCount >= 9) perDyn = 475;
+    else if (dynCount >= 6) perDyn = 545;
+    else perDyn = 630;
   } else {
-    if (dynCount >= 14) perDyn = 425;
-    else if (dynCount >= 12) perDyn = 515;
-    else if (dynCount >= 9) perDyn = 605;
-    else if (dynCount >= 6) perDyn = 700;
-    else perDyn = 840;
+    if (dynCount >= 14) perDyn = 450;
+    else if (dynCount >= 12) perDyn = 540;
+    else if (dynCount >= 9) perDyn = 625;
+    else if (dynCount >= 6) perDyn = 720;
+    else perDyn = 850;
   }
 
   const dynSum = dynCount * perDyn;
   const textBudget = Math.max(2800, geom.usableWidthTwips - ttWidth - dynSum);
-  const chapterWidth = Math.round(textBudget * 0.19);
-  const unitWidth = Math.round(textBudget * 0.25);
+  // Thu gọn cột Chủ đề / Chương (~14% phần chữ) để nhường chỗ cho Đơn vị kiến thức & Yêu cầu cần đạt
+  const chapterWidth = isPortrait
+    ? Math.max(680, Math.min(1050, Math.round(textBudget * 0.15)))
+    : Math.max(980, Math.min(1450, Math.round(textBudget * 0.14)));
+  const unitWidth = Math.round((textBudget - chapterWidth) * 0.31);
   const yccdWidth = textBudget - chapterWidth - unitWidth;
 
   const rawWidths = [
@@ -490,8 +498,7 @@ function buildMatrixTable1(
   const dynCount = activeFormats.length * lvlCnt;
   const totalStartCol = 3 + dynCount;
   const ptsUnitCol = totalStartCol + lvlCnt;
-  const ptsChapCol = ptsUnitCol + 1;
-  const pctChapCol = ptsChapCol + 1;
+  const pctChapCol = ptsUnitCol + 1;
 
   const widths = allocateTable1Widths(geom, activeFormats.length, lvlCnt);
   const { cellMargins, typo } = geom;
@@ -554,17 +561,6 @@ function buildMatrixTable1(
           ],
         }),
         makeCell({
-          widthTwips: widths[ptsChapCol],
-          margins: cellMargins,
-          verticalMerge: VerticalMergeType.RESTART,
-          fill: headerFill,
-          children: [
-            cellParagraph([run('Điểm', { bold: true, size: typo.headerSub })], { after: 0 }),
-            cellParagraph([run('theo', { bold: true, size: typo.headerSub })], { before: 0, after: 0 }),
-            cellParagraph([run('Chương', { bold: true, size: typo.headerSub })], { before: 0 }),
-          ],
-        }),
-        makeCell({
           widthTwips: widths[pctChapCol],
           margins: cellMargins,
           verticalMerge: VerticalMergeType.RESTART,
@@ -605,7 +601,6 @@ function buildMatrixTable1(
           children: [cellParagraph([])],
         }),
         makeCell({ widthTwips: widths[ptsUnitCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[ptsChapCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
         makeCell({ widthTwips: widths[pctChapCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
       ],
     })
@@ -639,7 +634,6 @@ function buildMatrixTable1(
           })
         ),
         makeCell({ widthTwips: widths[ptsUnitCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
-        makeCell({ widthTwips: widths[ptsChapCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
         makeCell({ widthTwips: widths[pctChapCol], margins: cellMargins, verticalMerge: VerticalMergeType.CONTINUE, fill: headerFill, children: [cellParagraph([])] }),
       ],
     })
@@ -723,14 +717,6 @@ function buildMatrixTable1(
               children: [cellParagraph([run(formatVnNumber(uStat?.unitTotalPoints || 0), { size: typo.bodyNumber })])],
             }),
             makeCell({
-              widthTwips: widths[ptsChapCol],
-              margins: cellMargins,
-              verticalMerge: vMerge,
-              children: isFirst
-                ? [cellParagraph([run(formatVnNumber(chStat.chapterTotalPoints), { bold: true, size: typo.bodyNumber })])]
-                : [cellParagraph([])],
-            }),
-            makeCell({
               widthTwips: widths[pctChapCol],
               margins: cellMargins,
               verticalMerge: vMerge,
@@ -782,9 +768,9 @@ function buildMatrixTable1(
           })
         ),
         makeCell({
-          widthTwips: makeMergedWidth(widths, ptsUnitCol, 3),
+          widthTwips: makeMergedWidth(widths, ptsUnitCol, 2),
           margins: cellMargins,
-          columnSpan: 3,
+          columnSpan: 2,
           fill: footerFill,
           children: [cellParagraph([run(`Tổng: ${totals.grandTotalCommands} lệnh`, { bold: true, size: typo.footer })])],
         }),
@@ -847,9 +833,9 @@ function buildMatrixTable1(
           ],
         }),
         makeCell({
-          widthTwips: makeMergedWidth(widths, ptsUnitCol, 3),
+          widthTwips: makeMergedWidth(widths, ptsUnitCol, 2),
           margins: cellMargins,
-          columnSpan: 3,
+          columnSpan: 2,
           fill: footerFill,
           children: [cellParagraph([run('', { size: typo.footer })])],
         }),
@@ -895,11 +881,10 @@ function buildMatrixTable1(
           children: [cellParagraph([run(formatVnNumber(totals.grandTotalPoints), { bold: true, size: typo.footer })])],
         }),
         makeCell({
-          widthTwips: makeMergedWidth(widths, ptsChapCol, 2),
+          widthTwips: widths[pctChapCol],
           margins: cellMargins,
-          columnSpan: 2,
           fill: footerFill,
-          children: [cellParagraph([run(formatVnNumber(totals.grandTotalPoints), { bold: true, size: typo.footer })])],
+          children: [cellParagraph([run('', { size: typo.footer })])],
         }),
       ],
     })
@@ -939,9 +924,9 @@ function buildMatrixTable1(
           })
         ),
         makeCell({
-          widthTwips: makeMergedWidth(widths, ptsUnitCol, 3),
+          widthTwips: makeMergedWidth(widths, ptsUnitCol, 2),
           margins: cellMargins,
-          columnSpan: 3,
+          columnSpan: 2,
           fill: headerFill,
           children: [cellParagraph([run(`${formatVnNumber(totals.grandTotalPercent)}%`, { bold: true, size: typo.footer })])],
         }),

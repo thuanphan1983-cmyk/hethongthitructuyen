@@ -17,7 +17,11 @@ import {
   convertMillimetersToTwip,
   type ParagraphChild,
 } from 'docx';
-import { convertLatexToWordMathComponent } from './latexToOmml';
+import {
+  convertLatexToWordMathComponent,
+  formatLatexAsMathTypeDelimiters,
+  type DocxMathFormat,
+} from './latexToOmml';
 import {
   getOptionColumnCount,
   groupQuestionsBySharedPassage,
@@ -41,6 +45,10 @@ import type { ParsedExamData } from './types';
 import { splitExamByLabel } from './examGroups';
 
 export type DocxExportMode = 'full' | 'exam_only' | 'answers_only';
+export type { DocxMathFormat };
+export interface ExamDocxExportOptions {
+  mathFormat?: DocxMathFormat;
+}
 type DocxFigureDisplayKind = SvgFigureKind | 'raster';
 
 const DEFAULT_FONT = 'Times New Roman';
@@ -505,9 +513,13 @@ function stripLeadingOptionLabel(rawText: string, label: string): string {
 function buildProseRuns(
   text: string,
   imageCache: Map<string, LoadedDocxImage | null>,
-  baseStyle?: { bold?: boolean; italics?: boolean; size?: number; color?: string }
+  baseStyle?: { bold?: boolean; italics?: boolean; size?: number; color?: string },
+  mathFormat: DocxMathFormat = 'omml'
 ): ParagraphChild[] {
-  const unescaped = text.replace(/\\\$/g, '$');
+  const unescaped =
+    mathFormat === 'mathtype'
+      ? text.replace(/(?<!\\)\$(?!\$)/g, '\\$')
+      : text.replace(/\\\$/g, '$');
   const segmentParts = unescaped.split(
     /(<img\b[^>]*\/?>|<u>[\s\S]*?<\/u>|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi
   );
@@ -577,8 +589,10 @@ function buildRichParagraphs(
     baseStyle?: { bold?: boolean; italics?: boolean; size?: number; color?: string };
     before?: number;
     after?: number;
+    mathFormat?: DocxMathFormat;
   }
 ): Paragraph[] {
+  const mathFormat: DocxMathFormat = options?.mathFormat === 'mathtype' ? 'mathtype' : 'omml';
   const normalized = normalizeQuestionContent(rawText, {
     stripAllImages: options?.stripImages ?? false,
   });
@@ -620,14 +634,30 @@ function buildRichParagraphs(
 
     for (const token of tokens) {
       if (token.type === 'text') {
-        inlineChildren.push(...buildProseRuns(token.content, imageCache, options?.baseStyle));
-      } else if (token.type === 'inline-math') {
         inlineChildren.push(
-          convertLatexToWordMathComponent(token.content, { displayMode: false })
+          ...buildProseRuns(token.content, imageCache, options?.baseStyle, mathFormat)
         );
+      } else if (token.type === 'inline-math') {
+        if (mathFormat === 'mathtype') {
+          const mtTex = formatLatexAsMathTypeDelimiters(token.content, { displayMode: false });
+          if (mtTex) {
+            inlineChildren.push(makeTextRun(mtTex, options?.baseStyle));
+          }
+        } else {
+          inlineChildren.push(
+            convertLatexToWordMathComponent(token.content, { displayMode: false })
+          );
+        }
       } else {
-        // Display math ($$...$$ hoặc \[...\]) -> tách dòng riêng căn giữa như Word Equation
+        // Display math ($$...$$ hoặc \[...\]) -> tách dòng riêng căn giữa
         flushInlineParagraph(true);
+        const displayChild =
+          mathFormat === 'mathtype'
+            ? makeTextRun(
+                formatLatexAsMathTypeDelimiters(token.content, { displayMode: true }),
+                options?.baseStyle
+              )
+            : convertLatexToWordMathComponent(token.content, { displayMode: true });
         paragraphs.push(
           new Paragraph({
             ...defaultParagraphProps({
@@ -635,9 +665,7 @@ function buildRichParagraphs(
               before: 60,
               after: 60,
             }),
-            children: [
-              convertLatexToWordMathComponent(token.content, { displayMode: true }),
-            ],
+            children: [displayChild],
           })
         );
       }
@@ -679,7 +707,8 @@ function computeTableGridColCount(table: ParsedTableModel): number {
 
 function buildWordTableFromModel(
   table: ParsedTableModel,
-  imageCache: Map<string, LoadedDocxImage | null>
+  imageCache: Map<string, LoadedDocxImage | null>,
+  mathFormat: DocxMathFormat = 'omml'
 ): Table {
   const totalCols = computeTableGridColCount(table);
   const isVariation = isVariationOrSignTable(table);
@@ -732,6 +761,7 @@ function buildWordTableFromModel(
         },
         before: 12,
         after: 12,
+        mathFormat,
       });
 
       const cellBorders = isVariation
@@ -809,7 +839,8 @@ function buildQuestionContentElements(
     variation_table?: unknown;
     function_graph?: unknown;
     figure_bbox?: number[];
-  }
+  },
+  mathFormat: DocxMathFormat = 'omml'
 ): Array<Paragraph | Table> {
   const cleanedPrompt = stripLeadingQuestionLabel(rawPrompt || '');
   const hasVisualFigure = Boolean((figureUrl || '').trim() || (figureSvg || '').trim());
@@ -891,6 +922,7 @@ function buildQuestionContentElements(
               stripImages: true,
               before: !labelPlaced ? 90 : 40,
               after: 40,
+              mathFormat,
             })
           );
           labelPlaced = true;
@@ -905,6 +937,7 @@ function buildQuestionContentElements(
                 stripImages: true,
                 before: 35,
                 after: 40,
+                mathFormat,
               })
             );
           }
@@ -914,6 +947,7 @@ function buildQuestionContentElements(
             stripImages: true,
             before: !labelPlaced ? 90 : 40,
             after: 40,
+            mathFormat,
           });
           elements.push(...proseParagraphs);
           labelPlaced = true;
@@ -928,7 +962,7 @@ function buildQuestionContentElements(
           );
           labelPlaced = true;
         }
-        elements.push(buildWordTableFromModel(block.table, imageCache));
+        elements.push(buildWordTableFromModel(block.table, imageCache, mathFormat));
       }
     }
   }
@@ -949,7 +983,8 @@ function buildSharedPassageBoxElements(
   passageText: string | undefined,
   firstQuestionNum: number,
   lastQuestionNum: number,
-  imageCache: Map<string, LoadedDocxImage | null>
+  imageCache: Map<string, LoadedDocxImage | null>,
+  mathFormat: DocxMathFormat = 'omml'
 ): Array<Paragraph | Table> {
   if (!passageText || !passageText.trim()) return [];
   const headerText =
@@ -967,6 +1002,7 @@ function buildSharedPassageBoxElements(
       stripImages: false,
       before: 25,
       after: 35,
+      mathFormat,
     }),
   ];
 
@@ -1011,7 +1047,8 @@ function buildSharedPassageBoxElements(
 
 function buildMultipleChoiceOptionsElements(
   options: Array<{ label: string; text: string }>,
-  imageCache: Map<string, LoadedDocxImage | null>
+  imageCache: Map<string, LoadedDocxImage | null>,
+  mathFormat: DocxMathFormat = 'omml'
 ): Array<Paragraph | Table> {
   if (!options || options.length === 0) return [];
   const cols = getOptionColumnCount(options);
@@ -1026,6 +1063,7 @@ function buildMultipleChoiceOptionsElements(
         indentLeftMm: 6,
         before: 20,
         after: 30,
+        mathFormat,
       });
       out.push(...optParagraphs);
     }
@@ -1059,6 +1097,7 @@ function buildMultipleChoiceOptionsElements(
             stripImages: false,
             before: 15,
             after: 25,
+            mathFormat,
           })
         : [
             new Paragraph({
@@ -1196,7 +1235,8 @@ function buildAnswersAndSolutionsChildren(
   exam: ParsedExamData,
   imageCache: Map<string, LoadedDocxImage | null>,
   startOnNewPage: boolean,
-  multiExamHeadingSuffix?: string
+  multiExamHeadingSuffix?: string,
+  mathFormat: DocxMathFormat = 'omml'
 ): Array<Paragraph | Table> {
   const children: Array<Paragraph | Table> = [];
 
@@ -1299,6 +1339,7 @@ function buildAnswersAndSolutionsChildren(
             prefixRuns: [headerRun],
             before: 40,
             after: 40,
+            mathFormat,
           })
         );
       } else if (hasKnownAnswer) {
@@ -1349,6 +1390,7 @@ function buildAnswersAndSolutionsChildren(
             prefixRuns: [headerRun],
             before: 40,
             after: 40,
+            mathFormat,
           })
         );
       } else {
@@ -1388,6 +1430,7 @@ function buildAnswersAndSolutionsChildren(
             prefixRuns: [headerRun],
             before: 40,
             after: 40,
+            mathFormat,
           })
         );
       } else {
@@ -1437,6 +1480,7 @@ function buildAnswersAndSolutionsChildren(
             prefixRuns: [headerRun],
             before: 50,
             after: 40,
+            mathFormat,
           })
         );
       } else {
@@ -1469,7 +1513,7 @@ function buildAnswersAndSolutionsChildren(
             })),
           ],
         };
-        children.push(buildWordTableFromModel(rubricTable, imageCache));
+        children.push(buildWordTableFromModel(rubricTable, imageCache, mathFormat));
       }
     });
   }
@@ -1477,7 +1521,11 @@ function buildAnswersAndSolutionsChildren(
   return children;
 }
 
-export function buildSafeDocxFilename(title: string, mode: DocxExportMode): string {
+export function buildSafeDocxFilename(
+  title: string,
+  mode: DocxExportMode,
+  mathFormat: DocxMathFormat = 'omml'
+): string {
   const ascii = (title || 'de-thi')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -1488,20 +1536,22 @@ export function buildSafeDocxFilename(title: string, mode: DocxExportMode): stri
     .toLowerCase()
     .slice(0, 64);
 
-  const suffix =
+  const modeSuffix =
     mode === 'exam_only' ? '-de-thi' : mode === 'answers_only' ? '-dap-an-giai-chi-tiet' : '';
-  return `${ascii || 'de-thi'}${suffix}.docx`;
+  const mathSuffix = mathFormat === 'mathtype' ? '-mathtype' : '';
+  return `${ascii || 'de-thi'}${modeSuffix}${mathSuffix}.docx`;
 }
 
 /**
  * Xuất toàn bộ đề thi (`ParsedExamData`) ra file Word `.docx` chuẩn in ấn A4 (Times New Roman 12pt),
- * tự động chuyển đổi công thức Toán LaTeX sang Word Equation (OMML) và nhúng trực tiếp hình minh họa + bảng số liệu.
+ * hỗ trợ cả Word Equation (OMML) lẫn chuẩn MathType TeX (`$...$` / `\[...\]`) và nhúng hình + bảng số liệu.
  */
 function buildSingleExamDocxChildren(
   exam: ParsedExamData,
   mode: DocxExportMode,
   imageCache: Map<string, LoadedDocxImage | null>,
-  multiExamLabel?: string
+  multiExamLabel?: string,
+  mathFormat: DocxMathFormat = 'omml'
 ): Array<Paragraph | Table> {
   const totalQuestions =
     exam.multiple_choice.length +
@@ -1626,7 +1676,8 @@ function buildSingleExamDocxChildren(
               grp.passageText,
               firstNum,
               lastNum,
-              imageCache
+              imageCache,
+              mathFormat
             )
           );
         }
@@ -1642,10 +1693,13 @@ function buildSingleExamDocxChildren(
                 variation_table: q.variation_table,
                 function_graph: q.function_graph,
                 figure_bbox: q.figure_bbox,
-              }
+              },
+              mathFormat
             )
           );
-          docChildren.push(...buildMultipleChoiceOptionsElements(q.options || [], imageCache));
+          docChildren.push(
+            ...buildMultipleChoiceOptionsElements(q.options || [], imageCache, mathFormat)
+          );
         }
       }
     }
@@ -1676,7 +1730,8 @@ function buildSingleExamDocxChildren(
               grp.passageText,
               firstNum,
               lastNum,
-              imageCache
+              imageCache,
+              mathFormat
             )
           );
         }
@@ -1692,7 +1747,8 @@ function buildSingleExamDocxChildren(
                 variation_table: q.variation_table,
                 function_graph: q.function_graph,
                 figure_bbox: q.figure_bbox,
-              }
+              },
+              mathFormat
             )
           );
           (q.statements || []).forEach((st) => {
@@ -1704,6 +1760,7 @@ function buildSingleExamDocxChildren(
                 indentLeftMm: 6,
                 before: 20,
                 after: 30,
+                mathFormat,
               })
             );
           });
@@ -1737,7 +1794,8 @@ function buildSingleExamDocxChildren(
               grp.passageText,
               firstNum,
               lastNum,
-              imageCache
+              imageCache,
+              mathFormat
             )
           );
         }
@@ -1753,7 +1811,8 @@ function buildSingleExamDocxChildren(
                 variation_table: q.variation_table,
                 function_graph: q.function_graph,
                 figure_bbox: q.figure_bbox,
-              }
+              },
+              mathFormat
             )
           );
         }
@@ -1791,7 +1850,8 @@ function buildSingleExamDocxChildren(
               grp.passageText,
               firstNum,
               lastNum,
-              imageCache
+              imageCache,
+              mathFormat
             )
           );
         }
@@ -1815,7 +1875,8 @@ function buildSingleExamDocxChildren(
                 variation_table: q.variation_table,
                 function_graph: q.function_graph,
                 figure_bbox: q.figure_bbox,
-              }
+              },
+              mathFormat
             )
           );
         }
@@ -1829,7 +1890,8 @@ function buildSingleExamDocxChildren(
         exam,
         imageCache,
         mode === 'full',
-        multiExamLabel
+        multiExamLabel,
+        mathFormat
       )
     );
   }
@@ -1843,8 +1905,10 @@ function buildSingleExamDocxChildren(
  */
 export async function generateExamDocxBuffer(
   exam: ParsedExamData,
-  mode: DocxExportMode = 'full'
+  mode: DocxExportMode = 'full',
+  options?: ExamDocxExportOptions
 ): Promise<Buffer> {
+  const mathFormat: DocxMathFormat = options?.mathFormat === 'mathtype' ? 'mathtype' : 'omml';
   const groups = splitExamByLabel(exam);
   const isMultiExam = groups.length >= 2;
 
@@ -1864,7 +1928,7 @@ export async function generateExamDocxBuffer(
       docChildren.push(new Paragraph({ children: [new PageBreak()] }));
     }
     const multiLabel = isMultiExam ? group.title || `ĐỀ SỐ ${idx + 1}` : undefined;
-    docChildren.push(...buildSingleExamDocxChildren(group, mode, imageCache, multiLabel));
+    docChildren.push(...buildSingleExamDocxChildren(group, mode, imageCache, multiLabel, mathFormat));
   });
 
   const marginTwips = convertMillimetersToTwip(MARGIN_MM);

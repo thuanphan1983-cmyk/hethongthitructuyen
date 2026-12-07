@@ -291,33 +291,93 @@ function convertSingleCeBodyToStandardLatex(rawBody: string): string {
   return out.replace(/\s{2,}/g, ' ').trim();
 }
 
-function expandChemMacrosForWord(latex: string): string {
-  let working = latex;
-  let searchIdx = 0;
+function expandMacroWithSingleBracedArg(
+  input: string,
+  macroName: string,
+  transform: (inner: string) => string
+): string {
+  const prefix = `${macroName}{`;
+  let working = input;
+  let searchFrom = 0;
 
   while (true) {
-    const idx = working.indexOf('\\ce{', searchIdx);
+    const idx = working.indexOf(prefix, searchFrom);
     if (idx < 0) break;
-    const braceIdx = idx + 3;
-    const closeIdx = findBalancedClosingBrace(working, braceIdx);
+    // Bảo đảm không khớp tiền tố của tên macro dài hơn (VD: \vec vs \overrightarrow)
+    const afterNameIdx = idx + macroName.length;
+    let backslashCount = 0;
+    for (let k = idx - 1; k >= 0 && working[k] === '\\'; k -= 1) {
+      backslashCount += 1;
+    }
+    if (backslashCount % 2 === 1) {
+      searchFrom = afterNameIdx;
+      continue;
+    }
+    const closeIdx = findBalancedClosingBrace(working, afterNameIdx);
     if (closeIdx < 0) break;
-    const body = working.slice(braceIdx + 1, closeIdx - 1);
-    const converted = convertSingleCeBodyToStandardLatex(body);
-    working = working.slice(0, idx) + converted + working.slice(closeIdx);
-    searchIdx = idx + converted.length;
+    const inner = working.slice(afterNameIdx + 1, closeIdx - 1);
+    const replaced = transform(inner);
+    working = working.slice(0, idx) + replaced + working.slice(closeIdx);
+    searchFrom = idx + replaced.length;
   }
-
-  working = working.replace(/\\pu\{([^{}]+)\}/g, (_m, body: string) => {
-    return body.replace(/\s+([a-zA-Z]+(?:[\^_][^{\s]+)?)/g, '\\,\\mathrm{$1}');
-  });
 
   return working;
 }
 
-function normalizeLatexForWord(rawLatex: string): string {
+function expandChemMacrosForWord(latex: string): string {
+  let working = expandMacroWithSingleBracedArg(latex, '\\ce', (body) =>
+    convertSingleCeBodyToStandardLatex(body)
+  );
+
+  working = expandMacroWithSingleBracedArg(working, '\\pu', (body) =>
+    body.replace(/\s+([a-zA-Z]+(?:[\^_][^{\s]+)?)/g, '\\,\\mathrm{$1}')
+  );
+
+  return working;
+}
+
+function stripOuterMathDelimiters(rawLatex: string): string {
+  let s = (rawLatex || '').trim();
+  if (
+    (s.startsWith('$$') && s.endsWith('$$') && s.length > 4) ||
+    (s.startsWith('\\[') && s.endsWith('\\]') && s.length > 4) ||
+    (s.startsWith('\\(') && s.endsWith('\\)') && s.length > 4)
+  ) {
+    return s.slice(2, -2).trim();
+  }
+  if (s.startsWith('$') && s.endsWith('$') && s.length > 2) {
+    return s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function normalizeCommonLatexSyntax(rawLatex: string): string {
+  let working = expandChemMacrosForWord(stripOuterMathDelimiters(rawLatex));
+
+  // Chuyển macro Việt Nam phổ biến (\vv{AB}, \heva{...}, \hoac{...}, \vec{AB}) sang LaTeX chuẩn
+  working = expandMacroWithSingleBracedArg(working, '\\vv', (inner) => `\\overrightarrow{${inner.trim()}}`);
+  working = expandMacroWithSingleBracedArg(working, '\\vec', (inner) => {
+    const clean = inner.trim();
+    return /^[A-Za-z]{2,}$/.test(clean) ? `\\overrightarrow{${clean}}` : `\\vec{${clean}}`;
+  });
+  working = expandMacroWithSingleBracedArg(working, '\\heva', (inner) => {
+    const cleanBody = inner.replace(/(^|\\\\)\s*&/g, '$1').trim();
+    return `\\begin{cases} ${cleanBody} \\end{cases}`;
+  });
+  working = expandMacroWithSingleBracedArg(working, '\\hoac', (inner) => {
+    const cleanBody = inner.replace(/(^|\\\\)\s*&/g, '$1').trim();
+    return `\\left[\\begin{array}{l} ${cleanBody} \\end{array}\\right.`;
+  });
+
   return formatLatexExpressionForVN(
-    expandChemMacrosForWord(rawLatex)
+    working
       .trim()
+      .replace(/\\geqslant(?![a-zA-Z])/g, '\\ge')
+      .replace(/\\leqslant(?![a-zA-Z])/g, '\\le')
+      .replace(/\\varnothing(?![a-zA-Z])/g, '\\emptyset')
+      .replace(/\\implies(?![a-zA-Z])/g, '\\Rightarrow')
+      .replace(/\\impliedby(?![a-zA-Z])/g, '\\Leftarrow')
+      .replace(/\\iff(?![a-zA-Z])/g, '\\Leftrightarrow')
       .replace(/\\degree\b/g, '^\\circ')
       .replace(/°C\b/g, '^\\circ\\text{C}')
       .replace(/°K\b/g, '^\\circ\\text{K}')
@@ -327,6 +387,166 @@ function normalizeLatexForWord(rawLatex: string): string {
       .replace(/\\dt\b/g, '\\,dt')
       .replace(/\\du\b/g, '\\,du')
   );
+}
+
+function normalizeLatexForWord(rawLatex: string): string {
+  return normalizeCommonLatexSyntax(rawLatex);
+}
+
+const MATHTYPE_UNICODE_LATEX_MAP: Record<string, string> = {
+  ℝ: '\\mathbb{R}',
+  ℕ: '\\mathbb{N}',
+  ℤ: '\\mathbb{Z}',
+  ℚ: '\\mathbb{Q}',
+  ℂ: '\\mathbb{C}',
+  '≤': '\\le',
+  '≥': '\\ge',
+  '≠': '\\ne',
+  '≈': '\\approx',
+  '≡': '\\equiv',
+  '∞': '\\infty',
+  '±': '\\pm',
+  '∓': '\\mp',
+  '×': '\\times',
+  '·': '\\cdot',
+  '÷': '\\div',
+  '⇒': '\\Rightarrow',
+  '⇔': '\\Leftrightarrow',
+  '⇐': '\\Leftarrow',
+  '→': '\\rightarrow',
+  '←': '\\leftarrow',
+  '↔': '\\leftrightarrow',
+  '∀': '\\forall',
+  '∃': '\\exists',
+  '∈': '\\in',
+  '∉': '\\notin',
+  '⊂': '\\subset',
+  '⊆': '\\subseteq',
+  '⊃': '\\supset',
+  '∪': '\\cup',
+  '∩': '\\cap',
+  '∅': '\\emptyset',
+  '∂': '\\partial',
+  '∇': '\\nabla',
+  π: '\\pi',
+  α: '\\alpha',
+  β: '\\beta',
+  γ: '\\gamma',
+  δ: '\\delta',
+  Δ: '\\Delta',
+  θ: '\\theta',
+  λ: '\\lambda',
+  μ: '\\mu',
+  ρ: '\\rho',
+  σ: '\\sigma',
+  φ: '\\varphi',
+  ψ: '\\psi',
+  ω: '\\omega',
+  Ω: '\\Omega',
+  '∑': '\\sum',
+  '∏': '\\prod',
+  '∫': '\\int',
+};
+
+function replaceUnicodeMathSymbolsOutsideText(latex: string): string {
+  // Bảo toàn nội dung tiếng Việt bên trong \text{...} và \mathrm{...}
+  let out = '';
+  let i = 0;
+  while (i < latex.length) {
+    if (
+      (latex.startsWith('\\text{', i) || latex.startsWith('\\mathrm{', i)) &&
+      (i === 0 || latex[i - 1] !== '\\')
+    ) {
+      const braceStart = latex.indexOf('{', i);
+      const braceEnd = findBalancedClosingBrace(latex, braceStart);
+      if (braceEnd > 0) {
+        out += latex.slice(i, braceEnd);
+        i = braceEnd;
+        continue;
+      }
+    }
+    const ch = latex[i];
+    const mapped = MATHTYPE_UNICODE_LATEX_MAP[ch];
+    if (mapped) {
+      const nextCh = i + 1 < latex.length ? latex[i + 1] : '';
+      const needsTrailingSpace = /[a-zA-Z]$/.test(mapped) && /[a-zA-Z0-9]/.test(nextCh);
+      const needsLeadingSpace = out.length > 0 && /\\[a-zA-Z]+$/.test(out);
+      out += `${needsLeadingSpace ? ' ' : ''}${mapped}${needsTrailingSpace ? ' ' : ''}`;
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+function convertCasesAndMatricesForMathType(latex: string): string {
+  let working = latex;
+
+  // Chuyển \begin{cases}...\end{cases} sang \left\{\begin{array}{l|ll}...\end{array}\right. tương thích mọi bản MathType (5/6/7)
+  working = working.replace(/\\begin\{cases\}([\s\S]*?)\\end\{cases\}/g, (_full, body: string) => {
+    const rows = body.split(/\\\\/);
+    const hasAlignAmp = rows.some((r) => /(^|[^\\])&/.test(r));
+    const colSpec = hasAlignAmp ? 'll' : 'l';
+    return `\\left\\{\\begin{array}{${colSpec}} ${body.trim()} \\end{array}\\right.`;
+  });
+
+  // Chuyển pmatrix / bmatrix / vmatrix sang array có ngoặc co giãn tương ứng
+  const matrixDelimMap: Record<string, [string, string]> = {
+    pmatrix: ['(', ')'],
+    bmatrix: ['[', ']'],
+    Bmatrix: ['\\{', '\\}'],
+    vmatrix: ['|', '|'],
+    Vmatrix: ['\\|', '\\|'],
+  };
+  working = working.replace(
+    /\\begin\{(pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix)\}([\s\S]*?)\\end\{\1\}/g,
+    (_full, env: string, body: string) => {
+      const [leftD, rightD] = matrixDelimMap[env] || ['(', ')'];
+      const rows = body.trim().split(/\\\\/);
+      const maxCols = rows.reduce((max, r) => {
+        const ampCount = (r.match(/(^|[^\\])&/g) || []).length;
+        return Math.max(max, ampCount + 1);
+      }, 1);
+      const colSpec = 'c'.repeat(Math.max(1, maxCols));
+      return `\\left${leftD}\\begin{array}{${colSpec}} ${body.trim()} \\end{array}\\right${rightD}`;
+    }
+  );
+
+  return working;
+}
+
+export type DocxMathFormat = 'omml' | 'mathtype';
+
+/**
+ * Chuẩn hóa biểu thức LaTeX tương thích 100% với bộ dịch TeX/AMS-LaTeX của MathType Desktop (`Alt + \`).
+ */
+export function normalizeLatexForMathType(rawLatex: string): string {
+  let working = normalizeCommonLatexSyntax(rawLatex);
+  if (!working) return '';
+
+  working = working
+    .replace(/\\(?:d|t|c)frac(?![a-zA-Z])/g, '\\frac')
+    .replace(/\\neq(?![a-zA-Z])/g, '\\ne')
+    .replace(/\\land(?![a-zA-Z])/g, '\\wedge')
+    .replace(/\\lor(?![a-zA-Z])/g, '\\vee')
+    .replace(/\\(?:nolimits)(?![a-zA-Z])/g, '')
+    .replace(/\\overset\s*\{\s*\}\s*\{([^{}]*)\}/g, '$1');
+
+  working = convertCasesAndMatricesForMathType(working);
+  working = replaceUnicodeMathSymbolsOutsideText(working);
+
+  return working.replace(/\s{2,}/g, ' ').trim();
+}
+
+export function formatLatexAsMathTypeDelimiters(
+  rawLatex: string,
+  options?: { displayMode?: boolean }
+): string {
+  const tex = normalizeLatexForMathType(rawLatex);
+  if (!tex) return '';
+  return options?.displayMode ? `\\[${tex}\\]` : `$${tex}$`;
 }
 
 function cleanKatexMathMl(rawHtml: string): string | null {

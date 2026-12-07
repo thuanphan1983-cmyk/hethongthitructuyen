@@ -8,6 +8,7 @@ import {
   buildSafeDocxFilename,
   generateExamDocxBuffer,
   type DocxExportMode,
+  type DocxMathFormat,
 } from '@/lib/examDocxExporter';
 import { examQuestionsToParsedData } from '@/lib/examMapper';
 import { isNeonConfigured } from '@/lib/neon';
@@ -41,6 +42,10 @@ function normalizeMode(rawMode?: string | null): DocxExportMode {
     return rawMode;
   }
   return 'full';
+}
+
+function normalizeMathFormat(rawFormat?: string | null): DocxMathFormat {
+  return rawFormat === 'mathtype' ? 'mathtype' : 'omml';
 }
 
 function normalizeIncomingParsedExam(raw: unknown): ParsedExamData | null {
@@ -113,9 +118,11 @@ export async function POST(request: NextRequest) {
       examId?: string;
       exam?: unknown;
       mode?: string;
+      mathFormat?: string;
     };
 
     const mode = normalizeMode(body?.mode);
+    const mathFormat = normalizeMathFormat(body?.mathFormat);
     let parsedExam = normalizeIncomingParsedExam(body?.exam);
 
     if (!parsedExam && typeof body?.examId === 'string' && body.examId.trim()) {
@@ -141,8 +148,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const buffer = await generateExamDocxBuffer(parsedExam, mode);
-    const filename = buildSafeDocxFilename(parsedExam.title, mode);
+    const buffer = await generateExamDocxBuffer(parsedExam, mode, { mathFormat });
+    const filename = buildSafeDocxFilename(parsedExam.title, mode, mathFormat);
     return buildDocxDownloadResponse(buffer, filename);
   } catch (err) {
     console.error('Lỗi POST /api/exams/export-docx:', err);
@@ -170,6 +177,7 @@ export async function GET(request: NextRequest) {
 
     const examId = request.nextUrl.searchParams.get('examId')?.trim() || '';
     const mode = normalizeMode(request.nextUrl.searchParams.get('mode'));
+    const mathFormat = normalizeMathFormat(request.nextUrl.searchParams.get('mathFormat'));
     if (!examId) {
       return NextResponse.json({ error: 'Thiếu tham số examId.' }, { status: 400 });
     }
@@ -182,8 +190,8 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const buffer = await generateExamDocxBuffer(parsedExam, mode);
-    const filename = buildSafeDocxFilename(parsedExam.title, mode);
+    const buffer = await generateExamDocxBuffer(parsedExam, mode, { mathFormat });
+    const filename = buildSafeDocxFilename(parsedExam.title, mode, mathFormat);
     return buildDocxDownloadResponse(buffer, filename);
   } catch (err) {
     console.error('Lỗi GET /api/exams/export-docx:', err);

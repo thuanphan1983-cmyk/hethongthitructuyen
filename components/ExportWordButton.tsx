@@ -4,7 +4,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, FileDown, Loader2 } from 'lucide-react';
 import { listExamQuestions, type DatabaseHandle } from '@/lib/db';
 import { examQuestionsToParsedData } from '@/lib/examMapper';
-import { buildSafeDocxFilename, type DocxExportMode } from '@/lib/examDocxExporter';
+import {
+  buildSafeDocxFilename,
+  type DocxExportMode,
+  type DocxMathFormat,
+} from '@/lib/examDocxExporter';
 import { sanitizeClientSvg } from '@/components/QuestionFigure';
 import {
   normalizeSvgXmlEntities,
@@ -352,7 +356,12 @@ const EXPORT_MODES: Array<{
   },
 ];
 
-function extractFilenameFromHeader(headerValue: string | null, fallbackTitle: string, mode: DocxExportMode): string {
+function extractFilenameFromHeader(
+  headerValue: string | null,
+  fallbackTitle: string,
+  mode: DocxExportMode,
+  mathFormat: DocxMathFormat = 'omml'
+): string {
   if (headerValue) {
     const utf8Match = headerValue.match(/filename\*=UTF-8''([^;]+)/i);
     if (utf8Match?.[1]) {
@@ -367,8 +376,10 @@ function extractFilenameFromHeader(headerValue: string | null, fallbackTitle: st
       return plainMatch[1];
     }
   }
-  return buildSafeDocxFilename(fallbackTitle, mode);
+  return buildSafeDocxFilename(fallbackTitle, mode, mathFormat);
 }
+
+const MATH_FORMAT_STORAGE_KEY = 'thuanphan_docx_math_format';
 
 export function ExportWordButton({
   exam,
@@ -381,7 +392,28 @@ export function ExportWordButton({
 }: ExportWordButtonProps) {
   const [exporting, setExporting] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [mathFormat, setMathFormat] = useState<DocxMathFormat>('omml');
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(MATH_FORMAT_STORAGE_KEY);
+      if (saved === 'mathtype' || saved === 'omml') {
+        setMathFormat(saved);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
+
+  const handleSelectMathFormat = (nextFormat: DocxMathFormat) => {
+    setMathFormat(nextFormat);
+    try {
+      window.localStorage.setItem(MATH_FORMAT_STORAGE_KEY, nextFormat);
+    } catch {
+      // Ignore storage write errors
+    }
+  };
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -403,8 +435,12 @@ export function ExportWordButton({
     };
   }, [menuOpen]);
 
-  const handleDownloadDocx = async (mode: DocxExportMode) => {
+  const handleDownloadDocx = async (
+    mode: DocxExportMode,
+    overrideMathFormat?: DocxMathFormat
+  ) => {
     if (exporting) return;
+    const effectiveFormat = overrideMathFormat ?? mathFormat;
     setMenuOpen(false);
     setExporting(true);
 
@@ -431,6 +467,7 @@ export function ExportWordButton({
           ...(payloadExam ? { exam: payloadExam } : {}),
           ...(!payloadExam && targetExamId ? { examId: targetExamId } : {}),
           mode,
+          mathFormat: effectiveFormat,
         }),
       });
 
@@ -446,7 +483,8 @@ export function ExportWordButton({
       const filename = extractFilenameFromHeader(
         response.headers.get('content-disposition'),
         titleForName,
-        mode
+        mode,
+        effectiveFormat
       );
 
       const url = window.URL.createObjectURL(blob);
@@ -496,7 +534,13 @@ export function ExportWordButton({
           ) : (
             <FileDown className="h-3.5 w-3.5 text-sky-700" />
           )}
-          <span>{exporting ? 'Đang tạo Word...' : buttonLabel}</span>
+          <span>
+            {exporting
+              ? 'Đang tạo Word...'
+              : mathFormat === 'mathtype'
+              ? `${buttonLabel} • MathType`
+              : buttonLabel}
+          </span>
         </button>
 
         <button
@@ -504,7 +548,7 @@ export function ExportWordButton({
           onClick={() => setMenuOpen((prev) => !prev)}
           disabled={exporting}
           aria-label="Chọn chế độ tải Word"
-          title="Tùy chọn nội dung file Word"
+          title="Tùy chọn nội dung và định dạng công thức (OMML / MathType)"
           className={`inline-flex items-center justify-center border-l border-sky-200 ${caretPadding} hover:bg-sky-100 disabled:opacity-60 transition-colors`}
         >
           <ChevronDown className="h-3.5 w-3.5 text-sky-700" />
@@ -512,8 +556,43 @@ export function ExportWordButton({
       </div>
 
       {menuOpen && (
-        <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-50 w-72 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl">
-          <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+        <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 z-50 w-80 rounded-xl border border-slate-200 bg-white p-2 shadow-xl space-y-1.5">
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-2 space-y-1.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Định dạng công thức trong Word
+            </div>
+            <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-0.5">
+              <button
+                type="button"
+                onClick={() => handleSelectMathFormat('omml')}
+                className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
+                  mathFormat === 'omml'
+                    ? 'bg-white text-sky-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Word Equation
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectMathFormat('mathtype')}
+                className={`rounded-md px-2 py-1 text-[11px] font-bold transition-colors ${
+                  mathFormat === 'mathtype'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Chuẩn MathType
+              </button>
+            </div>
+            <p className="text-[10px] leading-snug text-slate-500">
+              {mathFormat === 'mathtype'
+                ? 'Xuất mã TeX chuẩn MathType ($...$, \\[...\\]). Mở Word nhấn Ctrl+A rồi Alt+\\ để chuyển hàng loạt sang MathType.'
+                : 'Xuất công thức Word Equation (OMML) gốc của Microsoft Word.'}
+            </p>
+          </div>
+
+          <div className="px-2 pt-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
             Tùy chọn xuất Word (.docx)
           </div>
           {EXPORT_MODES.map((item) => (
@@ -523,10 +602,37 @@ export function ExportWordButton({
               onClick={() => handleDownloadDocx(item.mode)}
               className="w-full rounded-lg px-2.5 py-2 text-left hover:bg-sky-50 transition-colors"
             >
-              <p className="text-xs font-semibold text-slate-800">{item.label}</p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-800">{item.label}</p>
+                {mathFormat === 'mathtype' && (
+                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 shrink-0">
+                    MathType
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-slate-500 mt-0.5">{item.hint}</p>
             </button>
           ))}
+
+          {mathFormat !== 'mathtype' && (
+            <div className="border-t border-slate-100 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  handleSelectMathFormat('mathtype');
+                  void handleDownloadDocx(defaultMode, 'mathtype');
+                }}
+                className="w-full rounded-lg border border-indigo-200 bg-indigo-50/80 px-2.5 py-2 text-left hover:bg-indigo-100/80 transition-colors"
+              >
+                <p className="text-xs font-bold text-indigo-900">
+                  Xuất ngay chuẩn MathType (.docx)
+                </p>
+                <p className="text-[10px] text-indigo-700 mt-0.5">
+                  Chuẩn hóa công thức Toán/Lý/Hóa cho MathType (Alt + \)
+                </p>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>
