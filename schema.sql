@@ -146,6 +146,7 @@ ALTER TABLE exam_assignments ALTER COLUMN class_id DROP NOT NULL;
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS is_open_class boolean NOT NULL DEFAULT false;
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 1;
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS anti_cheat_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS exam_pool_ids jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE submissions ALTER COLUMN student_id DROP NOT NULL;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS custom_student_name text;
@@ -157,6 +158,7 @@ ALTER TABLE submissions ADD COLUMN IF NOT EXISTS disqualified_at timestamp with 
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS violation_history_count integer NOT NULL DEFAULT 0;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS has_previous_violation boolean NOT NULL DEFAULT false;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS attempt_number integer NOT NULL DEFAULT 1;
+ALTER TABLE submissions ADD COLUMN IF NOT EXISTS assigned_exam_id uuid REFERENCES exams(id) ON DELETE SET NULL;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS shuffle_nonce text;
 ALTER TABLE submissions DROP CONSTRAINT IF EXISTS submissions_status_check;
 ALTER TABLE submissions ADD CONSTRAINT submissions_status_check

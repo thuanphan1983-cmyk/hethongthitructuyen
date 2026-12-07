@@ -100,6 +100,10 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const [loading, setLoading] = useState(true);
   const [exam, setExam] = useState<ExamRecord | null>(null);
   const [questions, setQuestions] = useState<ExamQuestionRecord[]>([]);
+  const [examsById, setExamsById] = useState<Record<string, ExamRecord>>({});
+  const [questionsByExamId, setQuestionsByExamId] = useState<
+    Record<string, ExamQuestionRecord[]>
+  >({});
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
 
@@ -139,6 +143,10 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       const data = await listExamResultsData(db, examId);
       setExam(data.exam);
       setQuestions(data.questions);
+      setExamsById(data.examsById || (data.exam ? { [data.exam.id]: data.exam } : {}));
+      setQuestionsByExamId(
+        data.questionsByExamId || (data.exam ? { [data.exam.id]: data.questions } : {})
+      );
       setClasses(data.classes);
       setSubmissions(data.submissions);
     } catch (err) {
@@ -152,9 +160,37 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     loadResults();
   }, [loadResults]);
 
+  const getSubmissionQuestions = useCallback(
+    (sub: SubmissionRecord | null): ExamQuestionRecord[] => {
+      if (!sub) return questions;
+      const targetExamId =
+        sub.assigned_exam_id || sub.exam_assignments?.exam_id || exam?.id || '';
+      return (targetExamId && questionsByExamId[targetExamId]) || questions;
+    },
+    [exam?.id, questions, questionsByExamId]
+  );
+
+  const activeSubmissionQuestions = useMemo(
+    () => (activeSubmission ? getSubmissionQuestions(activeSubmission) : questions),
+    [activeSubmission, getSubmissionQuestions, questions]
+  );
+
   const essayQuestions = useMemo(
-    () => questions.filter((q) => q.part === 'essay'),
-    [questions]
+    () => activeSubmissionQuestions.filter((q) => q.part === 'essay'),
+    [activeSubmissionQuestions]
+  );
+
+  const hasMultiplePoolExams = useMemo(
+    () => Object.keys(examsById).length > 1,
+    [examsById]
+  );
+
+  const analyticsSubmissions = useMemo(
+    () =>
+      submissions.filter(
+        (s) => !s.assigned_exam_id || !exam?.id || s.assigned_exam_id === exam.id
+      ),
+    [exam?.id, submissions]
   );
 
   const filteredSubmissions = useMemo(() => {
@@ -202,8 +238,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
   const openDetailModal = useCallback(
     (sub: SubmissionRecord) => {
+      const subEssayQuestions = getSubmissionQuestions(sub).filter(
+        (q) => q.part === 'essay'
+      );
       setActiveSubmission(sub);
-      setModalTab(essayQuestions.length > 0 ? 'essay' : 'objective');
+      setModalTab(subEssayQuestions.length > 0 ? 'essay' : 'objective');
       setActiveQuestionIdx(0);
       setActiveImageIdx(0);
       setImageZoom(1);
@@ -212,7 +251,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
       const nextScores: Record<string, string> = {};
       const nextNotes: Record<string, string> = {};
-      for (const eq of essayQuestions) {
+      for (const eq of subEssayQuestions) {
         const g = sub.auto_score?.essay_grading?.[eq.id];
         const val =
           typeof g?.teacher_adjusted_score === 'number'
@@ -224,7 +263,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       setManualScores(nextScores);
       setManualNotes(nextNotes);
     },
-    [essayQuestions]
+    [getSubmissionQuestions]
   );
 
   useEffect(() => {
@@ -328,9 +367,13 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     geminiApiKey: string | null,
     questionId?: string
   ): Promise<SubmissionRecord> => {
+    const subQuestions = getSubmissionQuestions(targetSub);
+    const subEssayQuestions = subQuestions.filter((q) => q.part === 'essay');
+    const subExam =
+      (targetSub.assigned_exam_id && examsById[targetSub.assigned_exam_id]) || exam;
     const targetQuestions = questionId
-      ? essayQuestions.filter((q) => q.id === questionId)
-      : essayQuestions;
+      ? subEssayQuestions.filter((q) => q.id === questionId)
+      : subEssayQuestions;
 
     const updatedEssayGrading: Record<string, EssayQuestionGrade> = {
       ...(targetSub.auto_score?.essay_grading || {}),
@@ -367,11 +410,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         maxScore,
         imageUrls: imgs,
         subject: normalizeExamSubject(
-          exam?.subject,
-          `${exam?.title || ''} ${exam?.description || ''}`
+          subExam?.subject,
+          `${subExam?.title || ''} ${subExam?.description || ''}`
         ),
-        examTitle: exam?.title || '',
-        examDescription: exam?.description || '',
+        examTitle: subExam?.title || '',
+        examDescription: subExam?.description || '',
         ...(geminiApiKey ? { geminiApiKey } : {}),
       });
 
@@ -382,7 +425,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     }
 
     const rawRecomputed = gradeObjectiveQuestions(
-      questions,
+      subQuestions,
       targetSub.mc_answers || {},
       targetSub.tf_answers || {},
       targetSub.short_answers || {},
@@ -860,7 +903,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       <RemedialExamPanel
         exam={exam}
         questions={questions}
-        submissions={submissions}
+        submissions={analyticsSubmissions}
         classes={classes}
         selectedClassFilter={selectedClassFilter}
         onChangeClassFilter={setSelectedClassFilter}
@@ -931,6 +974,11 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                       </td>
                       <td className="px-3 py-3 font-medium text-slate-900">
                         <span>{disp.fullName}</span>
+                        {hasMultiplePoolExams && sub.assigned_exam_id && examsById[sub.assigned_exam_id] && (
+                          <span className="mt-0.5 block text-[11px] font-medium text-indigo-700">
+                            Đề phát: {examsById[sub.assigned_exam_id].title}
+                          </span>
+                        )}
                       </td>
                       <td className="px-3 py-3 text-xs text-slate-700">
                         {disp.className}
@@ -1213,14 +1261,14 @@ export function ResultsTable({ examId }: ResultsTableProps) {
               {modalTab === 'objective' ? (
                 <div className="space-y-4">
                   {/* Phần I */}
-                  {questions.filter((q) => q.part === 'multiple_choice').length > 0 && (
+                  {activeSubmissionQuestions.filter((q) => q.part === 'multiple_choice').length > 0 && (
                     <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
                       <h3 className="text-sm font-bold text-slate-900">
                         Phần I: Trắc nghiệm nhiều lựa chọn ({activeSubmission.auto_score?.mc_score ?? 0}/
                         {activeSubmission.auto_score?.mc_max ?? 0} đ)
                       </h3>
                       <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
-                        {questions
+                        {activeSubmissionQuestions
                           .filter((q) => q.part === 'multiple_choice')
                           .map((q, idx) => {
                             const detail = activeSubmission.auto_score?.mc_detail?.[q.id];
@@ -1247,14 +1295,14 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                   )}
 
                   {/* Phần II */}
-                  {questions.filter((q) => q.part === 'true_false').length > 0 && (
+                  {activeSubmissionQuestions.filter((q) => q.part === 'true_false').length > 0 && (
                     <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
                       <h3 className="text-sm font-bold text-slate-900">
                         Phần II: Trắc nghiệm Đúng/Sai ({activeSubmission.auto_score?.tf_score ?? 0}/
                         {activeSubmission.auto_score?.tf_max ?? 0} đ)
                       </h3>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {questions
+                        {activeSubmissionQuestions
                           .filter((q) => q.part === 'true_false')
                           .map((q, idx) => {
                             const detail = activeSubmission.auto_score?.tf_detail?.[q.id];
@@ -1299,14 +1347,14 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                   )}
 
                   {/* Phần III */}
-                  {questions.filter((q) => q.part === 'short_answer').length > 0 && (
+                  {activeSubmissionQuestions.filter((q) => q.part === 'short_answer').length > 0 && (
                     <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
                       <h3 className="text-sm font-bold text-slate-900">
                         Phần III: Trả lời ngắn ({activeSubmission.auto_score?.short_score ?? 0}/
                         {activeSubmission.auto_score?.short_max ?? 0} đ)
                       </h3>
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                        {questions
+                        {activeSubmissionQuestions
                           .filter((q) => q.part === 'short_answer')
                           .map((q, idx) => {
                             const detail = activeSubmission.auto_score?.short_detail?.[q.id];

@@ -241,6 +241,8 @@ interface ExamEditorProps {
   matrixContext?: string;
   showWordExport?: boolean;
   isBatchGenerating?: boolean;
+  onCreateSimilar?: () => void;
+  preparingSimilar?: boolean;
 }
 
 export function ExamEditor({
@@ -253,6 +255,8 @@ export function ExamEditor({
   matrixContext = '',
   showWordExport = true,
   isBatchGenerating = false,
+  onCreateSimilar,
+  preparingSimilar = false,
 }: ExamEditorProps) {
   const { teacherSession, openGeminiKeyModal } = useSupabase();
   const [previewOnly, setPreviewOnly] = useState(false);
@@ -975,6 +979,23 @@ export function ExamEditor({
               </>
             )}
           </button>
+
+          {onCreateSimilar && (
+            <button
+              type="button"
+              onClick={onCreateSimilar}
+              disabled={preparingSimilar || saving || isBatchGenerating}
+              title="Tạo đề tương tự đề gốc nhưng thay đổi số liệu / biểu thức"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 shadow-2xs"
+            >
+              {preparingSimilar ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Wand2 className="h-4 w-4" />
+              )}
+              <span>Tạo đề tương tự đề gốc</span>
+            </button>
+          )}
 
           <button
             type="button"

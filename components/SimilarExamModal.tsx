@@ -1,12 +1,15 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   CheckCircle2,
+  Edit3,
   KeyRound,
   Layers,
   Loader2,
+  Send,
   Sparkles,
   Wand2,
   X,
@@ -85,8 +88,10 @@ interface SimilarExamModalProps {
   sourceExam: ExamRecord | null;
   existingTitles: string[];
   teacherSession: TeacherSession | null;
+  defaultVariantCount?: number;
   onClose: () => void;
   onPartialSaved?: () => void;
+  onLoadVariant?: (examId: string) => Promise<void> | void;
   onCompleted: (createdExams: GeneratedSimilarExamSummary[]) => Promise<void> | void;
 }
 
@@ -108,8 +113,10 @@ export function SimilarExamModal({
   sourceExam,
   existingTitles,
   teacherSession,
+  defaultVariantCount = 2,
   onClose,
   onPartialSaved,
+  onLoadVariant,
   onCompleted,
 }: SimilarExamModalProps) {
   const { hasEffectiveGeminiKey, hasTeacherGeminiKey, openGeminiKeyModal } = useSupabase();
@@ -118,7 +125,7 @@ export function SimilarExamModal({
   const [sourceParsed, setSourceParsed] = useState<ParsedExamData | null>(null);
   const [sourceFigureCount, setSourceFigureCount] = useState(0);
 
-  const [variantCount, setVariantCount] = useState<number>(2);
+  const [variantCount, setVariantCount] = useState<number>(defaultVariantCount);
   const [variationMode, setVariationMode] = useState<SimilarVariationMode>(
     'numbers_and_expressions'
   );
@@ -149,7 +156,7 @@ export function SimilarExamModal({
     setTitlePrefix(template.prefix);
     setStartNumber(template.startNumber);
     setPadLength(template.padLength);
-    setVariantCount(2);
+    setVariantCount(Math.max(1, Math.min(5, defaultVariantCount || 2)));
     setVariationMode('numbers_and_expressions');
     setGenerating(false);
     setActiveTargetTitles([]);
@@ -231,7 +238,7 @@ export function SimilarExamModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, sourceExam, db, teacherSession?.teacherId, teacherSession?.role]);
+  }, [isOpen, sourceExam, db, defaultVariantCount, teacherSession?.teacherId, teacherSession?.role]);
 
   const previewTitles = useMemo(() => {
     if ((generating || savedVariants.length > 0 || Boolean(similarCheckpoint)) && activeTargetTitles.length > 0) {
@@ -939,23 +946,51 @@ export function SimilarExamModal({
               </div>
 
               {savedVariants.length > 0 && (
-                <div className="space-y-1 pt-1">
+                <div className="space-y-1.5 pt-1">
                   {savedVariants.map((item, idx) => (
                     <div
                       key={item.examId}
-                      className="flex items-center justify-between gap-2 rounded-lg bg-white/90 border border-emerald-200 px-3 py-1.5 text-[11px] text-emerald-900"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/90 border border-emerald-200 px-3 py-1.5 text-[11px] text-emerald-900"
                     >
-                      <span className="flex items-center gap-1.5 font-semibold truncate">
+                      <span className="flex items-center gap-1.5 font-semibold truncate min-w-0">
                         <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                         <span className="truncate">
                           Đề {idx + 1}: {item.title}
                         </span>
                       </span>
-                      <span className="shrink-0 text-emerald-700 font-medium">
-                        {item.questionCount} câu · Đã lưu
-                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-emerald-700 font-medium">
+                          {item.questionCount} câu · Đã lưu
+                        </span>
+                        {onLoadVariant && !generating && (
+                          <button
+                            type="button"
+                            onClick={() => void onLoadVariant(item.examId)}
+                            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700 hover:bg-indigo-100"
+                          >
+                            <Edit3 className="h-3 w-3" />
+                            <span>Mở sửa đề</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
+                  {!generating && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      <Link
+                        href={`/admin/exams/assign?examIds=${[
+                          sourceExam.id,
+                          ...savedVariants.map((s) => s.examId),
+                        ].join(',')}`}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700 shadow-xs"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>
+                          Giao đề gốc + {savedVariants.length} đề tương tự vào 1 link (phát ngẫu nhiên)
+                        </span>
+                      </Link>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

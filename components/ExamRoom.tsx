@@ -16,6 +16,7 @@ import {
   Lock,
   RefreshCw,
   ShieldAlert,
+  Shuffle,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import {
@@ -159,6 +160,10 @@ export function ExamRoom({ examId }: ExamRoomProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [exam, setExam] = useState<ExamRecord | null>(null);
   const [questions, setQuestions] = useState<ExamQuestionRecord[]>([]);
+  const [poolExams, setPoolExams] = useState<
+    Array<{ exam: ExamRecord; questions: ExamQuestionRecord[] }>
+  >([]);
+  const [activeAssignedExamId, setActiveAssignedExamId] = useState<string | null>(null);
   const [assignments, setAssignments] = useState<ExamAssignmentRecord[]>([]);
   const [lockedAssignmentId, setLockedAssignmentId] = useState<string | null>(null);
   const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
@@ -371,8 +376,14 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
       try {
         const bundle = await loadExamRoomBundle(db, examId);
+        const loadedPool =
+          bundle.poolExams && bundle.poolExams.length > 0
+            ? bundle.poolExams
+            : [{ exam: bundle.exam, questions: bundle.questions }];
+        setPoolExams(loadedPool);
         setExam(bundle.exam);
         setQuestions(bundle.questions);
+        setActiveAssignedExamId(bundle.exam.id);
         setAssignments(bundle.assignments);
         setLockedAssignmentId(bundle.lockedAssignmentId || null);
 
@@ -450,6 +461,16 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                 }
 
                 if (existingSub && matchedStudent) {
+                  if (existingSub.assigned_exam_id) {
+                    const matchedVariant = loadedPool.find(
+                      (p) => p.exam.id === existingSub.assigned_exam_id
+                    );
+                    if (matchedVariant) {
+                      setExam(matchedVariant.exam);
+                      setQuestions(matchedVariant.questions);
+                      setActiveAssignedExamId(matchedVariant.exam.id);
+                    }
+                  }
                   if (existingSub.server_now) {
                     const subSrvMs = new Date(existingSub.server_now).getTime();
                     if (!Number.isNaN(subSrvMs)) {
@@ -595,6 +616,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         sessionStorageKey,
         JSON.stringify({
           startedAtIso,
+          assignedExamId: activeAssignedExamId || exam?.id || null,
           mcAnswers,
           tfAnswers,
           shortAnswers,
@@ -609,12 +631,39 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     phase,
     sessionStorageKey,
     startedAtIso,
+    activeAssignedExamId,
+    exam?.id,
     mcAnswers,
     tfAnswers,
     shortAnswers,
     tabSwitchCount,
     penaltyPercent,
   ]);
+
+  const resolveVariantForAssignment = useCallback(
+    (
+      assignment: ExamAssignmentRecord,
+      preferredExamId?: string | null
+    ): { exam: ExamRecord; questions: ExamQuestionRecord[] } | null => {
+      if (poolExams.length === 0) {
+        return exam ? { exam, questions } : null;
+      }
+      const assignPoolIds =
+        Array.isArray(assignment.exam_pool_ids) && assignment.exam_pool_ids.length > 0
+          ? assignment.exam_pool_ids
+          : [assignment.exam_id];
+      const eligible = poolExams.filter((item) => assignPoolIds.includes(item.exam.id));
+      const candidates = eligible.length > 0 ? eligible : poolExams;
+      if (preferredExamId) {
+        const matched = candidates.find((item) => item.exam.id === preferredExamId);
+        if (matched) return matched;
+      }
+      if (candidates.length === 1) return candidates[0];
+      const randomIdx = Math.floor(Math.random() * candidates.length);
+      return candidates[randomIdx] || candidates[0];
+    },
+    [exam, poolExams, questions]
+  );
 
   const orderedParts = useMemo(() => {
     const mc = questions.filter((q) => q.part === 'multiple_choice');
@@ -706,6 +755,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       const isFreshTeacherUnlock = Boolean(existingSub && !existingSub.started_at);
       let restoredStartedAt =
         existingSub?.started_at || new Date(authoritativeNowMs).toISOString();
+      let restoredAssignedExamId: string | null = existingSub?.assigned_exam_id || null;
       let restoredMcAnswers = existingSub?.mc_answers || {};
       let restoredTfAnswers = existingSub?.tf_answers || {};
       let restoredShortAnswers = existingSub?.short_answers || {};
@@ -732,6 +782,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           if (savedRaw) {
             const saved = JSON.parse(savedRaw) as {
               startedAtIso?: string;
+              assignedExamId?: string | null;
               mcAnswers?: Record<string, string>;
               tfAnswers?: Record<string, Record<string, boolean | null>>;
               shortAnswers?: Record<string, string>;
@@ -740,6 +791,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             };
             if (!existingSub?.started_at && saved.startedAtIso) {
               restoredStartedAt = saved.startedAtIso;
+            }
+            if (!restoredAssignedExamId && saved.assignedExamId) {
+              restoredAssignedExamId = saved.assignedExamId;
             }
             if (saved.mcAnswers && Object.keys(saved.mcAnswers).length > 0) {
               restoredMcAnswers = { ...restoredMcAnswers, ...saved.mcAnswers };
@@ -762,6 +816,16 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         }
       }
 
+      const drawnVariant = resolveVariantForAssignment(assignment, restoredAssignedExamId);
+      const effectiveExam = drawnVariant?.exam || exam;
+      const effectiveQuestions = drawnVariant?.questions || questions;
+      const resolvedAssignedExamId = effectiveExam?.id || assignment.exam_id;
+      if (drawnVariant) {
+        setExam(drawnVariant.exam);
+        setQuestions(drawnVariant.questions);
+      }
+      setActiveAssignedExamId(resolvedAssignedExamId);
+
       if (!antiCheatActive) {
         restoredSwitches = 0;
         restoredPenalty = 0;
@@ -776,11 +840,16 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       setShortAnswers(restoredShortAnswers);
       setEssayImageQueue({});
 
-      // Nếu giáo viên vừa mở khóa thủ công (started_at = null), neo started_at ngay trên DB để F5 không reset đồng hồ
-      if (isFreshTeacherUnlock) {
+      const isMultiExamPool =
+        (Array.isArray(assignment.exam_pool_ids) && assignment.exam_pool_ids.length > 1) ||
+        poolExams.length > 1;
+
+      // Nếu giáo viên vừa mở khóa thủ công (started_at = null) hoặc mới vào thi phòng trộn nhiều đề -> neo ngay assigned_exam_id & started_at lên DB
+      if (isFreshTeacherUnlock || (!existingSub && isMultiExamPool)) {
         void upsertSubmission(db, {
           submission_id: existingSub?.id ?? null,
           assignment_id: assignment.id,
+          assigned_exam_id: resolvedAssignedExamId,
           student_id: assignment.is_open_class ? null : student.id,
           custom_student_name: assignment.is_open_class ? student.full_name : null,
           custom_class_name: assignment.is_open_class
@@ -796,7 +865,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           short_answers: {},
           essay_images: {},
           auto_score: {
-            ...gradeObjectiveQuestions(questions, {}, {}, {}),
+            ...gradeObjectiveQuestions(effectiveQuestions, {}, {}, {}),
             has_previous_violation: effectiveHasPrevViolation,
             violation_history_count: effectiveHistoryCount,
           },
@@ -805,9 +874,16 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           penalty_percent: 0,
           has_previous_violation: effectiveHasPrevViolation,
           violation_history_count: effectiveHistoryCount,
-          violation_note:
-            existingSub?.violation_note || 'Đang làm lại sau khi được giáo viên mở khóa',
-        }).catch(() => {});
+          violation_note: isFreshTeacherUnlock
+            ? existingSub?.violation_note || 'Đang làm lại sau khi được giáo viên mở khóa'
+            : null,
+        })
+          .then((saved) => {
+            if (isMountedRef.current && saved?.id) {
+              setActiveSubmissionId(saved.id);
+            }
+          })
+          .catch(() => {});
       }
 
       persistActiveSession(assignment.class_id, assignment.id, student.id, {
@@ -847,7 +923,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       setSecondsLeft(initialRemaining);
       setPhase('taking');
     },
-    [db, questions, persistActiveSession]
+    [db, exam, poolExams.length, questions, persistActiveSession, resolveVariantForAssignment]
   );
 
   const handleConfirmOpenSecondAttempt = async () => {
@@ -1031,6 +1107,15 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         if (existingAttempts.length >= maxAttempts || latestAttemptNum >= maxAttempts) {
           clearActiveSession();
           const lastSub = existingAttempts[existingAttempts.length - 1];
+          const matchedVariant = resolveVariantForAssignment(
+            selectedAssignment,
+            lastSub.assigned_exam_id
+          );
+          if (matchedVariant) {
+            setExam(matchedVariant.exam);
+            setQuestions(matchedVariant.questions);
+            setActiveAssignedExamId(matchedVariant.exam.id);
+          }
           setActiveAssignment(selectedAssignment);
           setActiveStudent(
             buildVirtualOpenStudent(
@@ -1176,6 +1261,15 @@ export function ExamRoom({ examId }: ExamRoomProps) {
 
       if (existingSub && existingSub.status !== 'in_progress') {
         clearActiveSession();
+        const matchedVariant = resolveVariantForAssignment(
+          selectedAssignment,
+          existingSub.assigned_exam_id
+        );
+        if (matchedVariant) {
+          setExam(matchedVariant.exam);
+          setQuestions(matchedVariant.questions);
+          setActiveAssignedExamId(matchedVariant.exam.id);
+        }
         setActiveAssignment(selectedAssignment);
         setActiveStudent(chosenStudent);
         setActiveSubmissionId(existingSub.id);
@@ -1552,6 +1646,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         const savedSubmission = await upsertSubmission(db, {
           submission_id: activeSubmissionId,
           assignment_id: activeAssignment.id,
+          assigned_exam_id: activeAssignedExamId || exam.id,
           student_id: activeAssignment.is_open_class ? null : activeStudent.id,
           custom_student_name: activeAssignment.is_open_class
             ? activeStudent.full_name
@@ -1677,6 +1772,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       db,
       exam,
       activeAssignment,
+      activeAssignedExamId,
       activeStudent,
       activeSubmissionId,
       activeOpenClassName,
@@ -1831,6 +1927,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         const saved = await upsertSubmission(db, {
           submission_id: activeSubmissionId,
           assignment_id: activeAssignment.id,
+          assigned_exam_id: activeAssignedExamId || exam?.id || null,
           student_id: activeAssignment.is_open_class ? null : activeStudent.id,
           custom_student_name: activeAssignment.is_open_class
             ? activeStudent.full_name
@@ -1863,6 +1960,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     [
       db,
       activeAssignment,
+      activeAssignedExamId,
       activeStudent,
       activeSubmissionId,
       activeOpenClassName,
@@ -1912,6 +2010,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
           sessionStorageKey,
           JSON.stringify({
             startedAtIso,
+            assignedExamId: activeAssignedExamId || exam?.id || null,
             mcAnswers,
             tfAnswers,
             shortAnswers,
@@ -2141,7 +2240,19 @@ export function ExamRoom({ examId }: ExamRoomProps) {
             <p className="text-xs font-bold uppercase tracking-wider text-blue-600">
               Tạo đề - Kiểm tra - Chấm tự luận
             </p>
-            <h1 className="text-2xl font-bold text-slate-900">{exam.title}</h1>
+            <h1 className="text-2xl font-bold text-slate-900">
+              {poolExams.length > 1
+                ? `${exam.title} (Nhóm ${poolExams.length} đề ngẫu nhiên)`
+                : exam.title}
+            </h1>
+            {poolExams.length > 1 && (
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-800">
+                <Shuffle className="h-3.5 w-3.5" />
+                <span>
+                  Phòng thi trộn nhiều đề tương đương — hệ thống sẽ phát ngẫu nhiên 1 đề khi bạn vào làm bài.
+                </span>
+              </div>
+            )}
             {exam.description && (
               <p className="text-sm text-slate-600">{exam.description}</p>
             )}

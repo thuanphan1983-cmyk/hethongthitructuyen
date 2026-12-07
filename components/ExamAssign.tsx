@@ -46,8 +46,10 @@ export function ExamAssign() {
   const { db } = useSupabase();
   const searchParams = useSearchParams();
   const preselectedExamId = searchParams.get('examId') || '';
+  const preselectedExamIdsRaw = searchParams.get('examIds') || '';
   const preselectedClassId = searchParams.get('classId') || '';
   const appliedPreselectRef = useRef<string>('');
+  const appliedPreselectPoolRef = useRef<string>('');
   const appliedPreselectClassRef = useRef<string>('');
 
   const [exams, setExams] = useState<ExamRecord[]>([]);
@@ -56,7 +58,9 @@ export function ExamAssign() {
   const [loading, setLoading] = useState(true);
 
   // Form states
+  const [assignMode, setAssignMode] = useState<'single' | 'pool'>('single');
   const [selectedExamId, setSelectedExamId] = useState('');
+  const [selectedPoolExamIds, setSelectedPoolExamIds] = useState<string[]>([]);
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
   const [openClassSelected, setOpenClassSelected] = useState(false);
   const [openClassAllowRetake, setOpenClassAllowRetake] = useState(true);
@@ -93,14 +97,38 @@ export function ExamAssign() {
       setAssignments(assignList);
 
       if (
+        preselectedExamIdsRaw &&
+        appliedPreselectPoolRef.current !== preselectedExamIdsRaw
+      ) {
+        const parsedIds = Array.from(
+          new Set(
+            preselectedExamIdsRaw
+              .split(',')
+              .map((s) => s.trim())
+              .filter((id) => examList.some((ex) => ex.id === id))
+          )
+        );
+        if (parsedIds.length >= 2) {
+          setAssignMode('pool');
+          setSelectedPoolExamIds(parsedIds);
+          setSelectedExamId(parsedIds[0]);
+          appliedPreselectPoolRef.current = preselectedExamIdsRaw;
+        } else if (parsedIds.length === 1) {
+          setSelectedExamId(parsedIds[0]);
+          setSelectedPoolExamIds([parsedIds[0]]);
+          appliedPreselectPoolRef.current = preselectedExamIdsRaw;
+        }
+      } else if (
         preselectedExamId &&
         appliedPreselectRef.current !== preselectedExamId &&
         examList.some((ex) => ex.id === preselectedExamId)
       ) {
         setSelectedExamId(preselectedExamId);
+        setSelectedPoolExamIds([preselectedExamId]);
         appliedPreselectRef.current = preselectedExamId;
       } else if (examList.length > 0 && !selectedExamId) {
         setSelectedExamId(examList[0].id);
+        setSelectedPoolExamIds((prev) => (prev.length > 0 ? prev : [examList[0].id]));
       }
 
       if (
@@ -118,7 +146,7 @@ export function ExamAssign() {
     } finally {
       setLoading(false);
     }
-  }, [db, selectedExamId, preselectedExamId, preselectedClassId]);
+  }, [db, selectedExamId, preselectedExamId, preselectedExamIdsRaw, preselectedClassId]);
 
   useEffect(() => {
     loadData();
@@ -130,11 +158,73 @@ export function ExamAssign() {
     );
   };
 
+  const togglePoolExam = (examId: string) => {
+    setSelectedPoolExamIds((prev) => {
+      const next = prev.includes(examId)
+        ? prev.filter((id) => id !== examId)
+        : [...prev, examId];
+      if (next.length > 0 && !selectedExamId) {
+        setSelectedExamId(next[0]);
+      }
+      return next;
+    });
+  };
+
+  const handleSelectSimilarFamily = () => {
+    const anchorId = selectedPoolExamIds[0] || selectedExamId || exams[0]?.id;
+    const anchorExam = exams.find((e) => e.id === anchorId);
+    if (!anchorExam) return;
+    const normalizeBaseTitle = (title: string) =>
+      title
+        .replace(/\(\s*tương tự[^)]*\)/gi, '')
+        .replace(/\[\s*tương tự[^\]]*\]/gi, '')
+        .replace(/\(\s*mã[^)]*\)/gi, '')
+        .replace(/-\s*mã\s*đề\s*[a-z0-9]+/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    const base = normalizeBaseTitle(anchorExam.title);
+    if (!base) return;
+    const matchedIds = exams
+      .filter((e) => {
+        const curBase = normalizeBaseTitle(e.title);
+        return curBase === base || curBase.startsWith(base) || base.startsWith(curBase);
+      })
+      .map((e) => e.id);
+    if (matchedIds.length >= 2) {
+      setSelectedPoolExamIds(matchedIds);
+      setSelectedExamId(matchedIds[0]);
+      setFeedback({
+        type: 'success',
+        text: `Đã chọn tự động ${matchedIds.length} đề cùng nhóm tương tự.`,
+      });
+    } else {
+      setFeedback({
+        type: 'error',
+        text: 'Không tìm thấy thêm đề cùng tên gốc. Bạn hãy tích chọn thủ công các đề muốn trộn vào link.',
+      });
+    }
+  };
+
   const handleAssignSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!selectedExamId) {
+    const effectivePoolIds =
+      assignMode === 'pool'
+        ? selectedPoolExamIds
+        : selectedExamId
+        ? [selectedExamId]
+        : [];
+
+    if (effectivePoolIds.length === 0) {
       setFeedback({ type: 'error', text: 'Vui lòng chọn đề thi cần giao.' });
+      return;
+    }
+    if (assignMode === 'pool' && effectivePoolIds.length < 2) {
+      setFeedback({
+        type: 'error',
+        text: 'Chế độ giao nhiều đề vào 1 link cần chọn ít nhất 2 đề thi.',
+      });
       return;
     }
     if (!openClassSelected && selectedClassIds.length === 0) {
@@ -160,9 +250,11 @@ export function ExamAssign() {
 
     try {
       const duration = Math.max(1, Number(durationMinutes) || 45);
+      const primaryExamId = effectivePoolIds[0];
       const rows = [
         ...selectedClassIds.map((classId) => ({
-          exam_id: selectedExamId,
+          exam_id: primaryExamId,
+          exam_pool_ids: effectivePoolIds,
           class_id: classId,
           is_open_class: false,
           max_attempts: 1,
@@ -177,7 +269,8 @@ export function ExamAssign() {
         ...(openClassSelected
           ? [
               {
-                exam_id: selectedExamId,
+                exam_id: primaryExamId,
+                exam_pool_ids: effectivePoolIds,
                 class_id: null,
                 is_open_class: true,
                 max_attempts: openClassAllowRetake ? 2 : 1,
@@ -198,7 +291,10 @@ export function ExamAssign() {
       setRecentLinks(savedAssignments);
       setFeedback({
         type: 'success',
-        text: `Đã giao đề và mở ${savedAssignments.length} link phòng thi thành công.`,
+        text:
+          effectivePoolIds.length > 1
+            ? `Đã giao nhóm ${effectivePoolIds.length} đề vào ${savedAssignments.length} link phòng thi chung (mỗi học sinh vào thi sẽ gặp ngẫu nhiên 1 trong ${effectivePoolIds.length} đề này).`
+            : `Đã giao đề và mở ${savedAssignments.length} link phòng thi thành công.`,
       });
       setSelectedClassIds([]);
       setOpenClassSelected(false);
@@ -266,12 +362,19 @@ export function ExamAssign() {
   };
 
   const handleCopyZaloInvite = async (assign: ExamAssignmentRecord) => {
+    const poolCount =
+      Array.isArray(assign.exam_pool_ids) && assign.exam_pool_ids.length > 1
+        ? assign.exam_pool_ids.length
+        : 1;
     const examTitle =
       assign.exams?.title ||
       exams.find((e) => e.id === assign.exam_id)?.title ||
       'Bài kiểm tra';
     const url = buildPublicExamUrl(assign.id);
-    const inviteText = `Mời các em vào làm bài kiểm tra ${examTitle} tại đường link: ${url}`;
+    const inviteText =
+      poolCount > 1
+        ? `Mời các em vào làm bài kiểm tra ${examTitle} (phát ngẫu nhiên từ ${poolCount} đề tương đương) tại đường link: ${url}`
+        : `Mời các em vào làm bài kiểm tra ${examTitle} tại đường link: ${url}`;
     await navigator.clipboard.writeText(inviteText);
     setCopiedZaloId(assign.id);
     setTimeout(() => setCopiedZaloId(null), 2500);
@@ -294,10 +397,43 @@ export function ExamAssign() {
       >
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Chọn đề thi */}
-          <div className="space-y-2">
-            <label className="block text-sm font-semibold text-slate-800">
-              1. Chọn đề thi cần giao
-            </label>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-sm font-semibold text-slate-800">
+                1. Chọn đề thi cần giao
+              </label>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setAssignMode('single')}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    assignMode === 'single'
+                      ? 'bg-white text-blue-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Giao 1 đề
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAssignMode('pool');
+                    if (selectedPoolExamIds.length === 0 && selectedExamId) {
+                      setSelectedPoolExamIds([selectedExamId]);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                    assignMode === 'pool'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Shuffle className="h-3 w-3" />
+                  <span>Nhiều đề / 1 link</span>
+                </button>
+              </div>
+            </div>
+
             {exams.length === 0 ? (
               <div className="rounded-lg border border-dashed border-slate-300 p-4 text-xs text-slate-500">
                 Chưa có đề thi nào.{' '}
@@ -305,10 +441,13 @@ export function ExamAssign() {
                   Tạo đề thi mới ngay
                 </Link>
               </div>
-            ) : (
+            ) : assignMode === 'single' ? (
               <select
                 value={selectedExamId}
-                onChange={(e) => setSelectedExamId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedExamId(e.target.value);
+                  setSelectedPoolExamIds([e.target.value]);
+                }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-medium text-slate-900 focus:border-blue-500 focus:outline-none"
               >
                 {exams.map((ex) => (
@@ -317,6 +456,63 @@ export function ExamAssign() {
                   </option>
                 ))}
               </select>
+            ) : (
+              <div className="space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/40 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-indigo-950">
+                    Đã chọn {selectedPoolExamIds.length} đề (phát ngẫu nhiên khi HS vào thi)
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSelectSimilarFamily}
+                      className="rounded-md bg-white border border-indigo-200 px-2 py-1 font-semibold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      Chọn nhanh nhóm đề tương tự
+                    </button>
+                    {selectedPoolExamIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPoolExamIds([])}
+                        className="text-slate-500 hover:text-slate-800 hover:underline"
+                      >
+                        Bỏ chọn
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                  {exams.map((ex) => {
+                    const checked = selectedPoolExamIds.includes(ex.id);
+                    return (
+                      <label
+                        key={ex.id}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-indigo-500 bg-white text-indigo-950 shadow-2xs'
+                            : 'border-slate-200 bg-white/80 text-slate-700 hover:bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => togglePoolExam(ex.id)}
+                            className="h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span className="font-medium truncate">{ex.title}</span>
+                        </div>
+                        <span className="shrink-0 text-[11px] font-semibold text-slate-500">
+                          {ex.total_points} đ
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+                <p className="text-[11px] text-indigo-800 leading-relaxed">
+                  Mỗi học sinh mở chung 1 đường link sẽ được hệ thống phát ngẫu nhiên <strong>1 trong {Math.max(2, selectedPoolExamIds.length)} đề</strong> đã chọn. Giáo viên xem toàn bộ điểm chung trên cùng 1 bảng điểm.
+                </p>
+              </div>
             )}
           </div>
 
@@ -624,10 +820,20 @@ export function ExamAssign() {
                     classes.find((c) => c.id === assign.class_id)?.name ||
                     'Lớp'
                   }`;
+              const poolCount =
+                Array.isArray(assign.exam_pool_ids) && assign.exam_pool_ids.length > 1
+                  ? assign.exam_pool_ids.length
+                  : 1;
               const examTitle =
-                assign.exams?.title ||
-                exams.find((e) => e.id === assign.exam_id)?.title ||
-                'Đề kiểm tra';
+                poolCount > 1
+                  ? `Nhóm ${poolCount} đề (ngẫu nhiên): ${
+                      assign.pool_exams?.map((e) => e.title).join(' • ') ||
+                      assign.exams?.title ||
+                      'Đề kiểm tra'
+                    }`
+                  : assign.exams?.title ||
+                    exams.find((e) => e.id === assign.exam_id)?.title ||
+                    'Đề kiểm tra';
               const url = buildPublicExamUrl(assign.id);
 
               return (
@@ -760,6 +966,22 @@ export function ExamAssign() {
                     <tr key={item.id} className="hover:bg-slate-50/70">
                       <td className="px-3 py-3 font-medium text-slate-900">
                         <div>{item.exams?.title || 'Đề thi'}</div>
+                        {Array.isArray(item.exam_pool_ids) && item.exam_pool_ids.length > 1 && (
+                          <div
+                            className="mt-1 flex flex-wrap items-center gap-1"
+                            title={item.pool_exams?.map((e) => e.title).join('\n') || ''}
+                          >
+                            <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+                              <Shuffle className="h-3 w-3" />
+                              <span>Nhóm {item.exam_pool_ids.length} đề (Ngẫu nhiên)</span>
+                            </span>
+                            {item.pool_exams && item.pool_exams.length > 1 && (
+                              <span className="text-[11px] text-slate-500">
+                                {item.pool_exams.map((e) => e.title).join(', ')}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <span
                           className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusColor}`}
                         >

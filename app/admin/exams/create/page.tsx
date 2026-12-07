@@ -34,6 +34,10 @@ import { ExamEditor } from '@/components/ExamEditor';
 import { GenerationCheckpointPanel } from '@/components/GenerationCheckpointPanel';
 import { HsgExamCreator } from '@/components/HsgExamCreator';
 import { ExportWordButton } from '@/components/ExportWordButton';
+import {
+  SimilarExamModal,
+  type GeneratedSimilarExamSummary,
+} from '@/components/SimilarExamModal';
 import { useSupabase } from '@/components/SupabaseProvider';
 import { examQuestionsToParsedData } from '@/lib/examMapper';
 import {
@@ -436,6 +440,12 @@ export default function CreateExamPage() {
   } | null>(null);
 
   const [existingExams, setExistingExams] = useState<ExamRecord[]>([]);
+  const [similarSourceExam, setSimilarSourceExam] = useState<ExamRecord | null>(null);
+  const [preparingSimilar, setPreparingSimilar] = useState(false);
+  const [lastSimilarCreated, setLastSimilarCreated] = useState<{
+    sourceId: string;
+    created: GeneratedSimilarExamSummary[];
+  } | null>(null);
 
   const loadExistingExams = useCallback(async () => {
     try {
@@ -1421,6 +1431,7 @@ export default function CreateExamPage() {
 
       setSavedExamId(examId);
       setEditingExamId(examId);
+      setLastSimilarCreated(null);
       setSaveMessage({
         type: 'success',
         text: `Đã lưu thành công đề thi "${examData.title}" (${questionCount} câu hỏi).`,
@@ -1433,6 +1444,77 @@ export default function CreateExamPage() {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleOpenSimilarFromCurrentExam = async () => {
+    if (!examData || preparingSimilar || saving) return;
+
+    const totalQuestions =
+      examData.multiple_choice.length +
+      examData.true_false.length +
+      examData.short_answer.length +
+      examData.essay.length;
+
+    if (totalQuestions === 0) {
+      setSaveMessage({
+        type: 'error',
+        text: 'Đề thi hiện tại chưa có câu hỏi nào để tạo đề tương tự.',
+      });
+      return;
+    }
+
+    setPreparingSimilar(true);
+    setSaveMessage(null);
+    setLastSimilarCreated(null);
+
+    try {
+      const normalizedExamToSave: ParsedExamData = {
+        ...examData,
+        subject: normalizeExamSubject(
+          examData.subject || selectedSubject,
+          `${examData.title} ${examData.description}`
+        ),
+      };
+      const { examId } = await saveExamWithQuestions(db, {
+        editingExamId,
+        examData: normalizedExamToSave,
+        sourceFilename:
+          (parseSummary?.processedFiles && parseSummary.processedFiles.length > 0
+            ? parseSummary.processedFiles.join(', ')
+            : undefined) ||
+          queuedFiles.find((f) => !f.error)?.name ||
+          matrixFile?.name ||
+          hsgSourceFilename ||
+          (generatedModelInfo ? 'AI-Matrix-Generated' : null),
+      });
+
+      setSavedExamId(examId);
+      setEditingExamId(examId);
+      const refreshedList = await listExams(db);
+      setExistingExams(refreshedList);
+
+      const matchedRecord: ExamRecord =
+        refreshedList.find((item) => item.id === examId) || {
+          id: examId,
+          title: normalizedExamToSave.title,
+          description: normalizedExamToSave.description || '',
+          subject: normalizedExamToSave.subject,
+          total_points: 10,
+          source_filename: null,
+          created_at: new Date().toISOString(),
+        };
+      setSimilarSourceExam(matchedRecord);
+    } catch (err) {
+      setSaveMessage({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Không thể lưu đề gốc để tạo đề tương tự.',
+      });
+    } finally {
+      setPreparingSimilar(false);
     }
   };
 
@@ -2670,29 +2752,82 @@ export default function CreateExamPage() {
               <span>{saveMessage.text}</span>
             </div>
 
-            {savedExamId && (
+            {(savedExamId || lastSimilarCreated) && (
               <div className="flex flex-wrap items-center gap-2">
-                <Link
-                  href="/admin/exams"
-                  className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
-                >
-                  <FolderKanban className="h-3.5 w-3.5" />
-                  <span>Mở Kho đề thi</span>
-                </Link>
-                <Link
-                  href={`/admin/exams/assign?examId=${savedExamId}`}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span>Giao đề ngay</span>
-                </Link>
-                <Link
-                  href={`/exam/${savedExamId}`}
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Mở thử phòng thi</span>
-                </Link>
+                {lastSimilarCreated && lastSimilarCreated.created.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const first = lastSimilarCreated.created[0];
+                        if (!first) return;
+                        const list = await listExams(db);
+                        setExistingExams(list);
+                        const target = list.find((item) => item.id === first.examId);
+                        if (target) {
+                          await handleLoadExamToEdit(target);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-50"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      <span>Mở đề tương tự vừa tạo vào trình sửa</span>
+                    </button>
+                    <Link
+                      href={`/admin/exams/assign?examIds=${[
+                        lastSimilarCreated.sourceId,
+                        ...lastSimilarCreated.created.map((item) => item.examId),
+                      ].join(',')}`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>
+                        Giao đề gốc + {lastSimilarCreated.created.length} đề tương tự vào 1 link
+                      </span>
+                    </Link>
+                  </>
+                )}
+                {savedExamId && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const found = existingExams.find((item) => item.id === savedExamId);
+                        if (found) {
+                          setLastSimilarCreated(null);
+                          setSimilarSourceExam(found);
+                        } else {
+                          void handleOpenSimilarFromCurrentExam();
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      <span>Tạo đề tương tự đề gốc</span>
+                    </button>
+                    <Link
+                      href="/admin/exams"
+                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                    >
+                      <FolderKanban className="h-3.5 w-3.5" />
+                      <span>Mở Kho đề thi</span>
+                    </Link>
+                    <Link
+                      href={`/admin/exams/assign?examId=${savedExamId}`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Giao đề ngay</span>
+                    </Link>
+                    <Link
+                      href={`/exam/${savedExamId}`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Mở thử phòng thi</span>
+                    </Link>
+                  </>
+                )}
               </div>
             )}
           </div>
@@ -2709,6 +2844,8 @@ export default function CreateExamPage() {
             sourcePages={sourcePages}
             matrixContext={matrixPrompt.trim() || examData.description}
             isBatchGenerating={generatingMatrix}
+            onCreateSimilar={handleOpenSimilarFromCurrentExam}
+            preparingSimilar={preparingSimilar}
           />
         )}
 
@@ -2743,6 +2880,17 @@ export default function CreateExamPage() {
                       <Edit3 className="h-3.5 w-3.5" />
                       <span>Xem / Sửa đề</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLastSimilarCreated(null);
+                        setSimilarSourceExam(ex);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <Wand2 className="h-3.5 w-3.5" />
+                      <span>Tạo đề tương tự</span>
+                    </button>
                     <ExportWordButton examRecord={ex} db={db} size="sm" />
                     <Link
                       href={`/admin/results/${ex.id}`}
@@ -2751,7 +2899,7 @@ export default function CreateExamPage() {
                       Bảng điểm
                     </Link>
                     <Link
-                      href="/admin/exams/assign"
+                      href={`/admin/exams/assign?examId=${ex.id}`}
                       className="rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
                     >
                       Giao đề
@@ -2770,6 +2918,41 @@ export default function CreateExamPage() {
             </div>
           )}
         </section>
+
+        <SimilarExamModal
+          isOpen={Boolean(similarSourceExam)}
+          db={db}
+          sourceExam={similarSourceExam}
+          existingTitles={existingExams.map((ex) => ex.title)}
+          teacherSession={teacherSession}
+          defaultVariantCount={1}
+          onClose={() => setSimilarSourceExam(null)}
+          onPartialSaved={() => {
+            void loadExistingExams();
+          }}
+          onLoadVariant={async (variantExamId) => {
+            const list = await listExams(db);
+            setExistingExams(list);
+            const target = list.find((item) => item.id === variantExamId);
+            if (target) {
+              setSimilarSourceExam(null);
+              await handleLoadExamToEdit(target);
+            }
+          }}
+          onCompleted={async (createdList) => {
+            await loadExistingExams();
+            if (similarSourceExam && createdList.length > 0) {
+              setLastSimilarCreated({
+                sourceId: similarSourceExam.id,
+                created: createdList,
+              });
+              setSaveMessage({
+                type: 'success',
+                text: `Đã tạo thành công ${createdList.length} đề tương tự đề gốc "${similarSourceExam.title}" (khác số liệu & biểu thức).`,
+              });
+            }
+          }}
+        />
       </main>
     </div>
   );

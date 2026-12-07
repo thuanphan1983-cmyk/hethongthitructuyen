@@ -181,7 +181,7 @@ export async function POST(request: NextRequest) {
         }
 
         submission = submissionData as SubmissionRecord;
-        const examId = submission.exam_assignments?.exam_id;
+        const examId = submission.assigned_exam_id || submission.exam_assignments?.exam_id;
         if (!examId) {
           return NextResponse.json(
             { error: 'Không xác định được đề thi của bài nộp này.' },
@@ -225,7 +225,7 @@ export async function POST(request: NextRequest) {
             { status: 403 }
           );
         }
-        const examId = submission.exam_assignments?.exam_id;
+        const examId = submission.assigned_exam_id || submission.exam_assignments?.exam_id;
         if (!examId) {
           return NextResponse.json(
             { error: 'Không xác định được đề thi của bài nộp này.' },
@@ -233,7 +233,9 @@ export async function POST(request: NextRequest) {
           );
         }
         questions = await listExamQuestionsNeon(examId);
-        const neonExam = submission.exam_assignments?.exams;
+        const neonExam =
+          submission.exam_assignments?.pool_exams?.find((e) => e.id === examId) ||
+          submission.exam_assignments?.exams;
         cloudExamSubject = typeof neonExam?.subject === 'string' ? neonExam.subject.trim() : '';
         cloudExamTitle = typeof neonExam?.title === 'string' ? neonExam.title.trim() : '';
         cloudExamDescription =

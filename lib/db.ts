@@ -969,6 +969,31 @@ export async function deleteExam(
 // ============================================================================
 // Exam Assignments
 // ============================================================================
+function normalizeLocalPoolIds(raw: unknown, fallbackExamId?: string): string[] {
+  const arr = Array.isArray(raw)
+    ? Array.from(
+        new Set(
+          raw
+            .map((item) => (typeof item === 'string' ? item.trim() : ''))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  if (arr.length === 0 && fallbackExamId) return [fallbackExamId];
+  if (fallbackExamId && !arr.includes(fallbackExamId)) return [fallbackExamId, ...arr];
+  return arr;
+}
+
+function pickRandomPoolExamId(poolIds: string[], excludeId?: string | null): string | null {
+  if (poolIds.length === 0) return null;
+  if (poolIds.length === 1) return poolIds[0];
+  const preferred =
+    excludeId && poolIds.some((id) => id !== excludeId)
+      ? poolIds.filter((id) => id !== excludeId)
+      : poolIds;
+  return preferred[Math.floor(Math.random() * preferred.length)] || preferred[0];
+}
+
 export async function listAssignmentsWithDetails(
   supabase: DatabaseHandle
 ): Promise<ExamAssignmentRecord[]> {
@@ -979,11 +1004,22 @@ export async function listAssignmentsWithDetails(
     const db = readLocalDb();
     return [...db.exam_assignments]
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
-      .map((a) => ({
-        ...a,
-        exams: db.exams.find((e) => e.id === a.exam_id),
-        classes: db.classes.find((c) => c.id === a.class_id),
-      }));
+      .map((a) => {
+        const poolIds = normalizeLocalPoolIds(a.exam_pool_ids, a.exam_id);
+        const poolExams =
+          poolIds.length > 1
+            ? poolIds
+                .map((id) => db.exams.find((e) => e.id === id))
+                .filter((e): e is ExamRecord => Boolean(e))
+            : undefined;
+        return {
+          ...a,
+          exam_pool_ids: poolIds,
+          ...(poolExams && poolExams.length > 0 ? { pool_exams: poolExams } : {}),
+          exams: db.exams.find((e) => e.id === a.exam_id),
+          classes: db.classes.find((c) => c.id === a.class_id),
+        };
+      });
   }
 
   const { data, error } = await supabase
@@ -999,6 +1035,7 @@ export async function upsertAssignments(
   supabase: DatabaseHandle,
   rows: Array<{
     exam_id: string;
+    exam_pool_ids?: string[];
     class_id: string | null;
     is_open_class?: boolean;
     max_attempts?: number;
@@ -1011,13 +1048,17 @@ export async function upsertAssignments(
     anti_cheat_enabled?: boolean;
   }>
 ): Promise<ExamAssignmentRecord[]> {
-  const dedupedMap = new Map<string, (typeof rows)[number]>();
+  const dedupedMap = new Map<string, (typeof rows)[number] & { exam_pool_ids: string[] }>();
   for (const row of rows) {
     const isOpen = Boolean(row.is_open_class);
-    if (!row.exam_id || (!isOpen && !row.class_id)) continue;
-    const key = isOpen ? `${row.exam_id}::__OPEN__` : `${row.exam_id}::${row.class_id}`;
+    const poolIds = normalizeLocalPoolIds(row.exam_pool_ids, row.exam_id);
+    const primaryExamId = poolIds[0] || row.exam_id;
+    if (!primaryExamId || (!isOpen && !row.class_id)) continue;
+    const key = isOpen ? `${primaryExamId}::__OPEN__` : `${primaryExamId}::${row.class_id}`;
     dedupedMap.set(key, {
       ...row,
+      exam_id: primaryExamId,
+      exam_pool_ids: poolIds,
       class_id: isOpen ? null : row.class_id,
       is_open_class: isOpen,
       max_attempts: isOpen ? Math.max(1, Number(row.max_attempts ?? 2)) : 1,
@@ -1056,8 +1097,17 @@ export async function upsertAssignments(
         };
         db.exam_assignments.unshift(record);
       }
+      const poolIds = normalizeLocalPoolIds(record.exam_pool_ids, record.exam_id);
+      const poolExams =
+        poolIds.length > 1
+          ? poolIds
+              .map((id) => db.exams.find((e) => e.id === id))
+              .filter((e): e is ExamRecord => Boolean(e))
+          : undefined;
       saved.push({
         ...record,
+        exam_pool_ids: poolIds,
+        ...(poolExams && poolExams.length > 0 ? { pool_exams: poolExams } : {}),
         exams: db.exams.find((e) => e.id === record.exam_id),
         classes: record.class_id ? db.classes.find((c) => c.id === record.class_id) : undefined,
       });
@@ -1104,6 +1154,7 @@ export async function upsertAssignments(
           require_access_code: false,
           max_attempts: r.max_attempts ?? 2,
           anti_cheat_enabled: r.anti_cheat_enabled !== false,
+          exam_pool_ids: r.exam_pool_ids,
         })
         .eq('id', existing.id)
         .select('*, exams(*), classes(*)')
@@ -1199,6 +1250,7 @@ export async function loadExamRoomBundle(
   questions: ExamQuestionRecord[];
   assignments: ExamAssignmentRecord[];
   lockedAssignmentId?: string;
+  poolExams?: Array<{ exam: ExamRecord; questions: ExamQuestionRecord[] }>;
   serverNow?: string;
 }> {
   if (supabase === 'neon') {
@@ -1225,15 +1277,39 @@ export async function loadExamRoomBundle(
       .filter((a) =>
         lockedAssignmentId ? a.id === lockedAssignmentId : a.exam_id === exam!.id
       )
-      .map((a) => ({
-        ...a,
-        classes: db.classes.find((c) => c.id === a.class_id),
-      }));
+      .map((a) => {
+        const poolIds = normalizeLocalPoolIds(a.exam_pool_ids, a.exam_id);
+        return {
+          ...a,
+          exam_pool_ids: poolIds,
+          classes: db.classes.find((c) => c.id === a.class_id),
+        };
+      });
+    const lockedAssign = lockedAssignmentId ? assignments[0] : undefined;
+    const poolIds = lockedAssign
+      ? normalizeLocalPoolIds(lockedAssign.exam_pool_ids, exam.id)
+      : [exam.id];
+    const poolExams =
+      poolIds.length > 1
+        ? poolIds
+            .map((id) => {
+              const ex = db.exams.find((e) => e.id === id);
+              if (!ex) return null;
+              return {
+                exam: ex,
+                questions: db.exam_questions
+                  .filter((q) => q.exam_id === id)
+                  .sort((a, b) => a.question_number - b.question_number),
+              };
+            })
+            .filter((item): item is { exam: ExamRecord; questions: ExamQuestionRecord[] } => Boolean(item))
+        : undefined;
     return {
       exam,
       questions,
       assignments,
       ...(lockedAssignmentId ? { lockedAssignmentId } : {}),
+      ...(poolExams && poolExams.length > 1 ? { poolExams } : {}),
       serverNow: new Date().toISOString(),
     };
   }
@@ -1293,11 +1369,47 @@ export async function loadExamRoomBundle(
   if (questionsRes.error) throw new Error(questionsRes.error.message);
   if (assignRes.error) throw new Error(assignRes.error.message);
 
+  const assignments = (assignRes.data || []) as ExamAssignmentRecord[];
+  const lockedAssign = lockedAssignmentId ? assignments[0] : undefined;
+  const poolIds = lockedAssign
+    ? normalizeLocalPoolIds(lockedAssign.exam_pool_ids, resolvedExamId)
+    : [resolvedExamId];
+  let poolExams: Array<{ exam: ExamRecord; questions: ExamQuestionRecord[] }> | undefined;
+  if (poolIds.length > 1) {
+    const [poolExamRes, poolQRes] = await Promise.all([
+      supabase.from('exams').select('*').in('id', poolIds),
+      supabase
+        .from('exam_questions')
+        .select('*')
+        .in('exam_id', poolIds)
+        .order('question_number', { ascending: true }),
+    ]);
+    if (!poolExamRes.error && !poolQRes.error) {
+      const eMap = new Map<string, ExamRecord>();
+      for (const row of (poolExamRes.data || []) as ExamRecord[]) {
+        eMap.set(row.id, row);
+      }
+      const qMap = new Map<string, ExamQuestionRecord[]>();
+      for (const q of (poolQRes.data || []) as ExamQuestionRecord[]) {
+        const list = qMap.get(q.exam_id) || [];
+        list.push(q);
+        qMap.set(q.exam_id, list);
+      }
+      poolExams = poolIds
+        .map((id) => {
+          const ex = eMap.get(id);
+          return ex ? { exam: ex, questions: qMap.get(id) || [] } : null;
+        })
+        .filter((item): item is { exam: ExamRecord; questions: ExamQuestionRecord[] } => Boolean(item));
+    }
+  }
+
   return {
     exam: examData as ExamRecord,
     questions: (questionsRes.data || []) as ExamQuestionRecord[],
-    assignments: (assignRes.data || []) as ExamAssignmentRecord[],
+    assignments,
     ...(lockedAssignmentId ? { lockedAssignmentId } : {}),
+    ...(poolExams && poolExams.length > 1 ? { poolExams } : {}),
     serverNow: new Date().toISOString(),
   };
 }
@@ -1397,12 +1509,20 @@ export async function startOpenClassAttempt(
   const nowIso = new Date().toISOString();
   const shuffleNonce = makeUuid();
   const note = requestedAttempt >= 2 ? 'Làm lần 2' : null;
+  const previousExamId =
+    requestedAttempt >= 2
+      ? existing.find((s) => (s.attempt_number || 1) === 1)?.assigned_exam_id || null
+      : null;
 
   if (!supabase) {
     const db = readLocalDb();
+    const assign = db.exam_assignments.find((a) => a.id === params.assignmentId);
+    const poolIds = assign ? normalizeLocalPoolIds(assign.exam_pool_ids, assign.exam_id) : [];
+    const drawnExamId = pickRandomPoolExamId(poolIds, previousExamId);
     const newRow: SubmissionRecord = {
       id: makeUuid(),
       assignment_id: params.assignmentId,
+      assigned_exam_id: drawnExamId,
       student_id: null,
       custom_student_name: formattedName,
       custom_class_name: formattedClass,
@@ -1431,10 +1551,24 @@ export async function startOpenClassAttempt(
     return newRow;
   }
 
+  const { data: assignMeta } = await supabase
+    .from('exam_assignments')
+    .select('exam_id, exam_pool_ids')
+    .eq('id', params.assignmentId)
+    .maybeSingle();
+  const poolIds = assignMeta
+    ? normalizeLocalPoolIds(
+        (assignMeta as { exam_pool_ids?: unknown }).exam_pool_ids,
+        (assignMeta as { exam_id?: string }).exam_id
+      )
+    : [];
+  const drawnExamId = pickRandomPoolExamId(poolIds, previousExamId);
+
   const { data, error } = await supabase
     .from('submissions')
     .insert({
       assignment_id: params.assignmentId,
+      assigned_exam_id: drawnExamId,
       student_id: null,
       custom_student_name: formattedName,
       custom_class_name: formattedClass,
@@ -1520,6 +1654,7 @@ export async function upsertSubmission(
   payload: {
     submission_id?: string | null;
     assignment_id: string;
+    assigned_exam_id?: string | null;
     student_id: string | null;
     custom_student_name?: string | null;
     custom_class_name?: string | null;
@@ -1592,9 +1727,19 @@ export async function upsertSubmission(
       ? payload.violation_note || 'Làm lần 2'
       : payload.violation_note;
 
+    const assignMeta = db.exam_assignments.find((a) => a.id === payload.assignment_id);
+    const poolIds = assignMeta
+      ? normalizeLocalPoolIds(assignMeta.exam_pool_ids, assignMeta.exam_id)
+      : [];
+    const fallbackPoolId =
+      payload.assigned_exam_id && poolIds.includes(payload.assigned_exam_id)
+        ? payload.assigned_exam_id
+        : assignMeta?.exam_id || null;
+
     const record: SubmissionRecord = {
       id: prev ? prev.id : makeUuid(),
       ...payload,
+      assigned_exam_id: prev?.assigned_exam_id ?? fallbackPoolId,
       custom_student_name: payload.custom_student_name
         ? formatVietnamesePersonName(payload.custom_student_name)
         : prev?.custom_student_name ?? null,
@@ -1627,6 +1772,7 @@ export async function upsertSubmission(
 
   const supabasePayload = {
     assignment_id: payload.assignment_id,
+    ...(payload.assigned_exam_id ? { assigned_exam_id: payload.assigned_exam_id } : {}),
     student_id: payload.student_id,
     ...(payload.custom_student_name ? { custom_student_name: formatVietnamesePersonName(payload.custom_student_name) } : {}),
     ...(payload.custom_class_name ? { custom_class_name: normalizeOpenClassName(payload.custom_class_name) } : {}),
@@ -1901,6 +2047,8 @@ export async function listExamResultsData(
   questions: ExamQuestionRecord[];
   classes: ClassRecord[];
   submissions: SubmissionRecord[];
+  examsById?: Record<string, ExamRecord>;
+  questionsByExamId?: Record<string, ExamQuestionRecord[]>;
 }> {
   if (supabase === 'neon') {
     return callNeonDbApi('listExamResultsData', { examId });
@@ -1914,11 +2062,20 @@ export async function listExamResultsData(
       .filter((q) => q.exam_id === examId)
       .sort((a, b) => a.question_number - b.question_number);
 
-    const assignRows = db.exam_assignments.filter((a) => a.exam_id === examId);
+    const assignRows = db.exam_assignments.filter(
+      (a) =>
+        a.exam_id === examId ||
+        normalizeLocalPoolIds(a.exam_pool_ids, a.exam_id).includes(examId)
+    );
     const assignIds = new Set(assignRows.map((a) => a.id));
-    const classes = assignRows
-      .map((a) => (a.class_id ? db.classes.find((c) => c.id === a.class_id) : undefined))
-      .filter((c): c is ClassRecord => Boolean(c));
+    const classMap = new Map<string, ClassRecord>();
+    for (const a of assignRows) {
+      if (a.class_id) {
+        const cls = db.classes.find((c) => c.id === a.class_id);
+        if (cls) classMap.set(cls.id, cls);
+      }
+    }
+    const classes = Array.from(classMap.values());
     if (assignRows.some((a) => a.is_open_class)) {
       classes.push({
         id: OPEN_CLASS_FILTER_ID,
@@ -1945,11 +2102,35 @@ export async function listExamResultsData(
         };
       });
 
-    return { exam, questions, classes, submissions };
+    const examsById: Record<string, ExamRecord> = { [exam.id]: exam };
+    const questionsByExamId: Record<string, ExamQuestionRecord[]> = {
+      [exam.id]: questions,
+    };
+    const extraExamIds = Array.from(
+      new Set(
+        [
+          ...assignRows.flatMap((a) => normalizeLocalPoolIds(a.exam_pool_ids, a.exam_id)),
+          ...submissions
+            .map((s) => s.assigned_exam_id)
+            .filter((id): id is string => Boolean(id)),
+        ].filter((id) => id !== exam.id)
+      )
+    );
+    for (const eid of extraExamIds) {
+      const ex = db.exams.find((e) => e.id === eid);
+      if (ex) {
+        examsById[ex.id] = ex;
+        questionsByExamId[ex.id] = db.exam_questions
+          .filter((q) => q.exam_id === eid)
+          .sort((a, b) => a.question_number - b.question_number);
+      }
+    }
+
+    return { exam, questions, classes, submissions, examsById, questionsByExamId };
   }
 
   const tid = getActiveTeacherId();
-  const [examRes, questionsRes, assignRes] = await Promise.all([
+  const [examRes, questionsRes, allAssignRes] = await Promise.all([
     supabase.from('exams').select('*').eq('id', examId).eq('teacher_id', tid).single(),
     supabase
       .from('exam_questions')
@@ -1959,7 +2140,6 @@ export async function listExamResultsData(
     supabase
       .from('exam_assignments')
       .select('*, classes(*)')
-      .eq('exam_id', examId)
       .eq('teacher_id', tid),
   ]);
 
@@ -1967,11 +2147,18 @@ export async function listExamResultsData(
     throw new Error(examRes.error?.message || 'Không tìm thấy đề thi.');
   }
 
-  const assignRows = (assignRes.data || []) as ExamAssignmentRecord[];
+  const assignRows = ((allAssignRes.data || []) as ExamAssignmentRecord[]).filter(
+    (a) =>
+      a.exam_id === examId ||
+      normalizeLocalPoolIds(a.exam_pool_ids, a.exam_id).includes(examId)
+  );
   const assignIds = assignRows.map((a) => a.id);
-  const classes = assignRows
-    .map((a) => a.classes as ClassRecord | undefined)
-    .filter((c): c is ClassRecord => Boolean(c));
+  const classMap = new Map<string, ClassRecord>();
+  for (const a of assignRows) {
+    const cls = a.classes as ClassRecord | undefined;
+    if (cls) classMap.set(cls.id, cls);
+  }
+  const classes = Array.from(classMap.values());
   if (assignRows.some((a) => a.is_open_class)) {
     classes.push({
       id: OPEN_CLASS_FILTER_ID,
@@ -1992,11 +2179,48 @@ export async function listExamResultsData(
     submissions = (subData || []) as SubmissionRecord[];
   }
 
+  const primaryExam = examRes.data as ExamRecord;
+  const primaryQuestions = (questionsRes.data || []) as ExamQuestionRecord[];
+  const examsById: Record<string, ExamRecord> = { [primaryExam.id]: primaryExam };
+  const questionsByExamId: Record<string, ExamQuestionRecord[]> = {
+    [primaryExam.id]: primaryQuestions,
+  };
+  const extraExamIds = Array.from(
+    new Set(
+      [
+        ...assignRows.flatMap((a) => normalizeLocalPoolIds(a.exam_pool_ids, a.exam_id)),
+        ...submissions
+          .map((s) => s.assigned_exam_id)
+          .filter((id): id is string => Boolean(id)),
+      ].filter((id) => id !== primaryExam.id)
+    )
+  );
+  if (extraExamIds.length > 0) {
+    const [extraE, extraQ] = await Promise.all([
+      supabase.from('exams').select('*').in('id', extraExamIds).eq('teacher_id', tid),
+      supabase
+        .from('exam_questions')
+        .select('*')
+        .in('exam_id', extraExamIds)
+        .order('question_number', { ascending: true }),
+    ]);
+    for (const ex of (extraE.data || []) as ExamRecord[]) {
+      examsById[ex.id] = ex;
+      questionsByExamId[ex.id] = [];
+    }
+    for (const q of (extraQ.data || []) as ExamQuestionRecord[]) {
+      if (!questionsByExamId[q.exam_id]) questionsByExamId[q.exam_id] = [];
+      questionsByExamId[q.exam_id].push(q);
+    }
+  }
+
   return {
-    exam: examRes.data as ExamRecord,
-    questions: (questionsRes.data || []) as ExamQuestionRecord[],
+    exam: primaryExam,
+    questions: primaryQuestions,
     classes,
     submissions,
+    examsById,
+    questionsByExamId,
   };
 }
 

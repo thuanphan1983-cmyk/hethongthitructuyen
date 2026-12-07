@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'crypto';
+import { randomBytes, randomInt, randomUUID } from 'crypto';
 import { getNeonSql } from './neon';
 import {
   OPEN_CLASS_FILTER_ID,
@@ -180,7 +180,49 @@ function mapQuestionRow(row: Record<string, unknown>): ExamQuestionRecord {
   };
 }
 
+function normalizeExamPoolIds(raw: unknown, fallbackExamId?: string): string[] {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = [];
+    }
+  }
+  const list = Array.isArray(parsed)
+    ? Array.from(
+        new Set(
+          parsed
+            .map((item) => (typeof item === 'string' ? item.trim() : ''))
+            .filter(Boolean)
+        )
+      )
+    : [];
+  if (list.length === 0 && fallbackExamId) {
+    return [fallbackExamId];
+  }
+  if (fallbackExamId && !list.includes(fallbackExamId)) {
+    return [fallbackExamId, ...list];
+  }
+  return list;
+}
+
+function pickRandomExamFromPool(
+  poolIds: string[],
+  excludeExamId?: string | null
+): string | null {
+  if (poolIds.length === 0) return null;
+  if (poolIds.length === 1) return poolIds[0];
+  const preferred =
+    excludeExamId && poolIds.some((id) => id !== excludeExamId)
+      ? poolIds.filter((id) => id !== excludeExamId)
+      : poolIds;
+  return preferred[randomInt(0, preferred.length)] || preferred[0];
+}
+
 function mapAssignmentRow(row: Record<string, unknown>): ExamAssignmentRecord {
+  const examId = String(row.exam_id);
+  const examPoolIds = normalizeExamPoolIds(row.exam_pool_ids, examId);
   const examObj =
     row.exams && typeof row.exams === 'object'
       ? mapExamRow(row.exams as Record<string, unknown>)
@@ -189,10 +231,17 @@ function mapAssignmentRow(row: Record<string, unknown>): ExamAssignmentRecord {
     row.classes && typeof row.classes === 'object'
       ? mapClassRow(row.classes as Record<string, unknown>)
       : undefined;
+  const poolExamsRaw = Array.isArray(row.pool_exams)
+    ? (row.pool_exams as Record<string, unknown>[])
+        .filter((item) => item && typeof item === 'object')
+        .map(mapExamRow)
+    : undefined;
 
   return {
     id: String(row.id),
-    exam_id: String(row.exam_id),
+    exam_id: examId,
+    exam_pool_ids: examPoolIds,
+    ...(poolExamsRaw && poolExamsRaw.length > 0 ? { pool_exams: poolExamsRaw } : {}),
     class_id: row.class_id ? String(row.class_id) : null,
     ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
     is_open_class: Boolean(row.is_open_class),
@@ -211,6 +260,41 @@ function mapAssignmentRow(row: Record<string, unknown>): ExamAssignmentRecord {
     ...(examObj ? { exams: examObj } : {}),
     ...(classObj ? { classes: classObj } : {}),
   };
+}
+
+async function hydrateAssignmentPoolsNeon(
+  sql: ReturnType<typeof getNeonSql>,
+  assignments: ExamAssignmentRecord[]
+): Promise<ExamAssignmentRecord[]> {
+  const poolExamIds = Array.from(
+    new Set(
+      assignments.flatMap((a) =>
+        Array.isArray(a.exam_pool_ids) && a.exam_pool_ids.length > 1
+          ? a.exam_pool_ids
+          : []
+      )
+    )
+  );
+  if (poolExamIds.length === 0) return assignments;
+
+  const examRows = await sql.query(
+    `SELECT * FROM exams WHERE id = ANY($1::uuid[])`,
+    [poolExamIds]
+  );
+  const examMap = new Map<string, ExamRecord>();
+  for (const row of examRows as Record<string, unknown>[]) {
+    const mapped = mapExamRow(row);
+    examMap.set(mapped.id, mapped);
+  }
+
+  return assignments.map((a) => {
+    const ids = a.exam_pool_ids || [];
+    if (ids.length <= 1) return a;
+    const poolExams = ids
+      .map((id) => examMap.get(id))
+      .filter((e): e is ExamRecord => Boolean(e));
+    return poolExams.length > 0 ? { ...a, pool_exams: poolExams } : a;
+  });
 }
 
 let ensureAntiCheatColumnsPromise: Promise<void> | null = null;
@@ -261,6 +345,12 @@ async function ensureSubmissionsAntiCheatColumnsNeon(
       );
       await sql.query(
         `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS shuffle_nonce text`
+      );
+      await sql.query(
+        `ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS exam_pool_ids jsonb NOT NULL DEFAULT '[]'::jsonb`
+      );
+      await sql.query(
+        `ALTER TABLE submissions ADD COLUMN IF NOT EXISTS assigned_exam_id uuid`
       );
       await sql.query(`
         CREATE UNIQUE INDEX IF NOT EXISTS idx_exam_assignments_open_unique
@@ -1069,6 +1159,10 @@ function mapSubmissionRow(row: Record<string, unknown>): SubmissionRecord {
   return {
     id: String(row.id),
     assignment_id: String(row.assignment_id),
+    assigned_exam_id:
+      typeof row.assigned_exam_id === 'string' && row.assigned_exam_id.trim()
+        ? row.assigned_exam_id.trim()
+        : null,
     student_id: row.student_id ? String(row.student_id) : null,
     ...(row.teacher_id ? { teacher_id: String(row.teacher_id) } : {}),
     custom_student_name:
@@ -1164,12 +1258,16 @@ export async function fetchDashboardDataNeon(teacherId = ROOT_TEACHER_ID): Promi
     ]);
 
     const cRow = (countsRows[0] || {}) as Record<string, unknown>;
+    const openAssignments = await hydrateAssignmentPoolsNeon(
+      sql,
+      (assignRows as Record<string, unknown>[]).map(mapAssignmentRow)
+    );
     return {
       classesCount: Number(cRow.classes_count ?? 0),
       studentsCount: Number(cRow.students_count ?? 0),
       examsCount: Number(cRow.exams_count ?? 0),
       submissionsCount: Number(cRow.submissions_count ?? 0),
-      openAssignments: (assignRows as Record<string, unknown>[]).map(mapAssignmentRow),
+      openAssignments,
       schemaError: false,
     };
   } catch (err) {
@@ -1778,12 +1876,14 @@ export async function listAssignmentsWithDetailsNeon(
     `,
     [teacherId]
   );
-  return (rows as Record<string, unknown>[]).map(mapAssignmentRow);
+  const mapped = (rows as Record<string, unknown>[]).map(mapAssignmentRow);
+  return hydrateAssignmentPoolsNeon(sql, mapped);
 }
 
 export async function upsertAssignmentsNeon(
   rows: Array<{
     exam_id: string;
+    exam_pool_ids?: string[];
     class_id: string | null;
     is_open_class?: boolean;
     max_attempts?: number;
@@ -1799,13 +1899,17 @@ export async function upsertAssignmentsNeon(
 ): Promise<ExamAssignmentRecord[]> {
   if (rows.length === 0) return [];
 
-  const dedupedMap = new Map<string, (typeof rows)[number]>();
+  const dedupedMap = new Map<string, (typeof rows)[number] & { exam_pool_ids: string[] }>();
   for (const r of rows) {
     const isOpen = Boolean(r.is_open_class);
-    if (!r.exam_id || (!isOpen && !r.class_id)) continue;
-    const key = isOpen ? `${r.exam_id}::__OPEN__` : `${r.exam_id}::${r.class_id}`;
+    const poolIds = normalizeExamPoolIds(r.exam_pool_ids, r.exam_id);
+    const primaryExamId = poolIds[0] || r.exam_id;
+    if (!primaryExamId || (!isOpen && !r.class_id)) continue;
+    const key = isOpen ? `${primaryExamId}::__OPEN__` : `${primaryExamId}::${r.class_id}`;
     dedupedMap.set(key, {
       ...r,
+      exam_id: primaryExamId,
+      exam_pool_ids: poolIds,
       class_id: isOpen ? null : r.class_id,
       is_open_class: isOpen,
       max_attempts: isOpen ? Math.max(1, Number(r.max_attempts ?? 2)) : 1,
@@ -1823,7 +1927,9 @@ export async function upsertAssignmentsNeon(
   const regularRows = uniqueRows.filter((r) => !r.is_open_class && r.class_id);
   const openRows = uniqueRows.filter((r) => r.is_open_class);
 
-  const examIds = Array.from(new Set(uniqueRows.map((r) => r.exam_id)));
+  const examIds = Array.from(
+    new Set(uniqueRows.flatMap((r) => [r.exam_id, ...(r.exam_pool_ids || [])]).filter(Boolean))
+  );
   const classIds = Array.from(
     new Set(regularRows.map((r) => r.class_id).filter((id): id is string => Boolean(id)))
   );
@@ -1849,9 +1955,9 @@ export async function upsertAssignmentsNeon(
     const values: unknown[] = [];
     const tuples: string[] = [];
     regularRows.forEach((r, idx) => {
-      const base = idx * 10;
+      const base = idx * 11;
       tuples.push(
-        `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}, false, 1, $${base + 4}::timestamptz, $${base + 5}::timestamptz, $${base + 6}::int, $${base + 7}::boolean, $${base + 8}::boolean, $${base + 9}::boolean, $${base + 10}::boolean)`
+        `($${base + 1}::uuid, $${base + 2}::uuid, $${base + 3}, false, 1, $${base + 4}::timestamptz, $${base + 5}::timestamptz, $${base + 6}::int, $${base + 7}::boolean, $${base + 8}::boolean, $${base + 9}::boolean, $${base + 10}::boolean, $${base + 11}::jsonb)`
       );
       values.push(
         r.exam_id,
@@ -1863,7 +1969,8 @@ export async function upsertAssignmentsNeon(
         Boolean(r.shuffle_questions),
         Boolean(r.shuffle_options),
         Boolean(r.require_access_code),
-        r.anti_cheat_enabled !== false
+        r.anti_cheat_enabled !== false,
+        JSON.stringify(r.exam_pool_ids)
       );
     });
 
@@ -1872,7 +1979,7 @@ export async function upsertAssignmentsNeon(
       INSERT INTO exam_assignments (
         exam_id, class_id, teacher_id, is_open_class, max_attempts,
         start_time, end_time, duration_minutes,
-        shuffle_questions, shuffle_options, require_access_code, anti_cheat_enabled
+        shuffle_questions, shuffle_options, require_access_code, anti_cheat_enabled, exam_pool_ids
       )
       VALUES ${tuples.join(', ')}
       ON CONFLICT (exam_id, class_id)
@@ -1887,6 +1994,7 @@ export async function upsertAssignmentsNeon(
         shuffle_options = EXCLUDED.shuffle_options,
         require_access_code = EXCLUDED.require_access_code,
         anti_cheat_enabled = EXCLUDED.anti_cheat_enabled,
+        exam_pool_ids = EXCLUDED.exam_pool_ids,
         created_at = NOW()
       RETURNING id
       `,
@@ -1908,6 +2016,7 @@ export async function upsertAssignmentsNeon(
     );
     const maxAttempts = Math.max(1, Number(r.max_attempts ?? 2));
     const antiCheatEnabled = r.anti_cheat_enabled !== false;
+    const poolJson = JSON.stringify(r.exam_pool_ids);
     if (existingOpen[0]?.id) {
       const updated = await sql.query(
         `
@@ -1920,7 +2029,8 @@ export async function upsertAssignmentsNeon(
           shuffle_options = $6::boolean,
           require_access_code = false,
           max_attempts = $7::int,
-          anti_cheat_enabled = $8::boolean
+          anti_cheat_enabled = $8::boolean,
+          exam_pool_ids = $9::jsonb
         WHERE id = $1::uuid
         RETURNING id
         `,
@@ -1933,6 +2043,7 @@ export async function upsertAssignmentsNeon(
           Boolean(r.shuffle_options),
           maxAttempts,
           antiCheatEnabled,
+          poolJson,
         ]
       );
       if (updated[0]?.id) savedIds.push(String(updated[0].id));
@@ -1942,9 +2053,9 @@ export async function upsertAssignmentsNeon(
         INSERT INTO exam_assignments (
           exam_id, class_id, teacher_id, is_open_class, max_attempts,
           start_time, end_time, duration_minutes,
-          shuffle_questions, shuffle_options, require_access_code, anti_cheat_enabled
+          shuffle_questions, shuffle_options, require_access_code, anti_cheat_enabled, exam_pool_ids
         )
-        VALUES ($1::uuid, NULL, $2, true, $3::int, $4::timestamptz, $5::timestamptz, $6::int, $7::boolean, $8::boolean, false, $9::boolean)
+        VALUES ($1::uuid, NULL, $2, true, $3::int, $4::timestamptz, $5::timestamptz, $6::int, $7::boolean, $8::boolean, false, $9::boolean, $10::jsonb)
         RETURNING id
         `,
         [
@@ -1957,6 +2068,7 @@ export async function upsertAssignmentsNeon(
           Boolean(r.shuffle_questions),
           Boolean(r.shuffle_options),
           antiCheatEnabled,
+          poolJson,
         ]
       );
       if (inserted[0]?.id) savedIds.push(String(inserted[0].id));
@@ -1980,7 +2092,10 @@ export async function upsertAssignmentsNeon(
     [savedIds]
   );
 
-  return (savedRows as Record<string, unknown>[]).map(mapAssignmentRow);
+  return hydrateAssignmentPoolsNeon(
+    sql,
+    (savedRows as Record<string, unknown>[]).map(mapAssignmentRow)
+  );
 }
 
 export async function updateAssignmentAntiCheatNeon(
@@ -2039,6 +2154,7 @@ export async function loadExamRoomBundleNeon(examIdOrAssignId: string): Promise<
   questions: ExamQuestionRecord[];
   assignments: ExamAssignmentRecord[];
   lockedAssignmentId?: string;
+  poolExams?: Array<{ exam: ExamRecord; questions: ExamQuestionRecord[] }>;
   serverNow: string;
 }> {
   const sql = getNeonSql();
@@ -2096,11 +2212,58 @@ export async function loadExamRoomBundleNeon(examIdOrAssignId: string): Promise<
         ),
   ]);
 
+  const mappedAssignments = await hydrateAssignmentPoolsNeon(
+    sql,
+    (assignRows as Record<string, unknown>[]).map(mapAssignmentRow)
+  );
+  const primaryExam = mapExamRow(examRows[0] as Record<string, unknown>);
+  const primaryQuestions = (questionRows as Record<string, unknown>[]).map(mapQuestionRow);
+
+  const lockedAssign = lockedAssignmentId ? mappedAssignments[0] : undefined;
+  const poolIds =
+    lockedAssign && Array.isArray(lockedAssign.exam_pool_ids)
+      ? lockedAssign.exam_pool_ids
+      : [resolvedExamId];
+
+  let poolExams: Array<{ exam: ExamRecord; questions: ExamQuestionRecord[] }> | undefined;
+  if (poolIds.length > 1) {
+    const [poolExamRows, poolQuestionRows] = await Promise.all([
+      sql.query(`SELECT * FROM exams WHERE id = ANY($1::uuid[])`, [poolIds]),
+      sql.query(
+        `SELECT * FROM exam_questions WHERE exam_id = ANY($1::uuid[]) ORDER BY question_number ASC`,
+        [poolIds]
+      ),
+    ]);
+    const poolExamMap = new Map<string, ExamRecord>();
+    for (const row of poolExamRows as Record<string, unknown>[]) {
+      const ex = mapExamRow(row);
+      poolExamMap.set(ex.id, ex);
+    }
+    const poolQuestionMap = new Map<string, ExamQuestionRecord[]>();
+    for (const row of poolQuestionRows as Record<string, unknown>[]) {
+      const q = mapQuestionRow(row);
+      const list = poolQuestionMap.get(q.exam_id) || [];
+      list.push(q);
+      poolQuestionMap.set(q.exam_id, list);
+    }
+    poolExams = poolIds
+      .map((id) => {
+        const ex = poolExamMap.get(id);
+        if (!ex) return null;
+        return {
+          exam: ex,
+          questions: poolQuestionMap.get(id) || [],
+        };
+      })
+      .filter((item): item is { exam: ExamRecord; questions: ExamQuestionRecord[] } => Boolean(item));
+  }
+
   return {
-    exam: mapExamRow(examRows[0] as Record<string, unknown>),
-    questions: (questionRows as Record<string, unknown>[]).map(mapQuestionRow),
-    assignments: (assignRows as Record<string, unknown>[]).map(mapAssignmentRow),
+    exam: primaryExam,
+    questions: primaryQuestions,
+    assignments: mappedAssignments,
     ...(lockedAssignmentId ? { lockedAssignmentId } : {}),
+    ...(poolExams && poolExams.length > 1 ? { poolExams } : {}),
     serverNow: new Date().toISOString(),
   };
 }
@@ -2188,7 +2351,7 @@ export async function startOpenClassAttemptNeon(params: {
 
   const assignRows = await sql.query(
     `
-    SELECT id, start_time, end_time, teacher_id, is_open_class, max_attempts
+    SELECT id, exam_id, exam_pool_ids, start_time, end_time, teacher_id, is_open_class, max_attempts
     FROM exam_assignments
     WHERE id = $1::uuid
     LIMIT 1
@@ -2220,6 +2383,10 @@ export async function startOpenClassAttemptNeon(params: {
   }
   const formattedClass = normalizeOpenClassName(params.customClassName);
   const ownerTeacherId = String(assignRow.teacher_id || ROOT_TEACHER_ID);
+  const poolIds = normalizeExamPoolIds(
+    assignRow.exam_pool_ids,
+    assignRow.exam_id ? String(assignRow.exam_id) : undefined
+  );
   const maxAttempts = Math.max(1, Number(assignRow.max_attempts ?? 2));
   const requestedAttempt = Math.max(1, Math.min(2, Number(params.attemptNumber || 1)));
 
@@ -2263,27 +2430,33 @@ export async function startOpenClassAttemptNeon(params: {
   const serverNowIso = new Date(nowMs).toISOString();
   const shuffleNonce = randomUUID();
   const violationNote = requestedAttempt >= 2 ? 'Làm lần 2' : null;
+  const previousExamId =
+    requestedAttempt >= 2
+      ? existing.find((s) => (s.attempt_number || 1) === 1)?.assigned_exam_id || null
+      : null;
+  const drawnExamId = pickRandomExamFromPool(poolIds, previousExamId);
 
   const inserted = await sql.query(
     `
     INSERT INTO submissions (
-      assignment_id, student_id, teacher_id, custom_student_name, custom_class_name,
+      assignment_id, assigned_exam_id, student_id, teacher_id, custom_student_name, custom_class_name,
       started_at, submitted_at, status,
       mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
       tab_switch_count, penalty_percent, violation_note,
       disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
     )
     VALUES (
-      $1::uuid, NULL, $2, $3, $4,
-      $5::timestamptz, $5::timestamptz, 'in_progress',
+      $1::uuid, $2::uuid, NULL, $3, $4, $5,
+      $6::timestamptz, $6::timestamptz, 'in_progress',
       '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, '{}'::jsonb, 0,
-      0, 0, $6,
-      NULL, 0, false, $7::integer, $8
+      0, 0, $7,
+      NULL, 0, false, $8::integer, $9
     )
     RETURNING *, NOW() AS server_now
     `,
     [
       params.assignmentId,
+      drawnExamId,
       ownerTeacherId,
       formattedName,
       formattedClass,
@@ -2303,6 +2476,7 @@ export async function startOpenClassAttemptNeon(params: {
 export async function upsertSubmissionNeon(payload: {
   submission_id?: string | null;
   assignment_id: string;
+  assigned_exam_id?: string | null;
   student_id: string | null;
   custom_student_name?: string | null;
   custom_class_name?: string | null;
@@ -2328,7 +2502,7 @@ export async function upsertSubmissionNeon(payload: {
   await ensureTeacherIsolationSchemaNeon(sql);
   await ensureSubmissionsAntiCheatColumnsNeon(sql);
   const assignRows = await sql.query(
-    `SELECT start_time, end_time, teacher_id, class_id, is_open_class, max_attempts FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
+    `SELECT exam_id, exam_pool_ids, start_time, end_time, teacher_id, class_id, is_open_class, max_attempts FROM exam_assignments WHERE id = $1::uuid LIMIT 1`,
     [payload.assignment_id]
   );
   if (assignRows.length === 0) {
@@ -2340,6 +2514,15 @@ export async function upsertSubmissionNeon(payload: {
   const ownerTeacherId = String(assignRow.teacher_id || ROOT_TEACHER_ID);
   const assignClassId = assignRow.class_id ? String(assignRow.class_id) : null;
   const isOpenClass = Boolean(assignRow.is_open_class);
+  const primaryExamId = assignRow.exam_id ? String(assignRow.exam_id) : null;
+  const assignPoolIds = normalizeExamPoolIds(
+    assignRow.exam_pool_ids,
+    primaryExamId || undefined
+  );
+  const validPayloadAssignedExamId =
+    payload.assigned_exam_id && assignPoolIds.includes(payload.assigned_exam_id)
+      ? payload.assigned_exam_id
+      : null;
 
   let formattedOpenName = '';
   let formattedOpenClass = 'Thí sinh tự do';
@@ -2378,14 +2561,14 @@ export async function upsertSubmissionNeon(payload: {
   const existingRows = isOpenClass
     ? payload.submission_id
       ? await sql.query(
-          `SELECT id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce, custom_student_name, custom_class_name
+          `SELECT id, assigned_exam_id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce, custom_student_name, custom_class_name
            FROM submissions
            WHERE id = $1::uuid AND assignment_id = $2::uuid
            LIMIT 1`,
           [payload.submission_id, payload.assignment_id]
         )
       : await sql.query(
-          `SELECT id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce, custom_student_name, custom_class_name
+          `SELECT id, assigned_exam_id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce, custom_student_name, custom_class_name
            FROM submissions
            WHERE assignment_id = $1::uuid
              AND student_id IS NULL
@@ -2395,7 +2578,7 @@ export async function upsertSubmissionNeon(payload: {
           [payload.assignment_id, normalizeOpenStudentNameKey(formattedOpenName), requestedAttemptNum]
         )
     : await sql.query(
-        `SELECT id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
+        `SELECT id, assigned_exam_id, status, disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
          FROM submissions
          WHERE assignment_id = $1::uuid AND student_id = $2::uuid
          LIMIT 1`,
@@ -2420,6 +2603,12 @@ export async function upsertSubmissionNeon(payload: {
   const effectiveShuffleNonce =
     (typeof existing?.shuffle_nonce === 'string' && existing.shuffle_nonce) ||
     payload.shuffle_nonce ||
+    null;
+  const effectiveAssignedExamId =
+    (typeof existing?.assigned_exam_id === 'string' && existing.assigned_exam_id) ||
+    validPayloadAssignedExamId ||
+    pickRandomExamFromPool(assignPoolIds) ||
+    primaryExamId ||
     null;
 
   const serverNowIso = new Date(nowMs).toISOString();
@@ -2528,7 +2717,8 @@ export async function upsertSubmissionNeon(payload: {
           disqualified_at = COALESCE($17::timestamptz, submissions.disqualified_at),
           violation_history_count = GREATEST(COALESCE(submissions.violation_history_count, 0), $18::integer),
           has_previous_violation = (COALESCE(submissions.has_previous_violation, false) OR $19::boolean),
-          shuffle_nonce = COALESCE(submissions.shuffle_nonce, $20)
+          shuffle_nonce = COALESCE(submissions.shuffle_nonce, $20),
+          assigned_exam_id = COALESCE(submissions.assigned_exam_id, $21::uuid)
         WHERE id = $1::uuid
         RETURNING *, NOW() AS server_now
         `,
@@ -2553,6 +2743,7 @@ export async function upsertSubmissionNeon(payload: {
           nextViolationHistoryCount,
           nextHasPreviousViolation,
           effectiveShuffleNonce,
+          effectiveAssignedExamId,
         ]
       );
     } else {
@@ -2563,14 +2754,14 @@ export async function upsertSubmissionNeon(payload: {
           started_at, submitted_at, status,
           mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
           tab_switch_count, penalty_percent, violation_note,
-          disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
+          disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce, assigned_exam_id
         )
         VALUES (
           $1::uuid, NULL, $2, $3, $4,
           $5::timestamptz, $6::timestamptz, $7,
           $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::jsonb, $13::numeric,
           $14::integer, $15::numeric, $16,
-          $17::timestamptz, $18::integer, $19::boolean, $20::integer, $21
+          $17::timestamptz, $18::integer, $19::boolean, $20::integer, $21, $22::uuid
         )
         RETURNING *, NOW() AS server_now
         `,
@@ -2596,6 +2787,7 @@ export async function upsertSubmissionNeon(payload: {
           nextHasPreviousViolation,
           effectiveAttemptNum,
           effectiveShuffleNonce,
+          effectiveAssignedExamId,
         ]
       );
     }
@@ -2606,13 +2798,13 @@ export async function upsertSubmissionNeon(payload: {
         assignment_id, student_id, teacher_id, started_at, submitted_at, status,
         mc_answers, tf_answers, short_answers, essay_images, auto_score, final_score,
         tab_switch_count, penalty_percent, violation_note,
-        disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce
+        disqualified_at, violation_history_count, has_previous_violation, attempt_number, shuffle_nonce, assigned_exam_id
       )
       VALUES (
         $1::uuid, $2::uuid, $3, $4::timestamptz, $5::timestamptz, $6,
         $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11::jsonb, $12::numeric,
         $13::integer, $14::numeric, $15,
-        $16::timestamptz, $17::integer, $18::boolean, 1, NULL
+        $16::timestamptz, $17::integer, $18::boolean, 1, NULL, $19::uuid
       )
       ON CONFLICT (assignment_id, student_id)
       DO UPDATE SET
@@ -2631,7 +2823,8 @@ export async function upsertSubmissionNeon(payload: {
         violation_note = COALESCE(EXCLUDED.violation_note, submissions.violation_note),
         disqualified_at = COALESCE(EXCLUDED.disqualified_at, submissions.disqualified_at),
         violation_history_count = GREATEST(COALESCE(submissions.violation_history_count, 0), EXCLUDED.violation_history_count),
-        has_previous_violation = (COALESCE(submissions.has_previous_violation, false) OR EXCLUDED.has_previous_violation)
+        has_previous_violation = (COALESCE(submissions.has_previous_violation, false) OR EXCLUDED.has_previous_violation),
+        assigned_exam_id = COALESCE(submissions.assigned_exam_id, EXCLUDED.assigned_exam_id)
       RETURNING *, NOW() AS server_now
       `,
       [
@@ -2653,6 +2846,7 @@ export async function upsertSubmissionNeon(payload: {
         nextDisqualifiedAt,
         nextViolationHistoryCount,
         nextHasPreviousViolation,
+        effectiveAssignedExamId,
       ]
     );
   }
@@ -2899,7 +3093,7 @@ export async function getSubmissionWithDetailsNeon(
       ) AS students
     FROM submissions s
     LEFT JOIN exam_assignments ea ON ea.id = s.assignment_id
-    LEFT JOIN exams ex ON ex.id = ea.exam_id
+    LEFT JOIN exams ex ON ex.id = COALESCE(s.assigned_exam_id, ea.exam_id)
     WHERE s.id = $1::uuid
     LIMIT 1
     `,
@@ -3010,6 +3204,8 @@ export async function listExamResultsDataNeon(
   questions: ExamQuestionRecord[];
   classes: ClassRecord[];
   submissions: SubmissionRecord[];
+  examsById?: Record<string, ExamRecord>;
+  questionsByExamId?: Record<string, ExamQuestionRecord[]>;
 }> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
@@ -3034,7 +3230,15 @@ export async function listExamResultsDataNeon(
       SELECT a.*, row_to_json(c.*) AS classes
       FROM exam_assignments a
       LEFT JOIN classes c ON c.id = a.class_id
-      WHERE a.exam_id = $1::uuid AND a.teacher_id = $2
+      WHERE a.teacher_id = $2
+        AND (
+          a.exam_id = $1::uuid
+          OR EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements_text(COALESCE(a.exam_pool_ids, '[]'::jsonb)) elem
+            WHERE elem = ($1::uuid)::text
+          )
+        )
       `,
       [examId, teacherId]
     ),
@@ -3044,11 +3248,16 @@ export async function listExamResultsDataNeon(
     throw new Error('Không tìm thấy dữ liệu đề thi.');
   }
 
-  const assignments = (assignRows as Record<string, unknown>[]).map(mapAssignmentRow);
+  const assignments = await hydrateAssignmentPoolsNeon(
+    sql,
+    (assignRows as Record<string, unknown>[]).map(mapAssignmentRow)
+  );
   const assignIds = assignments.map((a) => a.id);
-  const classes = assignments
-    .map((a) => a.classes)
-    .filter((c): c is ClassRecord => Boolean(c));
+  const classMap = new Map<string, ClassRecord>();
+  for (const a of assignments) {
+    if (a.classes) classMap.set(a.classes.id, a.classes);
+  }
+  const classes = Array.from(classMap.values());
   if (assignments.some((a) => a.is_open_class)) {
     classes.push({
       id: OPEN_CLASS_FILTER_ID,
@@ -3090,11 +3299,63 @@ export async function listExamResultsDataNeon(
     submissions = (subRows as Record<string, unknown>[]).map(mapSubmissionRow);
   }
 
+  const primaryExam = mapExamRow(examRows[0] as Record<string, unknown>);
+  const primaryQuestions = (questionRows as Record<string, unknown>[]).map(mapQuestionRow);
+  const examsById: Record<string, ExamRecord> = { [primaryExam.id]: primaryExam };
+  const questionsByExamId: Record<string, ExamQuestionRecord[]> = {
+    [primaryExam.id]: primaryQuestions,
+  };
+
+  const extraExamIds = Array.from(
+    new Set(
+      [
+        ...assignments.flatMap((a) => a.exam_pool_ids || []),
+        ...submissions
+          .map((s) => s.assigned_exam_id)
+          .filter((id): id is string => Boolean(id)),
+      ].filter((id) => id !== primaryExam.id)
+    )
+  );
+
+  if (extraExamIds.length > 0) {
+    const [extraExamRows, extraQuestionRows] = await Promise.all([
+      sql.query(`SELECT * FROM exams WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
+        extraExamIds,
+        teacherId,
+      ]),
+      sql.query(
+        `
+        SELECT eq.*
+        FROM exam_questions eq
+        INNER JOIN exams e ON e.id = eq.exam_id
+        WHERE eq.exam_id = ANY($1::uuid[]) AND e.teacher_id = $2
+        ORDER BY eq.question_number ASC
+        `,
+        [extraExamIds, teacherId]
+      ),
+    ]);
+
+    for (const row of extraExamRows as Record<string, unknown>[]) {
+      const mapped = mapExamRow(row);
+      examsById[mapped.id] = mapped;
+      questionsByExamId[mapped.id] = [];
+    }
+    for (const row of extraQuestionRows as Record<string, unknown>[]) {
+      const q = mapQuestionRow(row);
+      if (!questionsByExamId[q.exam_id]) {
+        questionsByExamId[q.exam_id] = [];
+      }
+      questionsByExamId[q.exam_id].push(q);
+    }
+  }
+
   return {
-    exam: mapExamRow(examRows[0] as Record<string, unknown>),
-    questions: (questionRows as Record<string, unknown>[]).map(mapQuestionRow),
+    exam: primaryExam,
+    questions: primaryQuestions,
     classes,
     submissions,
+    examsById,
+    questionsByExamId,
   };
 }
 
@@ -3143,7 +3404,10 @@ export async function getClassCenterDataNeon(
 
   const classInfo = mapClassRow(classRows[0] as Record<string, unknown>);
   const students = (studentRows as Record<string, unknown>[]).map(mapStudentRow);
-  const assignments = (assignRows as Record<string, unknown>[]).map(mapAssignmentRow);
+  const assignments = await hydrateAssignmentPoolsNeon(
+    sql,
+    (assignRows as Record<string, unknown>[]).map(mapAssignmentRow)
+  );
   const assignIds = assignments.map((a) => a.id);
 
   let submissions: SubmissionRecord[] = [];

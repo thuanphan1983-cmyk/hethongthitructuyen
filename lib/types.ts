@@ -453,6 +453,8 @@ export interface ExamQuestionRecord {
 export interface ExamAssignmentRecord {
   id: string;
   exam_id: string;
+  exam_pool_ids?: string[];
+  pool_exams?: ExamRecord[];
   class_id: string | null;
   teacher_id?: string;
   is_open_class?: boolean;
@@ -554,6 +556,7 @@ export interface AutoScoreBreakdown {
 export interface SubmissionRecord {
   id: string;
   assignment_id: string;
+  assigned_exam_id?: string | null;
   student_id: string | null;
   teacher_id?: string;
   custom_student_name?: string | null;
