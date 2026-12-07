@@ -1497,7 +1497,7 @@ export function createStarterMatrix7991Template(params: {
 
     const activeChapters =
       knttChapters.length > 0
-        ? knttChapters.slice(0, 6)
+        ? knttChapters
         : [
             {
               chapterName: `Chủ đề 1. Kiến thức cốt lõi phần 1 (${subject} ${grade} — KNTT)`,
@@ -1529,11 +1529,9 @@ export function createStarterMatrix7991Template(params: {
             },
           ];
 
+    // Hiển thị đầy đủ tuần tự tất cả các bài trong từng chương SGK KNTT (không cắt bớt hay gộp bài)
     const flatUnits = activeChapters.flatMap((ch, chIdx) =>
-      (ch.units.length > 0
-        ? ch.units.slice(0, activeChapters.length >= 4 ? 1 : 2)
-        : []
-      ).map((u, uIdx) => ({ chIdx, chName: ch.chapterName, u, uIdx }))
+      ch.units.map((u, uIdx) => ({ chIdx, chName: ch.chapterName, u, uIdx }))
     );
     const totalU = Math.max(1, flatUnits.length);
 

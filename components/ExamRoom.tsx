@@ -17,6 +17,10 @@ import {
   RefreshCw,
   ShieldAlert,
   Shuffle,
+  BookOpenCheck,
+  XCircle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import {
@@ -57,6 +61,7 @@ import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
 import { groupQuestionsBySharedPassage } from '@/lib/questionContent';
 import { MAX_ESSAY_IMAGES_PER_QUESTION, normalizeExamSubject } from '@/lib/subjects';
 import type {
+  AssignmentSolutionVisibility,
   ClassRecord,
   EssayQuestionGrade,
   ExamAssignmentRecord,
@@ -236,6 +241,9 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     'idle' | 'grading' | 'done' | 'error'
   >('idle');
   const [essayGradingNotice, setEssayGradingNotice] = useState<string | null>(null);
+  const [submittedNowMs, setSubmittedNowMs] = useState<number>(() => Date.now());
+  const [showDetailedSolutions, setShowDetailedSolutions] = useState<boolean>(true);
+  const [checkingSolutionUnlock, setCheckingSolutionUnlock] = useState<boolean>(false);
 
   // Anti-cheat tab-switch & blur detection state
   const [tabSwitchCount, setTabSwitchCount] = useState(0);
@@ -561,6 +569,47 @@ export function ExamRoom({ examId }: ExamRoomProps) {
     }, 1000);
     return () => clearInterval(timer);
   }, [phase, serverOffsetMs]);
+
+  // Đồng hồ đếm ngược / mở khóa lời giải chi tiết theo giờ máy chủ sau khi nộp bài
+  useEffect(() => {
+    if (phase !== 'submitted') return;
+    const syncTick = () => {
+      setSubmittedNowMs(Date.now() + serverOffsetMs);
+    };
+    syncTick();
+
+    const visibility =
+      activeAssignment?.solution_visibility ??
+      completedSubmission?.exam_assignments?.solution_visibility ??
+      'on_submit';
+    const endIso =
+      activeAssignment?.end_time || completedSubmission?.exam_assignments?.end_time || '';
+    const endMs = endIso ? new Date(endIso).getTime() : NaN;
+
+    if (visibility !== 'after_exam_end' || Number.isNaN(endMs)) {
+      return;
+    }
+
+    const interval = setInterval(syncTick, 1000);
+    const serverResync = setInterval(() => {
+      if (Date.now() + serverOffsetMs <= endMs + 5000) {
+        void syncServerClock();
+      }
+    }, 20_000);
+
+    return () => {
+      clearInterval(interval);
+      clearInterval(serverResync);
+    };
+  }, [
+    phase,
+    activeAssignment?.solution_visibility,
+    activeAssignment?.end_time,
+    completedSubmission?.exam_assignments?.solution_visibility,
+    completedSubmission?.exam_assignments?.end_time,
+    serverOffsetMs,
+    syncServerClock,
+  ]);
 
   const selectedAssignment = useMemo(
     () => assignments.find((a) => a.id === selectedAssignmentId) || null,
@@ -1138,6 +1187,15 @@ export function ExamRoom({ examId }: ExamRoomProps) {
         if (authoritativeNowMs > endMs) {
           clearActiveSession();
           const onlySub = existingAttempts[0];
+          const matchedVariant = resolveVariantForAssignment(
+            selectedAssignment,
+            onlySub.assigned_exam_id
+          );
+          if (matchedVariant) {
+            setExam(matchedVariant.exam);
+            setQuestions(matchedVariant.questions);
+            setActiveAssignedExamId(matchedVariant.exam.id);
+          }
           setActiveAssignment(selectedAssignment);
           setActiveStudent(
             buildVirtualOpenStudent(
@@ -2482,6 +2540,12 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                 </div>
               )}
 
+              {isAfterEnd && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                  Phòng thi đã kết thúc theo giờ máy chủ ({new Date(endMs).toLocaleString('vi-VN')}). Nếu bạn đã nộp bài trước đó, hãy nhập đúng thông tin rồi bấm nút bên dưới để xem lại điểm và lời giải chi tiết.
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={
@@ -2489,8 +2553,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   !selectedAssignment ||
                   (!isOpenClassRoom && students.length === 0) ||
                   (isOpenClassRoom && !openStudentNameInput.trim()) ||
-                  isBeforeStart ||
-                  isAfterEnd
+                  isBeforeStart
                 }
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
               >
@@ -2503,7 +2566,7 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   {startingExam
                     ? 'Đang kiểm tra phòng thi...'
                     : isAfterEnd
-                    ? 'Phòng thi đã đóng'
+                    ? 'Xem kết quả & lời giải (Phòng thi đã đóng)'
                     : isBeforeStart
                     ? 'Chưa đến giờ mở đề'
                     : 'Bắt đầu làm bài'}
@@ -2560,6 +2623,15 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                   disabled={startingExam}
                   onClick={() => {
                     const sub1 = openRetakeConfirm.attempt1Submission;
+                    const matchedVariant = resolveVariantForAssignment(
+                      openRetakeConfirm.assignment,
+                      sub1.assigned_exam_id
+                    );
+                    if (matchedVariant) {
+                      setExam(matchedVariant.exam);
+                      setQuestions(matchedVariant.questions);
+                      setActiveAssignedExamId(matchedVariant.exam.id);
+                    }
                     const vs = buildVirtualOpenStudent(
                       openRetakeConfirm.studentName,
                       1,
@@ -2778,6 +2850,51 @@ export function ExamRoom({ examId }: ExamRoomProps) {
       exam_assignments: activeAssignment || completedSubmission.exam_assignments,
     });
     const isOpenResult = Boolean(activeAssignment?.is_open_class || completedSubmission.custom_student_name);
+    const effectiveSolutionVisibility: AssignmentSolutionVisibility =
+      (activeAssignment?.solution_visibility ??
+        completedSubmission.exam_assignments?.solution_visibility) === 'after_exam_end'
+        ? 'after_exam_end'
+        : 'on_submit';
+    const solutionUnlockEndIso =
+      activeAssignment?.end_time || completedSubmission.exam_assignments?.end_time || '';
+    const solutionUnlockEndMs = solutionUnlockEndIso
+      ? new Date(solutionUnlockEndIso).getTime()
+      : NaN;
+    // Dùng tick từ submittedNowMs để re-render mỗi giây, nhưng lấy giờ gốc theo serverOffsetMs tránh lệch frame đầu
+    void submittedNowMs;
+    const effectiveSummaryNowMs = Date.now() + serverOffsetMs;
+    const canViewDetailedSolutions =
+      effectiveSolutionVisibility === 'on_submit' ||
+      Number.isNaN(solutionUnlockEndMs) ||
+      effectiveSummaryNowMs >= solutionUnlockEndMs;
+    const solutionUnlockRemainingSec = Number.isNaN(solutionUnlockEndMs)
+      ? 0
+      : Math.max(0, Math.ceil((solutionUnlockEndMs - effectiveSummaryNowMs) / 1000));
+
+    const reviewVariant =
+      (completedSubmission.assigned_exam_id &&
+        poolExams.find((item) => item.exam.id === completedSubmission.assigned_exam_id)) ||
+      (exam && questions.length > 0 ? { exam, questions } : poolExams[0] || null);
+    const reviewQuestions = reviewVariant?.questions || questions;
+    const reviewOrderedParts = {
+      mc: reviewQuestions.filter((q) => q.part === 'multiple_choice'),
+      tf: reviewQuestions.filter((q) => q.part === 'true_false'),
+      sa: reviewQuestions.filter((q) => q.part === 'short_answer'),
+      es: reviewQuestions.filter((q) => q.part === 'essay'),
+    };
+
+    const renderSolutionExplanationBox = (q: ExamQuestionRecord) => {
+      const detailText = (q.answer?.solution || q.answer?.explanation || '').trim();
+      if (!detailText) return null;
+      return (
+        <div className="rounded-xl border border-blue-200 bg-blue-50/70 p-3.5 text-sm text-slate-800 space-y-1.5">
+          <p className="text-xs font-bold uppercase tracking-wide text-blue-800">
+            Lời giải chi tiết
+          </p>
+          <MathRenderer content={detailText} className="leading-relaxed" />
+        </div>
+      );
+    };
 
     return (
       <div className="mx-auto max-w-4xl px-4 py-8 space-y-6">
@@ -3082,6 +3199,596 @@ export function ExamRoom({ examId }: ExamRoomProps) {
                 </div>
               ))}
             </div>
+          )}
+
+          {/* Đáp án & Lời giải chi tiết theo cấu hình giao đề của giáo viên */}
+          {!canViewDetailedSolutions ? (
+            <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/90 p-5 space-y-3 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <div className="space-y-1">
+                    <h2 className="text-sm sm:text-base font-extrabold text-amber-950">
+                      Lời giải chi tiết đang được khóa đến khi kết thúc kỳ thi
+                    </h2>
+                    <p className="text-xs sm:text-sm text-amber-900 leading-relaxed">
+                      Giáo viên đã bật chế độ{' '}
+                      <strong>&ldquo;Chỉ xem được khi kết thúc kỳ thi&rdquo;</strong>. Bạn có thể xem lại đáp án và lời giải chi tiết từng câu ngay sau{' '}
+                      <strong>
+                        {solutionUnlockEndIso
+                          ? new Date(solutionUnlockEndIso).toLocaleString('vi-VN')
+                          : 'khi kỳ thi đóng'}
+                      </strong>
+                      .
+                    </p>
+                  </div>
+                </div>
+                <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 font-mono">
+                  <Clock className="h-3.5 w-3.5 text-amber-700" />
+                  Mở sau: {formatWaitingCountdown(solutionUnlockRemainingSec)}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-amber-200/80">
+                <span className="text-[11px] text-amber-800">
+                  Trang sẽ tự động mở khóa lời giải khi hết giờ làm bài theo đồng hồ máy chủ (hoặc bạn có thể mở lại link đề thi sau khi kết thúc kỳ thi).
+                </span>
+                <button
+                  type="button"
+                  disabled={checkingSolutionUnlock}
+                  onClick={async () => {
+                    setCheckingSolutionUnlock(true);
+                    const nowSrv = await syncServerClock();
+                    setSubmittedNowMs(nowSrv);
+                    setCheckingSolutionUnlock(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-60"
+                >
+                  {checkingSolutionUnlock ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  <span>Kiểm tra mở lời giải</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            reviewQuestions.length > 0 && (
+              <div className="rounded-2xl border border-slate-200 bg-white shadow-xs overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowDetailedSolutions((prev) => !prev)}
+                  className="w-full flex flex-wrap items-center justify-between gap-3 bg-slate-50 px-5 py-4 text-left border-b border-slate-200 hover:bg-slate-100/70 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-blue-700">
+                      <BookOpenCheck className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-extrabold text-slate-900">
+                        Đáp án &amp; Lời giải chi tiết từng câu
+                      </h2>
+                      <p className="text-xs text-slate-600">
+                        {reviewVariant?.exam?.title
+                          ? `Đề: ${reviewVariant.exam.title} • `
+                          : ''}
+                        Tổng cộng {reviewQuestions.length} câu hỏi
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700">
+                    {showDetailedSolutions ? (
+                      <>
+                        <ChevronUp className="h-4 w-4" />
+                        Thu gọn
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="h-4 w-4" />
+                        Xem chi tiết
+                      </>
+                    )}
+                  </span>
+                </button>
+
+                {showDetailedSolutions && (
+                  <div className="p-4 sm:p-5 space-y-6 bg-slate-50/40">
+                    {/* Phần I: Trắc nghiệm nhiều lựa chọn */}
+                    {reviewOrderedParts.mc.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="rounded-xl bg-blue-600 px-4 py-2 text-xs sm:text-sm font-bold text-white">
+                          PHẦN I. Trắc nghiệm nhiều phương án lựa chọn ({reviewOrderedParts.mc.length} câu)
+                        </div>
+                        {(() => {
+                          const indexedMc = reviewOrderedParts.mc.map((q, idx) => ({ q, idx }));
+                          const mcGroups = groupQuestionsBySharedPassage(indexedMc, (it) => it.q.content || {});
+                          const mcBannerMap = new Map<
+                            number,
+                            { title?: string; text: string; firstNum: number; lastNum: number }
+                          >();
+                          mcGroups.forEach((g) => {
+                            if (g.passageText && g.items.length > 0) {
+                              mcBannerMap.set(g.items[0].idx, {
+                                title: g.passageTitle,
+                                text: g.passageText,
+                                firstNum: g.items[0].idx + 1,
+                                lastNum: g.items[g.items.length - 1].idx + 1,
+                              });
+                            }
+                          });
+
+                          return reviewOrderedParts.mc.map((q, idx) => {
+                            const detail = scoreData?.mc_detail?.[q.id];
+                            const correctLabel = String(
+                              detail?.correct || q.answer?.correct || ''
+                            )
+                              .trim()
+                              .toUpperCase();
+                            const studentLabel = String(
+                              completedSubmission.mc_answers?.[q.id] ?? detail?.selected ?? ''
+                            )
+                              .trim()
+                              .toUpperCase();
+                            const isCorrect = Boolean(studentLabel && studentLabel === correctLabel);
+                            const maxPts = Number(detail?.max ?? q.points ?? 0);
+                            const earnedPts =
+                              typeof detail?.earned === 'number'
+                                ? detail.earned
+                                : isCorrect
+                                ? maxPts
+                                : 0;
+                            const banner = mcBannerMap.get(idx);
+
+                            return (
+                              <React.Fragment key={q.id}>
+                                {banner && (
+                                  <div className="rounded-xl border-l-4 border-blue-600 border border-slate-200 bg-white p-4 space-y-1.5">
+                                    <p className="text-xs font-bold uppercase tracking-wide text-blue-800">
+                                      {banner.title ||
+                                        (banner.firstNum < banner.lastNum
+                                          ? `Ngữ liệu đọc hiểu (dùng cho Câu ${banner.firstNum} – Câu ${banner.lastNum})`
+                                          : `Ngữ liệu đọc hiểu (Câu ${banner.firstNum})`)}
+                                    </p>
+                                    <MathRenderer
+                                      content={banner.text}
+                                      className="text-sm leading-relaxed text-slate-900"
+                                    />
+                                  </div>
+                                )}
+                                <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-2xs">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <span
+                                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                        isCorrect
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : studentLabel
+                                          ? 'bg-rose-100 text-rose-800'
+                                          : 'bg-slate-100 text-slate-700'
+                                      }`}
+                                    >
+                                      {isCorrect ? (
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <XCircle className="h-3.5 w-3.5" />
+                                      )}
+                                      {isCorrect
+                                        ? `Đúng (${earnedPts}/${maxPts} đ)`
+                                        : studentLabel
+                                        ? `Sai (${earnedPts}/${maxPts} đ)`
+                                        : `Chưa trả lời (0/${maxPts} đ)`}
+                                    </span>
+                                    <span className="text-xs font-semibold text-slate-600">
+                                      Đáp án đúng:{' '}
+                                      <strong className="text-emerald-700">
+                                        {correctLabel || '—'}
+                                      </strong>
+                                      {' • '}Bạn chọn:{' '}
+                                      <strong
+                                        className={
+                                          isCorrect
+                                            ? 'text-emerald-700'
+                                            : studentLabel
+                                            ? 'text-rose-700'
+                                            : 'text-slate-500'
+                                        }
+                                      >
+                                        {studentLabel || 'Chưa chọn'}
+                                      </strong>
+                                    </span>
+                                  </div>
+
+                                  {renderQuestionContent(
+                                    `**Câu ${idx + 1}:** ${q.content?.prompt || ''}`,
+                                    {
+                                      className: 'text-sm sm:text-base text-slate-900',
+                                      stripVariationTables: Boolean(
+                                        q.content?.variation_table ||
+                                          q.content?.figure_svg ||
+                                          q.content?.figure_url
+                                      ),
+                                    }
+                                  )}
+
+                                  <QuestionFigure
+                                    figureUrl={q.content?.figure_url}
+                                    figureSvg={q.content?.figure_svg}
+                                    variationTable={q.content?.variation_table}
+                                    functionGraph={q.content?.function_graph}
+                                    questionPrompt={q.content?.prompt}
+                                    alt={`Hình minh họa lời giải Câu ${idx + 1} Phần I`}
+                                  />
+
+                                  {Array.isArray(q.content?.options) &&
+                                    q.content.options.length > 0 && (
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        {q.content.options.map((opt) => {
+                                          const optLabel = String(opt.label || '')
+                                            .trim()
+                                            .toUpperCase();
+                                          const isOptCorrect = optLabel === correctLabel;
+                                          const isOptChosen = optLabel === studentLabel;
+                                          return (
+                                            <div
+                                              key={optLabel}
+                                              className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs sm:text-sm ${
+                                                isOptCorrect
+                                                  ? 'border-emerald-400 bg-emerald-50 text-emerald-950 font-medium'
+                                                  : isOptChosen
+                                                  ? 'border-rose-300 bg-rose-50 text-rose-900'
+                                                  : 'border-slate-200 bg-slate-50/50 text-slate-700'
+                                              }`}
+                                            >
+                                              <span
+                                                className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
+                                                  isOptCorrect
+                                                    ? 'bg-emerald-600 text-white'
+                                                    : isOptChosen
+                                                    ? 'bg-rose-600 text-white'
+                                                    : 'bg-slate-200 text-slate-700'
+                                                }`}
+                                              >
+                                                {optLabel}
+                                              </span>
+                                              <div className="flex-1 min-w-0">
+                                                <MathRenderer content={opt.text} inline />
+                                                {(isOptCorrect || isOptChosen) && (
+                                                  <span className="ml-2 inline-flex flex-wrap gap-1 align-middle">
+                                                    {isOptCorrect && (
+                                                      <span className="rounded bg-emerald-200/80 px-1.5 py-0.5 text-[10px] font-bold text-emerald-900">
+                                                        Đáp án đúng
+                                                      </span>
+                                                    )}
+                                                    {isOptChosen && (
+                                                      <span
+                                                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                                          isOptCorrect
+                                                            ? 'bg-blue-100 text-blue-800'
+                                                            : 'bg-rose-200/80 text-rose-900'
+                                                        }`}
+                                                      >
+                                                        Bạn chọn
+                                                      </span>
+                                                    )}
+                                                  </span>
+                                                )}
+                                              </div>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+
+                                  {renderSolutionExplanationBox(q)}
+                                </div>
+                              </React.Fragment>
+                            );
+                          });
+                        })()}
+                      </section>
+                    )}
+
+                    {/* Phần II: Trắc nghiệm Đúng/Sai */}
+                    {reviewOrderedParts.tf.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="rounded-xl bg-indigo-600 px-4 py-2 text-xs sm:text-sm font-bold text-white">
+                          PHẦN II. Trắc nghiệm Đúng / Sai ({reviewOrderedParts.tf.length} câu)
+                        </div>
+                        {reviewOrderedParts.tf.map((q, idx) => {
+                          const detail = scoreData?.tf_detail?.[q.id];
+                          const maxPts = Number(detail?.max ?? q.points ?? 0);
+                          const earnedPts = Number(detail?.earned ?? 0);
+                          const labels: Array<'a' | 'b' | 'c' | 'd'> = ['a', 'b', 'c', 'd'];
+
+                          return (
+                            <div
+                              key={q.id}
+                              className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-2xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                    earnedPts >= maxPts && maxPts > 0
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : earnedPts > 0
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  Điểm đạt: {earnedPts} / {maxPts} đ
+                                </span>
+                              </div>
+
+                              {renderQuestionContent(
+                                `**Câu ${idx + 1}:** ${q.content?.prompt || ''}`,
+                                {
+                                  className: 'text-sm sm:text-base text-slate-900',
+                                  stripVariationTables: Boolean(
+                                    q.content?.variation_table ||
+                                      q.content?.figure_svg ||
+                                      q.content?.figure_url
+                                  ),
+                                }
+                              )}
+
+                              <QuestionFigure
+                                figureUrl={q.content?.figure_url}
+                                figureSvg={q.content?.figure_svg}
+                                variationTable={q.content?.variation_table}
+                                functionGraph={q.content?.function_graph}
+                                questionPrompt={q.content?.prompt}
+                                alt={`Hình minh họa lời giải Câu ${idx + 1} Phần II`}
+                              />
+
+                              <div className="space-y-2">
+                                {labels.map((label) => {
+                                  const stmt = q.content?.statements?.find(
+                                    (s) => s.label === label
+                                  );
+                                  if (!stmt) return null;
+                                  const correctBool =
+                                    typeof detail?.correct?.[label] === 'boolean'
+                                      ? detail.correct[label]
+                                      : Boolean(q.answer?.statements?.[label]);
+                                  const studentRaw =
+                                    completedSubmission.tf_answers?.[q.id]?.[label] ??
+                                    detail?.selected?.[label] ??
+                                    null;
+                                  const studentBool =
+                                    typeof studentRaw === 'boolean' ? studentRaw : null;
+                                  const isMatch =
+                                    studentBool !== null && studentBool === correctBool;
+
+                                  return (
+                                    <div
+                                      key={label}
+                                      className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs sm:text-sm ${
+                                        isMatch
+                                          ? 'border-emerald-200 bg-emerald-50/60'
+                                          : 'border-rose-200 bg-rose-50/50'
+                                      }`}
+                                    >
+                                      <div className="flex items-start gap-2 text-slate-800">
+                                        <span className="font-bold text-indigo-700 shrink-0">
+                                          {label})
+                                        </span>
+                                        <MathRenderer content={stmt.text} inline />
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-1.5 shrink-0 text-[11px] font-bold">
+                                        <span className="rounded bg-emerald-100 px-2 py-0.5 text-emerald-800">
+                                          Đáp án: {correctBool ? 'Đúng' : 'Sai'}
+                                        </span>
+                                        <span
+                                          className={`rounded px-2 py-0.5 ${
+                                            isMatch
+                                              ? 'bg-blue-100 text-blue-800'
+                                              : studentBool === null
+                                              ? 'bg-slate-200 text-slate-700'
+                                              : 'bg-rose-100 text-rose-800'
+                                          }`}
+                                        >
+                                          Bạn chọn:{' '}
+                                          {studentBool === null
+                                            ? 'Chưa chọn'
+                                            : studentBool
+                                            ? 'Đúng'
+                                            : 'Sai'}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+
+                              {renderSolutionExplanationBox(q)}
+                            </div>
+                          );
+                        })}
+                      </section>
+                    )}
+
+                    {/* Phần III: Trả lời ngắn */}
+                    {reviewOrderedParts.sa.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="rounded-xl bg-teal-600 px-4 py-2 text-xs sm:text-sm font-bold text-white">
+                          PHẦN III. Trắc nghiệm trả lời ngắn ({reviewOrderedParts.sa.length} câu)
+                        </div>
+                        {reviewOrderedParts.sa.map((q, idx) => {
+                          const detail = scoreData?.short_detail?.[q.id];
+                          const maxPts = Number(detail?.max ?? q.points ?? 0);
+                          const earnedPts = Number(detail?.earned ?? 0);
+                          const isCorrect = Boolean(detail?.is_correct);
+                          const studentAns = String(
+                            completedSubmission.short_answers?.[q.id] ??
+                              detail?.answer ??
+                              ''
+                          ).trim();
+                          const correctAns = String(
+                            detail?.correct || q.answer?.correct || ''
+                          ).trim();
+
+                          return (
+                            <div
+                              key={q.id}
+                              className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-2xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span
+                                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                    isCorrect
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : studentAns
+                                      ? 'bg-rose-100 text-rose-800'
+                                      : 'bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  {isCorrect ? (
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <XCircle className="h-3.5 w-3.5" />
+                                  )}
+                                  {isCorrect
+                                    ? `Đúng (${earnedPts}/${maxPts} đ)`
+                                    : studentAns
+                                    ? `Chưa đúng (${earnedPts}/${maxPts} đ)`
+                                    : `Chưa trả lời (0/${maxPts} đ)`}
+                                </span>
+                              </div>
+
+                              {renderQuestionContent(
+                                `**Câu ${idx + 1}:** ${q.content?.prompt || ''}`,
+                                {
+                                  className: 'text-sm sm:text-base text-slate-900',
+                                  stripVariationTables: Boolean(
+                                    q.content?.variation_table ||
+                                      q.content?.figure_svg ||
+                                      q.content?.figure_url
+                                  ),
+                                }
+                              )}
+
+                              <QuestionFigure
+                                figureUrl={q.content?.figure_url}
+                                figureSvg={q.content?.figure_svg}
+                                variationTable={q.content?.variation_table}
+                                functionGraph={q.content?.function_graph}
+                                questionPrompt={q.content?.prompt}
+                                alt={`Hình minh họa lời giải Câu ${idx + 1} Phần III`}
+                              />
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                                  <span className="text-slate-500">Bạn trả lời: </span>
+                                  <strong
+                                    className={
+                                      isCorrect
+                                        ? 'text-emerald-700'
+                                        : studentAns
+                                        ? 'text-rose-700'
+                                        : 'text-slate-500'
+                                    }
+                                  >
+                                    {studentAns || 'Chưa trả lời'}
+                                  </strong>
+                                </div>
+                                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
+                                  <span className="text-emerald-800">Đáp án chuẩn: </span>
+                                  <strong className="text-emerald-950">
+                                    {correctAns || '—'}
+                                  </strong>
+                                </div>
+                              </div>
+
+                              {renderSolutionExplanationBox(q)}
+                            </div>
+                          );
+                        })}
+                      </section>
+                    )}
+
+                    {/* Phần IV: Tự luận */}
+                    {reviewOrderedParts.es.length > 0 && (
+                      <section className="space-y-3">
+                        <div className="rounded-xl bg-slate-800 px-4 py-2 text-xs sm:text-sm font-bold text-white">
+                          PHẦN IV. Tự luận ({reviewOrderedParts.es.length} câu)
+                        </div>
+                        {reviewOrderedParts.es.map((q, idx) => {
+                          const essayGrade = scoreData?.essay_grading?.[q.id];
+                          const maxPts = Number(essayGrade?.max_score ?? q.points ?? 0);
+                          const earnedPts =
+                            typeof essayGrade?.teacher_adjusted_score === 'number'
+                              ? essayGrade.teacher_adjusted_score
+                              : typeof essayGrade?.score === 'number'
+                              ? essayGrade.score
+                              : 0;
+
+                          return (
+                            <div
+                              key={q.id}
+                              className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-2xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-800">
+                                  Điểm: {earnedPts} / {maxPts} đ
+                                </span>
+                              </div>
+
+                              {renderQuestionContent(
+                                `**Câu ${idx + 1}:** ${q.content?.prompt || ''}`,
+                                {
+                                  className: 'text-sm sm:text-base text-slate-900',
+                                  stripVariationTables: Boolean(
+                                    q.content?.variation_table ||
+                                      q.content?.figure_svg ||
+                                      q.content?.figure_url
+                                  ),
+                                }
+                              )}
+
+                              <QuestionFigure
+                                figureUrl={q.content?.figure_url}
+                                figureSvg={q.content?.figure_svg}
+                                variationTable={q.content?.variation_table}
+                                functionGraph={q.content?.function_graph}
+                                questionPrompt={q.content?.prompt}
+                                alt={`Hình minh họa lời giải Câu ${idx + 1} Phần IV`}
+                              />
+
+                              {Array.isArray(q.answer?.rubric) && q.answer.rubric.length > 0 && (
+                                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+                                  <p className="text-xs font-bold uppercase tracking-wide text-slate-700">
+                                    Thang điểm tham khảo
+                                  </p>
+                                  <div className="space-y-1">
+                                    {q.answer.rubric.map((step, rIdx) => (
+                                      <div
+                                        key={rIdx}
+                                        className="flex items-start justify-between gap-3 text-xs text-slate-700"
+                                      >
+                                        <span>
+                                          <strong>{step.step}:</strong>{' '}
+                                          <MathRenderer content={step.description} inline />
+                                        </span>
+                                        <span className="shrink-0 font-bold text-indigo-700">
+                                          {step.points} đ
+                                        </span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {renderSolutionExplanationBox(q)}
+                            </div>
+                          );
+                        })}
+                      </section>
+                    )}
+                  </div>
+                )}
+              </div>
+            )
           )}
 
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-center text-xs font-medium text-emerald-800">

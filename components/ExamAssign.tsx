@@ -19,6 +19,8 @@ import {
   Users,
   ShieldAlert,
   ShieldOff,
+  BookOpenCheck,
+  Clock3,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 import {
@@ -27,9 +29,11 @@ import {
   listClasses,
   listExams,
   updateAssignmentAntiCheat,
+  updateAssignmentSolutionVisibility,
   upsertAssignments,
 } from '@/lib/db';
 import type {
+  AssignmentSolutionVisibility,
   ClassRecord,
   ExamAssignmentRecord,
   ExamRecord,
@@ -73,7 +77,10 @@ export function ExamAssign() {
   const [shuffleOptions, setShuffleOptions] = useState(false);
   const [requireAccessCode, setRequireAccessCode] = useState(false);
   const [antiCheatEnabled, setAntiCheatEnabled] = useState(true);
+  const [solutionVisibility, setSolutionVisibility] =
+    useState<AssignmentSolutionVisibility>('on_submit');
   const [togglingAntiCheatId, setTogglingAntiCheatId] = useState<string | null>(null);
+  const [togglingSolVisId, setTogglingSolVisId] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
@@ -265,6 +272,7 @@ export function ExamAssign() {
           shuffle_options: shuffleOptions,
           require_access_code: requireAccessCode,
           anti_cheat_enabled: antiCheatEnabled,
+          solution_visibility: solutionVisibility,
         })),
         ...(openClassSelected
           ? [
@@ -281,6 +289,7 @@ export function ExamAssign() {
                 shuffle_options: shuffleOptions,
                 require_access_code: false,
                 anti_cheat_enabled: antiCheatEnabled,
+                solution_visibility: solutionVisibility,
               },
             ]
           : []),
@@ -332,6 +341,42 @@ export function ExamAssign() {
       });
     } finally {
       setTogglingAntiCheatId(null);
+    }
+  };
+
+  const handleToggleSolutionVisibilityRow = async (assign: ExamAssignmentRecord) => {
+    const currentVis: AssignmentSolutionVisibility =
+      assign.solution_visibility === 'after_exam_end' ? 'after_exam_end' : 'on_submit';
+    const nextVis: AssignmentSolutionVisibility =
+      currentVis === 'on_submit' ? 'after_exam_end' : 'on_submit';
+    setTogglingSolVisId(assign.id);
+    setFeedback(null);
+    try {
+      const updated = await updateAssignmentSolutionVisibility(db, assign.id, nextVis);
+      setAssignments((prev) =>
+        prev.map((item) =>
+          item.id === assign.id
+            ? { ...item, solution_visibility: updated.solution_visibility }
+            : item
+        )
+      );
+      setRecentLinks((prev) =>
+        prev.map((item) =>
+          item.id === assign.id
+            ? { ...item, solution_visibility: updated.solution_visibility }
+            : item
+        )
+      );
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Không thể cập nhật chế độ xem lời giải chi tiết.',
+      });
+    } finally {
+      setTogglingSolVisId(null);
     }
   };
 
@@ -764,6 +809,75 @@ export function ExamAssign() {
           </div>
         </div>
 
+        {/* Tùy chọn chế độ xem lời giải chi tiết của học sinh */}
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <BookOpenCheck className="h-5 w-5 text-indigo-600 shrink-0" />
+            <div>
+              <p className="text-sm font-bold text-slate-900">
+                Chế độ xem lời giải chi tiết của học sinh
+              </p>
+              <p className="text-xs text-slate-600">
+                Chọn thời điểm học sinh được phép xem đáp án đúng và lời giải chi tiết từng câu.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label
+              className={`flex items-start gap-3 rounded-xl border p-3.5 cursor-pointer transition-all ${
+                solutionVisibility === 'on_submit'
+                  ? 'border-indigo-500 bg-white ring-2 ring-indigo-500/20 shadow-xs'
+                  : 'border-slate-200 bg-white/70 hover:border-indigo-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="solution_visibility"
+                value="on_submit"
+                checked={solutionVisibility === 'on_submit'}
+                onChange={() => setSolutionVisibility('on_submit')}
+                className="mt-1 h-4 w-4 text-indigo-600 focus:ring-indigo-500"
+              />
+              <div className="space-y-0.5">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <BookOpenCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                  <span>1. Cho xem lời giải chi tiết khi học sinh nộp bài</span>
+                </p>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Ngay sau khi bấm Nộp bài, học sinh xem được điểm số, đáp án đúng và lời giải chi tiết từng câu (phù hợp đề ôn tập, luyện tập).
+                </p>
+              </div>
+            </label>
+
+            <label
+              className={`flex items-start gap-3 rounded-xl border p-3.5 cursor-pointer transition-all ${
+                solutionVisibility === 'after_exam_end'
+                  ? 'border-indigo-500 bg-white ring-2 ring-indigo-500/20 shadow-xs'
+                  : 'border-slate-200 bg-white/70 hover:border-indigo-300'
+              }`}
+            >
+              <input
+                type="radio"
+                name="solution_visibility"
+                value="after_exam_end"
+                checked={solutionVisibility === 'after_exam_end'}
+                onChange={() => setSolutionVisibility('after_exam_end')}
+                className="mt-1 h-4 w-4 text-indigo-600 focus:ring-indigo-500"
+              />
+              <div className="space-y-0.5">
+                <p className="text-xs sm:text-sm font-bold text-slate-900 flex items-center gap-1.5">
+                  <Clock3 className="h-4 w-4 text-amber-600 shrink-0" />
+                  <span>2. Chỉ xem được khi kết thúc kỳ thi</span>
+                </p>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Học sinh nộp bài chỉ xem được điểm ngay; đáp án và lời giải chi tiết sẽ tự động mở khóa sau giờ đóng đề để tránh lộ đề sớm.
+                </p>
+              </div>
+            </label>
+          </div>
+        </div>
+
         {feedback && (
           <div
             className={`rounded-lg px-4 py-3 text-sm font-medium ${
@@ -1068,6 +1182,32 @@ export function ExamAssign() {
                               'Tắt nhanh'
                             ) : (
                               'Bật nhanh'
+                            )}
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                              item.solution_visibility === 'after_exam_end'
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                            }`}
+                          >
+                            {item.solution_visibility === 'after_exam_end'
+                              ? 'Lời giải: Khi hết giờ thi'
+                              : 'Lời giải: Khi nộp bài'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={togglingSolVisId === item.id}
+                            onClick={() => handleToggleSolutionVisibilityRow(item)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            title="Chuyển nhanh chế độ xem lời giải chi tiết của phòng thi này"
+                          >
+                            {togglingSolVisId === item.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              'Đổi'
                             )}
                           </button>
                         </div>

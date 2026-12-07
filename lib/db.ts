@@ -7,6 +7,7 @@ import {
 } from './scoring';
 import { normalizeExamSubject } from './subjects';
 import type {
+  AssignmentSolutionVisibility,
   AutoScoreBreakdown,
   ClassCenterData,
   ClassRecord,
@@ -17,6 +18,10 @@ import type {
   StudentRecord,
   SubmissionRecord,
 } from './types';
+
+function normalizeLocalSolutionVisibility(raw: unknown): AssignmentSolutionVisibility {
+  return raw === 'after_exam_end' ? 'after_exam_end' : 'on_submit';
+}
 
 export type DatabaseHandle = SupabaseClient | 'neon' | null;
 
@@ -1015,6 +1020,7 @@ export async function listAssignmentsWithDetails(
         return {
           ...a,
           exam_pool_ids: poolIds,
+          solution_visibility: normalizeLocalSolutionVisibility(a.solution_visibility),
           ...(poolExams && poolExams.length > 0 ? { pool_exams: poolExams } : {}),
           exams: db.exams.find((e) => e.id === a.exam_id),
           classes: db.classes.find((c) => c.id === a.class_id),
@@ -1046,9 +1052,10 @@ export async function upsertAssignments(
     shuffle_options: boolean;
     require_access_code: boolean;
     anti_cheat_enabled?: boolean;
+    solution_visibility?: AssignmentSolutionVisibility;
   }>
 ): Promise<ExamAssignmentRecord[]> {
-  const dedupedMap = new Map<string, (typeof rows)[number] & { exam_pool_ids: string[] }>();
+  const dedupedMap = new Map<string, (typeof rows)[number] & { exam_pool_ids: string[]; solution_visibility: AssignmentSolutionVisibility }>();
   for (const row of rows) {
     const isOpen = Boolean(row.is_open_class);
     const poolIds = normalizeLocalPoolIds(row.exam_pool_ids, row.exam_id);
@@ -1064,6 +1071,7 @@ export async function upsertAssignments(
       max_attempts: isOpen ? Math.max(1, Number(row.max_attempts ?? 2)) : 1,
       require_access_code: isOpen ? false : Boolean(row.require_access_code),
       anti_cheat_enabled: row.anti_cheat_enabled !== false,
+      solution_visibility: normalizeLocalSolutionVisibility(row.solution_visibility),
     });
   }
   const uniqueRows = Array.from(dedupedMap.values());
@@ -1154,6 +1162,7 @@ export async function upsertAssignments(
           require_access_code: false,
           max_attempts: r.max_attempts ?? 2,
           anti_cheat_enabled: r.anti_cheat_enabled !== false,
+          solution_visibility: normalizeLocalSolutionVisibility(r.solution_visibility),
           exam_pool_ids: r.exam_pool_ids,
         })
         .eq('id', existing.id)
@@ -1213,6 +1222,49 @@ export async function updateAssignmentAntiCheat(
     .single();
   if (error || !data) {
     throw new Error(error?.message || 'Không thể cập nhật trạng thái chống gian lận.');
+  }
+  return data as ExamAssignmentRecord;
+}
+
+export async function updateAssignmentSolutionVisibility(
+  supabase: DatabaseHandle,
+  id: string,
+  solutionVisibility: AssignmentSolutionVisibility
+): Promise<ExamAssignmentRecord> {
+  const cleanVis = normalizeLocalSolutionVisibility(solutionVisibility);
+  if (supabase === 'neon') {
+    return callNeonDbApi('updateAssignmentSolutionVisibility', {
+      id,
+      solution_visibility: cleanVis,
+    });
+  }
+  if (!supabase) {
+    const db = readLocalDb();
+    const idx = db.exam_assignments.findIndex((a) => a.id === id);
+    if (idx < 0) {
+      throw new Error('Không tìm thấy cấu hình phòng thi.');
+    }
+    const updated: ExamAssignmentRecord = {
+      ...db.exam_assignments[idx],
+      solution_visibility: cleanVis,
+    };
+    db.exam_assignments[idx] = updated;
+    writeLocalDb(db);
+    return {
+      ...updated,
+      exams: db.exams.find((e) => e.id === updated.exam_id),
+      classes: updated.class_id ? db.classes.find((c) => c.id === updated.class_id) : undefined,
+    };
+  }
+  const { data, error } = await supabase
+    .from('exam_assignments')
+    .update({ solution_visibility: cleanVis })
+    .eq('id', id)
+    .eq('teacher_id', getActiveTeacherId())
+    .select('*, exams(*), classes(*)')
+    .single();
+  if (error || !data) {
+    throw new Error(error?.message || 'Không thể cập nhật chế độ xem lời giải.');
   }
   return data as ExamAssignmentRecord;
 }

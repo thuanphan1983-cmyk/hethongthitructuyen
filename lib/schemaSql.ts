@@ -155,6 +155,7 @@ ALTER TABLE exam_assignments ALTER COLUMN class_id DROP NOT NULL;
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS is_open_class boolean NOT NULL DEFAULT false;
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS max_attempts integer NOT NULL DEFAULT 1;
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS anti_cheat_enabled boolean NOT NULL DEFAULT true;
+ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS solution_visibility text NOT NULL DEFAULT 'on_submit';
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS exam_pool_ids jsonb NOT NULL DEFAULT '[]'::jsonb;
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE submissions ALTER COLUMN student_id DROP NOT NULL;

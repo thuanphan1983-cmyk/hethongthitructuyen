@@ -28,6 +28,7 @@ import {
   startRetakeSubmissionNeon,
   unlockSubmissionForRetakeNeon,
   updateAssignmentAntiCheatNeon,
+  updateAssignmentSolutionVisibilityNeon,
   updateClassNeon,
   updateStudentNeon,
   updateSubmissionScoreNeon,
@@ -104,6 +105,12 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     updateAssignmentAntiCheatNeon(
       String(p?.id || ''),
       Boolean(p?.anti_cheat_enabled),
+      session!.teacherId
+    ),
+  updateAssignmentSolutionVisibility: (p, session) =>
+    updateAssignmentSolutionVisibilityNeon(
+      String(p?.id || ''),
+      p?.solution_visibility === 'after_exam_end' ? 'after_exam_end' : 'on_submit',
       session!.teacherId
     ),
   deleteAssignment: (p, session) =>

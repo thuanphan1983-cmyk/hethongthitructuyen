@@ -4,7 +4,12 @@ import {
   generateStructuredJsonWithFallback,
   getSubjectExpertPersona,
 } from './gemini';
-import { formatKnttCurriculumPromptReference } from './knttCurriculum';
+import {
+  formatKnttCurriculumPromptReference,
+  normalizeCurriculumKeywordText,
+  resolveGradeChaptersForSubject,
+  type KnttChapterCurriculum,
+} from './knttCurriculum';
 import {
   PERIODIC_FORMAT_COGNITIVE_RULES,
   SUBJECT_COMPETENCY_CODES,
@@ -16,10 +21,13 @@ import {
   reconcileMatrixRequestedCounts,
   syncMatrix7991QuestionCodes,
   type ExtractedMatrixPromptCounts,
+  type Matrix7991Chapter,
   type Matrix7991Document,
   type Matrix7991EnabledFormats,
   type Matrix7991PointsConfig,
+  type Matrix7991UnitRow,
   type MatrixCognitiveCounts,
+  type MatrixCognitiveLevelKey,
   type MatrixExamPeriodType,
   type MatrixRatioTarget,
 } from './matrix7991';
@@ -108,6 +116,324 @@ export interface GenerateMatrix7991Input {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+}
+
+function parseRomanOrInt(token: string): number | null {
+  const clean = token.trim().toUpperCase();
+  if (/^\d+$/.test(clean)) return Number(clean);
+  const map: Record<string, number> = { I: 1, V: 5, X: 10, L: 50 };
+  let sum = 0;
+  for (let i = 0; i < clean.length; i += 1) {
+    const cur = map[clean[i]] || 0;
+    const next = map[clean[i + 1]] || 0;
+    if (cur === 0) return null;
+    sum += cur < next ? -cur : cur;
+  }
+  return sum > 0 ? sum : null;
+}
+
+function extractLeadingSectionIndex(name: string): number | null {
+  const m = String(name || '')
+    .trim()
+    .match(/^(?:ch[uư][oơ]ng|ch[uủ]\s*đ[eề]|ph[aầ]n)\s+([ivxl]+|\d+)/i);
+  if (!m) return null;
+  return parseRomanOrInt(m[1]);
+}
+
+function extractUnitLessonRange(name: string): { start: number; end: number } | null {
+  const str = String(name || '');
+  const rangeMatch = str.match(/\b(?:bài|unit)\s*(\d+)\s*[-–—]\s*(\d+)/i);
+  if (rangeMatch) {
+    const a = Number(rangeMatch[1]);
+    const b = Number(rangeMatch[2]);
+    return { start: Math.min(a, b), end: Math.max(a, b) };
+  }
+  const singleMatch = str.match(/\b(?:bài|unit)\s*(\d+)\b/i);
+  if (singleMatch) {
+    const n = Number(singleMatch[1]);
+    return { start: n, end: n };
+  }
+  return null;
+}
+
+const MATCH_STOPWORDS = new Set([
+  'bai',
+  'chuong',
+  'chu',
+  'de',
+  'phan',
+  'mon',
+  'lop',
+  'cac',
+  'cua',
+  'voi',
+  'trong',
+  'mot',
+  'nhung',
+  'va',
+  'tinh',
+  'ham',
+  'so',
+  've',
+  'cho',
+  'tu',
+]);
+
+function extractMatchTokens(input: string): string[] {
+  return Array.from(
+    new Set(
+      normalizeCurriculumKeywordText(input)
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 3 && !MATCH_STOPWORDS.has(w))
+    )
+  );
+}
+
+/**
+ * Chuẩn hóa hậu kiểm: bảo đảm mọi chương khớp với SGK Kết nối tri thức luôn hiển thị ĐẦY ĐỦ TUẦN TỰ từng bài
+ * (từ bài đầu đến bài cuối trong chương, tuyệt đối không gộp bài hay cắt bớt bài), đồng thời bảo toàn 100%
+ * tổng số câu/lệnh theo từng mức độ nhận thức trong chương.
+ */
+export function expandMatrixToSequentialKnttLessons(
+  doc: Matrix7991Document
+): Matrix7991Document {
+  if (doc.subject === 'Ngữ văn' || doc.subject === 'Tiếng Anh') {
+    return doc;
+  }
+
+  const refChapters = resolveGradeChaptersForSubject(doc.subject, doc.grade);
+  if (refChapters.length === 0) return doc;
+
+  const includeVdc = doc.targetRatios.vandungCao > 0;
+  const zeroRow = (): MatrixCognitiveCounts => ({
+    biet: 0,
+    hieu: 0,
+    vandung: 0,
+    vandungCao: 0,
+  });
+
+  const matchRefChapter = (chapterName: string): KnttChapterCurriculum | null => {
+    const normCh = normalizeCurriculumKeywordText(chapterName);
+    const chTokens = extractMatchTokens(chapterName);
+    const chNum = extractLeadingSectionIndex(chapterName);
+
+    let best: KnttChapterCurriculum | null = null;
+    let bestScore = -1;
+
+    for (const ref of refChapters) {
+      const normRef = normalizeCurriculumKeywordText(ref.chapterName);
+      if (normCh === normRef) return ref;
+
+      const refNum = extractLeadingSectionIndex(ref.chapterName);
+      const refHay = `${ref.chapterName} ${ref.units.map((x) => x.unitName).join(' ')}`;
+      const normRefHay = normalizeCurriculumKeywordText(refHay);
+
+      let score = 0;
+      for (const t of chTokens) {
+        if (normRefHay.includes(t)) score += 2;
+      }
+      if (chNum !== null && refNum !== null && chNum === refNum) {
+        score += 3;
+      }
+      if (score > bestScore && (score >= 4 || (chNum !== null && refNum === chNum && score >= 3))) {
+        bestScore = score;
+        best = ref;
+      }
+    }
+    return best;
+  };
+
+  type ExpandedChapterEntry = {
+    ref: KnttChapterCurriculum | null;
+    rawChapters: Matrix7991Chapter[];
+  };
+  const groupedEntries: ExpandedChapterEntry[] = [];
+  const byRefMap = new Map<KnttChapterCurriculum, ExpandedChapterEntry>();
+
+  for (const ch of doc.chapters) {
+    const matched = matchRefChapter(ch.chapterName);
+    if (matched) {
+      let entry = byRefMap.get(matched);
+      if (!entry) {
+        entry = { ref: matched, rawChapters: [] };
+        byRefMap.set(matched, entry);
+        groupedEntries.push(entry);
+      }
+      entry.rawChapters.push(ch);
+    } else {
+      groupedEntries.push({ ref: null, rawChapters: [ch] });
+    }
+  }
+
+  const levels: MatrixCognitiveLevelKey[] = ['biet', 'hieu', 'vandung', 'vandungCao'];
+
+  const nextChapters: Matrix7991Chapter[] = groupedEntries.map((entry, idx) => {
+    if (!entry.ref) {
+      const onlyCh = entry.rawChapters[0];
+      return { ...onlyCh, orderNumber: idx + 1 };
+    }
+
+    const refCh = entry.ref;
+    const chOrder = idx + 1;
+    const targetUnits: Matrix7991UnitRow[] = refCh.units.map((refU, uIdx) => ({
+      id: `u-${chOrder}-${uIdx + 1}`,
+      unitName: refU.unitName,
+      mc: zeroRow(),
+      tf: zeroRow(),
+      sa: zeroRow(),
+      es: zeroRow(),
+      spec: {
+        bietYccd: refU.bietYccd,
+        hieuYccd: refU.hieuYccd,
+        vandungYccd: refU.vandungYccd,
+        vandungCaoYccd: includeVdc ? refU.vandungCaoYccd || '' : '',
+        bietQuestionCodes: '',
+        hieuQuestionCodes: '',
+        vandungQuestionCodes: '',
+        vandungCaoQuestionCodes: '',
+        competencyCodes: refU.competencyCodes || '',
+      },
+    }));
+
+    const refNums = refCh.units.map((refU) => extractUnitLessonRange(refU.unitName)?.start ?? null);
+    const refTokens = refCh.units.map((refU) => extractMatchTokens(refU.unitName));
+
+    const resolveTargetIndices = (u: Matrix7991UnitRow): number[] => {
+      const range = extractUnitLessonRange(u.unitName);
+      if (range) {
+        const matched: number[] = [];
+        refNums.forEach((n, rIdx) => {
+          if (n !== null && n >= range.start && n <= range.end) {
+            matched.push(rIdx);
+          }
+        });
+        if (matched.length > 0) return matched;
+      }
+
+      const uTokens = extractMatchTokens(u.unitName);
+      if (uTokens.length > 0) {
+        const scores = refCh.units.map((refU, rIdx) => {
+          const normRef = normalizeCurriculumKeywordText(refU.unitName);
+          let hits = 0;
+          for (const t of uTokens) {
+            if (normRef.includes(t) || refTokens[rIdx].includes(t)) hits += 1;
+          }
+          return { rIdx, hits };
+        });
+        const maxHits = Math.max(...scores.map((s) => s.hits), 0);
+        if (maxHits >= 2) {
+          return scores
+            .filter((s) => s.hits >= Math.max(2, maxHits - 1))
+            .map((s) => s.rIdx);
+        }
+        if (maxHits === 1) {
+          return scores.filter((s) => s.hits === 1).map((s) => s.rIdx);
+        }
+      }
+      return targetUnits.map((_, rIdx) => rIdx);
+    };
+
+    const rawUnits = entry.rawChapters.flatMap((c) => c.units);
+    let globalCursor = 0;
+
+    for (const u of rawUnits) {
+      const targetIdxs = resolveTargetIndices(u);
+      if (targetIdxs.length === 0) continue;
+
+      for (const fmt of ['mc', 'sa', 'es'] as const) {
+        if (!doc.enabledFormats[fmt]) continue;
+        for (const lv of levels) {
+          const cnt = Math.max(0, Math.round(Number(u[fmt]?.[lv]) || 0));
+          for (let k = 0; k < cnt; k += 1) {
+            const dstIdx = targetIdxs[globalCursor % targetIdxs.length];
+            targetUnits[dstIdx][fmt][lv] += 1;
+            globalCursor += 1;
+          }
+        }
+      }
+
+      if (doc.enabledFormats.tf) {
+        const tfTotal = levels.reduce(
+          (s, lv) => s + Math.max(0, Math.round(Number(u.tf?.[lv]) || 0)),
+          0
+        );
+        if (tfTotal > 0 && tfTotal % 4 === 0 && tfTotal === 4) {
+          const dstIdx = targetIdxs[globalCursor % targetIdxs.length];
+          for (const lv of levels) {
+            targetUnits[dstIdx].tf[lv] += Math.max(0, Math.round(Number(u.tf?.[lv]) || 0));
+          }
+          globalCursor += 1;
+        } else {
+          for (const lv of levels) {
+            const cnt = Math.max(0, Math.round(Number(u.tf?.[lv]) || 0));
+            for (let k = 0; k < cnt; k += 1) {
+              const dstIdx = targetIdxs[globalCursor % targetIdxs.length];
+              targetUnits[dstIdx].tf[lv] += 1;
+              globalCursor += 1;
+            }
+          }
+        }
+      }
+
+      if (doc.enabledFormats.es && u.esPoints) {
+        for (const lv of levels) {
+          const pts = Number(u.esPoints[lv]) || 0;
+          if (pts <= 0) continue;
+          const esReceiving = targetIdxs.filter((rIdx) => targetUnits[rIdx].es[lv] > 0);
+          if (esReceiving.length <= 1) {
+            const dstIdx = esReceiving[0] ?? targetIdxs[0];
+            if (!targetUnits[dstIdx].esPoints) {
+              targetUnits[dstIdx].esPoints = { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 };
+            }
+            targetUnits[dstIdx].esPoints![lv] =
+              Math.round(((Number(targetUnits[dstIdx].esPoints![lv]) || 0) + pts) * 100) / 100;
+          } else {
+            const totalWeight = esReceiving.reduce(
+              (acc, rIdx) => acc + targetUnits[rIdx].es[lv],
+              0
+            );
+            let distributed = 0;
+            esReceiving.forEach((dstIdx, pos) => {
+              const partPts =
+                pos === esReceiving.length - 1
+                  ? Math.round((pts - distributed) * 100) / 100
+                  : Math.round(((pts * targetUnits[dstIdx].es[lv]) / totalWeight) * 100) / 100;
+              distributed = Math.round((distributed + partPts) * 100) / 100;
+              if (!targetUnits[dstIdx].esPoints) {
+                targetUnits[dstIdx].esPoints = { biet: 0, hieu: 0, vandung: 0, vandungCao: 0 };
+              }
+              targetUnits[dstIdx].esPoints![lv] =
+                Math.round(((Number(targetUnits[dstIdx].esPoints![lv]) || 0) + partPts) * 100) /
+                100;
+            });
+          }
+        }
+      }
+
+      if (targetIdxs.length === 1) {
+        const dstSpec = targetUnits[targetIdxs[0]].spec;
+        if (u.spec.bietYccd?.trim()) dstSpec.bietYccd = u.spec.bietYccd.trim();
+        if (u.spec.hieuYccd?.trim()) dstSpec.hieuYccd = u.spec.hieuYccd.trim();
+        if (u.spec.vandungYccd?.trim()) dstSpec.vandungYccd = u.spec.vandungYccd.trim();
+        if (includeVdc && u.spec.vandungCaoYccd?.trim()) {
+          dstSpec.vandungCaoYccd = u.spec.vandungCaoYccd.trim();
+        }
+      }
+    }
+
+    return {
+      id: `ch-${chOrder}`,
+      orderNumber: chOrder,
+      chapterName: refCh.chapterName,
+      units: targetUnits,
+    };
+  });
+
+  return syncMatrix7991QuestionCodes({
+    ...doc,
+    chapters: nextChapters,
+  });
 }
 
 /**
@@ -637,9 +963,10 @@ ${formatConstraintLines.join('\n')}
 
 ${subjectSpecificGuidance}
 
-QUY TẮC NỘI DUNG BẢN ĐẶC TẢ (CỘT "spec" TRONG MỖI ĐƠN VỊ KIẾN THỨC):
+QUY TẮC NỘI DUNG BẢN ĐẶC TẢ & TUẦN TỰ BÀI HỌC (CỘT "units" & "spec"):
 - Phải bám sát ĐÚNG phạm vi kiến thức bộ Kết nối tri thức lớp ${grade} kỳ "${examType}" (tuyệt đối không đưa chương/bài của lớp khác hay môn khác!).
-- Trường "bietYccd", "hieuYccd", "vandungYccd"${includeVdc ? ', "vandungCaoYccd"' : ''}: viết bằng tiếng Việt chuẩn mực theo động từ đo lường được trong Chương trình GDPT 2018 (nếu một mức có số lượng câu/lệnh > 0 thì BẮT BUỘC phải có Yêu cầu cần đạt cụ thể tương ứng; nếu bằng 0 có thể mô tả ngắn hoặc để trống "").
+- BẮT BUỘC LIỆT KÊ ĐẦY ĐỦ TUẦN TỰ TỪNG BÀI HỌC TRONG MỖI CHƯƠNG (trừ Ngữ văn và Tiếng Anh): Khi chọn bất kì chương nào (VD Chương I có 5 bài), PHẢI xuất đủ cả 5 dòng unit tuần tự từ Bài đầu đến Bài cuối đúng nguyên văn SGK Kết nối tri thức. TUYỆT ĐỐI KHÔNG gộp bài kiểu "Bài 1–2", "Bài 3–5" hay bỏ bớt bài (bài nào chưa bố trí câu hỏi thì để số câu = 0).
+- Trường "bietYccd", "hieuYccd", "vandungYccd"${includeVdc ? ', "vandungCaoYccd"' : ''}: viết bằng tiếng Việt chuẩn mực theo động từ đo lường được trong Chương trình GDPT 2018 (nếu một mức có số lượng câu/lệnh > 0 thì BẮT BUỘC phải có Yêu cầu cần đạt cụ thể tương ứng).
 - Trường "competencyCodes": liệt kê mã năng lực đặc thù tương ứng (VD: "TD, GQ").
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
@@ -678,19 +1005,21 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO SCHEMA (không bọc markdown).`;
     totalBudgetMs: 42_000,
   });
 
-  const merged = normalizeMatrix7991Document({
-    ...rawData,
-    subject,
-    grade,
-    examType,
-    durationMinutes,
-    bookSeries: 'CT GDPT 2018 — SGK Kết nối tri thức với cuộc sống',
-    promptText: params.promptText,
-    targetRatios,
-    enabledFormats,
-    pointsConfig,
-    modelUsed,
-  });
+  const merged = expandMatrixToSequentialKnttLessons(
+    normalizeMatrix7991Document({
+      ...rawData,
+      subject,
+      grade,
+      examType,
+      durationMinutes,
+      bookSeries: 'CT GDPT 2018 — SGK Kết nối tri thức với cuộc sống',
+      promptText: params.promptText,
+      targetRatios,
+      enabledFormats,
+      pointsConfig,
+      modelUsed,
+    })
+  );
 
   const withExactCounts = hasRequestedCounts
     ? reconcileMatrixRequestedCounts(merged, requestedCounts, enabledFormats, pointsConfig)

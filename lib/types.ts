@@ -450,6 +450,8 @@ export interface ExamQuestionRecord {
   created_at: string;
 }
 
+export type AssignmentSolutionVisibility = 'on_submit' | 'after_exam_end';
+
 export interface ExamAssignmentRecord {
   id: string;
   exam_id: string;
@@ -466,6 +468,7 @@ export interface ExamAssignmentRecord {
   shuffle_options: boolean;
   require_access_code: boolean;
   anti_cheat_enabled?: boolean;
+  solution_visibility?: AssignmentSolutionVisibility;
   created_at: string;
   classes?: ClassRecord;
   exams?: ExamRecord;
