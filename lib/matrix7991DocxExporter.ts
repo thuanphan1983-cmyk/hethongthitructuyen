@@ -163,13 +163,13 @@ function getActiveFormatColumns(doc: Matrix7991Document): ActiveFormatColumnSpec
 
 function getActiveLevelCols(doc: Matrix7991Document): LevelColSpec[] {
   const base: LevelColSpec[] = [
-    { key: 'biet', label: 'Biết' },
-    { key: 'hieu', label: 'Hiểu' },
-    { key: 'vandung', label: 'Vận dụng' },
+    { key: 'biet', label: 'NB' },
+    { key: 'hieu', label: 'TH' },
+    { key: 'vandung', label: 'VD' },
   ];
   const totals = computeMatrix7991Totals(doc);
   if (isMatrixVandungCaoActive(doc) || totals.commandsByLevel.vandungCao > 0) {
-    base.push({ key: 'vandungCao', label: 'Vận dụng cao' });
+    base.push({ key: 'vandungCao', label: 'VDC' });
   }
   return base;
 }
@@ -264,35 +264,35 @@ function allocateTable1Widths(
   // 2 cột bên phải: Điểm đơn vị kiến thức | Tỉ lệ % điểm (đã bỏ cột Điểm theo Chương)
   const rightWidths = isPortrait
     ? narrowColsTotal >= 18
-      ? [490, 470]
-      : [560, 520]
+      ? [560, 540]
+      : [620, 580]
     : narrowColsTotal >= 18
-    ? [600, 560]
-    : [680, 640];
+    ? [740, 700]
+    : [800, 740];
   const rightSum = rightWidths.reduce((s, w) => s + w, 0);
 
   let perNarrow: number;
   if (isPortrait) {
-    if (narrowColsTotal >= 18) perNarrow = 326;
-    else if (narrowColsTotal >= 15) perNarrow = 378;
-    else if (narrowColsTotal >= 12) perNarrow = 420;
-    else if (narrowColsTotal >= 9) perNarrow = 465;
-    else perNarrow = 520;
+    if (narrowColsTotal >= 18) perNarrow = 355;
+    else if (narrowColsTotal >= 15) perNarrow = 405;
+    else if (narrowColsTotal >= 12) perNarrow = 445;
+    else if (narrowColsTotal >= 9) perNarrow = 490;
+    else perNarrow = 550;
   } else {
-    if (narrowColsTotal >= 18) perNarrow = 400;
-    else if (narrowColsTotal >= 15) perNarrow = 475;
-    else if (narrowColsTotal >= 12) perNarrow = 545;
-    else if (narrowColsTotal >= 9) perNarrow = 615;
-    else perNarrow = 700;
+    if (narrowColsTotal >= 18) perNarrow = 435;
+    else if (narrowColsTotal >= 15) perNarrow = 510;
+    else if (narrowColsTotal >= 12) perNarrow = 575;
+    else if (narrowColsTotal >= 9) perNarrow = 645;
+    else perNarrow = 720;
   }
 
   const narrowSum = narrowColsTotal * perNarrow;
   const textBudget = Math.max(1800, geom.usableWidthTwips - ttWidth - narrowSum - rightSum);
-  // Thu gọn cột Chủ đề / Chương (~24% phần chữ) để nhường chỗ rộng cho cột Đơn vị kiến thức và các cột mức độ/điểm
+  // Thu gọn cả cột Chủ đề / Chương lẫn cột Tên bài (Nội dung / Đơn vị kiến thức) để nhường không gian cho các cột mức độ & điểm
   const rawChapterWidth = isPortrait
-    ? Math.max(740, Math.min(1250, Math.round(textBudget * 0.25)))
-    : Math.max(1150, Math.min(1850, Math.round(textBudget * 0.24)));
-  const chapterWidth = Math.min(rawChapterWidth, Math.round(textBudget * 0.32));
+    ? Math.max(600, Math.min(1080, Math.round(textBudget * 0.28)))
+    : Math.max(980, Math.min(1480, Math.round(textBudget * 0.27)));
+  const chapterWidth = Math.min(rawChapterWidth, Math.round(textBudget * 0.31));
   const unitWidth = textBudget - chapterWidth;
 
   const rawWidths = [
@@ -316,26 +316,26 @@ function allocateTable2Widths(
 
   let perDyn: number;
   if (isPortrait) {
-    if (dynCount >= 14) perDyn = 365;
-    else if (dynCount >= 12) perDyn = 415;
-    else if (dynCount >= 9) perDyn = 475;
-    else if (dynCount >= 6) perDyn = 545;
-    else perDyn = 630;
+    if (dynCount >= 14) perDyn = 395;
+    else if (dynCount >= 12) perDyn = 445;
+    else if (dynCount >= 9) perDyn = 500;
+    else if (dynCount >= 6) perDyn = 570;
+    else perDyn = 650;
   } else {
-    if (dynCount >= 14) perDyn = 450;
-    else if (dynCount >= 12) perDyn = 540;
-    else if (dynCount >= 9) perDyn = 625;
-    else if (dynCount >= 6) perDyn = 720;
-    else perDyn = 850;
+    if (dynCount >= 14) perDyn = 485;
+    else if (dynCount >= 12) perDyn = 570;
+    else if (dynCount >= 9) perDyn = 650;
+    else if (dynCount >= 6) perDyn = 740;
+    else perDyn = 860;
   }
 
   const dynSum = dynCount * perDyn;
   const textBudget = Math.max(2800, geom.usableWidthTwips - ttWidth - dynSum);
-  // Thu gọn cột Chủ đề / Chương (~14% phần chữ) để nhường chỗ cho Đơn vị kiến thức & Yêu cầu cần đạt
+  // Thu gọn cột Chủ đề / Chương và cột tên bài để nhường không gian cho Yêu cầu cần đạt & các cột NB/TH/VD/VDC
   const chapterWidth = isPortrait
-    ? Math.max(680, Math.min(1050, Math.round(textBudget * 0.15)))
-    : Math.max(980, Math.min(1450, Math.round(textBudget * 0.14)));
-  const unitWidth = Math.round((textBudget - chapterWidth) * 0.31);
+    ? Math.max(620, Math.min(980, Math.round(textBudget * 0.15)))
+    : Math.max(920, Math.min(1360, Math.round(textBudget * 0.14)));
+  const unitWidth = Math.round((textBudget - chapterWidth) * 0.24);
   const yccdWidth = textBudget - chapterWidth - unitWidth;
 
   const rawWidths = [
@@ -477,13 +477,6 @@ function extractCodesForSpecCell(
 }
 
 function buildLevelHeaderParagraphs(label: string, size: number): Paragraph[] {
-  if (label === 'Vận dụng cao') {
-    return [
-      cellParagraph([run('Vận', { bold: true, size })], { after: 0 }),
-      cellParagraph([run('dụng', { bold: true, size })], { before: 0, after: 0 }),
-      cellParagraph([run('cao', { bold: true, size })], { before: 0 }),
-    ];
-  }
   return [cellParagraph([run(label, { bold: true, size })])];
 }
 
@@ -1068,7 +1061,7 @@ function buildSpecificationTable2(
         yccdParagraphs.push(
           cellParagraph(
             [
-              run('Biết — ', { bold: true, size: typo.bodyText }),
+              run('NB — ', { bold: true, size: typo.bodyText }),
               run(u.spec.bietYccd, { size: typo.bodyText }),
               ...(u.spec.bietQuestionCodes
                 ? [run(` [${u.spec.bietQuestionCodes}]`, { italics: true, size: typo.codeSub, color: '1D4ED8' })]
@@ -1082,7 +1075,7 @@ function buildSpecificationTable2(
         yccdParagraphs.push(
           cellParagraph(
             [
-              run('Hiểu — ', { bold: true, size: typo.bodyText }),
+              run('TH — ', { bold: true, size: typo.bodyText }),
               run(u.spec.hieuYccd, { size: typo.bodyText }),
               ...(u.spec.hieuQuestionCodes
                 ? [run(` [${u.spec.hieuQuestionCodes}]`, { italics: true, size: typo.codeSub, color: '047857' })]
@@ -1096,7 +1089,7 @@ function buildSpecificationTable2(
         yccdParagraphs.push(
           cellParagraph(
             [
-              run('Vận dụng — ', { bold: true, size: typo.bodyText }),
+              run('VD — ', { bold: true, size: typo.bodyText }),
               run(u.spec.vandungYccd, { size: typo.bodyText }),
               ...(u.spec.vandungQuestionCodes
                 ? [run(` [${u.spec.vandungQuestionCodes}]`, { italics: true, size: typo.codeSub, color: 'B45309' })]
@@ -1110,7 +1103,7 @@ function buildSpecificationTable2(
         yccdParagraphs.push(
           cellParagraph(
             [
-              run('Vận dụng cao — ', { bold: true, size: typo.bodyText }),
+              run('VDC — ', { bold: true, size: typo.bodyText }),
               run(
                 u.spec.vandungCaoYccd || 'Câu hỏi phân hóa vận dụng tổng hợp kiến thức ở mức độ cao.',
                 { size: typo.bodyText }
@@ -1225,8 +1218,8 @@ function buildSpecificationTable2(
   );
 
   const summaryRatioText = includeVdc
-    ? `Tỉ lệ % chung (Biết ${formatVnNumber(totals.percentByLevel.biet)}% - Hiểu ${formatVnNumber(totals.percentByLevel.hieu)}% - Vận dụng ${formatVnNumber(totals.percentByLevel.vandung)}% - Vận dụng cao ${formatVnNumber(totals.percentByLevel.vandungCao)}%)`
-    : `Tỉ lệ % chung (Biết ${formatVnNumber(totals.percentByLevel.biet)}% - Hiểu ${formatVnNumber(totals.percentByLevel.hieu)}% - Vận dụng ${formatVnNumber(totals.percentByLevel.vandung)}%)`;
+    ? `Tỉ lệ % chung (NB ${formatVnNumber(totals.percentByLevel.biet)}% - TH ${formatVnNumber(totals.percentByLevel.hieu)}% - VD ${formatVnNumber(totals.percentByLevel.vandung)}% - VDC ${formatVnNumber(totals.percentByLevel.vandungCao)}%)`
+    : `Tỉ lệ % chung (NB ${formatVnNumber(totals.percentByLevel.biet)}% - TH ${formatVnNumber(totals.percentByLevel.hieu)}% - VD ${formatVnNumber(totals.percentByLevel.vandung)}%)`;
 
   rows.push(
     new TableRow({
@@ -1338,8 +1331,12 @@ export async function generateMatrix7991DocxBuffer(
     .join('; ');
 
   const subtitleRatio = hasFourLevels
-    ? `4 mức: Biết ${formatVnNumber(totals.percentByLevel.biet)}% – Hiểu ${formatVnNumber(totals.percentByLevel.hieu)}% – Vận dụng ${formatVnNumber(totals.percentByLevel.vandung)}% – Vận dụng cao ${formatVnNumber(totals.percentByLevel.vandungCao)}%`
-    : `Chuẩn Công văn số 7991/BGDĐT-GDTrH ngày 17/12/2024 · Tỉ lệ Biết ${formatVnNumber(totals.percentByLevel.biet)}% – Hiểu ${formatVnNumber(totals.percentByLevel.hieu)}% – Vận dụng ${formatVnNumber(totals.percentByLevel.vandung)}%`;
+    ? `4 mức: NB ${formatVnNumber(totals.percentByLevel.biet)}% – TH ${formatVnNumber(totals.percentByLevel.hieu)}% – VD ${formatVnNumber(totals.percentByLevel.vandung)}% – VDC ${formatVnNumber(totals.percentByLevel.vandungCao)}%`
+    : `Chuẩn Công văn số 7991/BGDĐT-GDTrH ngày 17/12/2024 · Tỉ lệ NB ${formatVnNumber(totals.percentByLevel.biet)}% – TH ${formatVnNumber(totals.percentByLevel.hieu)}% – VD ${formatVnNumber(totals.percentByLevel.vandung)}%`;
+
+  const levelLegendText = hasFourLevels
+    ? 'Viết tắt mức độ: NB = Nhận biết; TH = Thông hiểu; VD = Vận dụng; VDC = Vận dụng cao.'
+    : 'Viết tắt mức độ: NB = Nhận biết; TH = Thông hiểu; VD = Vận dụng.';
 
   const doc = new Document({
     creator: 'Hệ thống Quản lý Thi Trực Tuyến - CV 7991/BGDĐT-GDTrH',
@@ -1410,8 +1407,7 @@ export async function generateMatrix7991DocxBuffer(
             spacing: { before: 80, after: 30 },
             children: [
               run(
-                docModel.notes ||
-                  'Ghi chú: Câu hỏi Đúng – Sai gồm 4 ý nhỏ (a, b, c, d), mỗi ý là 1 lệnh hỏi. Điểm quy đổi ma trận: 0,25 điểm/lệnh.',
+                `${docModel.notes || 'Ghi chú: Câu hỏi Đúng – Sai gồm 4 ý nhỏ (a, b, c, d), mỗi ý là 1 lệnh hỏi. Điểm quy đổi ma trận: 0,25 điểm/lệnh.'} ${levelLegendText}`,
                 { italics: true, size: geom.typo.docNote }
               ),
             ],

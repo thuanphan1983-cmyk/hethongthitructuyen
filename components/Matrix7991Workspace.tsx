@@ -742,17 +742,19 @@ export function Matrix7991Workspace() {
     const cols: Array<{
       key: MatrixCognitiveLevelKey;
       label: string;
+      fullLabel: string;
       shortLabel: string;
       thClass: string;
     }> = [
-      { key: 'biet', label: 'Biết', shortLabel: 'Biết', thClass: 'bg-blue-50/70' },
-      { key: 'hieu', label: 'Hiểu', shortLabel: 'Hiểu', thClass: 'bg-emerald-50/70' },
-      { key: 'vandung', label: 'Vận dụng', shortLabel: 'VD', thClass: 'bg-amber-50/70' },
+      { key: 'biet', label: 'NB', fullLabel: 'Nhận biết', shortLabel: 'NB', thClass: 'bg-blue-50/70' },
+      { key: 'hieu', label: 'TH', fullLabel: 'Thông hiểu', shortLabel: 'TH', thClass: 'bg-emerald-50/70' },
+      { key: 'vandung', label: 'VD', fullLabel: 'Vận dụng', shortLabel: 'VD', thClass: 'bg-amber-50/70' },
     ];
     if (includeVdc) {
       cols.push({
         key: 'vandungCao',
-        label: 'VD cao',
+        label: 'VDC',
+        fullLabel: 'Vận dụng cao',
         shortLabel: 'VDC',
         thClass: 'bg-rose-50/70 text-rose-900',
       });
@@ -1409,8 +1411,8 @@ export function Matrix7991Workspace() {
             Tổng lệnh hỏi: <strong>{totals.grandTotalCommands}</strong> · Số câu: <strong>{formatVnNumber(totals.questionsByFormat.grandTotalQuestions)}</strong>
           </span>
           <span className="rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-800">
-            Biết: {formatVnNumber(totals.percentByLevel.biet)}% · Hiểu: {formatVnNumber(totals.percentByLevel.hieu)}% · Vận dụng: {formatVnNumber(totals.percentByLevel.vandung)}%
-            {includeVdc ? ` · VD cao: ${formatVnNumber(totals.percentByLevel.vandungCao)}%` : ''}
+            NB: {formatVnNumber(totals.percentByLevel.biet)}% · TH: {formatVnNumber(totals.percentByLevel.hieu)}% · VD: {formatVnNumber(totals.percentByLevel.vandung)}%
+            {includeVdc ? ` · VDC: ${formatVnNumber(totals.percentByLevel.vandungCao)}%` : ''}
           </span>
         </div>
       </section>
@@ -1424,7 +1426,7 @@ export function Matrix7991Workspace() {
               <span>Bảng 1 — KHUNG MA TRẬN ĐỀ KIỂM TRA ĐỊNH KÌ</span>
             </h2>
             <p className="text-xs text-slate-500">
-              Chỉnh sửa trực tiếp tên chương, đơn vị kiến thức hoặc số lượng câu/lệnh hỏi — điểm số &amp; tỉ lệ % tự động tính lại ngay lập tức.
+              Chỉnh sửa trực tiếp tên chương, đơn vị kiến thức hoặc số lượng câu/lệnh hỏi — viết tắt mức độ: <strong>NB</strong> (Nhận biết), <strong>TH</strong> (Thông hiểu), <strong>VD</strong> (Vận dụng){includeVdc ? <>, <strong>VDC</strong> (Vận dụng cao)</> : null}.
             </p>
           </div>
           <button
@@ -1438,16 +1440,16 @@ export function Matrix7991Workspace() {
         </div>
 
         <div className="overflow-x-auto rounded-xl border border-slate-300">
-          <table className="w-full min-w-[960px] border-collapse text-xs">
+          <table className="w-full min-w-[920px] border-collapse text-xs">
             <thead>
               <tr className="bg-slate-100 text-slate-900 font-bold">
-                <th rowSpan={3} className="border border-slate-300 px-2 py-2 w-10 text-center">
+                <th rowSpan={3} className="border border-slate-300 px-1.5 py-2 w-9 text-center">
                   TT
                 </th>
-                <th rowSpan={3} className="border border-slate-300 px-2.5 py-2 min-w-[170px] text-left">
+                <th rowSpan={3} className="border border-slate-300 px-2 py-2 w-[132px] min-w-[120px] max-w-[148px] text-left">
                   Chủ đề / Chương
                 </th>
-                <th rowSpan={3} className="border border-slate-300 px-2.5 py-2 min-w-[200px] text-left">
+                <th rowSpan={3} className="border border-slate-300 px-2 py-2 w-[152px] min-w-[138px] max-w-[170px] text-left">
                   Nội dung / Đơn vị kiến thức
                 </th>
                 <th
@@ -1489,18 +1491,20 @@ export function Matrix7991Workspace() {
                   levelColumns.map((lv) => (
                     <th
                       key={`${fmt.key}-${lv.key}`}
-                      className={`border border-slate-300 px-1.5 py-1 text-center w-14 ${lv.thClass}`}
+                      title={lv.fullLabel}
+                      className={`border border-slate-300 px-1 py-1 text-center w-11 ${lv.thClass}`}
                     >
-                      {lv.label}
+                      {lv.shortLabel}
                     </th>
                   ))
                 )}
                 {levelColumns.map((lv) => (
                   <th
                     key={`sum-head-${lv.key}`}
-                    className={`border border-slate-300 px-1.5 py-1 text-center w-12 ${lv.thClass}`}
+                    title={lv.fullLabel}
+                    className={`border border-slate-300 px-1 py-1 text-center w-10 ${lv.thClass}`}
                   >
-                    {lv.label}
+                    {lv.shortLabel}
                   </th>
                 ))}
               </tr>
@@ -1789,7 +1793,7 @@ export function Matrix7991Workspace() {
               <span>Bảng 2 — BẢN ĐẶC TẢ ĐỀ KIỂM TRA ĐỊNH KÌ</span>
             </h2>
             <p className="text-xs text-slate-500">
-              Chỉnh sửa trực tiếp Yêu cầu cần đạt (Biết / Hiểu / Vận dụng) và mã năng lực đặc thù môn {matrixDoc.subject}.
+              Chỉnh sửa trực tiếp Yêu cầu cần đạt (NB / TH / VD{includeVdc ? ' / VDC' : ''}) và mã năng lực đặc thù môn {matrixDoc.subject}.
             </p>
           </div>
 
@@ -1807,20 +1811,20 @@ export function Matrix7991Workspace() {
         </div>
 
         <div className="overflow-x-auto rounded-xl border border-slate-300">
-          <table className="w-full min-w-[980px] border-collapse text-xs">
+          <table className="w-full min-w-[940px] border-collapse text-xs">
             <thead>
               <tr className="bg-slate-100 text-slate-900 font-bold">
-                <th rowSpan={3} className="border border-slate-300 px-2 py-2 w-10 text-center">
+                <th rowSpan={3} className="border border-slate-300 px-1.5 py-2 w-9 text-center">
                   TT
                 </th>
-                <th rowSpan={3} className="border border-slate-300 px-2.5 py-2 min-w-[150px] text-left">
+                <th rowSpan={3} className="border border-slate-300 px-2 py-2 w-[124px] min-w-[115px] max-w-[140px] text-left">
                   Chủ đề / Chương
                 </th>
-                <th rowSpan={3} className="border border-slate-300 px-2.5 py-2 min-w-[165px] text-left">
+                <th rowSpan={3} className="border border-slate-300 px-2 py-2 w-[140px] min-w-[130px] max-w-[160px] text-left">
                   Nội dung / Đơn vị kiến thức
                 </th>
-                <th rowSpan={3} className="border border-slate-300 px-3 py-2 min-w-[340px] text-left">
-                  Yêu cầu cần đạt ({includeVdc ? 'Biết · Hiểu · Vận dụng · Vận dụng cao' : 'Biết · Hiểu · Vận dụng'} &amp; Mã câu)
+                <th rowSpan={3} className="border border-slate-300 px-3 py-2 min-w-[350px] text-left">
+                  Yêu cầu cần đạt ({includeVdc ? 'NB · TH · VD · VDC' : 'NB · TH · VD'} &amp; Mã câu)
                 </th>
                 <th
                   colSpan={activeFormats.length * lvlCnt}
@@ -1845,9 +1849,10 @@ export function Matrix7991Workspace() {
                   levelColumns.map((lv) => (
                     <th
                       key={`spec-sub-${fmt.key}-${lv.key}`}
-                      className={`border border-slate-300 px-1.5 py-1 text-center w-16 ${lv.thClass}`}
+                      title={lv.fullLabel}
+                      className={`border border-slate-300 px-1 py-1 text-center w-12 ${lv.thClass}`}
                     >
-                      {lv.label}
+                      {lv.shortLabel}
                     </th>
                   ))
                 )}
@@ -1900,7 +1905,7 @@ export function Matrix7991Workspace() {
                       <td className="border border-slate-300 p-2.5 align-top space-y-2">
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-0.5">
-                            <span className="text-[11px] font-bold text-blue-700">Biết:</span>
+                            <span className="text-[11px] font-bold text-blue-700" title="Nhận biết">NB:</span>
                             <input
                               type="text"
                               value={u.spec.bietQuestionCodes}
@@ -1923,14 +1928,14 @@ export function Matrix7991Workspace() {
                                 spec: { ...prev.spec, bietYccd: e.target.value },
                               }))
                             }
-                            placeholder="Yêu cầu cần đạt mức Biết..."
+                            placeholder="Yêu cầu cần đạt mức NB (Nhận biết)..."
                             className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                           />
                         </div>
 
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-0.5">
-                            <span className="text-[11px] font-bold text-emerald-700">Hiểu:</span>
+                            <span className="text-[11px] font-bold text-emerald-700" title="Thông hiểu">TH:</span>
                             <input
                               type="text"
                               value={u.spec.hieuQuestionCodes}
@@ -1953,14 +1958,14 @@ export function Matrix7991Workspace() {
                                 spec: { ...prev.spec, hieuYccd: e.target.value },
                               }))
                             }
-                            placeholder="Yêu cầu cần đạt mức Hiểu..."
+                            placeholder="Yêu cầu cần đạt mức TH (Thông hiểu)..."
                             className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                           />
                         </div>
 
                         <div>
                           <div className="flex items-center justify-between gap-2 mb-0.5">
-                            <span className="text-[11px] font-bold text-amber-700">Vận dụng:</span>
+                            <span className="text-[11px] font-bold text-amber-700" title="Vận dụng">VD:</span>
                             <input
                               type="text"
                               value={u.spec.vandungQuestionCodes}
@@ -1983,7 +1988,7 @@ export function Matrix7991Workspace() {
                                 spec: { ...prev.spec, vandungYccd: e.target.value },
                               }))
                             }
-                            placeholder="Yêu cầu cần đạt mức Vận dụng..."
+                            placeholder="Yêu cầu cần đạt mức VD (Vận dụng)..."
                             className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                           />
                         </div>
@@ -1991,7 +1996,7 @@ export function Matrix7991Workspace() {
                         {includeVdc && (
                           <div>
                             <div className="flex items-center justify-between gap-2 mb-0.5">
-                              <span className="text-[11px] font-bold text-rose-700">Vận dụng cao:</span>
+                              <span className="text-[11px] font-bold text-rose-700" title="Vận dụng cao">VDC:</span>
                               <input
                                 type="text"
                                 value={u.spec.vandungCaoQuestionCodes}
@@ -2014,7 +2019,7 @@ export function Matrix7991Workspace() {
                                   spec: { ...prev.spec, vandungCaoYccd: e.target.value },
                                 }))
                               }
-                              placeholder="Yêu cầu cần đạt mức Vận dụng cao..."
+                              placeholder="Yêu cầu cần đạt mức VDC (Vận dụng cao)..."
                               className="w-full rounded border border-slate-200 px-2 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                             />
                           </div>
@@ -2073,8 +2078,8 @@ export function Matrix7991Workspace() {
               </tr>
               <tr className="bg-emerald-50/70 font-bold text-emerald-950">
                 <td colSpan={4} className="border border-slate-300 px-3 py-2 text-right">
-                  Tỉ lệ % chung đạt được: Biết {formatVnNumber(totals.percentByLevel.biet)}% – Hiểu {formatVnNumber(totals.percentByLevel.hieu)}% – Vận dụng {formatVnNumber(totals.percentByLevel.vandung)}%
-                  {includeVdc ? ` – Vận dụng cao ${formatVnNumber(totals.percentByLevel.vandungCao)}%` : ''}
+                  Tỉ lệ % chung đạt được: NB {formatVnNumber(totals.percentByLevel.biet)}% – TH {formatVnNumber(totals.percentByLevel.hieu)}% – VD {formatVnNumber(totals.percentByLevel.vandung)}%
+                  {includeVdc ? ` – VDC ${formatVnNumber(totals.percentByLevel.vandungCao)}%` : ''}
                 </td>
                 {activeFormats.map((fmt) => (
                   <td key={`spec-pct-${fmt.key}`} colSpan={lvlCnt} className="border border-slate-300 px-2 py-2 text-center">
