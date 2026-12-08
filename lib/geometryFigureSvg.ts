@@ -3,6 +3,7 @@ import type {
   GeometryFigureCircle,
   GeometryFigureData,
   GeometryFigurePoint,
+  GeometryFigurePolygonFill,
   GeometryFigureRightAngle,
   GeometryFigureSegment,
   GeometryFigureTextLabel,
@@ -10,11 +11,12 @@ import type {
 } from './types';
 
 /**
- * Dựng lại hình vẽ tay (hình học phẳng / không gian) thành hình chuẩn SGK:
+ * Dựng lại hình vẽ tay / hình học (hình học phẳng / không gian) thành hình chuẩn SGK KNTT:
+ * - Màu sắc hài hòa (tô nhạt mặt đáy/hình tròn, đường cao & góc vuông màu nổi bật, cung góc & vectơ sắc nét);
  * - Nét liền đều tay cho cạnh nhìn thấy, nét đứt cho cạnh khuất;
- * - Nhãn đỉnh/điểm in nghiêng (Times New Roman Italic) đặt phía ngoài hình, cách điểm ~7px,
- *   tự chọn hướng để không đè lên nét vẽ hay nhãn khác;
- * - Ký hiệu góc vuông, cung góc, dấu đoạn bằng nhau, vectơ có mũi tên.
+ * - Nhãn đỉnh/điểm in nghiêng đậm (Times New Roman Italic) đặt phía ngoài hình, tự tìm góc + bán kính
+ *   không đè nét vẽ/nhãn khác và có viền trắng halo bảo vệ để tên điểm luôn rõ ràng tuyệt đối;
+ * - Ký hiệu góc vuông, cung góc, dấu đoạn bằng nhau, chấm tròn tại đỉnh.
  */
 
 const MAX_POINTS = 40;
@@ -22,17 +24,26 @@ const MAX_SEGMENTS = 80;
 const MAX_CIRCLES = 12;
 const MAX_MARKS = 12;
 const MAX_TEXT_LABELS = 8;
+const MAX_FILLS = 8;
 
 const CANVAS_CONTENT_W = 300;
 const CANVAS_CONTENT_H = 240;
-const CANVAS_PAD = 28;
-const MIN_SVG_W = 120;
-const MIN_SVG_H = 96;
+const CANVAS_PAD = 38;
+const MIN_SVG_W = 140;
+const MIN_SVG_H = 110;
 
-const LABEL_FONT_SIZE = 15;
-const LABEL_GAP_PX = 7;
+const LABEL_FONT_SIZE = 15.5;
+const LABEL_GAPS_PX = [8, 12, 16, 20];
 const INK = '#0f172a';
-const DASH_INK = '#334155';
+const SOLID_INK = '#1e293b';
+const DASH_INK = '#475569';
+const ACCENT_RIGHT_ANGLE = '#dc2626';
+const ACCENT_RIGHT_ANGLE_FILL = '#fee2e2';
+const ACCENT_ANGLE = '#0284c7';
+const ACCENT_VECTOR = '#2563eb';
+const ACCENT_TICK = '#d97706';
+const DEFAULT_BASE_FILL = '#dbeafe';
+const DEFAULT_CIRCLE_FILL = '#e0f2fe';
 
 const DIR_VECTORS: Record<GeometryLabelDir, [number, number]> = {
   n: [0, -1],
@@ -46,6 +57,45 @@ const DIR_VECTORS: Record<GeometryLabelDir, [number, number]> = {
 };
 
 const ALL_DIRS = Object.keys(DIR_VECTORS) as GeometryLabelDir[];
+
+const SEARCH_ANGLES: Array<{ dx: number; dy: number; dir: GeometryLabelDir }> = [
+  ...ALL_DIRS.map((dir) => ({
+    dx: DIR_VECTORS[dir][0],
+    dy: DIR_VECTORS[dir][1],
+    dir,
+  })),
+  // Thêm 8 hướng trung gian 22.5° để luồn khéo léo qua khe hẹp giữa các tia trong hình không gian dày nét
+  ...[
+    Math.PI * 0.125,
+    Math.PI * 0.375,
+    Math.PI * 0.625,
+    Math.PI * 0.875,
+    -Math.PI * 0.125,
+    -Math.PI * 0.375,
+    -Math.PI * 0.625,
+    -Math.PI * 0.875,
+  ].map((rad) => {
+    const dx = Math.cos(rad);
+    const dy = Math.sin(rad);
+    const dir: GeometryLabelDir =
+      Math.abs(dx) < 0.38
+        ? dy < 0
+          ? 'n'
+          : 's'
+        : Math.abs(dy) < 0.38
+        ? dx > 0
+          ? 'e'
+          : 'w'
+        : dx > 0
+        ? dy < 0
+          ? 'ne'
+          : 'se'
+        : dy < 0
+        ? 'nw'
+        : 'sw';
+    return { dx, dy, dir };
+  }),
+];
 
 function escapeXml(text: string): string {
   return text
@@ -81,6 +131,15 @@ function cleanPointName(raw: unknown): string {
 
 function isDir(raw: unknown): raw is GeometryLabelDir {
   return typeof raw === 'string' && (ALL_DIRS as string[]).includes(raw);
+}
+
+function sanitizeFillColor(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_BASE_FILL;
+  const trimmed = raw.trim();
+  if (/^#[0-9a-f]{3,8}$/i.test(trimmed) || /^[a-z]{3,20}$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_BASE_FILL;
 }
 
 function cleanAnnotationLabel(raw: string): string {
@@ -255,6 +314,28 @@ export function normalizeGeometryFigureData(raw: unknown): GeometryFigureData | 
     }
   }
 
+  const fills: GeometryFigurePolygonFill[] = [];
+  if (Array.isArray(obj.fills)) {
+    for (const item of obj.fills) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const ptsRaw = Array.isArray(rec.points) ? rec.points : [];
+      const polyPts = ptsRaw
+        .map((p) => cleanPointName(p))
+        .filter((name) => Boolean(name) && nameSet.has(name));
+      if (polyPts.length < 3) continue;
+      const opacityRaw = toFinite(rec.opacity);
+      const opacity =
+        opacityRaw !== null ? Math.max(0.08, Math.min(0.7, opacityRaw)) : 0.3;
+      fills.push({
+        points: polyPts,
+        fill: sanitizeFillColor(rec.fill),
+        opacity,
+      });
+      if (fills.length >= MAX_FILLS) break;
+    }
+  }
+
   const yDown = toBool(obj.y_down);
 
   return {
@@ -265,6 +346,7 @@ export function normalizeGeometryFigureData(raw: unknown): GeometryFigureData | 
     ...(right_angles.length > 0 ? { right_angles } : {}),
     ...(angle_arcs.length > 0 ? { angle_arcs } : {}),
     ...(text_labels.length > 0 ? { text_labels } : {}),
+    ...(fills.length > 0 ? { fills } : {}),
   };
 }
 
@@ -349,7 +431,7 @@ function distSegRect(s: PxSegment, r: Rect): number {
   return best;
 }
 
-function rectsOverlap(a: Rect, b: Rect, margin = 1): boolean {
+function rectsOverlap(a: Rect, b: Rect, margin = 2): boolean {
   return !(
     a.x2 + margin < b.x1 ||
     b.x2 + margin < a.x1 ||
@@ -360,8 +442,8 @@ function rectsOverlap(a: Rect, b: Rect, margin = 1): boolean {
 
 function estimateLabelBox(name: string): { w: number; h: number } {
   const visible = name.replace(/_/g, '');
-  const w = Math.max(10, visible.length * 8.4 + 2);
-  return { w, h: 15 };
+  const w = Math.max(12, visible.length * 9 + 3);
+  return { w, h: 16 };
 }
 
 function ellipsePolyline(
@@ -371,7 +453,6 @@ function ellipsePolyline(
   ry: number,
   arc: NonNullable<GeometryFigureCircle['arc']>
 ): PxSegment[] {
-  // Góc trên màn hình: 0 = hướng phải, tăng theo chiều kim đồng hồ (y xuống).
   const ranges: Record<string, [number, number]> = {
     full: [0, Math.PI * 2],
     upper: [Math.PI, Math.PI * 2],
@@ -394,25 +475,91 @@ function ellipsePolyline(
 
 function renderPointLabelMarkup(name: string, cx: number, cy: number): string {
   const baseY = cy + LABEL_FONT_SIZE * 0.34;
-  const sub = name.match(/^([A-Za-zÀ-ỹ'][A-Za-zÀ-ỹ']*)_?(\d{1,2})$/);
+  const sub = name.match(/^([A-Za-zÀ-ỹ]+['’′]*)_?(\d{1,2})$/);
   const toMarkup = (s: string) => escapeXml(s.replace(/'/g, '′'));
+  const haloAttrs = 'paint-order="stroke fill" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"';
   if (sub) {
-    return `<text x="${num(cx)}" y="${num(baseY)}">${toMarkup(sub[1])}<tspan font-size="11" dy="3">${escapeXml(
+    return `<text x="${num(cx)}" y="${num(baseY)}" ${haloAttrs}>${toMarkup(sub[1])}<tspan font-size="11" dy="3">${escapeXml(
       sub[2]
     )}</tspan></text>`;
   }
-  return `<text x="${num(cx)}" y="${num(baseY)}">${toMarkup(name)}</text>`;
+  return `<text x="${num(cx)}" y="${num(baseY)}" ${haloAttrs}>${toMarkup(name)}</text>`;
+}
+
+/**
+ * Tìm đa giác mặt đáy của hình chóp / lăng trụ để tô màu xanh dịu chuẩn SGK KNTT.
+ */
+function inferBasePolygonPoints(
+  data: GeometryFigureData,
+  pxMap: Map<string, Pt>
+): Pt[] | null {
+  if ((data.fills && data.fills.length > 0) || data.points.length < 4) return null;
+  const hasDashed = data.segments.some((s) => s.dashed);
+  if (!hasDashed) return null;
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  pxMap.forEach((p) => {
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  });
+  const spanY = maxY - minY;
+  if (spanY < 20) return null;
+
+  const segPairSet = new Set(data.segments.map((s) => [s.from, s.to].sort().join('|')));
+  const cross = (o: Pt, a: Pt, b: Pt) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
+  for (const frac of [0.58, 0.48, 0.38]) {
+    const thresholdY = minY + spanY * frac;
+    const bottomNames = data.points
+      .map((pt) => ({ name: pt.name, p: pxMap.get(pt.name)! }))
+      .filter((item) => item.p.y >= thresholdY);
+
+    if (bottomNames.length < 3) continue;
+
+    const sorted = [...bottomNames].sort((a, b) =>
+      a.p.x !== b.p.x ? a.p.x - b.p.x : a.p.y - b.p.y
+    );
+    const lower: typeof sorted = [];
+    for (const item of sorted) {
+      while (lower.length >= 2 && cross(lower[lower.length - 2].p, lower[lower.length - 1].p, item.p) <= 0) {
+        lower.pop();
+      }
+      lower.push(item);
+    }
+    const upper: typeof sorted = [];
+    for (let i = sorted.length - 1; i >= 0; i -= 1) {
+      const item = sorted[i];
+      while (upper.length >= 2 && cross(upper[upper.length - 2].p, upper[upper.length - 1].p, item.p) <= 0) {
+        upper.pop();
+      }
+      upper.push(item);
+    }
+    const hull = [...lower.slice(0, -1), ...upper.slice(0, -1)];
+    if (hull.length < 3 || hull.length > 6) continue;
+
+    let matchedEdges = 0;
+    for (let i = 0; i < hull.length; i += 1) {
+      const a = hull[i].name;
+      const b = hull[(i + 1) % hull.length].name;
+      if (segPairSet.has([a, b].sort().join('|'))) {
+        matchedEdges += 1;
+      }
+    }
+    if (matchedEdges === hull.length) {
+      return hull.map((item) => item.p);
+    }
+  }
+  return null;
 }
 
 /**
  * Bố cục hình vẽ (tọa độ px) — tách riêng để kiểm thử khoảng cách nhãn / nét vẽ.
  */
 export function layoutGeometryFigure(data: GeometryFigureData): GeometryFigureLayout | null {
-  const yFlip = data.y_down ? 1 : -1;
   const rawPts = new Map<string, Pt>();
   for (const p of data.points) rawPts.set(p.name, { x: p.x, y: p.y * (data.y_down ? -1 : 1) });
 
-  // Gom khung bao (đơn vị dữ liệu, y hướng lên)
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -432,8 +579,6 @@ export function layoutGeometryFigure(data: GeometryFigureData): GeometryFigureLa
     grow(ctr.x + c.rx, ctr.y + ry);
   }
   for (const t of data.text_labels || []) grow(t.x, t.y * (data.y_down ? -1 : 1));
-
-  void yFlip;
 
   const spanX = maxX - minX;
   const spanY = maxY - minY;
@@ -483,7 +628,6 @@ export function layoutGeometryFigure(data: GeometryFigureData): GeometryFigureLa
     );
   }
 
-  // Trọng tâm của các điểm (hướng "ra ngoài hình")
   let cxSum = 0;
   let cySum = 0;
   px.forEach((p) => {
@@ -495,15 +639,40 @@ export function layoutGeometryFigure(data: GeometryFigureData): GeometryFigureLa
   const placed: Rect[] = [];
   const labels: GeometryLabelLayout[] = [];
 
-  // Điểm đặt nhãn cho các điểm bị che bởi các nhãn tự do / cung góc cũng được tránh
   for (const t of data.text_labels || []) {
     const p = toPx({ x: t.x, y: t.y * (data.y_down ? -1 : 1) });
     const { w, h } = estimateLabelBox(t.text);
     placed.push({ x1: p.x - w / 2, y1: p.y - h / 2, x2: p.x + w / 2, y2: p.y + h / 2 });
   }
 
+  // Giữ chỗ cho nhãn góc (alpha, 60°...) trước khi đặt tên điểm
+  for (const aa of data.angle_arcs || []) {
+    if (!aa.label) continue;
+    const v = px.get(aa.vertex);
+    const a = px.get(aa.from);
+    const b = px.get(aa.to);
+    if (!v || !a || !b) continue;
+    const u = unit(v, a);
+    const wVec = unit(v, b);
+    let bx = u.x + wVec.x;
+    let by = u.y + wVec.y;
+    const bl = Math.hypot(bx, by);
+    if (bl < 1e-6) {
+      bx = -u.y;
+      by = u.x;
+    } else {
+      bx /= bl;
+      by /= bl;
+    }
+    const arcs = aa.arcs || 1;
+    const lr = 17 + (arcs - 1) * 4 + 12;
+    const ax = v.x + bx * lr;
+    const ay = v.y + by * lr;
+    const box = estimateLabelBox(aa.label);
+    placed.push({ x1: ax - box.w / 2, y1: ay - box.h / 2, x2: ax + box.w / 2, y2: ay + box.h / 2 });
+  }
+
   const orderedPoints = [...data.points].sort((a, b) => {
-    // Đặt nhãn cho điểm ngoài rìa trước (ít ràng buộc hơn)
     const pa = px.get(a.name)!;
     const pb = px.get(b.name)!;
     return (
@@ -531,39 +700,41 @@ export function layoutGeometryFigure(data: GeometryFigureData): GeometryFigureLa
     let bestScore = -Infinity;
     let best: GeometryLabelLayout | null = null;
 
-    for (const dir of ALL_DIRS) {
-      const [dx, dy] = DIR_VECTORS[dir];
-      const half = Math.abs(dx) * (w / 2) + Math.abs(dy) * (h / 2);
-      const cx = p.x + dx * (LABEL_GAP_PX + half);
-      const cy = p.y + dy * (LABEL_GAP_PX + half);
-      const rect: Rect = { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 };
+    for (const gap of LABEL_GAPS_PX) {
+      for (const cand of SEARCH_ANGLES) {
+        const { dx, dy, dir } = cand;
+        const half = Math.abs(dx) * (w / 2) + Math.abs(dy) * (h / 2);
+        const cx = p.x + dx * (gap + half);
+        const cy = p.y + dy * (gap + half);
+        const rect: Rect = { x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2 };
 
-      let clearance = Infinity;
-      for (const ob of obstacles) {
-        const d = distSegRect(ob, rect);
-        if (d < clearance) clearance = d;
-        if (clearance === 0) break;
-      }
-      const cappedClear = Math.min(clearance, 14);
-
-      let penalty = 0;
-      if (rect.x1 < 2 || rect.y1 < 2 || rect.x2 > width - 2 || rect.y2 > height - 2) penalty += 60;
-      if (placed.some((r) => rectsOverlap(r, rect))) penalty += 80;
-      // Không đè lên các điểm khác
-      px.forEach((other, name) => {
-        if (name === pt.name) return;
-        if (pointInRect(other, { x1: rect.x1 - 2, y1: rect.y1 - 2, x2: rect.x2 + 2, y2: rect.y2 + 2 })) {
-          penalty += 40;
+        let clearance = Infinity;
+        for (const ob of obstacles) {
+          const d = distSegRect(ob, rect);
+          if (d < clearance) clearance = d;
+          if (clearance === 0) break;
         }
-      });
+        const cappedClear = Math.min(clearance, 14);
 
-      const outwardBonus = (dx * outwardX + dy * outwardY) * 3;
-      const explicitBonus = pt.label_dir === dir ? 2.5 : 0;
-      const score = cappedClear * 1.4 + outwardBonus + explicitBonus - penalty;
+        let penalty = 0;
+        if (rect.x1 < 5 || rect.y1 < 5 || rect.x2 > width - 5 || rect.y2 > height - 5) penalty += 70;
+        if (placed.some((r) => rectsOverlap(r, rect, 3))) penalty += 90;
+        px.forEach((other, name) => {
+          if (name === pt.name) return;
+          if (pointInRect(other, { x1: rect.x1 - 3, y1: rect.y1 - 3, x2: rect.x2 + 3, y2: rect.y2 + 3 })) {
+            penalty += 45;
+          }
+        });
 
-      if (score > bestScore) {
-        bestScore = score;
-        best = { name: pt.name, cx, cy, w, h, dir, clearance };
+        const outwardBonus = (dx * outwardX + dy * outwardY) * 3.2;
+        const explicitBonus = pt.label_dir === dir && clearance >= 1.8 ? 2.4 : 0;
+        const distancePenalty = (gap - LABEL_GAPS_PX[0]) * 0.45;
+        const score = cappedClear * 1.6 + outwardBonus + explicitBonus - penalty - distancePenalty;
+
+        if (score > bestScore) {
+          bestScore = score;
+          best = { name: pt.name, cx, cy, w, h, dir, clearance };
+        }
       }
     }
 
@@ -589,24 +760,58 @@ function unit(a: Pt, b: Pt): Pt {
 }
 
 /**
- * Render hình vẽ chuẩn SGK thành chuỗi SVG (viewBox + width/height; nền trắng, không khung viền).
+ * Render hình vẽ chuẩn SGK KNTT thành chuỗi SVG có màu sắc phân lớp hài hòa và tên điểm sắc nét.
  */
 export function renderGeometryFigureSvg(data: GeometryFigureData): string {
   const layout = layoutGeometryFigure(data);
   if (!layout) return '';
   const { width, height, points: px, segments, labels } = layout;
 
+  const fillShapes: string[] = [];
+  for (const f of data.fills || []) {
+    const polyPts = f.points
+      .map((name) => px.get(name))
+      .filter((p): p is Pt => Boolean(p));
+    if (polyPts.length < 3) continue;
+    const ptsAttr = polyPts.map((p) => `${num(p.x)},${num(p.y)}`).join(' ');
+    fillShapes.push(
+      `<polygon points="${ptsAttr}" fill="${escapeXml(f.fill || DEFAULT_BASE_FILL)}" fill-opacity="${
+        f.opacity ?? 0.3
+      }" stroke="none"/>`
+    );
+  }
+
+  if (fillShapes.length === 0) {
+    const inferredBase = inferBasePolygonPoints(data, px);
+    if (inferredBase) {
+      const ptsAttr = inferredBase.map((p) => `${num(p.x)},${num(p.y)}`).join(' ');
+      fillShapes.push(
+        `<polygon points="${ptsAttr}" fill="${DEFAULT_BASE_FILL}" fill-opacity="0.28" stroke="none"/>`
+      );
+    }
+  }
+
   const solidLines: string[] = [];
+  const vectorLines: string[] = [];
   const dashedLines: string[] = [];
-  const marks: string[] = [];
-  const dots: string[] = [];
+  const tickMarks: string[] = [];
+  const rightAnglePolys: string[] = [];
+  const rightAngleStrokes: string[] = [];
+  const angleArcStrokes: string[] = [];
+  const angleLabels: string[] = [];
+  const vertexDots: string[] = [];
+  const accentDots: string[] = [];
   const hasArrow = segments.some((s) => s.arrow);
 
   for (const s of segments) {
-    const markup = `<line x1="${num(s.x1)}" y1="${num(s.y1)}" x2="${num(s.x2)}" y2="${num(s.y2)}"${
-      s.arrow ? ' marker-end="url(#geo-arrow)"' : ''
-    }/>`;
-    (s.dashed ? dashedLines : solidLines).push(markup);
+    if (s.arrow) {
+      vectorLines.push(
+        `<line x1="${num(s.x1)}" y1="${num(s.y1)}" x2="${num(s.x2)}" y2="${num(s.y2)}" marker-end="url(#geo-arrow)"/>`
+      );
+    } else {
+      const markup = `<line x1="${num(s.x1)}" y1="${num(s.y1)}" x2="${num(s.x2)}" y2="${num(s.y2)}"/>`;
+      (s.dashed ? dashedLines : solidLines).push(markup);
+    }
 
     if (s.tick > 0) {
       const mx = (s.x1 + s.x2) / 2;
@@ -618,9 +823,9 @@ export function renderGeometryFigureSvg(data: GeometryFigureData): string {
         const off = (k - (s.tick - 1) / 2) * 3.6;
         const cx = mx + u.x * off;
         const cy = my + u.y * off;
-        marks.push(
-          `<line x1="${num(cx - nx * 3.4)}" y1="${num(cy - ny * 3.4)}" x2="${num(cx + nx * 3.4)}" y2="${num(
-            cy + ny * 3.4
+        tickMarks.push(
+          `<line x1="${num(cx - nx * 3.8)}" y1="${num(cy - ny * 3.8)}" x2="${num(cx + nx * 3.8)}" y2="${num(
+            cy + ny * 3.8
           )}"/>`
         );
       }
@@ -629,45 +834,75 @@ export function renderGeometryFigureSvg(data: GeometryFigureData): string {
 
   const pxPerUnit = layout.scale;
 
+  const circleWashMarkup: string[] = [];
   const ellipseMarkup: string[] = [];
   const ellipseDashedMarkup: string[] = [];
+  const pairedArcKeys = new Set<string>();
   for (const c of data.circles || []) {
     const ctr = px.get(c.center);
     if (!ctr) continue;
     const rx = c.rx * pxPerUnit;
     const ry = (c.ry ?? c.rx) * pxPerUnit;
     const arc = c.arc || 'full';
-    let markup: string;
+    const pairKey = `${c.center}|${num(rx)}|${num(ry)}`;
+
     if (arc === 'full') {
-      markup = `<ellipse cx="${num(ctr.x)}" cy="${num(ctr.y)}" rx="${num(rx)}" ry="${num(ry)}"/>`;
-    } else if (arc === 'upper') {
-      markup = `<path d="M${num(ctr.x - rx)} ${num(ctr.y)}A${num(rx)} ${num(ry)} 0 0 1 ${num(ctr.x + rx)} ${num(ctr.y)}"/>`;
-    } else if (arc === 'lower') {
-      markup = `<path d="M${num(ctr.x - rx)} ${num(ctr.y)}A${num(rx)} ${num(ry)} 0 0 0 ${num(ctr.x + rx)} ${num(ctr.y)}"/>`;
-    } else if (arc === 'left') {
-      markup = `<path d="M${num(ctr.x)} ${num(ctr.y - ry)}A${num(rx)} ${num(ry)} 0 0 0 ${num(ctr.x)} ${num(ctr.y + ry)}"/>`;
+      circleWashMarkup.push(
+        `<ellipse cx="${num(ctr.x)}" cy="${num(ctr.y)}" rx="${num(rx)}" ry="${num(ry)}" fill="${DEFAULT_CIRCLE_FILL}" fill-opacity="0.28" stroke="none"/>`
+      );
+      const markup = `<ellipse cx="${num(ctr.x)}" cy="${num(ctr.y)}" rx="${num(rx)}" ry="${num(ry)}"/>`;
+      (c.dashed ? ellipseDashedMarkup : ellipseMarkup).push(markup);
     } else {
-      markup = `<path d="M${num(ctr.x)} ${num(ctr.y - ry)}A${num(rx)} ${num(ry)} 0 0 1 ${num(ctr.x)} ${num(ctr.y + ry)}"/>`;
+      if (!pairedArcKeys.has(pairKey) && (arc === 'upper' || arc === 'lower')) {
+        const hasUpperAndLower = (data.circles || []).some(
+          (other) =>
+            other !== c &&
+            other.center === c.center &&
+            Math.abs(other.rx - c.rx) < 1e-3 &&
+            Math.abs((other.ry ?? other.rx) - (c.ry ?? c.rx)) < 1e-3 &&
+            (other.arc === 'upper' || other.arc === 'lower')
+        );
+        if (hasUpperAndLower) {
+          pairedArcKeys.add(pairKey);
+          circleWashMarkup.push(
+            `<ellipse cx="${num(ctr.x)}" cy="${num(ctr.y)}" rx="${num(rx)}" ry="${num(ry)}" fill="${DEFAULT_CIRCLE_FILL}" fill-opacity="0.30" stroke="none"/>`
+          );
+        }
+      }
+      let markup: string;
+      if (arc === 'upper') {
+        markup = `<path d="M${num(ctr.x - rx)} ${num(ctr.y)}A${num(rx)} ${num(ry)} 0 0 1 ${num(ctr.x + rx)} ${num(ctr.y)}"/>`;
+      } else if (arc === 'lower') {
+        markup = `<path d="M${num(ctr.x - rx)} ${num(ctr.y)}A${num(rx)} ${num(ry)} 0 0 0 ${num(ctr.x + rx)} ${num(ctr.y)}"/>`;
+      } else if (arc === 'left') {
+        markup = `<path d="M${num(ctr.x)} ${num(ctr.y - ry)}A${num(rx)} ${num(ry)} 0 0 0 ${num(ctr.x)} ${num(ctr.y + ry)}"/>`;
+      } else {
+        markup = `<path d="M${num(ctr.x)} ${num(ctr.y - ry)}A${num(rx)} ${num(ry)} 0 0 1 ${num(ctr.x)} ${num(ctr.y + ry)}"/>`;
+      }
+      (c.dashed ? ellipseDashedMarkup : ellipseMarkup).push(markup);
     }
-    (c.dashed ? ellipseDashedMarkup : ellipseMarkup).push(markup);
   }
 
+  const rightAngleVertices = new Set<string>();
   for (const ra of data.right_angles || []) {
     const v = px.get(ra.vertex);
     const a = px.get(ra.from);
     const b = px.get(ra.to);
     if (!v || !a || !b) continue;
+    rightAngleVertices.add(ra.vertex);
     const u = unit(v, a);
     const w = unit(v, b);
-    const s = 8;
-    marks.push(
-      `<path d="M${num(v.x + u.x * s)} ${num(v.y + u.y * s)}L${num(v.x + (u.x + w.x) * s)} ${num(
-        v.y + (u.y + w.y) * s
-      )}L${num(v.x + w.x * s)} ${num(v.y + w.y * s)}"/>`
-    );
+    const s = 8.5;
+    const p1x = num(v.x + u.x * s);
+    const p1y = num(v.y + u.y * s);
+    const p2x = num(v.x + (u.x + w.x) * s);
+    const p2y = num(v.y + (u.y + w.y) * s);
+    const p3x = num(v.x + w.x * s);
+    const p3y = num(v.y + w.y * s);
+    rightAnglePolys.push(`<polygon points="${num(v.x)},${num(v.y)} ${p1x},${p1y} ${p2x},${p2y} ${p3x},${p3y}"/>`);
+    rightAngleStrokes.push(`<path d="M${p1x} ${p1y}L${p2x} ${p2y}L${p3x} ${p3y}"/>`);
   }
 
-  const angleLabels: string[] = [];
   for (const aa of data.angle_arcs || []) {
     const v = px.get(aa.vertex);
     const a = px.get(aa.from);
@@ -680,7 +915,7 @@ export function renderGeometryFigureSvg(data: GeometryFigureData): string {
     const arcs = aa.arcs || 1;
     for (let k = 0; k < arcs; k += 1) {
       const r = 17 + k * 4;
-      marks.push(
+      angleArcStrokes.push(
         `<path d="M${num(v.x + u.x * r)} ${num(v.y + u.y * r)}A${r} ${r} 0 0 ${sweep} ${num(v.x + w.x * r)} ${num(
           v.y + w.y * r
         )}"/>`
@@ -699,41 +934,32 @@ export function renderGeometryFigureSvg(data: GeometryFigureData): string {
       }
       const lr = 17 + (arcs - 1) * 4 + 12;
       angleLabels.push(
-        `<text x="${num(v.x + bx * lr)}" y="${num(v.y + by * lr + 5)}">${escapeXml(aa.label)}</text>`
+        `<text x="${num(v.x + bx * lr)}" y="${num(v.y + by * lr + 5)}" fill="${ACCENT_ANGLE}" paint-order="stroke fill" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round">${escapeXml(
+          aa.label
+        )}</text>`
       );
     }
   }
 
   const circleCenters = new Set((data.circles || []).map((c) => c.center));
-  const degree = new Map<string, number>();
-  for (const s of data.segments) {
-    degree.set(s.from, (degree.get(s.from) || 0) + 1);
-    degree.set(s.to, (degree.get(s.to) || 0) + 1);
-  }
   for (const pt of data.points) {
     const p = px.get(pt.name)!;
-    let showDot: boolean;
-    if (pt.dot !== undefined) {
-      showDot = pt.dot;
+    if (pt.dot === false) continue;
+    const isHighlight = rightAngleVertices.has(pt.name) || circleCenters.has(pt.name);
+    if (isHighlight) {
+      accentDots.push(`<circle cx="${num(p.x)}" cy="${num(p.y)}" r="2.7"/>`);
     } else {
-      const deg = degree.get(pt.name) || 0;
-      const onInterior = layout.segments.some((s) => {
-        const dToSeg = distPointSeg(p, s);
-        if (dToSeg > 0.8) return false;
-        return (
-          Math.hypot(p.x - s.x1, p.y - s.y1) > 1.2 && Math.hypot(p.x - s.x2, p.y - s.y2) > 1.2
-        );
-      });
-      showDot = deg <= 1 || onInterior || circleCenters.has(pt.name);
+      vertexDots.push(`<circle cx="${num(p.x)}" cy="${num(p.y)}" r="2.3"/>`);
     }
-    if (showDot) dots.push(`<circle cx="${num(p.x)}" cy="${num(p.y)}" r="2"/>`);
   }
 
   const labelMarkup = labels.map((l) => renderPointLabelMarkup(l.name, l.cx, l.cy));
   for (const t of data.text_labels || []) {
     const tp = layout.toPx(t.x, t.y);
     labelMarkup.push(
-      `<text x="${num(tp.x)}" y="${num(tp.y + LABEL_FONT_SIZE * 0.34)}">${escapeXml(t.text)}</text>`
+      `<text x="${num(tp.x)}" y="${num(tp.y + LABEL_FONT_SIZE * 0.34)}" paint-order="stroke fill" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round">${escapeXml(
+        t.text
+      )}</text>`
     );
   }
 
@@ -745,35 +971,73 @@ export function renderGeometryFigureSvg(data: GeometryFigureData): string {
   );
   if (hasArrow) {
     parts.push(
-      `<defs><marker id="geo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1L10 5L0 9z" fill="${INK}"/></marker></defs>`
+      `<defs><marker id="geo-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 1L10 5L0 9z" fill="${ACCENT_VECTOR}"/></marker></defs>`
     );
   }
   parts.push(`<rect x="0" y="0" width="${num(width)}" height="${num(height)}" fill="#ffffff"/>`);
-  if (solidLines.length > 0 || ellipseMarkup.length > 0) {
+  if (circleWashMarkup.length > 0 || fillShapes.length > 0) {
+    parts.push(`<g>${circleWashMarkup.join('')}${fillShapes.join('')}</g>`);
+  }
+  if (rightAnglePolys.length > 0) {
     parts.push(
-      `<g fill="none" stroke="${INK}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${ellipseMarkup.join(
-        ''
-      )}${solidLines.join('')}</g>`
+      `<g fill="${ACCENT_RIGHT_ANGLE_FILL}" fill-opacity="0.55" stroke="none">${rightAnglePolys.join('')}</g>`
     );
   }
   if (dashedLines.length > 0 || ellipseDashedMarkup.length > 0) {
     parts.push(
-      `<g fill="none" stroke="${DASH_INK}" stroke-width="1.2" stroke-dasharray="5 4">${ellipseDashedMarkup.join(
+      `<g fill="none" stroke="${DASH_INK}" stroke-width="1.25" stroke-dasharray="5 4">${ellipseDashedMarkup.join(
         ''
       )}${dashedLines.join('')}</g>`
     );
   }
-  if (marks.length > 0) {
+  if (solidLines.length > 0 || ellipseMarkup.length > 0) {
     parts.push(
-      `<g fill="none" stroke="${INK}" stroke-width="1" stroke-linecap="round">${marks.join('')}</g>`
+      `<g fill="none" stroke="${SOLID_INK}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${ellipseMarkup.join(
+        ''
+      )}${solidLines.join('')}</g>`
     );
   }
-  if (dots.length > 0) {
-    parts.push(`<g fill="${INK}">${dots.join('')}</g>`);
+  if (vectorLines.length > 0) {
+    parts.push(
+      `<g fill="none" stroke="${ACCENT_VECTOR}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${vectorLines.join(
+        ''
+      )}</g>`
+    );
+  }
+  if (rightAngleStrokes.length > 0) {
+    parts.push(
+      `<g fill="none" stroke="${ACCENT_RIGHT_ANGLE}" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round">${rightAngleStrokes.join(
+        ''
+      )}</g>`
+    );
+  }
+  if (angleArcStrokes.length > 0) {
+    parts.push(
+      `<g fill="none" stroke="${ACCENT_ANGLE}" stroke-width="1.25" stroke-linecap="round">${angleArcStrokes.join(
+        ''
+      )}</g>`
+    );
+  }
+  if (tickMarks.length > 0) {
+    parts.push(
+      `<g fill="none" stroke="${ACCENT_TICK}" stroke-width="1.25" stroke-linecap="round">${tickMarks.join(
+        ''
+      )}</g>`
+    );
+  }
+  if (vertexDots.length > 0) {
+    parts.push(
+      `<g fill="${INK}" stroke="#ffffff" stroke-width="0.9">${vertexDots.join('')}</g>`
+    );
+  }
+  if (accentDots.length > 0) {
+    parts.push(
+      `<g fill="${ACCENT_RIGHT_ANGLE}" stroke="#ffffff" stroke-width="1">${accentDots.join('')}</g>`
+    );
   }
   if (labelMarkup.length > 0 || angleLabels.length > 0) {
     parts.push(
-      `<g font-family="Times New Roman, Times, serif" font-style="italic" font-size="${LABEL_FONT_SIZE}" fill="${INK}" text-anchor="middle">${labelMarkup.join(
+      `<g font-family="Times New Roman, Times, serif" font-style="italic" font-weight="700" font-size="${LABEL_FONT_SIZE}" fill="${INK}" text-anchor="middle">${labelMarkup.join(
         ''
       )}${angleLabels.join('')}</g>`
     );

@@ -7,10 +7,10 @@ import { hasNonVariationQuestionTable } from '@/lib/questionContent';
 import {
   classifySvgFigureKind,
   normalizeSvgXmlEntities,
+  polishGeneratedSvgForSgk,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
   shouldPreferStructuredSvg,
-  stripAccidentalSvgOuterBorderFrame,
 } from '@/lib/mathSvgRenderer';
 import type { FunctionGraphData, VariationTableData } from '@/lib/types';
 import { FunctionGraphSVG, VariationTableSVG } from '@/components/MathVisualSvg';
@@ -56,7 +56,7 @@ export function sanitizeClientSvg(rawSvg?: string | null): string | null {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
-  cleaned = normalizeSvgXmlEntities(stripAccidentalSvgOuterBorderFrame(cleaned));
+  cleaned = normalizeSvgXmlEntities(polishGeneratedSvgForSgk(cleaned));
 
   const openTagMatch = cleaned.match(/^<svg\b[^>]*>/i);
   if (openTagMatch && !/\bviewBox\s*=/i.test(openTagMatch[0])) {

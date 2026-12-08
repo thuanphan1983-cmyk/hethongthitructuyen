@@ -60,10 +60,10 @@ import {
   auditVariationTableConsistency,
   extractAutoFallbackFunctionGraph,
   normalizeSvgXmlEntities,
+  polishGeneratedSvgForSgk,
   renderFunctionGraphSvg,
   renderVariationTableSvg,
   sanitizeVariationTableData,
-  stripAccidentalSvgOuterBorderFrame,
 } from './mathSvgRenderer';
 import {
   normalizeGeometryFigureData,
@@ -3301,7 +3301,7 @@ export function sanitizeSvgMarkup(rawSvg: unknown): string | undefined {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
-  cleaned = normalizeSvgXmlEntities(stripAccidentalSvgOuterBorderFrame(cleaned));
+  cleaned = normalizeSvgXmlEntities(polishGeneratedSvgForSgk(cleaned));
 
   return cleaned || undefined;
 }
@@ -4810,6 +4810,18 @@ const HANDWRITTEN_SGK_FIGURE_SCHEMA: Schema = {
                   },
                 },
               },
+              fills: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['points'],
+                  properties: {
+                    points: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    fill: { type: Type.STRING },
+                    opacity: { type: Type.NUMBER },
+                  },
+                },
+              },
             },
           },
           svg_code: { type: Type.STRING },
@@ -4829,7 +4841,7 @@ interface HandwrittenFigureRebuildCandidate {
   svg_code?: unknown;
 }
 
-const HANDWRITTEN_SGK_SYSTEM_RULES = `Bạn là chuyên gia dựng hình Sách giáo khoa Toán – Lý – Hóa – Sinh chuẩn mực Bộ GD&ĐT.
+const HANDWRITTEN_SGK_SYSTEM_RULES = `Bạn là chuyên gia dựng hình Sách giáo khoa Kết nối tri thức (Toán – Lý – Hóa – Sinh) chuẩn mực Bộ GD&ĐT, chú trọng màu sắc hài hòa, bắt mắt và tên điểm rõ ràng tuyệt đối.
 NHIỆM VỤ: Nhận diện chính xác cấu trúc toán học/khoa học của HÌNH VẼ TAY trong ảnh đính kèm và DỰNG LẠI THÀNH HÌNH VẼ CHUẨN SÁCH GIÁO KHOA (SGK).
 NGUYÊN TẮC BẮT BUỘC:
 - TUYỆT ĐỐI KHÔNG giữ dáng nét vẽ tay nguệch ngoạc, nét run hay chữ viết tay. Các đường thẳng phải thẳng tắp, song song/vuông góc chuẩn xác, hình tròn/elip tròn trịa, đồ thị cong mượt, trục thẳng vuông góc có mũi tên nhọn ở đầu dương.
@@ -4841,8 +4853,9 @@ NGUYÊN TẮC BẮT BUỘC:
      + Đường cao vuông góc mặt đáy (VD \`SA ⊥ (ABCD)\` hay \`SH ⊥ đáy\` hay trục \`OO'\`) PHẢI có cùng hoành độ \`x\` giữa đỉnh trên và chân đường cao dưới đáy để thẳng đứng 90° tuyệt đối!
      + Cạnh khuất phía sau và đường cao khuất bên trong khối đa diện BẮT BUỘC đặt \`dashed: true\`; cạnh nhìn thấy đặt \`dashed: false\`.
      + Hình nón/trụ/cầu dùng \`circles\` (VD elip đáy: \`ry ≈ 0.32 * rx\`, nửa sau \`arc: "upper", dashed: true\`, nửa trước \`arc: "lower", dashed: false\`; mặt cầu: hình tròn \`rx === ry\` + đường xích đạo elip tương ứng).
-     + Đặt đủ tên tất cả các đỉnh/điểm bằng chữ in hoa chuẩn (\`S, A, B, C, D, A', H, O, M, N...\`), đánh dấu \`right_angles\`, \`angle_arcs\`, \`tick\` (đoạn bằng nhau), \`arrow: true\` (vectơ).
-  4. \`figure_type = "diagram"\` (Sơ đồ thí nghiệm, mạch điện, ròng rọc, cơ học, sơ đồ phản ứng Hóa/Sinh vẽ tay hoặc đồ thị định tính không có công thức đại số): điền \`svg_code\` là mã \`<svg viewBox="0 0 320 240" xmlns="http://www.w3.org/2000/svg">...</svg>\` nền trắng \`#ffffff\`, KHÔNG vẽ khung chữ nhật bao ngoài, nét chính \`#0f172a\` \`stroke-width="1.5"\`, nét đứt \`#334155\` \`stroke-dasharray="5 4"\`, mũi tên \`marker\`, nhãn *Times New Roman Italic* \`14px\` rõ ràng không đè lên nét vẽ (cấm \`<foreignObject>\`, \`<script>\` hay entity HTML như \`&nbsp;\`).`;
+     + Có thể điền \`fills\` (màu pastel dịu nhẹ: \`#dbeafe\`, \`#fef3c7\`, \`#dcfce7\`, \`opacity: 0.32\`) cho mặt đáy, thiết diện hoặc tam giác cần nổi bật.
+     + Đặt ĐẦY ĐỦ tên tất cả các đỉnh/điểm bằng chữ in hoa chuẩn (\`S, A, B, C, D, A', H, O, M, N...\`), hệ thống tự vẽ chấm tròn và viền halo chống đè chữ; đánh dấu đủ \`right_angles\`, \`angle_arcs\`, \`tick\` (đoạn bằng nhau), \`arrow: true\` (vectơ).
+  4. \`figure_type = "diagram"\` (Sơ đồ thí nghiệm, mạch điện, ròng rọc, cơ học, bài toán thực tế, sơ đồ phản ứng Hóa/Sinh vẽ tay): điền \`svg_code\` là mã \`<svg viewBox="0 0 380 260" xmlns="http://www.w3.org/2000/svg">...</svg>\` nền sáng sạch KHÔNG khung viền chữ nhật đen bao ngoài; phối màu sắc hài hòa bắt mắt chuẩn SGK hiện đại (\`<linearGradient>\`, mảng màu \`#2563eb\`, \`#0ea5e9\`, \`#10b981\`, \`#f59e0b\`, \`#dc2626\`, độ mờ \`fill-opacity\`), nhãn *Times New Roman Italic* rõ nét có halo trắng \`paint-order="stroke" stroke="#ffffff" stroke-width="3.5"\` đặt gọn gàng không đè lên nét vẽ (cấm \`<foreignObject>\`, \`<script>\` hay entity HTML như \`&nbsp;\`).`;
 
 function compileHandwrittenSgkFigure(
   candidate: HandwrittenFigureRebuildCandidate,
@@ -5232,7 +5245,8 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
    - Tuyệt đối KHÔNG viết "như hình vẽ dưới đây", "như bảng biến thiên dưới đây", "đồ thị", "đường cong" nếu KHÔNG sinh kèm dữ liệu hình trong \`variation_table\`, \`function_graph\` hoặc \`svg_code\`.
    - **Nếu câu hỏi dùng Bảng biến thiên / Bảng xét dấu:** BẮT BUỘC điền dữ liệu vào trường \`variation_table\` và **KIỂM TRA CHÉO TOÁN HỌC 100%**: thứ tự nghiệm hàng \`x\` phải tăng dần từ trái sang phải; trên mỗi khoảng mang dấu \`+\`, giá trị bên trái PHẢI nhỏ hơn giá trị bên phải (tại điểm không xác định \`||\`, giới hạn trái là \`+\\infty\` ở đỉnh và giới hạn phải là \`-\\infty\` ở đáy: \`"+\\infty||-\\infty"\`); trên mỗi khoảng mang dấu \`-\`, giá trị bên trái PHẢI lớn hơn giá trị bên phải (tại \`||\`, \`"-\\infty||+\\infty"\`). **NGHIÊM CẤM chèn thêm bảng Markdown \`| x | ... |\`, bảng HTML hay ký tự mũi tên text vào trong trường \`question_text\`** khi đã dùng \`variation_table\`.
    - **Nếu câu hỏi nhắc đến "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc câu nhận diện đồ thị hàm số:** BẮT BUỘC điền ĐẦY ĐỦ trường \`function_graph\` (gồm \`expression\` chuẩn toán như \`x^3 - 3*x + 2\` hoặc \`(2*x - 1)/(x + 1)\`, miền \`x_min\`, \`x_max\`, \`y_min\`, \`y_max\`, \`asymptotes_x\`, \`asymptotes_y\` và danh sách \`key_points\` có \`(x, y)\` nằm ĐÚNG trên biểu thức \`expression\` để gióng nét đứt tọa độ). Không bao giờ để \`function_graph = null\` khi câu hỏi có nhắc đồ thị/đường cong!
-   - **Nếu câu hỏi Hình học không gian / Hình học phẳng cần hình minh họa:** điền \`svg_code\` là mã \`<svg viewBox="0 0 360 270" ...>...</svg>\` nền trắng tinh khiết (KHÔNG vẽ khung viền \`<rect>\` bao quanh hình), giữ toàn bộ nét vẽ nằm gọn trong vùng an toàn \`x: 36..324, y: 28..242\` để chữ nhãn không chạm mép. Dựng đúng chuẩn giả thiết (cạnh/đường cao vuông góc đáy phải dựng thẳng đứng), nét thấy \`#0f172a\` \`stroke-width="1.5"\`, nét khuất \`#475569\` \`stroke-dasharray="4,3"\`, ký hiệu góc vuông nhỏ \`8x8\`, chấm đỉnh tròn \`r="2"\`, nhãn đỉnh in hoa nghiêng \`Times New Roman Italic\` \`14px\` đặt cách đỉnh \`10-14px\` về phía ngoài hình, tuyệt đối không để chữ cắt ngang nét vẽ hay chồng lên nhau (KHÔNG dùng \`<foreignObject>\`, \`<script>\` hay HTML entity như \`&nbsp;\`).
+   - **Nếu câu hỏi Hình học không gian / Hình học phẳng cần hình minh họa:** điền \`svg_code\` là mã \`<svg viewBox="0 0 380 280" ...>...</svg>\` nền trắng sạch KHÔNG khung viền ngoài, giữ toàn bộ nét vẽ + tên điểm nằm gọn trong vùng an toàn \`x: 40..340, y: 34..246\` để nhãn không chạm mép. Dựng đúng chuẩn giả thiết (cạnh/đường cao vuông góc đáy phải thẳng đứng), **có màu sắc SGK Kết nối tri thức hài hòa** (tô nhạt mặt đáy/thiết diện \`fill="#dbeafe"\` hoặc \`#fef3c7\` \`fill-opacity="0.35"\`; cạnh thấy \`#1e293b\` \`1.6px\`; cạnh khuất \`#475569\` \`stroke-dasharray="5,4"\`; đường cao & ký hiệu góc vuông \`8x8\` nổi bật \`#dc2626\`/\`#0284c7\`; chấm tròn đỉnh \`<circle r="2.4" fill="#0f172a" stroke="#ffffff" stroke-width="0.9"/>\`). **TÊN ĐIỂM PHẢI RÕ RÀNG CHUẨN CHỈ:** ghi đủ mọi đỉnh ($S, A, B, C, D, A', B', H, O, M, N...$) bằng *Times New Roman Italic Bold* \`15px\` \`#0f172a\`, bắt buộc có halo trắng \`paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"\`, đặt cách đỉnh \`11-16px\` ra phía ngoài hình, tuyệt đối không để chữ cắt nét hay chồng nhau.
+   - **Nếu là bài toán thực tế có hình minh họa** (cầu vòm parabol, thuyền/hải đăng, bồn chứa nước nón/trụ/cầu, thang tựa tường, cánh đồng, sân vận động, tên lửa/quỹ đạo, hộp tối ưu, thí nghiệm...): vẽ minh họa \`svg_code\` **CHỈNH CHU, CHUYÊN NGHIỆP, MÀU SẮC ĐẸP BẮT MẮT THAY VÌ ĐEN TRẮNG** (\`viewBox="0 0 400 260"\`, KHÔNG khung viền chữ nhật đen bao ngoài; phối lớp bầu trời/nước/cảnh vật/vật thể bằng \`<defs><linearGradient>...\` hoặc mảng màu hài hòa \`#2563eb\`, \`#0ea5e9\`, \`#10b981\`, \`#f59e0b\`, \`#dc2626\`, \`#8b5cf6\`, \`fill-opacity\`; kẻ đường gióng kích thước nét đứt rõ ràng; chữ chú thích/nhãn kích thước có halo trắng dễ đọc; KHÔNG dùng \`<foreignObject>\`, \`<script>\` hay \`&nbsp;\`).
 2. ĐIỀU KIỆN XÁC ĐỊNH & TÍNH DUY NHẤT CỦA ĐÁP ÁN:
    - Mọi phương trình, bất phương trình, hàm số, bài toán thực tế đều phải có điều kiện xác định chặt chẽ.
    - Với Trắc nghiệm 4 lựa chọn (A, B, C, D): chỉ được phép có DUY NHẤT 1 phương án đúng; 3 phương án nhiễu phải sai rõ ràng về bản chất toán học (không mập mờ, không làm tròn gây trùng hoặc gần trùng đáp án).
@@ -5250,7 +5264,7 @@ export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHU�
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
 - \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu. Mẫu hàm đa thức: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. Mẫu hàm phân thức có tiệm cận đứng \`x = 1\`: nếu \`y'\` mang dấu \`+\` thì \`{ "x_values": ["-\\\\infty", "1", "+\\\\infty"], "y_prime_signs": ["+", "||", "+"], "y_values": ["4", "+\\\\infty||-\\\\infty", "4"], "asymptotes": ["1"] }\` (nếu \`y'\` mang dấu \`-\` thì \`y_values\` tại \`||\` PHẢI là \`"-\\\\infty||+\\\\infty"\`). Kiểm tra chéo: thứ tự \`x_values\` tăng dần; khoảng dấu \`+\` giá trị trái < phải; khoảng dấu \`-\` giá trị trái > phải. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
 - \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\` (mọi điểm trong \`key_points\` phải thỏa \`y = expression\`).
-- \`"svg_code"\`: dùng khi cần hình học không gian/hình phẳng minh họa: chuỗi \`"<svg viewBox=\\"0 0 360 270\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền trắng không vẽ khung viền ngoài, vẽ gọn trong vùng an toàn \`x: 36..324, y: 28..242\`, thuần \`<line>\`, \`<polygon>\`, \`<path>\`, \`<circle r=\\"2\\">\`, \`<text font-family=\\"Times New Roman, serif\\" font-style=\\"italic\\" font-size=\\"14\\">\` cách đỉnh \`10-14px\` ra ngoài hình không đè nét (nét thấy \`1.5px\` \`#0f172a\`, nét khuất \`stroke-dasharray=\\"4,3\\"\` \`#475569\`, góc vuông \`8x8\`, không \`<foreignObject>\` hay \`&nbsp;\`).
+- \`"svg_code"\`: chuỗi \`"<svg viewBox=\\"0 0 380 280\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền sạch KHÔNG khung viền chữ nhật đen bao ngoài; phối **MÀU SẮC HÀI HÒA CHUYÊN NGHIỆP** (đặc biệt với **bài toán thực tế**: dùng \`<linearGradient>\`, mảng màu tươi sáng tự nhiên \`#2563eb\`, \`#0ea5e9\`, \`#10b981\`, \`#f59e0b\`, \`#dc2626\`, cảnh nền trời/nước/vật thể + đường gióng kích thước rõ ràng; với **hình học không gian/phẳng**: tô nhạt mặt đáy/thiết diện \`fill="#dbeafe"\`/\`#fef3c7\` \`fill-opacity="0.35"\`, cạnh thấy \`1.6px\` \`#1e293b\`, cạnh khuất \`#475569\` \`stroke-dasharray="5,4"\`, góc vuông \`8x8\` & đường cao \`#dc2626\`/\`#0284c7\`, chấm đỉnh \`<circle r="2.4" fill="#0f172a" stroke="#ffffff" stroke-width="0.9"/>\`, và **tên mọi điểm rõ nét** \`Times New Roman Italic Bold 15px\` có \`paint-order="stroke" stroke="#ffffff" stroke-width="4"\` đặt ngoài đỉnh \`11-16px\` trong vùng \`x: 40..340, y: 34..246\`, không \`<foreignObject>\` hay \`&nbsp;\`).
 - \`"shared_passage_id"\`, \`"shared_passage_title"\`, \`"shared_passage"\`: BẮT BUỘC dùng khi nhiều câu liên tiếp chia sẻ chung 1 đoạn đọc hiểu / bài thơ / đoạn điền khuyết / tư liệu / thí nghiệm (VD Ngữ văn Đọc hiểu, Tiếng Anh Reading/Cloze). Các câu dùng chung PHẢI mang cùng \`shared_passage_id\` (VD \`"reading-1"\`), chỉ cần điền nguyên văn đoạn ngữ liệu vào \`shared_passage\` ở câu đầu nhóm (hoặc giống hệt nhau trong cùng nhóm) và KHÔNG lặp lại cả đoạn văn dài vào \`question_text\` từng câu con; câu hỏi độc lập để \`null\`.`;
 
 export function getSubjectExpertPersona(
@@ -5639,7 +5653,7 @@ Nhiệm vụ: Đọc nhanh mô tả/tệp Ma trận đầu vào và trả về D
       "points_per_question": 0.25,
       "level_slots": ["NB", "NB", "NB", "NB", "TH", "TH", "TH", "TH", "VD", "VD", "VD", "VDC"],
       "unit_allocations": [
-        { "unit_name": "Tên bài học / chủ đề 1", "count": 6, "levels": ["NB", "NB", "TH", "TH", "VD", "VDC"], "points_each": 0.25, "yccd": "Yêu cầu cần đạt ngắn gọn", "tf_level_breakdown": "" }
+        { "chapter_name": "Tên chương / chủ đề lớn", "unit_name": "Tên bài học / đơn vị kiến thức 1", "count": 6, "levels": ["NB", "NB", "TH", "TH", "VD", "VDC"], "points_each": 0.25, "yccd": "Yêu cầu cần đạt ngắn gọn", "visual_hint": "VD: Đồ thị/BBT/Hình chóp hoặc bài toán thực tế có hình SVG màu", "tf_level_breakdown": "" }
       ],
       "section_instruction": "Chi tiết chủ đề & mức độ từng câu theo đúng level_slots (ghi rõ câu nào cần vẽ đồ thị/BBT/hình học, bảng số liệu, hoặc phân bổ ý Đúng/Sai từ ma trận)"
     }
@@ -5698,11 +5712,13 @@ QUY TẮC:
         ? (rawPlan.sections.find((s) => s.part === partKey) as
             | (MatrixSectionPlan & {
                 unit_allocations?: Array<{
+                  chapter_name?: string;
                   unit_name?: string;
                   count?: number;
                   levels?: unknown[];
                   points_each?: number;
                   yccd?: string;
+                  visual_hint?: string;
                   tf_level_breakdown?: string;
                 }>;
               })
@@ -5724,8 +5740,13 @@ QUY TẮC:
         const expanded: MatrixQuestionSpecSlot[] = [];
         for (const ua of found.unit_allocations) {
           const uCount = Math.max(0, Math.round(Number(ua?.count) || 0));
+          const uChapter = String(ua?.chapter_name || '').trim();
           const uName = String(ua?.unit_name || '').trim();
-          const uYccd = String(ua?.yccd || '').trim();
+          const uYccdRaw = String(ua?.yccd || '').trim();
+          const uVisual = String(ua?.visual_hint || '').trim();
+          const uYccd = [uYccdRaw || uName, uVisual ? `Yêu cầu hình vẽ: ${uVisual}` : '']
+            .filter(Boolean)
+            .join(' — ');
           const uTfBreakdown = String(ua?.tf_level_breakdown || '').trim();
           const uPts =
             Number(ua?.points_each) > 0
@@ -5742,8 +5763,8 @@ QUY TẮC:
               questionNumber: qNum,
               cognitiveLevel: cog,
               points: uPts,
-              chapterName: uName || `Chủ đề ${expanded.length + 1}`,
-              unitName: uName || `Đơn vị kiến thức ${expanded.length + 1}`,
+              chapterName: uChapter || uName || `Chủ đề ${expanded.length + 1}`,
+              unitName: uName || uChapter || `Đơn vị kiến thức ${expanded.length + 1}`,
               yccd: uYccd || uName,
               ...(partKey === 'true_false' && uTfBreakdown
                 ? { tfLevelBreakdown: uTfBreakdown }
@@ -6941,7 +6962,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode, res
 Hãy trả về ĐÚNG ${missingFigureIndices.length} câu hỏi này ở JSON \`"questions"\`, GIỮ NGUYÊN nội dung/số liệu/đáp án mới (hoặc đồng bộ nhẹ để khớp hình), và BẮT BUỘC điền ĐẦY ĐỦ:
 - \`variation_table\` (nếu câu gốc là Bảng biến thiên / Bảng xét dấu)
 - \`function_graph\` (nếu câu gốc là Đồ thị hàm số)
-- \`svg_code\` (nếu câu gốc là Hình học không gian / Hình phẳng / Mô hình thực tế — \`viewBox="0 0 320 240"\`, không viền khung ngoài, nét thấy 1.5px \`#0f172a\`, nét khuất \`stroke-dasharray="4,3"\` \`#475569\`, nhãn đỉnh \`Times New Roman 14px\` in nghiêng ngoài đỉnh \`12px\`):
+- \`svg_code\` (nếu câu gốc là Hình học không gian / Hình phẳng / Mô hình thực tế — \`viewBox="0 0 380 280"\`, không khung viền đen ngoài, phối màu sắc hài hòa bắt mắt chuẩn SGK KNTT với tô nhạt đáy/cảnh vật, cạnh thấy \`1.6px\` \`#1e293b\`, cạnh khuất \`stroke-dasharray="5,4"\` \`#475569\`, chấm tròn ở các đỉnh và nhãn đỉnh *Times New Roman Italic Bold* \`15px\` có \`paint-order="stroke" stroke="#ffffff" stroke-width="4"\` đặt ngoài đỉnh \`11-16px\`):
 
 ${JSON.stringify(repairPayloads, null, 2)}`;
 
@@ -7455,6 +7476,54 @@ export function auditQuestionVisualConsistency(
         issue: 'figure_svg quá sơ sài (ít hơn 2 đối tượng hình học cơ bản).',
       };
     }
+
+    const promptStr = String(draftObj.prompt || draftObj.question_text || '');
+    const namesGeometryVertices =
+      /(?:hình\s+chóp|tứ\s+diện|lăng\s+trụ|hình\s+hộp|tam\s+giác|hình\s+thang|hình\s+bình\s+hành|hình\s+chữ\s+nhật|hình\s+vuông|hình\s+thoi)\s+(?:[A-Z][A-Z0-9'’.]{1,9})/.test(
+        promptStr
+      );
+    const textLabelMatches: RegExpExecArray[] = [];
+    const textLabelRe = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
+    let textLabelMatch: RegExpExecArray | null;
+    while ((textLabelMatch = textLabelRe.exec(svg)) !== null) {
+      textLabelMatches.push(textLabelMatch);
+    }
+    if (namesGeometryVertices && textLabelMatches.length === 0) {
+      return {
+        ok: false,
+        issue: 'hình vẽ hình học đang thiếu nhãn tên các điểm/đỉnh ($S, A, B, C...$).',
+      };
+    }
+
+    if (!/id\s*=\s*["']geo-sgk["']/i.test(svg)) {
+      const pointCoords: Array<{ text: string; x: number; y: number }> = [];
+      for (const m of textLabelMatches) {
+        const xm = m[1].match(/\bx\s*=\s*["']?([\d.-]+)/i);
+        const ym = m[1].match(/\by\s*=\s*["']?([\d.-]+)/i);
+        const innerTxt = m[2].replace(/<[^>]+>/g, '').trim();
+        if (!xm || !ym || !innerTxt || innerTxt.length > 4) continue;
+        const px = Number(xm[1]);
+        const py = Number(ym[1]);
+        if (Number.isFinite(px) && Number.isFinite(py)) {
+          pointCoords.push({ text: innerTxt, x: px, y: py });
+        }
+      }
+      for (let i = 0; i < pointCoords.length; i += 1) {
+        for (let j = i + 1; j < pointCoords.length; j += 1) {
+          if (pointCoords[i].text === pointCoords[j].text) continue;
+          const dist = Math.hypot(
+            pointCoords[i].x - pointCoords[j].x,
+            pointCoords[i].y - pointCoords[j].y
+          );
+          if (dist < 7) {
+            return {
+              ok: false,
+              issue: `nhãn tên điểm "${pointCoords[i].text}" và "${pointCoords[j].text}" trên hình bị chồng lên nhau.`,
+            };
+          }
+        }
+      }
+    }
   }
 
   return { ok: true };
@@ -7852,7 +7921,7 @@ NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI 
 
 1. GIẢI ĐỘC LẬP TỪ ĐẦU & KIỂM TRA ĐỒNG BỘ HÌNH/BBT/ĐỒ THỊ (Không thiên kiến đáp án cũ):
    - Đọc kỹ từng giả thiết, bảng số liệu, \`variation_table\`, \`function_graph\`, \`figure_svg\` và tự giải hoàn chỉnh từng bước trong "independent_solution".
-   - KIỂM TRA CHÉO HÌNH VẼ: Nếu câu hỏi có \`variation_table\`, \`function_graph\` hoặc \`figure_svg\`, BẮT BUỘC đối chiếu chiều biến thiên, tiệm cận, điểm cực trị/giao trục, đỉnh/cạnh khuất nét đứt/đường vuông góc đáy và độ rõ nhãn với đề bài + lời giải. Nếu phát hiện hình vẽ sai giả thiết, lệch chiều biến thiên, sai tọa độ điểm đặc biệt hoặc chữ chồng đè nét vẽ -> đặt "question_has_flaw": true và trả về "revised_question" đã sửa chuẩn cả dữ liệu hình!
+   - KIỂM TRA CHÉO HÌNH VẼ: Nếu câu hỏi có \`variation_table\`, \`function_graph\` hoặc \`figure_svg\`, BẮT BUỘC đối chiếu chiều biến thiên, tiệm cận, điểm cực trị/giao trục, đỉnh/cạnh khuất nét đứt/đường vuông góc đáy và **độ rõ tên tất cả các điểm hình học** ($S, A, B, C, D, H, O...$) + màu sắc minh họa với đề bài và lời giải. Nếu phát hiện hình vẽ sai giả thiết, lệch chiều biến thiên, sai tọa độ điểm, thiếu tên điểm hoặc chữ chồng đè nét vẽ -> đặt "question_has_flaw": true và trả về "revised_question" đã sửa chuẩn cả dữ liệu hình!
    - Tự chốt đáp án độc lập:
      + Trắc nghiệm nhiều lựa chọn: xác định đúng 01 ký tự "solved_correct_answer" (A/B/C/D) và kiểm tra không có 2 phương án đều đúng hoặc không có phương án đúng.
      + Đúng – Sai: tự xét ĐÚNG / SAI độc lập cho CẢ 4 mệnh đề a, b, c, d vào "solved_statements".
@@ -7863,13 +7932,14 @@ NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI 
    - Với bài toán gắn bối cảnh thực tế: KHÔNG yêu cầu số liệu phải chẵn hay đẹp gượng ép. Miễn số liệu ĐÚNG BẢN CHẤT, CÓ NGHĨA VẬT LÝ/THỰC TẾ và KHÔNG VI PHẠM ĐIỀU KIỆN (thời gian/chi phí/nồng độ/khối lượng hợp lý đời sống, số nguyên cho người/đối tượng...) là ĐẠT ("realism_ok": true).
    - Nếu là bài toán có kết quả thập phân lẻ ở Trả lời ngắn hoặc thực tế: kiểm tra xem đề đã nêu rõ quy ước làm tròn hay chưa. Nếu đề có chi tiết phi thực tế, mâu thuẫn giả thiết, thiếu điều kiện hoặc thiếu quy ước làm tròn cần thiết -> đặt "realism_ok": false / "question_has_flaw": true và trả về "revised_question" đã sửa chuẩn.
 
-3. KIỂM TRA MỨC ĐỘ NHẬN THỨC & KHỚP ĐẶC TẢ:
-   - Đối chiếu độ khó thực tế của câu hỏi với mức mục tiêu [${expectedLevel}] ${expectedLevelVi} và YCCĐ trong Ma trận:
+3. KIỂM TRA MỨC ĐỘ NHẬN THỨC & KHỚP 100% MA TRẬN / MÔ TẢ:
+   - Đối chiếu chặt chẽ nội dung câu hỏi với đơn vị kiến thức / chủ đề (${params.unitName || 'theo ma trận'}), YCCĐ (${params.yccd || 'theo đặc tả'}), ngữ cảnh mô tả đề và mức mục tiêu [${expectedLevel}] ${expectedLevelVi}:
      + NB: trực tiếp nhận diện/định nghĩa/công thức, không đánh đố nhiều bước.
      + TH: 1–2 bước hiểu bản chất/suy luận vừa phải.
      + VD: kết hợp nhiều bước biến đổi hoặc bài toán thực tế vừa phải — KHÔNG quá dễ ngang NB/TH.
      + VDC: phân hóa sâu, tối ưu thực tế/tham số/tổng hợp — KHÔNG quá tầm thường.
    - Nếu là câu Đúng/Sai 4 ý: kiểm tra phân tầng 4 ý a, b, c, d khớp chính xác với phân bổ mức độ trong ma trận hoặc mô tả đề bài (nếu đề bài/ma trận không tách riêng từng ý thì kiểm tra độ phân hóa hợp lý quanh mức [${expectedLevel}] ${expectedLevelVi}).
+   - Nếu câu hỏi sai chủ đề/đơn vị kiến thức/mô tả của người ra đề -> đặt "matches_spec": false, "question_has_flaw": true, giải thích rõ ở "flaw_reason" và trả về "revised_question" đúng chủ đề mục tiêu.
    - Nếu câu hỏi bị lỗi giả thiết, phi thực tế, thiếu dữ kiện hình vẽ, hoặc lệch hẳn mức [${expectedLevel}] -> đặt "question_has_flaw": true, giải thích rõ ở "flaw_reason" và trả về "revised_question" hoàn chỉnh đã sửa lại đề + lời giải + đáp án.
    - Nếu đề bài HỢP LÝ THỰC TẾ, ĐÚNG MỨC [${expectedLevel}] và ĐÚNG ĐẶC TẢ -> đặt "question_has_flaw": false, "revised_question": null (hệ thống sẽ tự đối chiếu đáp án bạn vừa giải độc lập với đáp án của người soạn!).
 
@@ -8023,7 +8093,8 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       !visualConsistency.ok ||
       rawHasFlaw ||
       !rawRealismOk ||
-      !rawMatchesLevel;
+      !rawMatchesLevel ||
+      !rawMatchesSpec;
 
     if (!needsReconcile) {
       const cleanNote = String(
@@ -8034,7 +8105,7 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
         expectedLevel,
         actualLevel: parsedActualLevel,
         matchesLevel: true,
-        matchesSpec: rawMatchesSpec,
+        matchesSpec: true,
         accuracyOk: true,
         realismOk: true,
         independentMatch: true,
@@ -8058,6 +8129,7 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       rawHasFlaw && rawBlind?.flaw_reason ? rawBlind.flaw_reason : '',
       !rawRealismOk && rawBlind?.realism_check ? rawBlind.realism_check : '',
       !rawMatchesLevel && rawBlind?.level_evaluation ? rawBlind.level_evaluation : '',
+      !rawMatchesSpec ? `Chệch đơn vị kiến thức / YCCĐ ma trận (${params.unitName || params.yccd || 'đặc tả'}).` : '',
     ]
       .filter(Boolean)
       .join(' | ');
@@ -8438,6 +8510,7 @@ function buildVerbatimQuestionForBlindVerify(params: {
   slotCode?: string;
   unitName?: string;
   yccd?: string;
+  tfLevelBreakdown?: string;
   includePassage?: boolean;
 }): Record<string, unknown> {
   const { rec } = params;
@@ -8448,6 +8521,7 @@ function buildVerbatimQuestionForBlindVerify(params: {
     expected_level: params.expectedLevel,
     ...(params.unitName ? { unit_name: params.unitName } : {}),
     ...(params.yccd ? { yccd: params.yccd } : {}),
+    ...(params.tfLevelBreakdown ? { tf_level_breakdown: params.tfLevelBreakdown } : {}),
     ...(params.includePassage !== false && rec.shared_passage_title
       ? { shared_passage_title: rec.shared_passage_title }
       : {}),
@@ -8658,9 +8732,19 @@ ${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, 
     .join('\n\n');
 
   const hasVdc = slots.some((s) => s.cognitiveLevel === 'VDC');
+  const hasVdOrMultiStep =
+    hasVdc ||
+    slots.some((s) => s.cognitiveLevel === 'VD') ||
+    params.part === 'true_false' ||
+    params.part === 'short_answer' ||
+    params.part === 'essay';
   const draftChain: readonly GeminiModelCandidate[] =
-    !useFastCodeAudit && hasVdc && subjectUsesPythonCodeExecution(resolvedSubject) && slots.length <= 3
-      ? GEMINI_STANDARD_REASONING_CHAIN
+    !useFastCodeAudit && subjectUsesPythonCodeExecution(resolvedSubject)
+      ? hasVdc && slots.length <= 3
+        ? GEMINI_STANDARD_REASONING_CHAIN
+        : hasVdOrMultiStep
+        ? [{ model: 'gemini-2.5-flash', thinkingBudget: 1024 }, 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest']
+        : GEMINI_MATRIX_MODEL_CHAIN
       : GEMINI_MATRIX_MODEL_CHAIN;
 
   const { data: rawBatch, modelUsed } = await generateStructuredJsonWithFallback<
@@ -8819,6 +8903,31 @@ ${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, 
     };
   }
 
+  // Bảo vệ chống tràn timeout 60s serverless nếu lượt sinh nháp gặp quá tải lâu bất thường
+  if (Date.now() - batchStartedAt > 36_000) {
+    const fastQuestions: ParsedExamData[ExamMatrixPartKey] = [] as unknown as ParsedExamData[ExamMatrixPartKey];
+    const fastAudits: QuestionAuditMeta[] = [];
+    for (let idx = 0; idx < cleanDrafts.length; idx += 1) {
+      const slot = effectiveSlots[idx];
+      const validated = validateMatrixQuestionFastWithCode({
+        part: params.part,
+        subject: resolvedSubject,
+        question: cleanDrafts[idx],
+        expectedLevel: slot.cognitiveLevel,
+        questionNumber: slot.questionNumber,
+        points: slot.points || defaultPts,
+      });
+      fastQuestions.push(validated.question as never);
+      fastAudits.push(validated.audit);
+    }
+    return {
+      part: params.part,
+      questions: fastQuestions,
+      audits: fastAudits,
+      modelUsed,
+    };
+  }
+
   // BƯỚC B: KIỂM CHỨNG ĐỘC LẬP THEO CỤM (TÁCH BIỆT HOÀN TOÀN ĐÁP ÁN & LỜI GIẢI CŨ)
   const seenPassageGroupsInVerify = new Set<string>();
   const verbatimBatch = cleanDrafts.map((q, idx) => {
@@ -8836,6 +8945,7 @@ ${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, 
       slotCode: slot.slotCode,
       unitName: slot.unitName,
       yccd: slot.yccd,
+      tfLevelBreakdown: slot.tfLevelBreakdown,
       includePassage: firstInGroup,
     });
   });
@@ -8850,10 +8960,10 @@ ${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, 
       : `"solved_correct_answer": "Kết quả/kết luận cốt lõi",`;
 
   const verifySystemInstruction = `Bạn là CHUYÊN GIA GIẢI ĐỀ & KIỂM CHỨNG ĐỘC LẬP môn ${resolvedSubject}.
-NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI của ${cleanDrafts.length} câu hỏi (KHÔNG hề có đáp án hay lời giải cũ). Hãy đọc từng câu, tự giải độc lập từ đầu và thẩm định nhanh từng câu:
-1. TỰ GIẢI ĐỘC LẬP TỪ ĐẦU & KIỂM TRA ĐỒNG BỘ HÌNH/BBT/ĐỒ THỊ: Tính/xét đáp án cho TỪNG câu trong "independent_solution" rồi chốt rõ "solved_correct_answer" (hoặc "solved_statements" cho Đúng-Sai). Nếu câu có \`variation_table\`, \`function_graph\` hoặc \`figure_svg\`, BẮT BUỘC đối chiếu chiều biến thiên, tiệm cận, tọa độ cực trị/giao trục, nét khuất đứt đoạn và nhãn đỉnh với đề bài; nếu sai/mâu thuẫn/chồng đè -> đánh dấu "question_has_flaw": true và ghi rõ lỗi ở "flaw_reason".
+NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI của ${cleanDrafts.length} câu hỏi (KHÔNG hề có đáp án hay lời giải cũ). Hãy đọc từng câu, tự giải độc lập từ đầu và thẩm định nghiêm ngặt từng câu:
+1. TỰ GIẢI ĐỘC LẬP TỪ ĐẦU & KIỂM TRA ĐỒNG BỘ HÌNH/BBT/ĐỒ THỊ: Tính/xét đáp án cho TỪNG câu trong "independent_solution" rồi chốt rõ "solved_correct_answer" (hoặc "solved_statements" cho Đúng-Sai). Nếu câu có \`variation_table\`, \`function_graph\` hoặc \`figure_svg\`, BẮT BUỘC đối chiếu chiều biến thiên, tiệm cận, tọa độ cực trị/giao trục, nét khuất đứt đoạn và **độ rõ tên các điểm hình học** ($S, A, B, C, D, H, O...$) với đề bài; nếu sai dữ kiện, mâu thuẫn, thiếu tên điểm hoặc chữ chồng đè nét vẽ -> đánh dấu "question_has_flaw": true và ghi rõ lỗi ở "flaw_reason".
 2. TÍNH HỢP LÝ THỰC TIỄN ("realism_ok"): KHÔNG ép buộc số liệu thực tế phải chẵn/đẹp nhân tạo; chỉ kiểm tra số liệu đúng bản chất, hợp lý thực tiễn, không vi phạm điều kiện và có quy ước làm tròn nếu thập phân.
-3. MỨC ĐỘ NHẬN THỨC ("matches_level") & ĐẶC TẢ ("matches_spec"): Đối chiếu đúng mức NB / TH / VD / VDC và YCCĐ mục tiêu. Nếu câu có lỗi giả thiết/phi thực tế/hình vẽ sai/lệch mức nghiêm trọng -> "question_has_flaw": true và nêu ngắn gọn "flaw_reason".
+3. KHỚP 100% MA TRẬN / MÔ TẢ ("matches_spec") & MỨC ĐỘ NHẬN THỨC ("matches_level"): Đối chiếu từng câu với đúng \`unit_name\`, \`yccd\`, \`tf_level_breakdown\`, \`expected_level\` (NB/TH/VD/VDC) và yêu cầu mô tả của giáo viên (nếu có). Nếu câu hỏi sai chủ đề, sai phân bổ Đúng/Sai, sai lỗi giả thiết hoặc lệch mức nghiêm trọng -> đặt "matches_spec": false hoặc "question_has_flaw": true và nêu ngắn gọn "flaw_reason".
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần tử theo thứ tự):
 {
@@ -8905,6 +9015,8 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
           {
             text: [
               `ĐỀ THI: ${params.examTitle} · MÔN: ${resolvedSubject} · ${EXAM_PART_NAME_MAP[params.part]}`,
+              params.matrixSummary ? `TỔNG QUAN MA TRẬN ĐỀ:\n${params.matrixSummary.slice(0, 1500)}` : '',
+              params.promptText ? `MÔ TẢ / YÊU CẦU TỪ GIÁO VIÊN:\n${params.promptText.slice(0, 2200)}` : '',
               params.existingSharedPassage?.text
                 ? `NGỮ LIỆU ĐỌC HIỂU CHUNG:\n${params.existingSharedPassage.text}`
                 : '',
@@ -8971,7 +9083,8 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
         !visualConsistency.ok ||
         rawHasFlaw ||
         !rawRealismOk ||
-        !rawMatchesLevel;
+        !rawMatchesLevel ||
+        !rawMatchesSpec;
 
       if (!needsReconcile) {
         const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[slot.cognitiveLevel] || 'Thông hiểu';
@@ -8979,7 +9092,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
           expectedLevel: slot.cognitiveLevel,
           actualLevel: parsedActualLevel,
           matchesLevel: true,
-          matchesSpec: rawMatchesSpec,
+          matchesSpec: true,
           accuracyOk: true,
           realismOk: true,
           independentMatch: true,
@@ -9003,6 +9116,7 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
           rawHasFlaw && blindItem.flaw_reason ? blindItem.flaw_reason : '',
           !rawRealismOk ? 'Cần điều chỉnh hợp lý thực tế.' : '',
           !rawMatchesLevel ? `Lệch mức độ (thực tế: ${parsedActualLevel}).` : '',
+          !rawMatchesSpec ? `Chệch đơn vị kiến thức / YCCĐ ma trận (${slot.unitName || slot.yccd || 'đặc tả'}).` : '',
         ]
           .filter(Boolean)
           .join(' | ');

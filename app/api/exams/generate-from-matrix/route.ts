@@ -228,7 +228,7 @@ export async function POST(request: NextRequest) {
     let existingSharedPassage: { id: string; title?: string; text: string } | undefined = undefined;
     let batchSlots: MatrixBatchSlotInput[] = [];
     let resumeNow = false;
-    let auditMode: 'code_fast' | 'blind_ai' = 'code_fast';
+    let auditMode: 'code_fast' | 'blind_ai' = 'blind_ai';
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
@@ -375,7 +375,7 @@ export async function POST(request: NextRequest) {
         ? body.avoidTopics.map((t) => String(t).trim()).filter(Boolean).slice(0, 30)
         : [];
       resumeNow = Boolean(body.resumeNow);
-      auditMode = body.auditMode === 'blind_ai' ? 'blind_ai' : 'code_fast';
+      auditMode = body.auditMode === 'code_fast' ? 'code_fast' : 'blind_ai';
       if (Array.isArray(body.slots)) {
         batchSlots = body.slots
           .filter((s) => s && typeof s === 'object')

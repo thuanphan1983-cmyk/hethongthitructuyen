@@ -1090,8 +1090,8 @@ export default function CreateExamPage() {
         const singleSlot = batch.slots[0];
         setMatrixStatus(
           isSingleBatch && singleSlot
-            ? `Đang tạo từng câu ${singleSlot.code} (${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] (giải gọn rõ & kiểm tra nhanh)...`
-            : `Đang tạo cụm ${batch.rangeLabel} (${batchStartPos}–${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}]...`
+            ? `Đang tạo từng câu ${singleSlot.code} (${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] (giải từng bước & kiểm chứng đáp án độc lập)...`
+            : `Đang tạo cụm ${batch.rangeLabel} (${batchStartPos}–${batchEndPos}/${totalCount})${unitPreview ? ` — ${unitPreview}` : ''} · [${levelTags}] (kiểm chứng ma trận & đáp án độc lập)...`
         );
         setMatrixProgress({
           currentStep: Math.min(totalCount, slotsBefore),
@@ -1165,7 +1165,7 @@ export default function CreateExamPage() {
                 extractedMatrixText: initialState.extractedMatrixText,
                 avoidTopics: generatedTopics.slice(-26),
                 ...(existingSharedPassage ? { existingSharedPassage } : {}),
-                auditMode: 'code_fast',
+                auditMode: 'blind_ai',
                 resumeNow: Boolean((forceResumeNow && b === resolvedStartBatchIndex) || attempt > 0),
                 geminiApiKey: savedKey || undefined,
               }),

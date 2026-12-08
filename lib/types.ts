@@ -119,6 +119,12 @@ export interface GeometryFigureTextLabel {
   y: number;
 }
 
+export interface GeometryFigurePolygonFill {
+  points: string[];
+  fill?: string;
+  opacity?: number;
+}
+
 export interface GeometryFigureData {
   /** true nếu tọa độ y đo từ trên xuống dưới như tọa độ ảnh (y lớn hơn = thấp hơn trên hình). Mặc định false (y hướng lên). */
   y_down?: boolean;
@@ -128,6 +134,7 @@ export interface GeometryFigureData {
   right_angles?: GeometryFigureRightAngle[];
   angle_arcs?: GeometryFigureAngleArc[];
   text_labels?: GeometryFigureTextLabel[];
+  fills?: GeometryFigurePolygonFill[];
 }
 
 export interface MultipleChoiceOption {

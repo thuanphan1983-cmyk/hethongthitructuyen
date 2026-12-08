@@ -1150,7 +1150,7 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
     }
 
     elements.push(
-      `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" fill="#0f172a"/>`
+      `<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="3.1" fill="#dc2626" stroke="#ffffff" stroke-width="1"/>`
     );
   }
 
@@ -1245,7 +1245,7 @@ export function renderFunctionGraphSvg(data: FunctionGraphData): string {
       placedLabelBoxes.push(best.box);
       const italicAttr = italic ? ' font-style="italic"' : '';
       elements.push(
-        `<text x="${best.cand.x.toFixed(1)}" y="${best.cand.y.toFixed(1)}" text-anchor="${best.cand.anchor}" font-family="Times New Roman, serif"${italicAttr} font-size="${fontSize}" fill="${fillColor}">${escapeXml(labelText)}</text>`
+        `<text x="${best.cand.x.toFixed(1)}" y="${best.cand.y.toFixed(1)}" text-anchor="${best.cand.anchor}" font-family="Times New Roman, serif"${italicAttr} font-size="${fontSize}" fill="${fillColor}" paint-order="stroke fill" stroke="#ffffff" stroke-width="3" stroke-linejoin="round">${escapeXml(labelText)}</text>`
       );
     }
   };
@@ -1548,6 +1548,102 @@ export function stripAccidentalSvgOuterBorderFrame(svgMarkup: string): string {
     const isSelfClosing = /\/>\s*$/.test(fullTag);
     return `<rect${cleanAttrs} stroke="none"${isSelfClosing ? '/>' : '>'}`;
   });
+}
+
+/**
+ * Hoàn thiện SVG do AI sinh:
+ * - Gỡ bỏ viền khung thừa bao quanh;
+ * - Bơm viền halo trắng mảnh cho nhãn chữ/tên điểm tối màu để nét vẽ không đè cắt vào chữ;
+ * - Tự nới nhẹ viewBox nếu có nhãn đỉnh nằm sát mép dẫn tới bị cắt chữ (S, A, B, C...).
+ */
+export function polishGeneratedSvgForSgk(svgMarkup: string): string {
+  if (!svgMarkup || typeof svgMarkup !== 'string') return svgMarkup;
+  let cleaned = stripAccidentalSvgOuterBorderFrame(svgMarkup);
+
+  if (
+    /id\s*=\s*["'](?:geo-sgk|vt-arrow|fg-arrow)["']/i.test(cleaned)
+  ) {
+    return cleaned;
+  }
+
+  // 1. Bảo vệ nhãn tên điểm / chú thích tối màu bằng halo trắng
+  cleaned = cleaned.replace(/<text\b([^>]*)>/gi, (full, attrs: string) => {
+    if (/\bpaint-order\s*=/i.test(attrs) || /\bstroke\s*=/i.test(attrs)) {
+      return full;
+    }
+    const fillMatch = attrs.match(/\bfill\s*=\s*["']([^"']+)["']/i);
+    const fillVal = (fillMatch?.[1] || '').trim().toLowerCase();
+    if (
+      fillVal === 'white' ||
+      fillVal === '#fff' ||
+      fillVal === '#ffffff' ||
+      fillVal === '#f8fafc' ||
+      fillVal === '#f1f5f9' ||
+      fillVal === 'none'
+    ) {
+      return full;
+    }
+    return `<text${attrs} paint-order="stroke fill" stroke="#ffffff" stroke-width="3.2" stroke-linejoin="round">`;
+  });
+
+  // 2. Nới nhẹ viewBox nếu phát hiện nhãn đỉnh nằm sát hoặc vượt mép
+  const vbMatch = cleaned.match(
+    /\bviewBox\s*=\s*["'][\s,]*([\d.-]+)[\s,]+([\d.-]+)[\s,]+([\d.]+)[\s,]+([\d.]+)["']/i
+  );
+  if (vbMatch && !/\btransform\s*=/i.test(cleaned)) {
+    const vx = parseFloat(vbMatch[1]);
+    const vy = parseFloat(vbMatch[2]);
+    const vw = parseFloat(vbMatch[3]);
+    const vh = parseFloat(vbMatch[4]);
+    if (
+      Number.isFinite(vx) &&
+      Number.isFinite(vy) &&
+      Number.isFinite(vw) &&
+      Number.isFinite(vh) &&
+      vw > 40 &&
+      vh > 40
+    ) {
+      let minTxtX = Infinity;
+      let maxTxtX = -Infinity;
+      let minTxtY = Infinity;
+      let maxTxtY = -Infinity;
+
+      const txtRe = /<text\b([^>]*)>/gi;
+      let m: RegExpExecArray | null;
+      while ((m = txtRe.exec(cleaned)) !== null) {
+        const xm = m[1].match(/\bx\s*=\s*["']?([\d.-]+)/i);
+        const ym = m[1].match(/\by\s*=\s*["']?([\d.-]+)/i);
+        if (!xm || !ym) continue;
+        const tx = parseFloat(xm[1]);
+        const ty = parseFloat(ym[1]);
+        if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+        minTxtX = Math.min(minTxtX, tx);
+        maxTxtX = Math.max(maxTxtX, tx);
+        minTxtY = Math.min(minTxtY, ty);
+        maxTxtY = Math.max(maxTxtY, ty);
+      }
+
+      if (minTxtX < Infinity) {
+        const padLeft = minTxtX < vx + 14 ? Math.min(26, Math.ceil(vx + 16 - minTxtX)) : 0;
+        const padRight = maxTxtX > vx + vw - 14 ? Math.min(26, Math.ceil(maxTxtX - (vx + vw - 16))) : 0;
+        const padTop = minTxtY < vy + 18 ? Math.min(26, Math.ceil(vy + 20 - minTxtY)) : 0;
+        const padBottom = maxTxtY > vy + vh - 10 ? Math.min(24, Math.ceil(maxTxtY - (vy + vh - 12))) : 0;
+
+        if (padLeft > 0 || padRight > 0 || padTop > 0 || padBottom > 0) {
+          const nx = Math.round(vx - padLeft);
+          const ny = Math.round(vy - padTop);
+          const nw = Math.round(vw + padLeft + padRight);
+          const nh = Math.round(vh + padTop + padBottom);
+          cleaned = cleaned.replace(
+            /\bviewBox\s*=\s*["'][^"']+["']/i,
+            `viewBox="${nx} ${ny} ${nw} ${nh}"`
+          );
+        }
+      }
+    }
+  }
+
+  return cleaned;
 }
 
 function readBalancedGroup(
