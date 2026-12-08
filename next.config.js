@@ -2,6 +2,9 @@
 const nextConfig = {
   reactStrictMode: true,
   transpilePackages: ['mathml2omml'],
+  experimental: {
+    serverComponentsExternalPackages: ['mathjax-full', 'cfb'],
+  },
   images: {
     unoptimized: true,
   },

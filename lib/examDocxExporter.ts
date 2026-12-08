@@ -1,8 +1,10 @@
+import JSZip from 'jszip';
 import {
   AlignmentType,
   BorderStyle,
   Document,
   ImageRun,
+  ImportedXmlComponent,
   LineRuleType,
   PageBreak,
   Packer,
@@ -19,9 +21,16 @@ import {
 } from 'docx';
 import {
   convertLatexToWordMathComponent,
-  formatLatexAsMathTypeDelimiters,
-  type DocxMathFormat,
+  normalizeLatexForMathType,
 } from './latexToOmml';
+import { renderLatexToWmfEquation } from './mathJaxWmfRenderer';
+import { buildMathTypeOleObjectBin } from './mathTypeOleBuilder';
+import {
+  buildSafeDocxFilename,
+  type DocxExportMode,
+  type DocxMathFormat,
+  type ExamDocxExportOptions,
+} from './examDocxMeta';
 import {
   getOptionColumnCount,
   groupQuestionsBySharedPassage,
@@ -44,11 +53,12 @@ import {
 import type { ParsedExamData } from './types';
 import { splitExamByLabel } from './examGroups';
 
-export type DocxExportMode = 'full' | 'exam_only' | 'answers_only';
-export type { DocxMathFormat };
-export interface ExamDocxExportOptions {
-  mathFormat?: DocxMathFormat;
-}
+export {
+  buildSafeDocxFilename,
+  type DocxExportMode,
+  type DocxMathFormat,
+  type ExamDocxExportOptions,
+};
 type DocxFigureDisplayKind = SvgFigureKind | 'raster';
 
 const DEFAULT_FONT = 'Times New Roman';
@@ -510,16 +520,133 @@ function stripLeadingOptionLabel(rawText: string, label: string): string {
   return rawText.replace(re, '').trim();
 }
 
+interface MathTypeObjectEntry {
+  seq: number;
+  imgRelPlaceholder: string;
+  oleRelPlaceholder: string;
+  wmfName: string;
+  binName: string;
+  wmfBuffer: Buffer;
+  oleBuffer: Buffer;
+}
+
+class MathTypeCollector {
+  readonly entries: MathTypeObjectEntry[] = [];
+
+  nextSeq(): number {
+    return this.entries.length + 1;
+  }
+
+  push(entry: MathTypeObjectEntry): void {
+    this.entries.push(entry);
+  }
+}
+
+const SHAPETYPE_T75_XML =
+  '<v:shapetype id="_x0000_t75" coordsize="21600,21600" o:spt="75" o:preferrelative="t" path="m@4@5l@4@11@9@11@9@5xe" filled="f" stroked="f">' +
+  '<v:stroke joinstyle="miter"/>' +
+  '<v:formulas>' +
+  '<v:f eqn="if lineDrawn pixelLineWidth 0"/>' +
+  '<v:f eqn="sum @0 1 0"/>' +
+  '<v:f eqn="sum 0 0 @1"/>' +
+  '<v:f eqn="prod @2 1 2"/>' +
+  '<v:f eqn="prod @3 21600 pixelWidth"/>' +
+  '<v:f eqn="prod @3 21600 pixelHeight"/>' +
+  '<v:f eqn="sum @0 0 1"/>' +
+  '<v:f eqn="prod @6 1 2"/>' +
+  '<v:f eqn="prod @7 21600 pixelWidth"/>' +
+  '<v:f eqn="sum @8 21600 0"/>' +
+  '<v:f eqn="prod @7 21600 pixelHeight"/>' +
+  '<v:f eqn="sum @10 21600 0"/>' +
+  '</v:formulas>' +
+  '<v:path o:extrusionok="f" gradientshapeok="t" o:connecttype="rect"/>' +
+  '<o:lock v:ext="edit" aspectratio="t"/>' +
+  '</v:shapetype>';
+
+function buildMathTypeWordRunComponent(
+  rawLatex: string,
+  collector: MathTypeCollector,
+  options?: {
+    displayMode?: boolean;
+    baseStyle?: { bold?: boolean; italics?: boolean; size?: number; color?: string };
+  }
+): ParagraphChild | null {
+  const cleaned = normalizeLatexForMathType(rawLatex);
+  if (!cleaned) return null;
+
+  try {
+    const fontSizeHalfPts = options?.baseStyle?.size ?? BODY_FONT_SIZE_HALF_PTS;
+    const fontSizePt = Math.max(8, Math.min(20, fontSizeHalfPts / 2));
+    const displayMode = Boolean(options?.displayMode);
+
+    const wmf = renderLatexToWmfEquation(rawLatex, { displayMode, fontSizePt });
+    const oleBuffer = buildMathTypeOleObjectBin(rawLatex, { displayMode });
+
+    const seq = collector.nextSeq();
+    const imgRelPlaceholder = `__MT_IMG_RID_${seq}__`;
+    const oleRelPlaceholder = `__MT_OLE_RID_${seq}__`;
+    const wmfName = `mt_eq_${seq}.wmf`;
+    const binName = `oleObject_mt_${seq}.bin`;
+    const shapeId = `_x0000_i${1024 + seq}`;
+    const objectId = `_${1804000000 + seq}`;
+
+    collector.push({
+      seq,
+      imgRelPlaceholder,
+      oleRelPlaceholder,
+      wmfName,
+      binName,
+      wmfBuffer: wmf.wmfBuffer,
+      oleBuffer,
+    });
+
+    const boldXml = options?.baseStyle?.bold ? '<w:b/><w:bCs/>' : '';
+    const italicXml = options?.baseStyle?.italics ? '<w:i/><w:iCs/>' : '';
+    const posXml =
+      !displayMode && wmf.baselinePosHalfPts !== 0
+        ? `<w:position w:val="${wmf.baselinePosHalfPts}"/>`
+        : '';
+    const colorVal = options?.baseStyle?.color
+      ? options.baseStyle.color.replace(/^#/, '')
+      : '';
+    const colorXml = colorVal ? `<w:color w:val="${colorVal}"/>` : '';
+    const shapetypeXml = seq === 1 ? SHAPETYPE_T75_XML : '';
+
+    const runXml =
+      `<w:r>` +
+      `<w:rPr>` +
+      `<w:rFonts w:ascii="${DEFAULT_FONT}" w:hAnsi="${DEFAULT_FONT}" w:cs="${DEFAULT_FONT}"/>` +
+      `${boldXml}${italicXml}${colorXml}${posXml}` +
+      `<w:sz w:val="${fontSizeHalfPts}"/><w:szCs w:val="${fontSizeHalfPts}"/>` +
+      `</w:rPr>` +
+      `<w:object w:dxaOrig="${wmf.dxaOrig}" w:dyaOrig="${wmf.dyaOrig}">` +
+      `${shapetypeXml}` +
+      `<v:shape id="${shapeId}" type="#_x0000_t75" style="width:${wmf.widthPt}pt;height:${wmf.heightPt}pt" o:ole="">` +
+      `<v:imagedata r:id="${imgRelPlaceholder}" o:title=""/>` +
+      `</v:shape>` +
+      `<o:OLEObject Type="Embed" ProgID="Equation.DSMT4" ShapeID="${shapeId}" DrawAspect="Content" ObjectID="${objectId}" r:id="${oleRelPlaceholder}"/>` +
+      `</w:object>` +
+      `</w:r>`;
+
+    const comp = ImportedXmlComponent.fromXmlString(runXml);
+    if (comp) {
+      return comp as unknown as ParagraphChild;
+    }
+  } catch (err) {
+    console.warn('Fallback OMML for failed MathType object:', rawLatex, err);
+  }
+
+  return convertLatexToWordMathComponent(rawLatex, {
+    displayMode: Boolean(options?.displayMode),
+  });
+}
+
 function buildProseRuns(
   text: string,
   imageCache: Map<string, LoadedDocxImage | null>,
-  baseStyle?: { bold?: boolean; italics?: boolean; size?: number; color?: string },
-  mathFormat: DocxMathFormat = 'omml'
+  baseStyle?: { bold?: boolean; italics?: boolean; size?: number; color?: string }
 ): ParagraphChild[] {
-  const unescaped =
-    mathFormat === 'mathtype'
-      ? text.replace(/(?<!\\)\$(?!\$)/g, '\\$')
-      : text.replace(/\\\$/g, '$');
+  const unescaped = text.replace(/\\\$/g, '$');
   const segmentParts = unescaped.split(
     /(<img\b[^>]*\/?>|<u>[\s\S]*?<\/u>|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gi
   );
@@ -576,7 +703,7 @@ function buildProseRuns(
 
 /**
  * Chuyển chuỗi có xen lẫn văn bản + LaTeX (`$...$`, `$$...$$`) sang các `Paragraph` Word
- * với công thức Equation OMML thật.
+ * với công thức Equation OMML hoặc đối tượng OLE MathType (`Equation.DSMT4`) thật.
  */
 function buildRichParagraphs(
   rawText: string,
@@ -590,6 +717,7 @@ function buildRichParagraphs(
     before?: number;
     after?: number;
     mathFormat?: DocxMathFormat;
+    mathTypeCollector?: MathTypeCollector;
   }
 ): Paragraph[] {
   const mathFormat: DocxMathFormat = options?.mathFormat === 'mathtype' ? 'mathtype' : 'omml';
@@ -635,13 +763,16 @@ function buildRichParagraphs(
     for (const token of tokens) {
       if (token.type === 'text') {
         inlineChildren.push(
-          ...buildProseRuns(token.content, imageCache, options?.baseStyle, mathFormat)
+          ...buildProseRuns(token.content, imageCache, options?.baseStyle)
         );
       } else if (token.type === 'inline-math') {
-        if (mathFormat === 'mathtype') {
-          const mtTex = formatLatexAsMathTypeDelimiters(token.content, { displayMode: false });
-          if (mtTex) {
-            inlineChildren.push(makeTextRun(mtTex, options?.baseStyle));
+        if (mathFormat === 'mathtype' && options?.mathTypeCollector) {
+          const mtRun = buildMathTypeWordRunComponent(token.content, options.mathTypeCollector, {
+            displayMode: false,
+            baseStyle: options?.baseStyle,
+          });
+          if (mtRun) {
+            inlineChildren.push(mtRun);
           }
         } else {
           inlineChildren.push(
@@ -652,22 +783,24 @@ function buildRichParagraphs(
         // Display math ($$...$$ hoặc \[...\]) -> tách dòng riêng căn giữa
         flushInlineParagraph(true);
         const displayChild =
-          mathFormat === 'mathtype'
-            ? makeTextRun(
-                formatLatexAsMathTypeDelimiters(token.content, { displayMode: true }),
-                options?.baseStyle
-              )
+          mathFormat === 'mathtype' && options?.mathTypeCollector
+            ? buildMathTypeWordRunComponent(token.content, options.mathTypeCollector, {
+                displayMode: true,
+                baseStyle: options?.baseStyle,
+              })
             : convertLatexToWordMathComponent(token.content, { displayMode: true });
-        paragraphs.push(
-          new Paragraph({
-            ...defaultParagraphProps({
-              alignment: AlignmentType.CENTER,
-              before: 60,
-              after: 60,
-            }),
-            children: [displayChild],
-          })
-        );
+        if (displayChild) {
+          paragraphs.push(
+            new Paragraph({
+              ...defaultParagraphProps({
+                alignment: AlignmentType.CENTER,
+                before: 60,
+                after: 60,
+              }),
+              children: [displayChild],
+            })
+          );
+        }
       }
     }
 
@@ -708,7 +841,8 @@ function computeTableGridColCount(table: ParsedTableModel): number {
 function buildWordTableFromModel(
   table: ParsedTableModel,
   imageCache: Map<string, LoadedDocxImage | null>,
-  mathFormat: DocxMathFormat = 'omml'
+  mathFormat: DocxMathFormat = 'omml',
+  mathTypeCollector?: MathTypeCollector
 ): Table {
   const totalCols = computeTableGridColCount(table);
   const isVariation = isVariationOrSignTable(table);
@@ -762,6 +896,7 @@ function buildWordTableFromModel(
         before: 12,
         after: 12,
         mathFormat,
+        mathTypeCollector,
       });
 
       const cellBorders = isVariation
@@ -840,7 +975,8 @@ function buildQuestionContentElements(
     function_graph?: unknown;
     figure_bbox?: number[];
   },
-  mathFormat: DocxMathFormat = 'omml'
+  mathFormat: DocxMathFormat = 'omml',
+  mathTypeCollector?: MathTypeCollector
 ): Array<Paragraph | Table> {
   const cleanedPrompt = stripLeadingQuestionLabel(rawPrompt || '');
   const hasVisualFigure = Boolean((figureUrl || '').trim() || (figureSvg || '').trim());
@@ -923,6 +1059,7 @@ function buildQuestionContentElements(
               before: !labelPlaced ? 90 : 40,
               after: 40,
               mathFormat,
+              mathTypeCollector,
             })
           );
           labelPlaced = true;
@@ -938,6 +1075,7 @@ function buildQuestionContentElements(
                 before: 35,
                 after: 40,
                 mathFormat,
+                mathTypeCollector,
               })
             );
           }
@@ -948,6 +1086,7 @@ function buildQuestionContentElements(
             before: !labelPlaced ? 90 : 40,
             after: 40,
             mathFormat,
+            mathTypeCollector,
           });
           elements.push(...proseParagraphs);
           labelPlaced = true;
@@ -962,7 +1101,9 @@ function buildQuestionContentElements(
           );
           labelPlaced = true;
         }
-        elements.push(buildWordTableFromModel(block.table, imageCache, mathFormat));
+        elements.push(
+          buildWordTableFromModel(block.table, imageCache, mathFormat, mathTypeCollector)
+        );
       }
     }
   }
@@ -984,7 +1125,8 @@ function buildSharedPassageBoxElements(
   firstQuestionNum: number,
   lastQuestionNum: number,
   imageCache: Map<string, LoadedDocxImage | null>,
-  mathFormat: DocxMathFormat = 'omml'
+  mathFormat: DocxMathFormat = 'omml',
+  mathTypeCollector?: MathTypeCollector
 ): Array<Paragraph | Table> {
   if (!passageText || !passageText.trim()) return [];
   const headerText =
@@ -1003,6 +1145,7 @@ function buildSharedPassageBoxElements(
       before: 25,
       after: 35,
       mathFormat,
+      mathTypeCollector,
     }),
   ];
 
@@ -1048,7 +1191,8 @@ function buildSharedPassageBoxElements(
 function buildMultipleChoiceOptionsElements(
   options: Array<{ label: string; text: string }>,
   imageCache: Map<string, LoadedDocxImage | null>,
-  mathFormat: DocxMathFormat = 'omml'
+  mathFormat: DocxMathFormat = 'omml',
+  mathTypeCollector?: MathTypeCollector
 ): Array<Paragraph | Table> {
   if (!options || options.length === 0) return [];
   const cols = getOptionColumnCount(options);
@@ -1064,6 +1208,7 @@ function buildMultipleChoiceOptionsElements(
         before: 20,
         after: 30,
         mathFormat,
+        mathTypeCollector,
       });
       out.push(...optParagraphs);
     }
@@ -1098,6 +1243,7 @@ function buildMultipleChoiceOptionsElements(
             before: 15,
             after: 25,
             mathFormat,
+            mathTypeCollector,
           })
         : [
             new Paragraph({
@@ -1236,7 +1382,8 @@ function buildAnswersAndSolutionsChildren(
   imageCache: Map<string, LoadedDocxImage | null>,
   startOnNewPage: boolean,
   multiExamHeadingSuffix?: string,
-  mathFormat: DocxMathFormat = 'omml'
+  mathFormat: DocxMathFormat = 'omml',
+  mathTypeCollector?: MathTypeCollector
 ): Array<Paragraph | Table> {
   const children: Array<Paragraph | Table> = [];
 
@@ -1340,6 +1487,7 @@ function buildAnswersAndSolutionsChildren(
             before: 40,
             after: 40,
             mathFormat,
+            mathTypeCollector,
           })
         );
       } else if (hasKnownAnswer) {
@@ -1391,6 +1539,7 @@ function buildAnswersAndSolutionsChildren(
             before: 40,
             after: 40,
             mathFormat,
+            mathTypeCollector,
           })
         );
       } else {
@@ -1431,6 +1580,7 @@ function buildAnswersAndSolutionsChildren(
             before: 40,
             after: 40,
             mathFormat,
+            mathTypeCollector,
           })
         );
       } else {
@@ -1481,6 +1631,7 @@ function buildAnswersAndSolutionsChildren(
             before: 50,
             after: 40,
             mathFormat,
+            mathTypeCollector,
           })
         );
       } else {
@@ -1513,7 +1664,9 @@ function buildAnswersAndSolutionsChildren(
             })),
           ],
         };
-        children.push(buildWordTableFromModel(rubricTable, imageCache, mathFormat));
+        children.push(
+          buildWordTableFromModel(rubricTable, imageCache, mathFormat, mathTypeCollector)
+        );
       }
     });
   }
@@ -1521,37 +1674,17 @@ function buildAnswersAndSolutionsChildren(
   return children;
 }
 
-export function buildSafeDocxFilename(
-  title: string,
-  mode: DocxExportMode,
-  mathFormat: DocxMathFormat = 'omml'
-): string {
-  const ascii = (title || 'de-thi')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .replace(/[^a-zA-Z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .toLowerCase()
-    .slice(0, 64);
-
-  const modeSuffix =
-    mode === 'exam_only' ? '-de-thi' : mode === 'answers_only' ? '-dap-an-giai-chi-tiet' : '';
-  const mathSuffix = mathFormat === 'mathtype' ? '-mathtype' : '';
-  return `${ascii || 'de-thi'}${modeSuffix}${mathSuffix}.docx`;
-}
-
 /**
  * Xuất toàn bộ đề thi (`ParsedExamData`) ra file Word `.docx` chuẩn in ấn A4 (Times New Roman 12pt),
- * hỗ trợ cả Word Equation (OMML) lẫn chuẩn MathType TeX (`$...$` / `\[...\]`) và nhúng hình + bảng số liệu.
+ * hỗ trợ cả Word Equation (OMML) lẫn đối tượng MathType (`Equation.DSMT4`) và nhúng hình + bảng số liệu.
  */
 function buildSingleExamDocxChildren(
   exam: ParsedExamData,
   mode: DocxExportMode,
   imageCache: Map<string, LoadedDocxImage | null>,
   multiExamLabel?: string,
-  mathFormat: DocxMathFormat = 'omml'
+  mathFormat: DocxMathFormat = 'omml',
+  mathTypeCollector?: MathTypeCollector
 ): Array<Paragraph | Table> {
   const totalQuestions =
     exam.multiple_choice.length +
@@ -1677,7 +1810,8 @@ function buildSingleExamDocxChildren(
               firstNum,
               lastNum,
               imageCache,
-              mathFormat
+              mathFormat,
+              mathTypeCollector
             )
           );
         }
@@ -1694,11 +1828,17 @@ function buildSingleExamDocxChildren(
                 function_graph: q.function_graph,
                 figure_bbox: q.figure_bbox,
               },
-              mathFormat
+              mathFormat,
+              mathTypeCollector
             )
           );
           docChildren.push(
-            ...buildMultipleChoiceOptionsElements(q.options || [], imageCache, mathFormat)
+            ...buildMultipleChoiceOptionsElements(
+              q.options || [],
+              imageCache,
+              mathFormat,
+              mathTypeCollector
+            )
           );
         }
       }
@@ -1731,7 +1871,8 @@ function buildSingleExamDocxChildren(
               firstNum,
               lastNum,
               imageCache,
-              mathFormat
+              mathFormat,
+              mathTypeCollector
             )
           );
         }
@@ -1748,7 +1889,8 @@ function buildSingleExamDocxChildren(
                 function_graph: q.function_graph,
                 figure_bbox: q.figure_bbox,
               },
-              mathFormat
+              mathFormat,
+              mathTypeCollector
             )
           );
           (q.statements || []).forEach((st) => {
@@ -1761,6 +1903,7 @@ function buildSingleExamDocxChildren(
                 before: 20,
                 after: 30,
                 mathFormat,
+                mathTypeCollector,
               })
             );
           });
@@ -1795,7 +1938,8 @@ function buildSingleExamDocxChildren(
               firstNum,
               lastNum,
               imageCache,
-              mathFormat
+              mathFormat,
+              mathTypeCollector
             )
           );
         }
@@ -1812,7 +1956,8 @@ function buildSingleExamDocxChildren(
                 function_graph: q.function_graph,
                 figure_bbox: q.figure_bbox,
               },
-              mathFormat
+              mathFormat,
+              mathTypeCollector
             )
           );
         }
@@ -1851,7 +1996,8 @@ function buildSingleExamDocxChildren(
               firstNum,
               lastNum,
               imageCache,
-              mathFormat
+              mathFormat,
+              mathTypeCollector
             )
           );
         }
@@ -1876,7 +2022,8 @@ function buildSingleExamDocxChildren(
                 function_graph: q.function_graph,
                 figure_bbox: q.figure_bbox,
               },
-              mathFormat
+              mathFormat,
+              mathTypeCollector
             )
           );
         }
@@ -1891,12 +2038,112 @@ function buildSingleExamDocxChildren(
         imageCache,
         mode === 'full',
         multiExamLabel,
-        mathFormat
+        mathFormat,
+        mathTypeCollector
       )
     );
   }
 
   return docChildren;
+}
+
+async function injectMathTypePackagesIntoDocx(
+  rawBuffer: Buffer,
+  collector: MathTypeCollector
+): Promise<Buffer> {
+  if (collector.entries.length === 0) {
+    return rawBuffer;
+  }
+
+  const zip = await JSZip.loadAsync(rawBuffer);
+  let docXml = await zip.file('word/document.xml')?.async('string');
+  if (!docXml) {
+    return rawBuffer;
+  }
+
+  // Bảo đảm root <w:document> khai báo đủ namespace VML (v), Office (o) và Relationships (r)
+  docXml = docXml.replace(/<w:document\b([^>]*)>/, (_match, attrs: string) => {
+    let updatedAttrs = attrs;
+    if (!/\bxmlns:v\s*=/.test(updatedAttrs)) {
+      updatedAttrs += ' xmlns:v="urn:schemas-microsoft-com:vml"';
+    }
+    if (!/\bxmlns:o\s*=/.test(updatedAttrs)) {
+      updatedAttrs += ' xmlns:o="urn:schemas-microsoft-com:office:office"';
+    }
+    if (!/\bxmlns:r\s*=/.test(updatedAttrs)) {
+      updatedAttrs +=
+        ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+    }
+    return `<w:document${updatedAttrs}>`;
+  });
+
+  const relsPath = 'word/_rels/document.xml.rels';
+  let relsXml =
+    (await zip.file(relsPath)?.async('string')) ||
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>';
+
+  let maxRId = 0;
+  const rIdRe = /\bId\s*=\s*["']rId(\d+)["']/g;
+  let rMatch: RegExpExecArray | null;
+  while ((rMatch = rIdRe.exec(relsXml)) !== null) {
+    const n = Number(rMatch[1]);
+    if (Number.isFinite(n) && n > maxRId) {
+      maxRId = n;
+    }
+  }
+
+  const relMap = new Map<string, string>();
+  const newRelXmlParts: string[] = [];
+
+  for (const entry of collector.entries) {
+    const imgRId = `rId${++maxRId}`;
+    const oleRId = `rId${++maxRId}`;
+    relMap.set(entry.imgRelPlaceholder, imgRId);
+    relMap.set(entry.oleRelPlaceholder, oleRId);
+
+    zip.file(`word/media/${entry.wmfName}`, entry.wmfBuffer);
+    zip.file(`word/embeddings/${entry.binName}`, entry.oleBuffer);
+
+    newRelXmlParts.push(
+      `<Relationship Id="${imgRId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${entry.wmfName}"/>`,
+      `<Relationship Id="${oleRId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/${entry.binName}"/>`
+    );
+  }
+
+  docXml = docXml.replace(/__MT_(?:IMG|OLE)_RID_\d+__/g, (m) => relMap.get(m) ?? m);
+  zip.file('word/document.xml', docXml);
+
+  if (newRelXmlParts.length > 0) {
+    relsXml = relsXml.includes('</Relationships>')
+      ? relsXml.replace('</Relationships>', `${newRelXmlParts.join('')}</Relationships>`)
+      : `${relsXml}${newRelXmlParts.join('')}`;
+    zip.file(relsPath, relsXml);
+  }
+
+  const ctPath = '[Content_Types].xml';
+  let ctXml = await zip.file(ctPath)?.async('string');
+  if (ctXml) {
+    const missingDefaults: string[] = [];
+    if (!/<Default[^>]+Extension=["']wmf["']/i.test(ctXml)) {
+      missingDefaults.push('<Default Extension="wmf" ContentType="image/x-wmf"/>');
+    }
+    if (!/<Default[^>]+Extension=["']bin["']/i.test(ctXml)) {
+      missingDefaults.push(
+        '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/>'
+      );
+    }
+    if (missingDefaults.length > 0 && ctXml.includes('</Types>')) {
+      ctXml = ctXml.replace('</Types>', `${missingDefaults.join('')}</Types>`);
+      zip.file(ctPath, ctXml);
+    }
+  }
+
+  return zip.generateAsync({
+    type: 'nodebuffer',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
 }
 
 /**
@@ -1909,6 +2156,7 @@ export async function generateExamDocxBuffer(
   options?: ExamDocxExportOptions
 ): Promise<Buffer> {
   const mathFormat: DocxMathFormat = options?.mathFormat === 'mathtype' ? 'mathtype' : 'omml';
+  const mathTypeCollector = mathFormat === 'mathtype' ? new MathTypeCollector() : undefined;
   const groups = splitExamByLabel(exam);
   const isMultiExam = groups.length >= 2;
 
@@ -1928,7 +2176,16 @@ export async function generateExamDocxBuffer(
       docChildren.push(new Paragraph({ children: [new PageBreak()] }));
     }
     const multiLabel = isMultiExam ? group.title || `ĐỀ SỐ ${idx + 1}` : undefined;
-    docChildren.push(...buildSingleExamDocxChildren(group, mode, imageCache, multiLabel, mathFormat));
+    docChildren.push(
+      ...buildSingleExamDocxChildren(
+        group,
+        mode,
+        imageCache,
+        multiLabel,
+        mathFormat,
+        mathTypeCollector
+      )
+    );
   });
 
   const marginTwips = convertMillimetersToTwip(MARGIN_MM);
@@ -1975,5 +2232,9 @@ export async function generateExamDocxBuffer(
     ],
   });
 
-  return Packer.toBuffer(doc);
+  const rawBuffer = await Packer.toBuffer(doc);
+  if (mathTypeCollector && mathTypeCollector.entries.length > 0) {
+    return injectMathTypePackagesIntoDocx(rawBuffer, mathTypeCollector);
+  }
+  return rawBuffer;
 }

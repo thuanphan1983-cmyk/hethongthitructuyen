@@ -8,7 +8,7 @@ import {
   buildSafeDocxFilename,
   type DocxExportMode,
   type DocxMathFormat,
-} from '@/lib/examDocxExporter';
+} from '@/lib/examDocxMeta';
 import { sanitizeClientSvg } from '@/components/QuestionFigure';
 import {
   normalizeSvgXmlEntities,
@@ -587,7 +587,7 @@ export function ExportWordButton({
             </div>
             <p className="text-[10px] leading-snug text-slate-500">
               {mathFormat === 'mathtype'
-                ? 'Xuất mã TeX chuẩn MathType ($...$, \\[...\\]). Mở Word nhấn Ctrl+A rồi Alt+\\ để chuyển hàng loạt sang MathType.'
+                ? 'Xuất trực tiếp đối tượng MathType (Equation.DSMT4) hiển thị sẵn công thức trong Word, kích đúp sửa ngay bằng MathType.'
                 : 'Xuất công thức Word Equation (OMML) gốc của Microsoft Word.'}
             </p>
           </div>
@@ -628,7 +628,7 @@ export function ExportWordButton({
                   Xuất ngay chuẩn MathType (.docx)
                 </p>
                 <p className="text-[10px] text-indigo-700 mt-0.5">
-                  Chuẩn hóa công thức Toán/Lý/Hóa cho MathType (Alt + \)
+                  Xuất sẵn đối tượng MathType (Equation.DSMT4) hiển thị đẹp ngay trong Word
                 </p>
               </button>
             </div>
