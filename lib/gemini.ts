@@ -1067,32 +1067,66 @@ export async function generateStructuredJsonWithFallback<T>(params: {
               );
 
             if (isStreamTruncated) {
+              // Hủy timer của lượt stream vừa lỗi để lượt fallback unary có trọn ngân sách an toàn riêng
+              clearTimers();
               let recovered = false;
+              const unaryWaitMs = Math.min(14_000, Math.max(5_000, deadlineAt - Date.now() - 300));
               if (
-                deadlineAt - Date.now() > 4_000 &&
+                deadlineAt - Date.now() > 3_000 &&
                 typeof aiClient.models.generateContent === 'function'
               ) {
+                const unaryController = new AbortController();
+                const unaryTimer = setTimeout(
+                  () => unaryController.abort(new Error(`Unary fallback timeout after ${unaryWaitMs}ms`)),
+                  unaryWaitMs
+                );
+                let rejectUnaryAbort: ((reason?: unknown) => void) | null = null;
+                const unaryAbortPromise = new Promise<never>((_, reject) => {
+                  rejectUnaryAbort = reject;
+                });
+                unaryAbortPromise.catch(() => {});
+                unaryController.signal.addEventListener(
+                  'abort',
+                  () => rejectUnaryAbort?.(unaryController.signal.reason),
+                  { once: true }
+                );
                 try {
                   const unaryResp = await Promise.race([
                     aiClient.models.generateContent({
                       model,
                       contents: [{ role: 'user', parts: cleanParts }],
-                      config: requestConfig,
+                      config: {
+                        ...requestConfig,
+                        abortSignal: unaryController.signal,
+                        httpOptions: {
+                          timeout: Math.max(unaryWaitMs, 10_500),
+                          retryOptions: { attempts: 1 },
+                        },
+                      },
                     }),
-                    abortPromise,
+                    unaryAbortPromise,
                   ]);
                   rawText = unaryResp.text || '';
                   usedStream = false;
                   recovered = Boolean(rawText);
                 } catch {
                   // Tiếp tục cứu phần stream đã nhận nếu có
+                } finally {
+                  clearTimeout(unaryTimer);
                 }
               }
 
               const trimmedPartial = partialStreamText.trim();
-              if (!recovered && trimmedPartial.length > 350 && /\}\s*$/.test(trimmedPartial)) {
-                rawText = trimmedPartial;
-                recovered = true;
+              if (!recovered && trimmedPartial.length > 160) {
+                try {
+                  const salvaged = tryParseJsonCandidate<T>(trimmedPartial) || tryParseJsonCandidate<T>(repairTruncatedJson(trimmedPartial));
+                  if (salvaged) {
+                    rawText = trimmedPartial;
+                    recovered = true;
+                  }
+                } catch {
+                  // Bỏ qua nếu không cứu được JSON
+                }
               }
 
               if (!recovered) {
@@ -5359,7 +5393,7 @@ export function analyzeQuestionEditVisualIntent(
 
 export const COLORFUL_ILLUSTRATION_DIRECTIVE = `QUY CHUẨN VẼ HÌNH MINH HỌA ĐẸP & MÀU SẮC ĐẸP MẮT (ÁP DỤNG CHO MỌI MÔN KHI CÂU HỎI CÓ HOẶC YÊU CẦU VẼ HÌNH):
 - NẾU ma trận, bản đặc tả, mô tả đề thi, hoặc yêu cầu sửa câu hỏi có nhắc vẽ hình minh họa / sơ đồ / đồ thị / hình học / bối cảnh thực tế -> BẮT BUỘC điền 1 trong 4 trường hình: \`variation_table\`, \`function_graph\`, \`geometry_figure\`, hoặc \`svg_code\` (tuyệt đối KHÔNG bỏ trống cả 4!).
-- **Hình học phẳng / không gian:** Khuyến khích điền \`geometry_figure\` (tô mặt đáy/thiết diện bằng màu pastel \`#dbeafe\`, \`#fef3c7\`, \`#dcfce7\`, đường cao & góc vuông màu nổi bật, nét khuất đứt đoạn, đủ tên điểm) HOẶC \`svg_code\` đa màu sắc chuẩn SGK.
+- **ƯU TIÊN SỐ 1 CHO HÌNH HỌC PHẲNG & KHÔNG GIAN (hình chóp, lăng trụ, hình hộp, nón, trụ, cầu, tam giác, tứ giác, đường tròn):** BẮT BUỘC ưu tiên điền đối tượng \`geometry_figure\` (và đặt \`svg_code: null\`) để hệ thống dựng chuẩn đường cao thẳng đứng 90°, nét khuất đứt đoạn, tô mặt đáy/thiết diện pastel (\`#dbeafe\`, \`#fef3c7\`, \`#dcfce7\`), chấm đỉnh và nhãn điểm có halo trắng không bao giờ đè chữ!
 - **Hình minh họa thực tế, Vật lý, Hóa học, Sinh học, Công nghệ, Địa lý (\`svg_code\`):** NGHIÊM CẤM vẽ nét đen-trắng đơn điệu (\`stroke="#000"\`, \`fill="none"\`). BẮT BUỘC dùng \`<defs><linearGradient>...</linearGradient></defs>\` và phối ít nhất 3–4 gam màu tươi sáng hài hòa (\`#2563eb\`, \`#0ea5e9\`, \`#10b981\`, \`#f59e0b\`, \`#dc2626\`, \`#8b5cf6\`), đường gióng kích thước nét đứt rõ ràng, nhãn thông số/tên điểm sắc nét có halo trắng \`paint-order="stroke fill" stroke="#ffffff" stroke-width="3.5"\` không đè nét vẽ, không khung viền đen bao ngoài.`;
 
 export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
@@ -9645,6 +9679,13 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     .filter(Boolean)
     .join('\n\n');
 
+  const regenStartedAt = Date.now();
+  const regenDeadlineAt = regenStartedAt + 50_000;
+  const draftModelChain: readonly GeminiModelCandidate[] =
+    visualIntent.keepContentAddOrBeautifyFigure || expectedLevel !== 'VDC'
+      ? GEMINI_MATRIX_MODEL_CHAIN
+      : routing.modelChain;
+
   const { data: rawSection, modelUsed } = await generateStructuredJsonWithFallback<
     { questions?: unknown[]; [key: string]: unknown } | unknown[]
   >({
@@ -9655,10 +9696,12 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     bypassRateLimitCooldown: params.bypassRateLimitCooldown,
     parts: [{ text: userPrompt }],
     systemInstruction,
-    modelChain: routing.modelChain,
+    modelChain: draftModelChain,
     temperature: 0.15,
-    firstChunkTimeoutMs: routing.useDeepReasoning ? 10_000 : 9_000,
-    totalBudgetMs: routing.useDeepReasoning ? 26_000 : 22_000,
+    maxOutputTokens: 8_192,
+    attemptTimeoutMs: 14_000,
+    firstChunkTimeoutMs: 9_500,
+    totalBudgetMs: 28_000,
   });
 
   const normalized = normalizeSectionQuestions({
@@ -9696,7 +9739,25 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
         : undefined,
   });
 
-  // Tự kiểm tra tính đúng & mức độ ngay sau khi tạo lại câu hỏi
+  // Tự kiểm tra tính đúng & mức độ ngay sau khi tạo lại câu hỏi (tránh vượt ngưỡng 60s serverless)
+  const auditBudgetLeft = regenDeadlineAt - Date.now() - 2_000;
+  if (auditBudgetLeft < 6_000) {
+    const fallbackAudit = validateMatrixQuestionFastWithCode({
+      part: params.part,
+      subject: resolvedSubject,
+      question: fixedQuestion,
+      expectedLevel: expectedLevel || 'TH',
+      questionNumber: targetNum,
+      points: targetPoints,
+    });
+    return {
+      part: params.part,
+      question: fallbackAudit.question,
+      audit: fallbackAudit.audit,
+      modelUsed,
+    };
+  }
+
   const audited = await auditAndRefineSingleQuestionWithGemini({
     part: params.part,
     subject: resolvedSubject,
@@ -9724,6 +9785,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,
     allowSystemKeyFallback: params.allowSystemKeyFallback,
+    totalBudgetMs: Math.max(10_000, auditBudgetLeft),
   });
 
   return {
