@@ -68,8 +68,8 @@ const A4_WIDTH_MM = 210;
 const A4_HEIGHT_MM = 297;
 const MARGIN_MM = 20; // 2cm
 const USABLE_WIDTH_TWIPS = convertMillimetersToTwip(A4_WIDTH_MM - MARGIN_MM * 2); // 170mm
-const MAX_FIGURE_WIDTH_PX = 415; // 11cm @ 96 DPI (~415.7px)
-const MAX_FIGURE_HEIGHT_PX = 460;
+const MAX_FIGURE_WIDTH_PX = 310; // ~8.2cm @ 96 DPI (sắc nét, nhỏ gọn tiết kiệm giấy in)
+const MAX_FIGURE_HEIGHT_PX = 230; // ~6.1cm @ 96 DPI
 
 // PNG 1x1 trong suốt tối giản làm fallback bắt buộc cho SvgMediaOptions của docx
 const TRANSPARENT_1X1_PNG = Buffer.from(
@@ -241,10 +241,10 @@ function scaleToFitFigureBox(
   const safeH = natHeight > 0 ? natHeight : 260;
 
   if (figureKind === 'variation') {
-    // Bảng biến thiên: rộng 11.6–13.0 cm (440–490 px @ 96 DPI), cao cân đối
+    // Bảng biến thiên: nhỏ gọn tiết kiệm giấy (~9.5–11.1 cm rộng, <= 5.1 cm cao) mà vẫn sắc nét
     const aspect = safeW / safeH;
-    const targetW = aspect < 2.15 ? 440 : aspect < 2.6 ? 470 : 490;
-    const maxH = 250;
+    const targetW = aspect < 2.15 ? 360 : aspect < 2.6 ? 395 : 420;
+    const maxH = 195;
     const scale = Math.min(targetW / safeW, maxH / safeH);
     return {
       width: Math.max(24, Math.round(safeW * scale)),
@@ -253,8 +253,8 @@ function scaleToFitFigureBox(
   }
 
   if (figureKind === 'graph') {
-    // Đồ thị hàm số: rộng ~7.3 cm = 276 px @ 96 DPI
-    const scale = Math.min(276 / safeW, 276 / safeH);
+    // Đồ thị hàm số: nhỏ gọn ~6.1 cm = 232 px @ 96 DPI
+    const scale = Math.min(232 / safeW, 232 / safeH);
     return {
       width: Math.max(24, Math.round(safeW * scale)),
       height: Math.max(24, Math.round(safeH * scale)),
@@ -262,23 +262,23 @@ function scaleToFitFigureBox(
   }
 
   if (figureKind === 'geometry') {
-    // Hình học phẳng & không gian: rộng ~7.4 cm = 280 px @ 96 DPI
-    const scale = Math.min(280 / safeW, 280 / safeH);
+    // Hình học phẳng & không gian: nhỏ gọn ~6.3 cm = 240 px @ 96 DPI
+    const scale = Math.min(240 / safeW, 240 / safeH);
     return {
       width: Math.max(24, Math.round(safeW * scale)),
       height: Math.max(24, Math.round(safeH * scale)),
     };
   }
 
-  // Khi có figure_bbox từ trang PDF gốc: quy đổi đúng tỷ lệ chiều rộng thực tế trên khổ A4 (794px @ 96 DPI)
+  // Khi có figure_bbox từ trang PDF gốc: giữ nguyên tỷ lệ ngang A4 (tối đa 585px cho hình/bảng trải ngang), giới hạn chiều cao 250px (~6.6cm) để gọn trang in
   if (Array.isArray(figureBbox) && figureBbox.length === 4) {
     const x0 = Number(figureBbox[1]);
     const x1 = Number(figureBbox[3]);
     if (Number.isFinite(x0) && Number.isFinite(x1) && x1 > x0) {
       const normW = Math.max(30, Math.min(960, Math.abs(x1 - x0)));
       const origA4WidthPx = Math.round((normW / 1000) * 794);
-      const targetWidthPx = Math.max(150, Math.min(605, origA4WidthPx));
-      const ratio = Math.min(targetWidthPx / safeW, 520 / safeH);
+      const targetWidthPx = Math.max(145, Math.min(585, origA4WidthPx));
+      const ratio = Math.min(targetWidthPx / safeW, 250 / safeH);
       return {
         width: Math.max(24, Math.round(safeW * ratio)),
         height: Math.max(24, Math.round(safeH * ratio)),
@@ -660,7 +660,7 @@ function buildProseRuns(
       const rawSrc = (srcMatch ? srcMatch[1] || srcMatch[2] || '' : '').trim();
       const loaded = rawSrc ? imageCache.get(rawSrc) : null;
       if (loaded) {
-        runs.push(buildImageRun(loaded, 180));
+        runs.push(buildImageRun(loaded, 150));
       }
       continue;
     }
@@ -838,6 +838,12 @@ function computeTableGridColCount(table: ParsedTableModel): number {
   return maxCols;
 }
 
+function normalizeDocxHexColor(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw.trim().replace(/^#/, '');
+  return /^[0-9A-Fa-f]{6}$/.test(cleaned) ? cleaned.toUpperCase() : undefined;
+}
+
 function buildWordTableFromModel(
   table: ParsedTableModel,
   imageCache: Map<string, LoadedDocxImage | null>,
@@ -885,6 +891,8 @@ function buildWordTableFromModel(
       }
       const startColIdx = logicalColIdx;
       logicalColIdx += span;
+      const cellBgHex = normalizeDocxHexColor(cell.bgColor);
+      const cellTextHex = normalizeDocxHexColor(cell.textColor);
 
       const cellParagraphs = buildRichParagraphs(cell.content || ' ', imageCache, {
         stripImages: false,
@@ -892,6 +900,7 @@ function buildWordTableFromModel(
         baseStyle: {
           bold: cell.isHeader && !isVariation,
           size: 21, // 10.5pt gọn gàng trong ô bảng
+          ...(cellTextHex ? { color: cellTextHex } : {}),
         },
         before: 12,
         after: 12,
@@ -925,7 +934,11 @@ function buildWordTableFromModel(
           right: 65,
         },
         borders: cellBorders,
-        ...(cell.isHeader && !isVariation ? { shading: { fill: 'F1F5F9' } } : {}),
+        ...(cellBgHex
+          ? { shading: { fill: cellBgHex } }
+          : cell.isHeader && !isVariation
+          ? { shading: { fill: 'F1F5F9' } }
+          : {}),
         children:
           cellParagraphs.length > 0
             ? cellParagraphs

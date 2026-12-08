@@ -127,8 +127,8 @@
 
 @media (min-width: 640px) {
   .question-figure-img {
-    max-width: 420px;
-    max-height: 280px;
+    max-width: 340px;
+    max-height: 230px;
   }
 }
 

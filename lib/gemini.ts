@@ -2428,7 +2428,7 @@ export const EXAM_SELECTIVE_SOLVE_SCHEMA: Schema = {
           step_by_step_solution: {
             type: Type.STRING,
             description:
-              'CHỈ viết lời giải chi tiết từng bước khi cognitive_level === "VDC" (Vận dụng cao). Với NB, TH, VD BẮT BUỘC để chuỗi rỗng "" để tối ưu tốc độ.',
+              'Với Trắc nghiệm nhiều lựa chọn, chỉ cần chốt chính xác correct_answer và ĐẶT chuỗi rỗng "" cho step_by_step_solution để tối ưu tốc độ.',
           },
         },
       },
@@ -2488,7 +2488,7 @@ export const EXAM_SELECTIVE_SOLVE_SCHEMA: Schema = {
           step_by_step_solution: {
             type: Type.STRING,
             description:
-              'CHỈ viết lời giải chi tiết từng ý khi cognitive_level === "VDC" (hoặc chỉ giải riêng ý VDC). Với NB, TH, VD BẮT BUỘC để chuỗi rỗng "".',
+              'Với Trắc nghiệm Đúng/Sai, chỉ cần xác định chính xác is_true cho 4 ý a, b, c, d và ĐẶT chuỗi rỗng "" cho step_by_step_solution.',
           },
         },
       },
@@ -2546,7 +2546,7 @@ export const EXAM_SELECTIVE_SOLVE_SCHEMA: Schema = {
           step_by_step_solution: {
             type: Type.STRING,
             description:
-              'CHỈ viết lời giải chi tiết từng bước khi cognitive_level === "VDC". Với NB, TH, VD BẮT BUỘC để chuỗi rỗng "".',
+              'BẮT BUỘC giải chi tiết từng bước dẫn tới correct_answer cho MỌI câu Trả lời ngắn (cả NB, TH, VD, VDC).',
           },
         },
       },
@@ -4117,19 +4117,20 @@ export async function parseExamWithGemini(params: {
       ? `\n   - NGUỒN ĐÃ XÁC NHẬN LÀ BÀI VIẾT TAY / HÌNH VẼ TAY: Đọc thật chuẩn chữ viết tay & công thức viết tay chuyển sang LaTeX ($...$, $$...$$). MỌI hình vẽ/đồ thị/bảng biến thiên/sơ đồ vẽ tay PHẢI đặt \`figure_handwritten = true\` kèm \`figure_page\` + \`figure_bbox\` (hoặc \`source_image_ref\`) để hệ thống dựng lại 100% thành hình chuẩn Sách giáo khoa (tuyệt đối không giữ nét vẽ tay).`
       : '';
 
-  const sharedFigureAndTableRules = `QUY TẮC BẢO TOÀN HÌNH IN GỐC & PHÁT HIỆN HÌNH VẼ TAY (CẤM VẼ SVG/ASCII TRONG LƯỢT NÀY):
-   - NGHIÊM CẤM tự sinh mã <svg>, hình ASCII (---, |, / \\) hay tự kẻ bảng Markdown giả lập bảng biến thiên, đồ thị hoặc hình học trong phản hồi lần này.${sourceTypeRule}
+  const sharedFigureAndTableRules = `QUY TẮC BẢO TOÀN HÌNH IN GỐC, BẢNG BIẾN THIÊN, BẢNG XÉT DẤU & MÀU SẮC GỐC (CẤM TỰ VẼ SVG/ASCII TRONG LƯỢT NÀY):
+   - NGHIÊM CẤM tự sinh mã <svg>, hình ASCII (---, |, / \\) hay tự kẻ bảng Markdown giả lập bảng biến thiên, bảng xét dấu, đồ thị hoặc hình học trong phản hồi lần này.${sourceTypeRule}
    - PHÂN BIỆT BẮT BUỘC GIỮA ĐỀ IN SẴN VÀ HÌNH VẼ TAY (\`figure_handwritten\`):
-     + Nếu là **ĐỀ IN SẴN / PDF IN / ẢNH CHỤP ĐỀ IN** (chữ đánh máy vi tính, đường vẽ sắc nét của Word/GeoGebra/TikZ/phần mềm): đặt \`figure_handwritten = false\` để giữ nguyên **100% ảnh gốc trong tài liệu**.
+     + Nếu là **ĐỀ IN SẴN / PDF IN / ẢNH CHỤP ĐỀ IN / TÀI LIỆU SỐ** (kể cả hình minh họa màu sắc, đồ thị màu, bảng biến thiên màu, bảng xét dấu, sơ đồ thực tế): BẮT BUỘC đặt \`figure_handwritten = false\` để giữ nguyên **100% ảnh gốc VÀ MÀU SẮC GỐC trong tài liệu**.
      + CHỈ KHI hình minh họa là **HÌNH VẼ TAY** (vẽ bằng bút mực/bút chì/stylus/phấn bảng nét run/nguệch ngoạc, dù nằm trên trang viết tay hay vẽ tay chen vào đề in): đặt \`figure_handwritten = true\` VÀ VẪN trả \`figure_page\` + \`figure_bbox\` (hoặc \`source_image_ref\`) khoanh ôm sát phần hình vẽ tay để hệ thống tự động dựng lại thành hình chuẩn Sách giáo khoa (SGK) ngay sau bước này!
    - Với file Word (.docx):
      + Trong HTML có các thẻ <img src="DOCX_IMG_k" /> ứng với ảnh đính kèm [Hình đính kèm DOCX_IMG_k].
      + Nếu ảnh là CÔNG THỨC TOÁN/HÓA NGẮN INLINE trong dòng chữ (phân số, căn thức, tích phân đơn lẻ...) -> phiên dịch sang LaTeX $...$ ngay trong prompt/options/statements và KHÔNG đưa vào source_image_ref.
-     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, SƠ ĐỒ THÍ NGHIỆM, HÌNH HỌC hoặc BIỂU ĐỒ -> BẮT BUỘC điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi tương ứng (và đặt \`figure_handwritten = true\` nếu đó là ảnh chụp hình vẽ tay).
-     + Bảng số liệu HTML <table> (kể cả colspan/rowspan): giữ nguyên toàn bộ mọi hàng, mọi cột và công thức ($...$) đưa đúng vào vị trí câu hỏi (Markdown |...| chuẩn nếu đơn giản, hoặc HTML <table> nếu có colspan/rowspan).
+     + Nếu ảnh là BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, ĐỒ THỊ HÀM SỐ, SƠ ĐỒ THÍ NGHIỆM, HÌNH HỌC hoặc BIỂU ĐỒ -> BẮT BUỘC điền chính xác source_image_ref="DOCX_IMG_k" cho câu hỏi tương ứng (giữ nguyên màu sắc gốc, \`figure_handwritten = false\` nếu là hình in/ảnh chụp đề in).
+     + Bảng số liệu HTML <table> (kể cả colspan/rowspan và thuộc tính màu nền style="background-color:...", màu chữ color:...): giữ nguyên toàn bộ mọi hàng, mọi cột, màu sắc ô và công thức ($...$) đưa đúng vào vị trí câu hỏi (giữ thẻ HTML <table> khi có colspan/rowspan hoặc màu sắc ô/chữ; chỉ dùng Markdown |...| nếu là bảng văn bản trắng đen đơn giản).
    - Với file PDF hoặc Ảnh (theo trang [Trang 1], [Trang 2]...):
-     + Nếu câu hỏi chỉ có bảng số liệu thống kê/tần số/giá trị: trích xuất đầy đủ thành bảng Markdown chuẩn trong "prompt" (mỗi hàng 1 dòng |...|) VÀ đặt figure_page = 0, figure_bbox = [], figure_handwritten = false (không cắt ảnh bảng để tránh lặp 2 lần).
-     + Nếu câu hỏi có đồ thị, hình học, sơ đồ, biểu đồ hoặc bảng biến thiên có mũi tên: trả về đúng figure_page (1, 2, ...) và figure_bbox = [ymin, xmin, ymax, xmax] thang 0–1000 khoanh ôm sát TRỌN VẸN phần hình vẽ của CHÍNH CÂU ĐÓ (nếu trang có gợi ý [VÙNG HÌNH PHÁT HIỆN SẴN TỪ CẤU TRÚC PDF ... (của "Câu k:...")], BẮT BUỘC đối chiếu đúng câu hỏi tương ứng, tuyệt đối không lấy nhầm hình của câu trên/dưới hoặc cột bên cạnh). Bao gồm trọn vẹn đầu mũi tên, nhãn trục Ox/Oy/O, số trên trục, chú giải biểu đồ, nhãn đỉnh S,A,B,C... và ±∞ ngoài BBT; tuyệt đối KHÔNG dính dòng chữ đề bài, đáp án A/B/C/D hay Wrap Text câu khác. Nếu câu hỏi thuần chữ không có hình vẽ, PHẢI để figure_page=0 và figure_bbox=[]. Cùng cờ \`figure_handwritten\` chính xác.
+     + ĐỐI VỚI BẢNG SỐ LIỆU CÓ TÔ MÀU / NỀN MÀU / VIỀN MÀU ĐẶC BIỆT hoặc bố cục phức tạp: BẮT BUỘC dùng \`figure_page\` + \`figure_bbox\` (\`figure_handwritten = false\`) để cắt NGUYÊN BẢN cả bảng màu đó thành ảnh sắc nét giữ trọn màu sắc gốc (tuyệt đối KHÔNG tự chép thành Markdown mất màu và KHÔNG lặp lại bảng hai lần).
+     + Chỉ khi là BẢNG SỐ LIỆU THỐNG KÊ/TẦN SỐ/GIÁ TRỊ ĐEN TRẮNG THUẦN CHỮ ĐƠN GIẢN (không tô màu nền/chữ, không có mũi tên): mới trích xuất thành bảng Markdown chuẩn trong "prompt" (mỗi hàng 1 dòng |...|) VÀ đặt figure_page = 0, figure_bbox = [], figure_handwritten = false.
+     + MỌI BẢNG BIẾN THIÊN (BBT), BẢNG XÉT DẤU (BXD), ĐỒ THỊ HÀM SỐ, HÌNH HỌC PHẲNG/KHÔNG GIAN, BIỂU ĐỒ, SƠ ĐỒ: BẮT BUỘC trả về đúng \`figure_page\` (1, 2, ...) và \`figure_bbox = [ymin, xmin, ymax, xmax]\` thang 0–1000 khoanh ôm sát TRỌN VẸN phần hình vẽ/bảng của CHÍNH CÂU ĐÓ (nếu trang có gợi ý [VÙNG HÌNH PHÁT HIỆN SẴN TỪ CẤU TRÚC PDF ... (của "Câu k:...")], đối chiếu đúng câu hỏi tương ứng, tuyệt đối không lấy nhầm hình của câu trên/dưới hoặc cột bên cạnh). Bao gồm trọn vẹn đầu mũi tên, nhãn trục Ox/Oy/O, số trên trục, màu sắc chi tiết, chú giải biểu đồ, nhãn đỉnh S,A,B,C... và ±∞ ngoài BBT; tuyệt đối KHÔNG dính dòng chữ đề bài, đáp án A/B/C/D hay Wrap Text câu khác. Nếu câu hỏi thuần chữ không có hình vẽ, PHẢI để figure_page=0 và figure_bbox=[].
    - TUYỆT ĐỐI KHÔNG chèn thẻ <br>, <br/> vào chuỗi JSON (dùng ký tự xuống dòng thật \\n), và không để sót thẻ <img src="DOCX_IMG_..." /> bên trong "prompt".`;
 
   const customInstructionOverrideBlock = customRule.trimmed
@@ -4180,19 +4181,19 @@ Nhiệm vụ của bạn:
 3. ${sharedFigureAndTableRules}`
       : isSelectiveSolveMode
       ? `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
-CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 (TỐI ÔU TỐC ĐỘ) — BÓC TÁCH ĐỀ GỐC & CHỈ GIẢI CHI TIẾT PHẦN TỰ LUẬN + CÂU VẬN DỤNG CAO (VDC).
+CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 (CHUẨN CẤU TRÚC ĐÁP ÁN / LỜI GIẢI) — BÓC TÁCH NGUYÊN VĂN ĐỀ GỐC; TN & ĐÚNG/SAI CHỈ CẦN ĐÁP ÁN, TLN & TỰ LUẬN GIẢI CHI TIẾT.
 
 Nhiệm vụ của bạn:
 1. ${sharedLiteralRules}
-2. QUY TẮC GIẢI CHỌN LỌC ĐỂ TĂNG TỐC ĐỘ & ĐỘ CHÍNH XÁC:
-   - Nếu trong đề có đáp án gốc đánh dấu sẵn vẫn tham chiếu để đảm bảo khớp tuyệt đối.
+2. QUY TẮC ĐÁP ÁN & LỜI GIẢI CHUẨN XÁC:
+   - Nếu trong đề có đáp án hoặc lời giải gốc vẫn tham chiếu để đảm bảo khớp tuyệt đối.
    - Đánh giá đúng mức độ nhận thức \`cognitive_level\` (\`NB\`, \`TH\`, \`VD\`, \`VDC\`) cho từng câu.
-   - Đối với Phần I (Trắc nghiệm nhiều lựa chọn), Phần II (Đúng/Sai), Phần III (Trả lời ngắn):
-     + Tính toán chính xác để chốt đúng \`correct_answer\`, \`statements[].is_true\`, \`accepted_variants\`.
-     + **CHỈ** viết lời giải chi tiết đầy đủ từng bước vào \`step_by_step_solution\` nếu câu thuộc mức độ **Vận dụng cao (\`cognitive_level = "VDC"\`)**.
-     + Với toàn bộ các câu **Nhận biết (\`NB\`), Thông hiểu (\`TH\`), Vận dụng (\`VD\`)** ở 3 phần trên: **TUYỆT ĐỐI chỉ xuất đáp án, đặt \`step_by_step_solution = ""\`** để tiết kiệm thời gian và phản hồi siêu nhanh!
-   - Đối với Phần IV (Tự luận \`essay\`):
-     + **BẮT BUỘC giải trọn vẹn chi tiết từng bước** (không giải chung chung) vào \`solution\` kèm kết luận \`**Vậy ...**\`, và lập đủ \`rubric\` chấm từng bước tới 0.25 điểm cho MỌI câu Tự luận.
+   - Đối với Phần I (Trắc nghiệm nhiều lựa chọn) và Phần II (Đúng/Sai):
+     + Tính toán chính xác để chốt đúng \`correct_answer\` (\`A\`/\`B\`/\`C\`/\`D\`) và \`statements[].is_true\` (\`true\`/\`false\`).
+     + **CHỈ cần xuất đáp án, TUYỆT ĐỐI đặt \`step_by_step_solution = ""\`** cho MỌI câu Trắc nghiệm nhiều lựa chọn và Đúng/Sai để tối ưu tốc độ!
+   - Đối với Phần III (Trả lời ngắn - \`short_answer\`) và Phần IV (Tự luận - \`essay\`):
+     + **Phần III (Trả lời ngắn - TLN):** **BẮT BUỘC giải chi tiết đầy đủ từng bước** dẫn ra kết quả vào \`step_by_step_solution\` cho MỌI câu TLN (tất cả mức độ NB, TH, VD, VDC) kèm đáp số chuẩn \`correct_answer\`.
+     + **Phần IV (Tự luận \`essay\`):** **BẮT BUỘC giải trọn vẹn chi tiết từng bước** (không giải chung chung) vào \`solution\` kèm kết luận \`**Vậy ...**\`, và lập đủ \`rubric\` chấm từng bước tới 0.25 điểm cho MỌI câu Tự luận.
 3. ${sharedFigureAndTableRules}`
       : `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
 CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 — BÓC TÁCH NGUYÊN VĂN ĐỀ GỐC & TỰ GIẢI TOÀN BỘ ĐÁP ÁN.
@@ -4351,7 +4352,8 @@ Nhiệm vụ của bạn:
             ? !hasExplicitTfBool && !hasTfFileSolution
             : isLiteralFileAnswerMode &&
               ((rawRec.answer_source === 'missing' && !hasTfFileSolution) ||
-                (!hasStatements && !hasTfFileSolution));
+                !hasStatements ||
+                (!hasExplicitTfBool && !hasTfFileSolution));
           if (isMissing && !pureConvert) {
             missingTasks.push({
               part: 'true_false',
@@ -4394,11 +4396,13 @@ Nhiệm vụ của bạn:
           const hasSaFileSolution = Boolean(
             String(rawRec.step_by_step_solution ?? rawRec.explanation ?? '').trim()
           );
-          const isMissing =
+          const needsSaDetailedSolution =
+            !pureConvert && !skipMissingSolve && !customRule.trimmed && !hasSaFileSolution;
+          const isAnswerMissing =
             (pureConvert || isLiteralFileAnswerMode) &&
             ((rawRec.answer_source === 'missing' && !hasSaFileSolution) ||
               (!hasSaAns && !hasSaFileSolution));
-          if (isMissing && !pureConvert) {
+          if ((isAnswerMissing || (isLiteralFileAnswerMode && needsSaDetailedSolution)) && !pureConvert) {
             missingTasks.push({
               part: 'short_answer',
               index: idx,
@@ -4416,7 +4420,7 @@ Nhiệm vụ của bạn:
                 ? 'file'
                 : undefined
               : isLiteralFileAnswerMode
-              ? isMissing
+              ? isAnswerMissing
                 ? undefined
                 : 'file'
               : 'ai',
@@ -4507,13 +4511,15 @@ Nhiệm vụ của bạn:
     });
   }
 
-  // Bước 2b (Chế độ 1): CHỈ giải bổ sung câu khuyết đáp án khi không bật skipMissingSolve và còn đủ quỹ thời gian an toàn trước ngưỡng 60s Vercel
+  // Bước 2b (Chế độ 1): CHỈ giải bổ sung câu khuyết đáp án (hoặc TLN/Tự luận thiếu lời giải chi tiết) khi không bật skipMissingSolve
   const remainingForSolveMs = routeDeadlineAt - Date.now();
   if (!skipMissingSolve && isLiteralFileAnswerMode && missingTasks.length > 0 && remainingForSolveMs >= 7_000) {
     if (
       missingTasks.length === 1 &&
       !customRule.trimmed &&
-      (solveScope === 'all' || missingTasks[0].part === 'essay') &&
+      (solveScope === 'all' ||
+        missingTasks[0].part === 'essay' ||
+        missingTasks[0].part === 'short_answer') &&
       remainingForSolveMs >= 24_000
     ) {
       const results = await Promise.allSettled(
@@ -4547,7 +4553,10 @@ Nhiệm vụ của bạn:
           finalExam.multiple_choice[task.index] = {
             ...(orig as ParsedExamData['multiple_choice'][number]),
             correct_answer: (solvedQ as ParsedExamData['multiple_choice'][number]).correct_answer,
-            explanation: (solvedQ as ParsedExamData['multiple_choice'][number]).explanation,
+            explanation:
+              solveScope === 'all'
+                ? (solvedQ as ParsedExamData['multiple_choice'][number]).explanation
+                : '',
             answer_source: 'ai',
           };
         } else if (task.part === 'true_false') {
@@ -4562,17 +4571,20 @@ Nhiệm vụ của bạn:
                 solvedTf.statements[sIdx]?.is_true ??
                 st.is_true,
             })),
-            explanation: solvedTf.explanation,
+            explanation: solveScope === 'all' ? solvedTf.explanation : '',
             answer_source: 'ai',
           };
         } else if (task.part === 'short_answer') {
+          const origSa = orig as ParsedExamData['short_answer'][number];
           const solvedSa = solvedQ as ParsedExamData['short_answer'][number];
+          const keepFileAns =
+            origSa.answer_source === 'file' && Boolean(origSa.correct_answer?.trim());
           finalExam.short_answer[task.index] = {
-            ...(orig as ParsedExamData['short_answer'][number]),
-            correct_answer: solvedSa.correct_answer,
-            accepted_variants: solvedSa.accepted_variants,
+            ...origSa,
+            correct_answer: keepFileAns ? origSa.correct_answer : solvedSa.correct_answer,
+            accepted_variants: keepFileAns ? origSa.accepted_variants : solvedSa.accepted_variants,
             explanation: solvedSa.explanation,
-            answer_source: 'ai',
+            answer_source: keepFileAns ? 'file' : 'ai',
           };
         } else {
           const solvedEs = solvedQ as ParsedExamData['essay'][number];
@@ -4587,111 +4599,18 @@ Nhiệm vụ của bạn:
     } else {
       // Giải nhanh hàng loạt câu khuyết đáp án trong 1 request Flash-Lite / Flash để không vượt timeout 60s
       try {
-        const missingPayload = missingTasks.map((task) => {
-          const q = finalExam[task.part][task.index];
-          return {
-            part: task.part,
-            index: task.index,
-            question_number: task.questionNumber,
-            points: q?.points ?? 0.25,
-            prompt: q?.prompt ?? '',
-            ...('options' in (q || {}) ? { options: (q as ParsedExamData['multiple_choice'][number]).options } : {}),
-            ...('statements' in (q || {})
-              ? {
-                  statements: (q as ParsedExamData['true_false'][number]).statements.map((s) => ({
-                    label: s.label,
-                    text: s.text,
-                  })),
-                }
-              : {}),
-          };
-        });
-        const batchRes = await generateStructuredJsonWithFallback<{
-          solved?: Array<{
-            part: ExamMatrixPartKey;
-            index: number;
-            correct_answer?: string;
-            statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; is_true: boolean }>;
-            accepted_variants?: string[];
-            explanation?: string;
-            solution?: string;
-            rubric?: EssayRubricStep[];
-          }>;
-        }>({
+        finalExam = await solveMissingExamQuestionsBatchWithGemini({
+          exam: finalExam,
+          tasks: missingTasks,
+          subject: resolvedSubject,
+          solveScope,
+          customInstruction: customRule.trimmed || undefined,
           teacherId: params.teacherId,
           apiKey: params.apiKey,
           apiKeys: params.apiKeys,
           allowSystemKeyFallback: params.allowSystemKeyFallback,
-          parts: [
-            {
-              text: customRule.trimmed
-                ? `Giải bổ sung các câu hỏi bị khuyết đáp án sau và TUÂN THỦ TUYỆT ĐỐI YÊU CẦU MÔ TẢ CỦA GIÁO VIÊN: "${customRule.trimmed}".\n(Với câu không cần giải chi tiết chỉ chốt đúng đáp án và để "explanation": "", với Tự luận không cần giải thì để "solution": "" và "rubric": []). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
-                : solveScope === 'essay_and_vdc'
-                ? `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (CHỈ giải chi tiết phần Tự luận "essay" và câu mức Vận dụng cao "VDC"; các câu NB/TH/VD thuộc MC/Đúng-Sai/TLN chỉ xuất đáp án đúng và để "explanation": ""). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
-                : `Giải bổ sung nhanh nhưng chính xác các câu hỏi bị khuyết đáp án sau (trả JSON { "solved": [...] }):\n${JSON.stringify(missingPayload)}`,
-            },
-          ],
-          systemInstruction: customRule.trimmed
-            ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Giải bổ sung các câu bị khuyết đáp án và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "", "rubric": [] }] }.\nYÊU CẦU ĐẶC BIỆT CỦA GIÁO VIÊN (TUÂN THỦ 100%): "${customRule.trimmed}".\nVới những phần/mức độ không yêu cầu giải chi tiết: CHỈ chốt đáp án đúng và để "explanation": "" (hoặc "solution": "" nếu tự luận không cần giải). Công thức bọc trong $...$ escape chuẩn JSON.`
-            : solveScope === 'essay_and_vdc'
-            ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu bị khuyết đáp án và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. CHỈ viết "explanation" chi tiết cho câu Vận dụng cao (VDC) và viết trọn vẹn "solution"+"rubric" cho phần "essay"; các câu NB/TH/VD còn lại chỉ chốt đúng đáp án và để "explanation": "". Công thức bọc trong $...$ escape chuẩn JSON.`
-            : `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác các câu hỏi bị khuyết đáp án và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
-          modelChain: GEMINI_CONVERT_MODEL_CHAIN,
-          temperature: 0.1,
-          firstChunkTimeoutMs: Math.min(9_500, remainingForSolveMs),
           totalBudgetMs: Math.max(8_000, remainingForSolveMs - 2_000),
         });
-
-        for (const item of batchRes.data?.solved || []) {
-          const orig = finalExam[item.part]?.[item.index];
-          if (!orig) continue;
-          if (item.part === 'multiple_choice') {
-            const ans = String(item.correct_answer || '').trim().toUpperCase();
-            finalExam.multiple_choice[item.index] = {
-              ...(orig as ParsedExamData['multiple_choice'][number]),
-              correct_answer: (['A', 'B', 'C', 'D'].includes(ans) ? ans : 'A') as
-                | 'A'
-                | 'B'
-                | 'C'
-                | 'D',
-              explanation: normalizeQuestionContent(item.explanation || '').trim(),
-              answer_source: 'ai',
-            };
-          } else if (item.part === 'true_false') {
-            const origTf = orig as ParsedExamData['true_false'][number];
-            finalExam.true_false[item.index] = {
-              ...origTf,
-              statements: origTf.statements.map((st, sIdx) => ({
-                ...st,
-                is_true:
-                  item.statements?.find((s) => s.label === st.label)?.is_true ??
-                  item.statements?.[sIdx]?.is_true ??
-                  st.is_true,
-              })),
-              explanation: normalizeQuestionContent(item.explanation || '').trim(),
-              answer_source: 'ai',
-            };
-          } else if (item.part === 'short_answer') {
-            finalExam.short_answer[item.index] = {
-              ...(orig as ParsedExamData['short_answer'][number]),
-              correct_answer: String(item.correct_answer ?? '').trim(),
-              accepted_variants: Array.isArray(item.accepted_variants)
-                ? item.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
-                : [],
-              explanation: normalizeQuestionContent(item.explanation || '').trim(),
-              answer_source: 'ai',
-            };
-          } else {
-            finalExam.essay[item.index] = {
-              ...(orig as ParsedExamData['essay'][number]),
-              solution: normalizeQuestionContent(item.solution || '').trim(),
-              rubric: Array.isArray(item.rubric) && item.rubric.length > 0
-                ? item.rubric
-                : (orig as ParsedExamData['essay'][number]).rubric,
-              answer_source: 'ai',
-            };
-          }
-        }
       } catch (err) {
         console.warn('[parseExamWithGemini] Lỗi giải bổ sung hàng loạt câu khuyết đáp án:', err);
       }
@@ -4699,6 +4618,180 @@ Nhiệm vụ của bạn:
   }
 
   return finalExam;
+}
+
+export interface MissingSolveTaskRef {
+  part: ExamMatrixPartKey;
+  index: number;
+  questionNumber: number;
+}
+
+/**
+ * Giải bổ sung hàng loạt câu còn khuyết đáp án hoặc thiếu lời giải chi tiết (TLN & Tự luận)
+ * theo đúng quy chuẩn:
+ * - Trắc nghiệm (multiple_choice) & Đúng/Sai (true_false): CHỈ chốt đáp án khi solveScope !== 'all'.
+ * - Trả lời ngắn (short_answer) & Tự luận (essay): BẮT BUỘC giải chi tiết từng bước.
+ */
+export async function solveMissingExamQuestionsBatchWithGemini(params: {
+  exam: ParsedExamData;
+  tasks: MissingSolveTaskRef[];
+  subject?: string;
+  solveScope?: ExamSolveScope;
+  customInstruction?: string;
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
+}): Promise<ParsedExamData> {
+  const { exam, tasks } = params;
+  if (!Array.isArray(tasks) || tasks.length === 0) return exam;
+
+  const resolvedSubject = normalizeExamSubject(
+    params.subject || exam.subject,
+    `${exam.title} ${exam.description}`
+  );
+  const solveScope: ExamSolveScope = params.solveScope || 'essay_and_vdc';
+  const trimmedCustom = (params.customInstruction || '').trim();
+  const budgetMs = Math.max(6_000, params.totalBudgetMs ?? 38_000);
+
+  const missingPayload = tasks.map((task) => {
+    const q = exam[task.part]?.[task.index];
+    const saExisting =
+      task.part === 'short_answer' && q && 'correct_answer' in q && q.answer_source === 'file'
+        ? String((q as ParsedExamData['short_answer'][number]).correct_answer || '').trim()
+        : '';
+    return {
+      part: task.part,
+      index: task.index,
+      question_number: task.questionNumber,
+      points: q?.points ?? 0.25,
+      prompt: q?.prompt ?? '',
+      ...(saExisting ? { existing_answer: saExisting } : {}),
+      ...('options' in (q || {})
+        ? { options: (q as ParsedExamData['multiple_choice'][number]).options }
+        : {}),
+      ...('statements' in (q || {})
+        ? {
+            statements: (q as ParsedExamData['true_false'][number]).statements.map((s) => ({
+              label: s.label,
+              text: s.text,
+            })),
+          }
+        : {}),
+    };
+  });
+
+  const batchRes = await generateStructuredJsonWithFallback<{
+    solved?: Array<{
+      part: ExamMatrixPartKey;
+      index: number;
+      correct_answer?: string;
+      statements?: Array<{ label: 'a' | 'b' | 'c' | 'd'; is_true: boolean }>;
+      accepted_variants?: string[];
+      explanation?: string;
+      solution?: string;
+      rubric?: EssayRubricStep[];
+    }>;
+  }>({
+    teacherId: params.teacherId,
+    apiKey: params.apiKey,
+    apiKeys: params.apiKeys,
+    allowSystemKeyFallback: params.allowSystemKeyFallback,
+    parts: [
+      {
+        text: trimmedCustom
+          ? `Giải bổ sung các câu hỏi sau và TUÂN THỦ TUYỆT ĐỐI YÊU CẦU MÔ TẢ CỦA GIÁO VIÊN: "${trimmedCustom}".\n(Nếu existing_answer có sẵn trên câu TLN, giữ đúng đáp số đó và viết lời giải chi tiết). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
+          : solveScope === 'essay_and_vdc'
+          ? `Giải bổ sung chính xác các câu hỏi sau theo đúng quy chuẩn:\n- Trắc nghiệm (multiple_choice) và Đúng/Sai (true_false): CHỈ xuất đáp án đúng ("correct_answer" hoặc "statements[].is_true"), ĐẶT "explanation": "".\n- Trả lời ngắn (short_answer) và Tự luận (essay): BẮT BUỘC viết lời giải chi tiết từng bước ("explanation" cho TLN; "solution" + "rubric" cho Tự luận). Nếu câu TLN có "existing_answer" sẵn thì giải thích chi tiết từng bước dẫn tới đúng đáp số đó.\nTrả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
+          : `Giải bổ sung chi tiết từng bước các câu hỏi sau (nếu TLN có existing_answer sẵn thì giải thích dẫn tới đúng đáp số đó). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`,
+      },
+    ],
+    systemInstruction: trimmedCustom
+      ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Giải bổ sung các câu bị khuyết đáp án và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "", "rubric": [] }] }.\nYÊU CẦU ĐẶC BIỆT CỦA GIÁO VIÊN (TUÂN THỦ 100%): "${trimmedCustom}".\nCông thức bọc trong $...$ escape chuẩn JSON.`
+      : solveScope === 'essay_and_vdc'
+      ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Giải chính xác các câu bị khuyết đáp án / lời giải và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }.\nQUY TẮC BẮT BUỘC:\n- Với multiple_choice & true_false: CHỈ chốt đáp án đúng, ĐẶT "explanation": "".\n- Với short_answer (TLN): BẮT BUỘC giải chi tiết đầy đủ từng bước trong "explanation" cho MỌI câu TLN kèm đúng "correct_answer".\n- Với essay (Tự luận): BẮT BUỘC giải trọn vẹn chi tiết trong "solution" và lập "rubric".\nCông thức bọc trong $...$ escape chuẩn JSON.`
+      : `Bạn là giáo viên môn ${resolvedSubject} THPT. Hãy giải chính xác từng bước mọi câu hỏi được gửi và trả về JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5}] }] }. Công thức bọc trong $...$ escape chuẩn JSON.`,
+    modelChain: GEMINI_CONVERT_MODEL_CHAIN,
+    temperature: 0.1,
+    firstChunkTimeoutMs: Math.min(12_000, budgetMs),
+    totalBudgetMs: budgetMs,
+  });
+
+  const nextExam: ParsedExamData = {
+    ...exam,
+    multiple_choice: [...exam.multiple_choice],
+    true_false: [...exam.true_false],
+    short_answer: [...exam.short_answer],
+    essay: [...exam.essay],
+  };
+
+  for (const item of batchRes.data?.solved || []) {
+    const orig = nextExam[item.part]?.[item.index];
+    if (!orig) continue;
+    if (item.part === 'multiple_choice') {
+      const origMc = orig as ParsedExamData['multiple_choice'][number];
+      const ans = String(item.correct_answer || '').trim().toUpperCase();
+      nextExam.multiple_choice[item.index] = {
+        ...origMc,
+        correct_answer: (['A', 'B', 'C', 'D'].includes(ans) ? ans : origMc.correct_answer || 'A') as
+          | 'A'
+          | 'B'
+          | 'C'
+          | 'D',
+        explanation:
+          solveScope === 'essay_and_vdc' && !trimmedCustom
+            ? ''
+            : normalizeQuestionContent(item.explanation || '').trim(),
+        answer_source: origMc.answer_source === 'file' ? 'file' : 'ai',
+      };
+    } else if (item.part === 'true_false') {
+      const origTf = orig as ParsedExamData['true_false'][number];
+      nextExam.true_false[item.index] = {
+        ...origTf,
+        statements: origTf.statements.map((st, sIdx) => ({
+          ...st,
+          is_true:
+            item.statements?.find((s) => s.label === st.label)?.is_true ??
+            item.statements?.[sIdx]?.is_true ??
+            st.is_true,
+        })),
+        explanation:
+          solveScope === 'essay_and_vdc' && !trimmedCustom
+            ? ''
+            : normalizeQuestionContent(item.explanation || '').trim(),
+        answer_source: origTf.answer_source === 'file' ? 'file' : 'ai',
+      };
+    } else if (item.part === 'short_answer') {
+      const origSa = orig as ParsedExamData['short_answer'][number];
+      const keepFileAns =
+        origSa.answer_source === 'file' && Boolean(origSa.correct_answer?.trim());
+      nextExam.short_answer[item.index] = {
+        ...origSa,
+        correct_answer: keepFileAns
+          ? origSa.correct_answer
+          : String(item.correct_answer ?? '').trim(),
+        accepted_variants: keepFileAns
+          ? origSa.accepted_variants
+          : Array.isArray(item.accepted_variants)
+          ? item.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
+          : [],
+        explanation: normalizeQuestionContent(item.explanation || '').trim(),
+        answer_source: keepFileAns ? 'file' : 'ai',
+      };
+    } else {
+      const origEs = orig as ParsedExamData['essay'][number];
+      nextExam.essay[item.index] = {
+        ...origEs,
+        solution: normalizeQuestionContent(item.solution || '').trim() || origEs.solution,
+        rubric:
+          Array.isArray(item.rubric) && item.rubric.length > 0 ? item.rubric : origEs.rubric,
+        answer_source: origEs.answer_source === 'file' ? 'file' : 'ai',
+      };
+    }
+  }
+
+  return nextExam;
 }
 
 const HANDWRITTEN_SGK_FIGURE_SCHEMA: Schema = {
@@ -5367,27 +5460,56 @@ export function hasVisualIllustrationRequest(text?: string | null): boolean {
   return VISUAL_DRAWING_REQUEST_RE.test(text);
 }
 
+const QUESTION_REMOVE_VISUAL_RE =
+  /(?:bỏ\s*hình|xóa\s*hình|không\s*(?:cần|vẽ|kèm|có)\s*hình|chỉ\s*(?:có|lấy)\s*chữ|loại\s*bỏ\s*hình)/i;
+const QUESTION_KEEP_ORIGINAL_FIGURE_RE =
+  /giữ(?:\s*(?:lại|nguyên))?\s*(?:cả\s*)?hình(?:\s*(?:vẽ|ảnh))?/i;
+
+export function inferCognitiveLevelFromCustomInstruction(
+  customInstruction?: string | null
+): CognitiveLevel | undefined {
+  const instr = (customInstruction || '').trim();
+  if (!instr) return undefined;
+  if (/(?:vận\s*dụng\s*cao|\bVDC\b)/i.test(instr)) return 'VDC';
+  if (/(?:vận\s*dụng(?:\s*thấp)?|\bVD\b)/i.test(instr)) return 'VD';
+  if (/(?:thông\s*hiểu|\bTH\b)/i.test(instr)) return 'TH';
+  if (/(?:nhận\s*biết|\bNB\b)/i.test(instr)) return 'NB';
+  return undefined;
+}
+
 export function analyzeQuestionEditVisualIntent(
   customInstruction?: string | null,
   currentQuestion?: { prompt?: string; has_original_figure?: boolean }
 ): {
   requestsDrawing: boolean;
   keepContentAddOrBeautifyFigure: boolean;
+  keepOriginalFigure: boolean;
+  removeFigure: boolean;
 } {
   const instr = (customInstruction || '').trim();
   if (!instr) {
     return {
       requestsDrawing: Boolean(currentQuestion?.has_original_figure),
       keepContentAddOrBeautifyFigure: false,
+      keepOriginalFigure: false,
+      removeFigure: false,
     };
   }
+  const removeFigure = QUESTION_REMOVE_VISUAL_RE.test(instr);
+  const keepOriginalFigure = !removeFigure && QUESTION_KEEP_ORIGINAL_FIGURE_RE.test(instr);
   const mentionsDrawOrStyle =
-    hasVisualIllustrationRequest(instr) ||
-    /(?:màu\s*sắc|tô\s*màu|đẹp\s*mắt|sinh\s*động|gradient|làm\s*đẹp\s*hình)/i.test(instr);
+    !removeFigure &&
+    (hasVisualIllustrationRequest(instr) ||
+      /(?:màu\s*sắc|tô\s*màu|đẹp\s*mắt|sinh\s*động|gradient|làm\s*đẹp\s*hình|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|đồ\s*thị|hình\s*chóp|lăng\s*trụ|sơ\s*đồ|biểu\s*đồ|hình\s*vẽ)/i.test(
+        instr
+      ));
   const requestsRewrite = QUESTION_REWRITE_INTENT_RE.test(instr);
   return {
     requestsDrawing: mentionsDrawOrStyle,
-    keepContentAddOrBeautifyFigure: mentionsDrawOrStyle && !requestsRewrite,
+    keepContentAddOrBeautifyFigure:
+      mentionsDrawOrStyle && !requestsRewrite && !keepOriginalFigure,
+    keepOriginalFigure,
+    removeFigure,
   };
 }
 
@@ -8071,6 +8193,7 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
   unitName?: string;
   yccd?: string;
   tfLevelBreakdown?: string;
+  customInstruction?: string;
   examTitle: string;
   examDescription: string;
   matrixContext?: string;
@@ -8090,14 +8213,27 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
   audit: QuestionAuditMeta;
   auditModelUsed?: string;
 }> {
+  const trimmedCustomInstruction = (params.customInstruction || '').trim();
+  const explicitCustomLevel = trimmedCustomInstruction
+    ? inferCognitiveLevelFromCustomInstruction(trimmedCustomInstruction)
+    : undefined;
   const resolvedSubject = normalizeExamSubject(
     params.subject,
-    `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixContext || ''}`
+    `${params.examTitle || ''} ${params.examDescription || ''} ${params.matrixContext || ''} ${trimmedCustomInstruction}`
   );
   const expectedLevel: CognitiveLevel =
-    params.expectedLevel ||
-    (params.draftQuestion as { cognitive_level?: CognitiveLevel }).cognitive_level ||
-    'TH';
+    explicitCustomLevel ||
+    (trimmedCustomInstruction
+      ? normalizeCognitiveLevel(
+          (params.draftQuestion as { cognitive_level?: CognitiveLevel }).cognitive_level
+        ) ||
+        params.expectedLevel ||
+        'TH'
+      : params.expectedLevel ||
+        normalizeCognitiveLevel(
+          (params.draftQuestion as { cognitive_level?: CognitiveLevel }).cognitive_level
+        ) ||
+        'TH');
   const expectedLevelVi = COGNITIVE_LEVEL_LABEL_VI[expectedLevel] || 'Thông hiểu';
 
   const cleanDraft = applySingleQuestionSpecAndCleanup({
@@ -8107,8 +8243,8 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
     points: params.points,
     cognitiveLevel: expectedLevel,
     specCode: params.slotCode,
-    specUnit: params.unitName,
-    specYccd: params.yccd,
+    specUnit: trimmedCustomInstruction ? undefined : params.unitName,
+    specYccd: trimmedCustomInstruction ? undefined : params.yccd,
     existingSharedPassage: params.existingSharedPassage,
     preserveVisualRef: true,
   });
@@ -8165,7 +8301,12 @@ NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI 
    - Với bài toán gắn bối cảnh thực tế: KHÔNG yêu cầu số liệu phải chẵn hay đẹp gượng ép. Miễn số liệu ĐÚNG BẢN CHẤT, CÓ NGHĨA VẬT LÝ/THỰC TẾ và KHÔNG VI PHẠM ĐIỀU KIỆN (thời gian/chi phí/nồng độ/khối lượng hợp lý đời sống, số nguyên cho người/đối tượng...) là ĐẠT ("realism_ok": true).
    - Nếu là bài toán có kết quả thập phân lẻ ở Trả lời ngắn hoặc thực tế: kiểm tra xem đề đã nêu rõ quy ước làm tròn hay chưa. Nếu đề có chi tiết phi thực tế, mâu thuẫn giả thiết, thiếu điều kiện hoặc thiếu quy ước làm tròn cần thiết -> đặt "realism_ok": false / "question_has_flaw": true và trả về "revised_question" đã sửa chuẩn.
 
-3. KIỂM TRA MỨC ĐỘ NHẬN THỨC & KHỚP 100% MA TRẬN / MÔ TẢ:
+${trimmedCustomInstruction ? `3. KIỂM TRA TUÂN THỦ TUYỆT ĐỐI YÊU CẦU MÔ TẢ CỦA GIÁO VIÊN (ƯU TIÊN #1 — KHÔNG KÉO VỀ ĐỀ CŨ):
+   - Giáo viên vừa trực tiếp yêu cầu sửa/đổi câu hỏi theo mô tả sau:
+     """${trimmedCustomInstruction}"""
+   - BẮT BUỘC đối chiếu xem câu dự thảo có ĐÁP ỨNG ĐÚNG VÀ ĐẦY ĐỦ 100% mô tả của giáo viên chưa (đúng chủ đề, đúng dạng toán, đúng mức độ nhận thức nếu giáo viên yêu cầu, đúng yêu cầu vẽ/thêm/bỏ/giữ hình, hoặc đúng dữ kiện yêu cầu).
+   - TUYỆT ĐỐI KHÔNG tự ý đánh "matches_spec": false hay kéo câu hỏi quay về chủ đề / mức độ ma trận cũ nếu giáo viên chủ động đổi khác! Nếu câu đã tuân thủ đúng yêu cầu của giáo viên và đúng toán học -> giữ "matches_spec": true, "matches_level": true.
+   - Chỉ đặt "question_has_flaw": true và trả "revised_question" (vẫn BÁM SÁT 100% yêu cầu giáo viên) nếu câu dự thảo sai toán học, thiếu điều kiện, hình sai/chồng chữ, hoặc chưa làm đúng mô tả của giáo viên.` : `3. KIỂM TRA MỨC ĐỘ NHẬN THỨC & KHỚP 100% MA TRẬN / MÔ TẢ:
    - Đối chiếu chặt chẽ nội dung câu hỏi với đơn vị kiến thức / chủ đề (${params.unitName || 'theo ma trận'}), YCCĐ (${params.yccd || 'theo đặc tả'}), ngữ cảnh mô tả đề và mức mục tiêu [${expectedLevel}] ${expectedLevelVi}:
      + NB: trực tiếp nhận diện/định nghĩa/công thức, không đánh đố nhiều bước.
      + TH: 1–2 bước hiểu bản chất/suy luận vừa phải.
@@ -8174,7 +8315,7 @@ NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI 
    - Nếu là câu Đúng/Sai 4 ý: kiểm tra phân tầng 4 ý a, b, c, d khớp chính xác với phân bổ mức độ trong ma trận hoặc mô tả đề bài (nếu đề bài/ma trận không tách riêng từng ý thì kiểm tra độ phân hóa hợp lý quanh mức [${expectedLevel}] ${expectedLevelVi}).
    - Nếu câu hỏi sai chủ đề/đơn vị kiến thức/mô tả của người ra đề -> đặt "matches_spec": false, "question_has_flaw": true, giải thích rõ ở "flaw_reason" và trả về "revised_question" đúng chủ đề mục tiêu.
    - Nếu câu hỏi bị lỗi giả thiết, phi thực tế, thiếu dữ kiện hình vẽ, hoặc lệch hẳn mức [${expectedLevel}] -> đặt "question_has_flaw": true, giải thích rõ ở "flaw_reason" và trả về "revised_question" hoàn chỉnh đã sửa lại đề + lời giải + đáp án.
-   - Nếu đề bài HỢP LÝ THỰC TẾ, ĐÚNG MỨC [${expectedLevel}] và ĐÚNG ĐẶC TẢ -> đặt "question_has_flaw": false, "revised_question": null (hệ thống sẽ tự đối chiếu đáp án bạn vừa giải độc lập với đáp án của người soạn!).
+   - Nếu đề bài HỢP LÝ THỰC TẾ, ĐÚNG MỨC [${expectedLevel}] và ĐÚNG ĐẶC TẢ -> đặt "question_has_flaw": false, "revised_question": null (hệ thống sẽ tự đối chiếu đáp án bạn vừa giải độc lập với đáp án của người soạn!).`}
 
 ${domainRules}
 
@@ -8184,15 +8325,20 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
   const auditUserPrompt = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
     `MÔN HỌC: ${resolvedSubject} · VỊ TRÍ: ${params.slotCode || `Câu ${params.questionNumber}`} · ĐIỂM: ${params.points}`,
-    `MỨC ĐỘ MỤC TIÊU BẮT BUỘC: [${expectedLevel}] ${expectedLevelVi}`,
-    params.chapterName || params.unitName
+    trimmedCustomInstruction
+      ? `YÊU CẦU CHỈNH SỬA / ĐỔI CÂU TỪ GIÁO VIÊN (ƯU TIÊN TUYỆT ĐỐI #1):\n"""${trimmedCustomInstruction}"""`
+      : '',
+    trimmedCustomInstruction && !explicitCustomLevel
+      ? `MỨC ĐỘ ĐỀ XUẤT TRONG DỰ THẢO: [${expectedLevel}] ${expectedLevelVi} (chỉ giữ nếu phù hợp yêu cầu giáo viên)`
+      : `MỨC ĐỘ MỤC TIÊU BẮT BUỘC: [${expectedLevel}] ${expectedLevelVi}`,
+    !trimmedCustomInstruction && (params.chapterName || params.unitName)
       ? `CHỦ ĐỀ / ĐƠN VỊ KIẾN THỨC: ${[params.chapterName, params.unitName].filter(Boolean).join(' — ')}`
       : '',
-    params.yccd ? `YÊU CẦU CẦN ĐẠT (BẢN ĐẶC TẢ): ${params.yccd}` : '',
-    params.tfLevelBreakdown
+    !trimmedCustomInstruction && params.yccd ? `YÊU CẦU CẦN ĐẠT (BẢN ĐẶC TẢ): ${params.yccd}` : '',
+    !trimmedCustomInstruction && params.tfLevelBreakdown
       ? `PHÂN BỔ Ý ĐÚNG/SAI THEO MA TRẬN: ${params.tfLevelBreakdown}`
       : '',
-    params.matrixContext ? `NGỮ CẢNH MA TRẬN: ${params.matrixContext}` : '',
+    !trimmedCustomInstruction && params.matrixContext ? `NGỮ CẢNH MA TRẬN: ${params.matrixContext}` : '',
     params.existingSharedPassage?.text
       ? `NGỮ LIỆU ĐỌC HIỂU ĐÍNH KÈM:\n[${params.existingSharedPassage.title || 'Ngữ liệu chung'}]\n${params.existingSharedPassage.text}`
       : '',
@@ -8258,10 +8404,13 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
         question: candidate as { question_number: number; points: number; prompt?: string },
         questionNumber: params.questionNumber,
         points: params.points,
-        cognitiveLevel: expectedLevel,
+        cognitiveLevel:
+          explicitCustomLevel ||
+          normalizeCognitiveLevel((candidate as { cognitive_level?: CognitiveLevel }).cognitive_level) ||
+          expectedLevel,
         specCode: params.slotCode,
-        specUnit: params.unitName,
-        specYccd: params.yccd,
+        specUnit: trimmedCustomInstruction ? undefined : params.unitName,
+        specYccd: trimmedCustomInstruction ? undefined : params.yccd,
         existingSharedPassage:
           params.existingSharedPassage ||
           (pinnedPassage && !(candidate as { shared_passage?: string }).shared_passage
@@ -8416,11 +8565,13 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       points: params.points,
       expectedLevel,
       slotCode: params.slotCode,
-      unitName: params.unitName,
-      yccd: params.yccd,
+      unitName: trimmedCustomInstruction ? undefined : params.unitName,
+      yccd: trimmedCustomInstruction ? undefined : params.yccd,
       examTitle: params.examTitle,
       examDescription: params.examDescription,
-      matrixContext: params.matrixContext,
+      matrixContext: trimmedCustomInstruction
+        ? `YÊU CẦU TỪ GIÁO VIÊN (TUÂN THỦ 100%): ${trimmedCustomInstruction}`
+        : params.matrixContext,
       verbatimQuestionOnly,
       draftQuestion: draftObj,
       blindSolution: String(rawBlind?.independent_solution || ''),
@@ -9590,8 +9741,21 @@ export async function regenerateSingleQuestionWithGemini(params: {
   });
 
   const visualIntent = analyzeQuestionEditVisualIntent(params.customInstruction, srcQ);
+  const trimmedCustomInstruction = (params.customInstruction || '').trim();
+  const isCustomMode =
+    params.mode === 'custom_description' && Boolean(trimmedCustomInstruction);
+  const explicitCustomLevel = isCustomMode
+    ? inferCognitiveLevelFromCustomInstruction(trimmedCustomInstruction)
+    : undefined;
+  const routingLevel = explicitCustomLevel || (isCustomMode ? undefined : expectedLevel);
 
-  const visualModeNote = visualIntent.keepContentAddOrBeautifyFigure
+  const visualModeNote = visualIntent.removeFigure
+    ? `\n- ĐẶC BIỆT (YÊU CẦU BỎ HÌNH MINH HỌA):
+  + Giáo viên yêu cầu bỏ / không dùng hình vẽ -> BẮT BUỘC đặt \`variation_table: null\`, \`function_graph: null\`, \`geometry_figure: null\`, \`svg_code: null\` và loại bỏ các cụm chỉ dẫn trỏ hình ("như hình vẽ bên", "hình bên dưới"...).`
+    : visualIntent.keepOriginalFigure
+    ? `\n- ĐẶC BIỆT (YÊU CẦU GIỮ NGUYÊN HÌNH VẼ CŨ):
+  + Giáo viên yêu cầu GIỮ NGUYÊN hình vẽ hiện tại -> Giữ nguyên \`variation_table\` / \`function_graph\` / \`geometry_figure\` / \`svg_code\` của câu gốc nếu đã có, hoặc bảo đảm câu hỏi mới khớp hoàn toàn với hình ảnh gốc đính kèm.`
+    : visualIntent.keepContentAddOrBeautifyFigure
     ? `\n- ĐẶC BIỆT (YÊU CẦU VẼ / LÀM ĐẸP HÌNH MINH HỌA CHO CÂU HIỆN TẠI):
   + Giáo viên đang yêu cầu BỔ SUNG hoặc VẼ LẠI HÌNH MINH HỌA ĐẸP MẮT cho câu hỏi này.
   + Hãy GIỮ NGUYÊN nội dung cốt lõi, số liệu, các phương án A/B/C/D (hoặc ý a/b/c/d), đáp án đúng và lời giải của câu hiện tại (chỉ thêm cụm nối tự nhiên như "như hình vẽ bên" nếu cần), đồng thời BẮT BUỘC điền ĐẦY ĐỦ dữ liệu hình trong \`geometry_figure\` / \`svg_code\` (phối gradient & mảng màu sắc hài hòa bắt mắt, KHÔNG vẽ đen trắng) / \`function_graph\` / \`variation_table\`.`
@@ -9599,13 +9763,14 @@ export async function regenerateSingleQuestionWithGemini(params: {
     ? `\n- ĐẶC BIỆT (CÓ YÊU CẦU VẼ HÌNH MINH HỌA): BẮT BUỘC xuất kèm dữ liệu hình vẽ đẹp và có màu sắc hài hòa đẹp mắt (\`geometry_figure\`, \`svg_code\` có \`<linearGradient>\` & bảng màu 3–4 gam màu nổi bật, \`function_graph\` hoặc \`variation_table\`) khớp 100% với nội dung câu hỏi mới.`
     : '';
 
-  const modeInstruction =
-    params.mode === 'custom_description'
-      ? `CHẾ ĐỘ ĐỔI / SỬA CÂU 2 — THEO MÔ TẢ CỤ THỂ CỦA GIÁO VIÊN:
-- BẮT BUỘC đáp ứng chính xác yêu cầu/mô tả của giáo viên dưới đây:
-  "${(params.customInstruction || '').trim()}"
-- Vẫn BẮT BUỘC giữ đúng định dạng loại câu hỏi của ${EXAM_PART_NAME_MAP[params.part]} và giữ đúng thang điểm points = ${targetPoints}.${visualModeNote}`
-      : `CHẾ ĐỘ TẠO LẠI / ĐỔI CÂU MỚI KHỚP ĐẶC TẢ MA TRẬN (TẠO → GIẢI → KIỂM TRA):
+  const modeInstruction = isCustomMode
+    ? `CHẾ ĐỘ ĐỔI / SỬA CÂU — TUÂN THỦ TUYỆT ĐỐI 100% YÊU CẦU CỦA GIÁO VIÊN (ƯU TIÊN #1):
+- Yêu cầu chính xác từ giáo viên:
+  """${trimmedCustomInstruction}"""
+- NGUYÊN TẮC TỐI THƯỢNG: MỌI thay đổi mà giáo viên chỉ định (đổi chủ đề/dạng toán khác, đổi mức độ nhận thức ${explicitCustomLevel ? `[${explicitCustomLevel}]` : 'NB/TH/VD/VDC'}, đổi bối cảnh thực tế, thay bảng số liệu, thêm/sửa dữ kiện, vẽ mới/bỏ/giữ hình...) PHẢI ĐƯỢC THỰC HIỆN TRIỆT ĐỂ VÀ CHÍNH XÁC 100%, tuyệt đối KHÔNG bị bó buộc bởi chủ đề hay mức độ của câu hỏi cũ nếu giáo viên yêu cầu khác đi!
+- Chỉ giữ lại các phần của câu gốc khi giáo viên chỉ yêu cầu chỉnh sửa một phần hoặc thêm hình; nếu giáo viên yêu cầu đổi sang câu/dạng mới hoàn toàn -> viết mới hoàn toàn đúng chủ đề & yêu cầu giáo viên đưa ra và cập nhật \`cognitive_level\` tương ứng (${explicitCustomLevel || 'NB/TH/VD/VDC'}).
+- Giữ đúng định dạng ${EXAM_PART_NAME_MAP[params.part]} và thang điểm points = ${targetPoints}.${visualModeNote}`
+    : `CHẾ ĐỘ TẠO LẠI / ĐỔI CÂU MỚI KHỚP ĐẶC TẢ MA TRẬN (TẠO → GIẢI → KIỂM TRA):
 - Giữ nguyên 100% dạng câu hỏi, mức độ nhận thức (${expectedLevel ? `${expectedLevel} — ${COGNITIVE_LEVEL_LABEL_VI[expectedLevel]}` : 'NB/TH/VD/VDC'})${resolvedSpecUnit ? `, đơn vị kiến thức "${resolvedSpecUnit}"` : ''} và thang điểm points = ${targetPoints}.
 - PHẢI BIÊN SOẠN MỚI HOÀN TOÀN 100% số liệu, hệ số, hàm số/phương trình, hoặc ngữ liệu/tình huống tương đương và giải chi tiết + kiểm chứng đáp án mới CHÍNH XÁC (tuyệt đối KHÔNG giữ lại y nguyên nội dung cũ).${srcQ.has_original_figure ? '\n- Câu hiện tại đang có hình minh họa -> BẮT BUỘC vẽ lại hình mới (`variation_table` / `function_graph` / `geometry_figure` / `svg_code` nhiều màu sắc đẹp mắt) khớp số liệu mới.' : ''}
 - Nếu câu hiện tại có bảng số liệu dạng Markdown ("| ... |"), bắt buộc giữ nguyên cấu trúc cột và hàng phân cách "| --- | --- |" (xuống dòng \\n giữa mỗi hàng), nhưng thay mới toàn bộ các số bên trong và tính lại đáp án theo bảng mới.`;
@@ -9613,7 +9778,7 @@ export async function regenerateSingleQuestionWithGemini(params: {
   const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
 
 MÔN HỌC: ${resolvedSubject}
-NHIỆM VỤ: Tạo DUY NHẤT 01 câu hỏi thay thế cho Câu số ${targetNum}${resolvedSpecCode ? ` (${resolvedSpecCode})` : ''} (${targetPoints} điểm) thuộc ${EXAM_PART_NAME_MAP[params.part]} trong đề "${params.examTitle}".
+NHIỆM VỤ: Tạo DUY NHẤT 01 câu hỏi thay thế cho Câu số ${targetNum}${!isCustomMode && resolvedSpecCode ? ` (${resolvedSpecCode})` : ''} (${targetPoints} điểm) thuộc ${EXAM_PART_NAME_MAP[params.part]} trong đề "${params.examTitle}".
 
 ${modeInstruction}
 
@@ -9637,18 +9802,24 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
   const compactSource = {
     question_number: targetNum,
     points: targetPoints,
-    ...(expectedLevel ? { cognitive_level: expectedLevel } : {}),
-    ...(resolvedSpecCode ? { spec_code: resolvedSpecCode } : {}),
-    ...(resolvedSpecUnit ? { spec_unit: resolvedSpecUnit } : {}),
-    ...(resolvedSpecYccd ? { spec_yccd: resolvedSpecYccd } : {}),
+    ...(!isCustomMode && expectedLevel ? { cognitive_level: expectedLevel } : {}),
+    ...(!isCustomMode && resolvedSpecCode ? { spec_code: resolvedSpecCode } : {}),
+    ...(!isCustomMode && resolvedSpecUnit ? { spec_unit: resolvedSpecUnit } : {}),
+    ...(!isCustomMode && resolvedSpecYccd ? { spec_yccd: resolvedSpecYccd } : {}),
     ...(srcQ.shared_passage_id ? { shared_passage_id: srcQ.shared_passage_id } : {}),
     ...(srcQ.shared_passage_title ? { shared_passage_title: srcQ.shared_passage_title } : {}),
     ...(srcQ.shared_passage ? { shared_passage: srcQ.shared_passage } : {}),
     prompt: srcQ.prompt,
     has_original_figure: Boolean(srcQ.has_original_figure),
-    ...(srcQ.variation_table ? { current_variation_table: srcQ.variation_table } : {}),
-    ...(srcQ.function_graph ? { current_function_graph: srcQ.function_graph } : {}),
-    ...(srcQ.svg_code ? { current_svg_code: srcQ.svg_code.slice(0, 3500) } : {}),
+    ...(!visualIntent.removeFigure && srcQ.variation_table
+      ? { current_variation_table: srcQ.variation_table }
+      : {}),
+    ...(!visualIntent.removeFigure && srcQ.function_graph
+      ? { current_function_graph: srcQ.function_graph }
+      : {}),
+    ...(!visualIntent.removeFigure && srcQ.svg_code
+      ? { current_svg_code: srcQ.svg_code.slice(0, 3500) }
+      : {}),
     has_markdown_table: hasTable,
     ...(srcQ.options ? { current_options: srcQ.options, current_correct_answer: srcQ.correct_answer } : {}),
     ...(srcQ.statements ? { current_statements: srcQ.statements } : {}),
@@ -9665,12 +9836,12 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
   const userPrompt = [
     `ĐỀ THI: ${params.examTitle}${params.examDescription ? ` (${params.examDescription})` : ''}`,
     `MÔN HỌC: ${resolvedSubject}`,
-    resolvedSpecUnit ? `ĐƠN VỊ KIẾN THỨC TRONG MA TRẬN: ${resolvedSpecUnit}` : '',
-    resolvedSpecYccd ? `YÊU CẦU CẦN ĐẠT: ${resolvedSpecYccd}` : '',
-    params.matrixContext ? `NGỮ CẢNH MA TRẬN / CHỦ ĐỀ: ${params.matrixContext}` : '',
-    params.mode === 'custom_description'
-      ? `YÊU CẦU ĐỔI CÂU TỪ GIÁO VIÊN:\n${(params.customInstruction || '').trim()}`
+    isCustomMode
+      ? `YÊU CẦU ĐỔI / SỬA CÂU BẮT BUỘC TỪ GIÁO VIÊN (ƯU TIÊN TUYỆT ĐỐI #1):\n"""${trimmedCustomInstruction}"""`
       : '',
+    !isCustomMode && resolvedSpecUnit ? `ĐƠN VỊ KIẾN THỨC TRONG MA TRẬN: ${resolvedSpecUnit}` : '',
+    !isCustomMode && resolvedSpecYccd ? `YÊU CẦU CẦN ĐẠT: ${resolvedSpecYccd}` : '',
+    !isCustomMode && params.matrixContext ? `NGỮ CẢNH MA TRẬN / CHỦ ĐỀ: ${params.matrixContext}` : '',
     `CÂU HỎI HIỆN TẠI CẦN TẠO LẠI (vị trí Câu ${targetNum}, ${targetPoints} điểm):\n${JSON.stringify(compactSource, null, 2)}`,
     params.avoidTopics && params.avoidTopics.length > 0
       ? `TRÁNH TRÙNG LẶP VỚI CÁC CÂU KHÁC TRONG ĐỀ:\n- ${params.avoidTopics.join('\n- ')}`
@@ -9682,7 +9853,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
   const regenStartedAt = Date.now();
   const regenDeadlineAt = regenStartedAt + 50_000;
   const draftModelChain: readonly GeminiModelCandidate[] =
-    visualIntent.keepContentAddOrBeautifyFigure || expectedLevel !== 'VDC'
+    visualIntent.keepContentAddOrBeautifyFigure || (routingLevel && routingLevel !== 'VDC')
       ? GEMINI_MATRIX_MODEL_CHAIN
       : routing.modelChain;
 
@@ -9720,15 +9891,22 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     );
   }
 
-  const fixedQuestion = applySingleQuestionSpecAndCleanup({
+  const normalizedLevel = normalizeCognitiveLevel(
+    (normalized[0] as { cognitive_level?: CognitiveLevel }).cognitive_level
+  );
+  const resolvedLevelForResult = isCustomMode
+    ? explicitCustomLevel || normalizedLevel || expectedLevel
+    : expectedLevel;
+
+  const fixedQuestionRaw = applySingleQuestionSpecAndCleanup({
     part: params.part,
     question: normalized[0] as { question_number: number; points: number; prompt?: string },
     questionNumber: targetNum,
     points: targetPoints,
-    cognitiveLevel: expectedLevel,
-    specCode: resolvedSpecCode,
-    specUnit: resolvedSpecUnit,
-    specYccd: resolvedSpecYccd,
+    cognitiveLevel: resolvedLevelForResult,
+    specCode: isCustomMode ? undefined : resolvedSpecCode,
+    specUnit: isCustomMode ? undefined : resolvedSpecUnit,
+    specYccd: isCustomMode ? undefined : resolvedSpecYccd,
     existingSharedPassage:
       params.mode !== 'custom_description' && srcQ.shared_passage
         ? {
@@ -9739,6 +9917,16 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
         : undefined,
   });
 
+  const fixedQuestion = visualIntent.removeFigure
+    ? ({
+        ...fixedQuestionRaw,
+        variation_table: undefined,
+        function_graph: undefined,
+        figure_svg: undefined,
+        figure_url: undefined,
+      } as typeof fixedQuestionRaw)
+    : fixedQuestionRaw;
+
   // Tự kiểm tra tính đúng & mức độ ngay sau khi tạo lại câu hỏi (tránh vượt ngưỡng 60s serverless)
   const auditBudgetLeft = regenDeadlineAt - Date.now() - 2_000;
   if (auditBudgetLeft < 6_000) {
@@ -9746,7 +9934,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
       part: params.part,
       subject: resolvedSubject,
       question: fixedQuestion,
-      expectedLevel: expectedLevel || 'TH',
+      expectedLevel: resolvedLevelForResult || 'TH',
       questionNumber: targetNum,
       points: targetPoints,
     });
@@ -9763,13 +9951,14 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     subject: resolvedSubject,
     questionNumber: targetNum,
     points: targetPoints,
-    expectedLevel: expectedLevel || 'TH',
-    slotCode: resolvedSpecCode,
-    unitName: resolvedSpecUnit,
-    yccd: resolvedSpecYccd,
+    expectedLevel: resolvedLevelForResult || 'TH',
+    slotCode: isCustomMode ? undefined : resolvedSpecCode,
+    unitName: isCustomMode ? undefined : resolvedSpecUnit,
+    yccd: isCustomMode ? undefined : resolvedSpecYccd,
+    customInstruction: isCustomMode ? trimmedCustomInstruction : undefined,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
-    matrixContext: [params.matrixContext, params.customInstruction].filter(Boolean).join('\n'),
+    matrixContext: isCustomMode ? undefined : params.matrixContext,
     draftQuestion: fixedQuestion,
     existingSharedPassage:
       params.mode !== 'custom_description' && srcQ.shared_passage
@@ -9780,7 +9969,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
           }
         : undefined,
     avoidTopics: params.avoidTopics,
-    requiresVisual: visualIntent.requestsDrawing,
+    requiresVisual: visualIntent.removeFigure ? false : visualIntent.requestsDrawing,
     teacherId: params.teacherId,
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,

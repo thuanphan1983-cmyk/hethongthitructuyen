@@ -98,6 +98,7 @@ import {
 } from '@/lib/lessonPlan5512';
 import type {
   CognitiveLevel,
+  DocumentSourceHint,
   ExamParseMode,
   ExamRecord,
   ExamSolveScope,
@@ -378,6 +379,7 @@ export default function CreateExamPage() {
   >('extract_with_answers');
   const [parseMode, setParseMode] = useState<ExamParseMode>('extract_with_answers');
   const [solveScope, setSolveScope] = useState<ExamSolveScope>('essay_and_vdc');
+  const [fileSourceHint, setFileSourceHint] = useState<DocumentSourceHint>('printed');
   const [similarFileVariantCount, setSimilarFileVariantCount] = useState<number>(1);
   const [fileCustomDescription, setFileCustomDescription] = useState<string>('');
   const [parseSummary, setParseSummary] = useState<{
@@ -715,7 +717,7 @@ export default function CreateExamPage() {
           subject: selectedSubject,
           parseMode: 'extract_with_answers',
           solveScope,
-          documentSourceHint: 'auto',
+          documentSourceHint: fileSourceHint,
           skipMissingSolve: true,
           customInstruction: fileCustomDescription.trim() || undefined,
           savedKey: inlineOrLocalKey,
@@ -858,7 +860,7 @@ export default function CreateExamPage() {
         subject: selectedSubject,
         parseMode,
         solveScope,
-        documentSourceHint: 'auto',
+        documentSourceHint: fileSourceHint,
         skipMissingSolve: false,
         customInstruction: fileCustomDescription.trim() || undefined,
         savedKey: inlineOrLocalKey,
@@ -2038,35 +2040,67 @@ export default function CreateExamPage() {
                 </button>
               </div>
 
-              {/* Thanh cấu hình gọn 1 dòng: Phạm vi lời giải & Số đề tương tự */}
+              {/* Thanh cấu hình gọn 1 dòng: Phạm vi lời giải, Nguồn file & Số đề tương tự */}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/75 px-3 py-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-slate-700">Lời giải chi tiết:</span>
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
-                    <button
-                      type="button"
-                      disabled={parsing}
-                      onClick={() => setSolveScope('essay_and_vdc')}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
-                        solveScope === 'essay_and_vdc'
-                          ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Tự luận &amp; VDC (Nhanh)
-                    </button>
-                    <button
-                      type="button"
-                      disabled={parsing}
-                      onClick={() => setSolveScope('all')}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
-                        solveScope === 'all'
-                          ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Mọi câu (Chi tiết)
-                    </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-slate-700">Lời giải khi file thiếu:</span>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                      <button
+                        type="button"
+                        disabled={parsing}
+                        onClick={() => setSolveScope('essay_and_vdc')}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                          solveScope === 'essay_and_vdc'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        TN &amp; Đ/S đáp án · TLN &amp; Tự luận chi tiết
+                      </button>
+                      <button
+                        type="button"
+                        disabled={parsing}
+                        onClick={() => setSolveScope('all')}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                          solveScope === 'all'
+                            ? 'bg-blue-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Mọi câu (Chi tiết)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-semibold text-slate-700">Nguồn hình:</span>
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                      <button
+                        type="button"
+                        disabled={parsing}
+                        onClick={() => setFileSourceHint('printed')}
+                        className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                          fileSourceHint === 'printed'
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Đề in / PDF (Giữ nguyên &amp; màu gốc)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={parsing}
+                        onClick={() => setFileSourceHint('handwritten')}
+                        className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                          fileSourceHint === 'handwritten'
+                            ? 'bg-amber-600 text-white shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Viết tay
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -2093,7 +2127,7 @@ export default function CreateExamPage() {
                   </div>
                 ) : (
                   <span className="text-[11px] font-medium text-blue-700">
-                    Khuyên dùng: Tự luận &amp; VDC (các câu còn lại giữ đáp án chuẩn)
+                    Giữ nguyên hình/bảng màu gốc &amp; tự giải bù khi file thiếu
                   </span>
                 )}
               </div>

@@ -2713,6 +2713,123 @@ export async function runQueuedExamFilesParse(params: {
       }
     }
 
+    let finalSnap = buildCurrentMergedAndSummary();
+
+    if (!pureConvert && !skipMissingSolve) {
+      const candidateExam = finalSnap.exam;
+      const postMergeMissingTasks: Array<{
+        part: 'multiple_choice' | 'true_false' | 'short_answer' | 'essay';
+        index: number;
+        questionNumber: number;
+      }> = [];
+
+      candidateExam.multiple_choice.forEach((q, index) => {
+        if (q.answer_source !== 'file' && q.answer_source !== 'ai') {
+          postMergeMissingTasks.push({
+            part: 'multiple_choice',
+            index,
+            questionNumber: Number(q.question_number) || index + 1,
+          });
+        }
+      });
+      candidateExam.true_false.forEach((q, index) => {
+        if (q.answer_source !== 'file' && q.answer_source !== 'ai') {
+          postMergeMissingTasks.push({
+            part: 'true_false',
+            index,
+            questionNumber: Number(q.question_number) || index + 1,
+          });
+        }
+      });
+      candidateExam.short_answer.forEach((q, index) => {
+        const missingAns =
+          (q.answer_source !== 'file' && q.answer_source !== 'ai') ||
+          !String(q.correct_answer || '').trim();
+        const missingDetailedSa =
+          !hasCustomSolveDirective && !String(q.explanation || '').trim();
+        if (missingAns || missingDetailedSa) {
+          postMergeMissingTasks.push({
+            part: 'short_answer',
+            index,
+            questionNumber: Number(q.question_number) || index + 1,
+          });
+        }
+      });
+      candidateExam.essay.forEach((q, index) => {
+        const missingAns =
+          q.answer_source !== 'file' &&
+          q.answer_source !== 'ai' &&
+          !String(q.solution || '').trim() &&
+          (!Array.isArray(q.rubric) || q.rubric.length === 0);
+        const missingDetailedEssay =
+          !hasCustomSolveDirective && !String(q.solution || '').trim();
+        if (missingAns || missingDetailedEssay) {
+          postMergeMissingTasks.push({
+            part: 'essay',
+            index,
+            questionNumber: Number(q.question_number) || index + 1,
+          });
+        }
+      });
+
+      if (postMergeMissingTasks.length > 0) {
+        onStatus?.(
+          `Đang bổ sung đáp án & lời giải chi tiết (TLN/Tự luận) cho ${postMergeMissingTasks.length} câu còn thiếu...`
+        );
+        try {
+          let workingExam = candidateExam;
+          const BATCH_SIZE = 18;
+          for (let offset = 0; offset < postMergeMissingTasks.length; offset += BATCH_SIZE) {
+            const batch = postMergeMissingTasks.slice(offset, offset + BATCH_SIZE);
+            const ctrl = new AbortController();
+            const tmr = setTimeout(() => ctrl.abort(), 35_000);
+            try {
+              const resp = await fetch('/api/parse-exam', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
+                },
+                body: JSON.stringify({
+                  action: 'solve_missing_batch',
+                  exam: workingExam,
+                  tasks: batch,
+                  subject,
+                  solveScope,
+                  customInstruction: trimmedCustomInstruction || undefined,
+                  ...(savedKey ? { geminiApiKey: savedKey } : {}),
+                }),
+                signal: ctrl.signal,
+              });
+              if (resp.ok) {
+                const payload = (await resp.json().catch(() => null)) as
+                  | { exam?: ParsedExamData }
+                  | null;
+                if (payload?.exam) {
+                  workingExam = payload.exam;
+                }
+              }
+            } finally {
+              clearTimeout(tmr);
+            }
+          }
+          finalSnap = {
+            exam: workingExam,
+            summary: buildExamSummarySnapshot({
+              exam: workingExam,
+              chunkPayloads,
+              warnings,
+              fallbackFileNames: processedSourceNames,
+              parseMode,
+            }),
+          };
+          onPartialExam?.(finalSnap);
+        } catch (err) {
+          console.warn('[runQueuedExamFilesParse] Bổ sung đáp án/lời giải sau ghép đề:', err);
+        }
+      }
+    }
+
     onProgress?.({
       currentPage: totalVisualPages,
       totalPages: totalVisualPages,
@@ -2723,7 +2840,6 @@ export async function runQueuedExamFilesParse(params: {
           : 'Đã hoàn tất chuyển đổi tài liệu.',
     });
 
-    const finalSnap = buildCurrentMergedAndSummary();
     return {
       exam: finalSnap.exam,
       sourcePages: allSourcePages,

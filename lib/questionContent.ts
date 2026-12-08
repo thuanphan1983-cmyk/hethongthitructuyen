@@ -8,6 +8,8 @@ export interface ParsedTableCell {
   colSpan: number;
   rowSpan: number;
   content: string;
+  bgColor?: string;
+  textColor?: string;
 }
 
 export interface ParsedTableRow {
@@ -466,6 +468,50 @@ function cleanHtmlCellContent(rawCellHtml: string): string {
     .trim();
 }
 
+function normalizeHtmlColorHex(rawColor?: string | null): string | undefined {
+  if (!rawColor) return undefined;
+  const c = rawColor.trim();
+  const hex6 = c.match(/^#?([0-9A-Fa-f]{6})$/);
+  if (hex6) return `#${hex6[1].toUpperCase()}`;
+  const hex3 = c.match(/^#([0-9A-Fa-f])([0-9A-Fa-f])([0-9A-Fa-f])$/);
+  if (hex3) {
+    return `#${hex3[1]}${hex3[1]}${hex3[2]}${hex3[2]}${hex3[3]}${hex3[3]}`.toUpperCase();
+  }
+  const rgbMatch = c.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i);
+  if (rgbMatch) {
+    const toHex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+    return `#${toHex(Number(rgbMatch[1]))}${toHex(Number(rgbMatch[2]))}${toHex(Number(rgbMatch[3]))}`.toUpperCase();
+  }
+  return undefined;
+}
+
+function extractCellColors(
+  attrs: string,
+  innerHtml: string
+): { bgColor?: string; textColor?: string } {
+  const styleMatch = attrs.match(/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const styleText = styleMatch ? styleMatch[1] ?? styleMatch[2] ?? '' : '';
+
+  const bgCssMatch = styleText.match(/(?:^|;)\s*background(?:-color)?\s*:\s*([^;!]+)/i);
+  const bgAttrMatch = attrs.match(/\bbgcolor\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const rawBg = (bgCssMatch?.[1] || bgAttrMatch?.[1] || bgAttrMatch?.[2] || '').trim();
+  const parsedBg = normalizeHtmlColorHex(rawBg);
+  const bgColor = parsedBg && parsedBg !== '#FFFFFF' ? parsedBg : undefined;
+
+  const textCssMatch = styleText.match(/(?:^|;)\s*color\s*:\s*([^;!]+)/i);
+  const spanColorMatch =
+    !textCssMatch &&
+    innerHtml.match(/<span\b[^>]*style\s*=\s*["'][^"']*(?:^|;)\s*color\s*:\s*([^;"'!]+)/i);
+  const rawTxt = (textCssMatch?.[1] || (spanColorMatch ? spanColorMatch[1] : '') || '').trim();
+  const parsedTxt = normalizeHtmlColorHex(rawTxt);
+  const textColor = parsedTxt && parsedTxt !== '#000000' ? parsedTxt : undefined;
+
+  return {
+    ...(bgColor ? { bgColor } : {}),
+    ...(textColor ? { textColor } : {}),
+  };
+}
+
 export function parseHtmlTable(tableHtml: string): ParsedTableModel | null {
   const rows: ParsedTableRow[] = [];
   const headMatch = tableHtml.match(/<thead\b[^>]*>([\s\S]*?)<\/thead>/i);
@@ -497,12 +543,14 @@ export function parseHtmlTable(tableHtml: string): ParsedTableModel | null {
         1,
         parseInt((rowMatch && (rowMatch[1] || rowMatch[2] || rowMatch[3])) || '1', 10) || 1
       );
+      const cellColors = extractCellColors(attrs, inner);
 
       cells.push({
         isHeader: tag === 'th' || inThead,
         colSpan,
         rowSpan,
         content: cleanHtmlCellContent(inner),
+        ...cellColors,
       });
     }
 
@@ -572,6 +620,8 @@ export function transposeVerticalStatsTableIfNeeded(
         colSpan: 1,
         rowSpan: 1,
         content: r.cells[c].content,
+        ...(r.cells[c].bgColor ? { bgColor: r.cells[c].bgColor } : {}),
+        ...(r.cells[c].textColor ? { textColor: r.cells[c].textColor } : {}),
       })),
     });
   }

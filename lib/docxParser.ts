@@ -453,6 +453,92 @@ function decodeXmlEntities(str: string): string {
  * Quét trực tiếp word/document.xml trong file .docx để tìm các đoạn chữ được đánh dấu đáp án
  * bằng gạch chân, chữ màu, tô nền (highlight/shading) hoặc in đậm ở nhãn phương án.
  */
+/**
+ * Trích xuất màu nền (<w:shd w:fill>) và màu chữ (<w:color>) của từng ô bảng trong word/document.xml
+ * và gắn trực tiếp vào style="background-color:#...;color:#..." trong HTML mammoth (giữ nguyên 100% màu sắc bảng).
+ */
+async function injectDocxTableColorsIntoHtml(
+  buffer: Buffer,
+  html: string,
+  preloadedXml?: string
+): Promise<string> {
+  if (!html || !/<table\b/i.test(html)) return html;
+  try {
+    let xml = preloadedXml;
+    if (!xml) {
+      const zip = await JSZip.loadAsync(buffer);
+      const docEntry = zip.file('word/document.xml');
+      if (!docEntry) return html;
+      xml = await docEntry.async('string');
+    }
+
+    const xmlTables = xml.match(/<w:tbl\b[\s\S]*?<\/w:tbl>/g) || [];
+    if (xmlTables.length === 0) return html;
+
+    const tableColorGrid = xmlTables.map((tblXml) => {
+      const rows = tblXml.match(/<w:tr\b[\s\S]*?<\/w:tr>/g) || [];
+      return rows.map((trXml) => {
+        const cells = trXml.match(/<w:tc\b[\s\S]*?<\/w:tc>/g) || [];
+        return cells.map((tcXml) => {
+          const tcPrMatch = tcXml.match(/<w:tcPr\b[^>]*>[\s\S]*?<\/w:tcPr>/);
+          const tcShdMatch = tcPrMatch?.[0].match(
+            /<w:shd\b[^>]*\bw:fill=["']([0-9A-Fa-f]{6})["']/i
+          );
+          const bgHex = tcShdMatch ? `#${tcShdMatch[1].toUpperCase()}` : undefined;
+          const validBg = bgHex && bgHex !== '#FFFFFF' && bgHex !== '#000000' ? bgHex : undefined;
+
+          const runColorMatch = tcXml.match(
+            /<w:rPr\b[\s\S]*?<w:color\b[^>]*\bw:val=["']([0-9A-Fa-f]{6})["']/i
+          );
+          const textHex = runColorMatch ? `#${runColorMatch[1].toUpperCase()}` : undefined;
+          const validTxt =
+            textHex && textHex !== '#000000' && (textHex !== '#FFFFFF' || Boolean(validBg))
+              ? textHex
+              : undefined;
+          return { bgColor: validBg, textColor: validTxt };
+        });
+      });
+    });
+
+    let tblIdx = 0;
+    return html.replace(/<table\b[^>]*>[\s\S]*?<\/table>/gi, (tblHtml) => {
+      const rowMetaList = tableColorGrid[tblIdx];
+      tblIdx += 1;
+      if (!rowMetaList) return tblHtml;
+
+      let rowIdx = 0;
+      return tblHtml.replace(/<tr\b[^>]*>[\s\S]*?<\/tr>/gi, (trHtml) => {
+        const cellMetaList = rowMetaList[rowIdx];
+        rowIdx += 1;
+        if (!cellMetaList) return trHtml;
+
+        let cellIdx = 0;
+        return trHtml.replace(/<(td|th)\b([^>]*)>/gi, (openTag, tagName: string, attrs: string) => {
+          const meta = cellMetaList[cellIdx];
+          cellIdx += 1;
+          if (!meta || (!meta.bgColor && !meta.textColor)) return openTag;
+
+          const styleParts: string[] = [];
+          if (meta.bgColor) styleParts.push(`background-color:${meta.bgColor}`);
+          if (meta.textColor) styleParts.push(`color:${meta.textColor}`);
+          const inlineCss = styleParts.join(';');
+
+          if (/\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.test(attrs)) {
+            const updatedAttrs = attrs.replace(
+              /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i,
+              (_m, d1, d2) => `style="${`${d1 ?? d2 ?? ''};${inlineCss}`.replace(/^;+/, '')}"`
+            );
+            return `<${tagName}${updatedAttrs}>`;
+          }
+          return `<${tagName}${attrs} style="${inlineCss}">`;
+        });
+      });
+    });
+  } catch {
+    return html;
+  }
+}
+
 export async function extractWordAnswerMarkers(
   buffer: Buffer,
   preloadedXml?: string
@@ -651,7 +737,13 @@ export async function extractDocxPartsFromBuffer(params: {
           ...rasterCandidates.filter((c) => c.isTinyFormulaIcon),
         ].slice(0, 50);
 
-  const htmlBody = (htmlResult.value || '').trim();
+  const htmlBody = (
+    await injectDocxTableColorsIntoHtml(
+      ommlReadyBuffer,
+      (htmlResult.value || '').trim(),
+      processedXml
+    )
+  ).trim();
   const docContent = htmlBody || '(Trống)';
   const tableCount = (htmlBody.match(/<table\b/gi) || []).length;
   const ommlNote =
@@ -670,7 +762,7 @@ export async function extractDocxPartsFromBuffer(params: {
       : '';
   const tableNotice =
     tableCount > 0
-      ? `Lưu ý (Bảo toàn 100% ${tableCount} bảng số liệu HTML): Tài liệu Word đang chứa ${tableCount} thẻ <table> (có thể có colspan/rowspan). TUYỆT ĐỐI KHÔNG bỏ qua hay tóm tắt nội dung trong <table>! Phải trích xuất đầy đủ mọi hàng <tr>, mọi cột <td>/<th> và mọi số liệu/công thức toán ($...$) trong từng ô vào đúng vị trí câu hỏi dưới dạng HTML <table> (giữ colspan/rowspan nếu có) hoặc bảng Markdown chuẩn (| ... | ... |).`
+      ? `Lưu ý (Bảo toàn 100% ${tableCount} bảng số liệu & màu sắc HTML): Tài liệu Word đang chứa ${tableCount} thẻ <table> (có thể có colspan/rowspan và màu nền/màu chữ style="background-color:...;color:..."). TUYỆT ĐỐI KHÔNG bỏ qua hay tóm tắt nội dung trong <table>! Phải trích xuất đầy đủ mọi hàng <tr>, mọi cột <td>/<th>, giữ nguyên style màu nền/màu chữ (nếu có) và mọi số liệu/công thức toán ($...$) trong từng ô vào đúng vị trí câu hỏi dưới dạng HTML <table> (nếu có colspan/rowspan hoặc màu sắc) hoặc bảng Markdown chuẩn (| ... | ... | nếu trắng đen đơn giản).`
       : '';
 
   const parts: Part[] = [];

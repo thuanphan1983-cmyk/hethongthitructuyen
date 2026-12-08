@@ -263,11 +263,19 @@ export function MathRenderer({
                     <tr key={`hr-${rIdx}`}>
                       {row.cells.map((cell, cIdx) => {
                         const Tag = cell.isHeader ? 'th' : 'td';
+                        const cellStyle =
+                          cell.bgColor || cell.textColor
+                            ? {
+                                ...(cell.bgColor ? { backgroundColor: cell.bgColor } : {}),
+                                ...(cell.textColor ? { color: cell.textColor } : {}),
+                              }
+                            : undefined;
                         return (
                           <Tag
                             key={`hc-${cIdx}`}
                             colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
                             rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                            style={cellStyle}
                           >
                             {renderMathProseSegment(cell.content, `tbl-${bIdx}-h-${rIdx}-${cIdx}`)}
                           </Tag>
@@ -283,11 +291,19 @@ export function MathRenderer({
                     <tr key={`br-${rIdx}`}>
                       {row.cells.map((cell, cIdx) => {
                         const Tag = cell.isHeader ? 'th' : 'td';
+                        const cellStyle =
+                          cell.bgColor || cell.textColor
+                            ? {
+                                ...(cell.bgColor ? { backgroundColor: cell.bgColor } : {}),
+                                ...(cell.textColor ? { color: cell.textColor } : {}),
+                              }
+                            : undefined;
                         return (
                           <Tag
                             key={`bc-${cIdx}`}
                             colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
                             rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
+                            style={cellStyle}
                           >
                             {renderMathProseSegment(cell.content, `tbl-${bIdx}-b-${rIdx}-${cIdx}`)}
                           </Tag>

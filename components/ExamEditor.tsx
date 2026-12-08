@@ -652,16 +652,51 @@ export function ExamEditor({
 
       const nextList = [...list];
       const replacementQ = replacementRaw as typeof targetQ;
+      const isCustomRegen = options.mode === 'custom_description';
+      const customWantsKeepFigure =
+        isCustomRegen &&
+        Boolean(options.customInstruction) &&
+        /giữ(?:\s*(?:lại|nguyên))?\s*(?:cả\s*)?hình(?:\s*(?:vẽ|ảnh))?/i.test(
+          options.customInstruction || ''
+        );
+      const customWantsRemoveFigure =
+        isCustomRegen &&
+        Boolean(options.customInstruction) &&
+        /(?:bỏ\s*hình|xóa\s*hình|không\s*(?:cần|vẽ|kèm|có)\s*hình|chỉ\s*(?:có|lấy)\s*chữ|loại\s*bỏ\s*hình)/i.test(
+          options.customInstruction || ''
+        );
+      const hasReplacementVisual = Boolean(
+        replacementQ.figure_url ||
+          replacementQ.figure_svg ||
+          replacementQ.variation_table ||
+          replacementQ.function_graph
+      );
       nextList[index] = {
         ...replacementQ,
+        ...(customWantsRemoveFigure
+          ? {
+              figure_url: undefined,
+              figure_svg: undefined,
+              variation_table: undefined,
+              function_graph: undefined,
+            }
+          : customWantsKeepFigure && !hasReplacementVisual && targetQ.figure_url
+          ? { figure_url: targetQ.figure_url }
+          : {}),
         question_number: index + 1,
         points: targetQ.points,
         ...(targetQ.cognitive_level && !replacementQ.cognitive_level
           ? { cognitive_level: targetQ.cognitive_level }
           : {}),
-        ...(targetQ.spec_code && !replacementQ.spec_code ? { spec_code: targetQ.spec_code } : {}),
-        ...(targetQ.spec_unit && !replacementQ.spec_unit ? { spec_unit: targetQ.spec_unit } : {}),
-        ...(targetQ.spec_yccd && !replacementQ.spec_yccd ? { spec_yccd: targetQ.spec_yccd } : {}),
+        ...(!isCustomRegen && targetQ.spec_code && !replacementQ.spec_code
+          ? { spec_code: targetQ.spec_code }
+          : {}),
+        ...(!isCustomRegen && targetQ.spec_unit && !replacementQ.spec_unit
+          ? { spec_unit: targetQ.spec_unit }
+          : {}),
+        ...(!isCustomRegen && targetQ.spec_yccd && !replacementQ.spec_yccd
+          ? { spec_yccd: targetQ.spec_yccd }
+          : {}),
         answer_source: 'ai',
       };
       onChange({
