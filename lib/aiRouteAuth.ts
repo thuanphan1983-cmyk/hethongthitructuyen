@@ -7,7 +7,7 @@ import {
 import { MAX_TEACHER_GEMINI_KEYS, normalizeGeminiApiKeysList } from '@/lib/geminiKeyPool';
 import { isNeonConfigured } from '@/lib/neon';
 import { getTeacherByIdNeon, getTeacherGeminiKeysNeon } from '@/lib/neonDb';
-import type { TeacherSession } from '@/lib/types';
+import { isAdminRole, type TeacherSession } from '@/lib/types';
 
 export type TeacherAiAuthResult =
   | {
@@ -42,9 +42,10 @@ export async function authenticateTeacherAiRequest(
   let allowSystemKeyFallback = false;
 
   if (isNeonConfigured()) {
+    let effectiveRole = session.role;
     if (session.teacherId !== ROOT_TEACHER_ID) {
       const dbTeacher = await getTeacherByIdNeon(session.teacherId).catch(() => null);
-      if (!dbTeacher || !dbTeacher.is_active) {
+      if (!dbTeacher || (!dbTeacher.is_active && !isAdminRole(dbTeacher.role))) {
         return {
           ok: false,
           response: NextResponse.json(
@@ -53,6 +54,7 @@ export async function authenticateTeacherAiRequest(
           ),
         };
       }
+      effectiveRole = dbTeacher.role;
     }
 
     const keyInfo = await getTeacherGeminiKeysNeon(session.teacherId).catch(() => ({
@@ -60,7 +62,7 @@ export async function authenticateTeacherAiRequest(
       allowSystemKeyFallback: false,
       isActive: true,
     }));
-    if (!keyInfo.isActive) {
+    if (!keyInfo.isActive && !isAdminRole(effectiveRole) && session.teacherId !== ROOT_TEACHER_ID) {
       return {
         ok: false,
         response: NextResponse.json(
@@ -81,7 +83,7 @@ export async function authenticateTeacherAiRequest(
   );
   const clientApiKey = clientApiKeys[0] || '';
 
-  if (session.role === 'teacher' && clientApiKeys.length === 0 && !allowSystemKeyFallback) {
+  if (!isAdminRole(session.role) && clientApiKeys.length === 0 && !allowSystemKeyFallback) {
     return {
       ok: false,
       response: NextResponse.json(

@@ -24,7 +24,7 @@ import {
 } from '@/lib/geminiClientKey';
 import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
 import { GEMINI_KEY_FORMAT_ERROR, isValidGeminiKeyFormat } from '@/lib/geminiKeyFormat';
-import type { TeacherGeminiKeySummary, TeacherSession } from '@/lib/types';
+import { isAdminRole, type TeacherGeminiKeySummary, type TeacherSession } from '@/lib/types';
 
 const MAX_KEYS = 5;
 
@@ -101,7 +101,7 @@ export function GeminiKeyModal({
 
   const hasSavedKey = savedKeys.length > 0 || Boolean(teacherSession.hasGeminiKey);
   const canUseSystemFallback =
-    teacherSession.role === 'super_admin' ||
+    isAdminRole(teacherSession.role) ||
     Boolean(teacherSession.allowSystemKeyFallback && teacherSession.serverGeminiConfigured);
 
   const remainingSlots = Math.max(0, MAX_KEYS - savedKeys.length);
@@ -491,7 +491,7 @@ export function GeminiKeyModal({
                 </p>
                 {canUseSystemFallback ? (
                   <p className="text-[11px] text-orange-800">
-                    {teacherSession.role === 'super_admin'
+                    {isAdminRole(teacherSession.role)
                       ? 'Hệ thống đang có sẵn GEMINI_API_KEY mặc định của máy chủ, nhưng bạn nên thêm 2–5 Key riêng tại đây để tự động luân phiên.'
                       : 'Quản trị viên đã cho phép dùng tạm Key dự phòng hệ thống. Bạn nên thêm 2–5 Key miễn phí riêng bên dưới để tránh chạm trần hạn mức.'}
                   </p>

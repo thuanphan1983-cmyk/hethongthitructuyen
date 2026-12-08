@@ -312,7 +312,11 @@ export interface ParsedExamData {
   skipped_deep_solve?: boolean;
 }
 
-export type TeacherRole = 'super_admin' | 'teacher';
+export type TeacherRole = 'super_admin' | 'admin' | 'teacher';
+
+export function isAdminRole(role?: string | null): boolean {
+  return role === 'super_admin' || role === 'admin';
+}
 
 export type TeacherGeminiKeyStatus = 'active' | 'cooldown_day' | 'cooldown_minute' | 'auth';
 
@@ -329,6 +333,7 @@ export interface TeacherGeminiKeySummary {
 export interface TeacherRecord {
   id: string;
   username: string;
+  email?: string | null;
   full_name: string;
   phone?: string | null;
   role: TeacherRole;

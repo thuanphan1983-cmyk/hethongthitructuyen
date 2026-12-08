@@ -28,8 +28,9 @@ import {
   gradeObjectiveQuestions,
   preserveSubmissionAntiCheat,
 } from '@/lib/scoring';
-import type {
-  EssayQuestionGrade,
+import {
+  isAdminRole,
+  type EssayQuestionGrade,
   EssayRubricStep,
   ExamQuestionRecord,
   SubmissionRecord,
@@ -111,7 +112,7 @@ export async function POST(request: NextRequest) {
     if (session && isNeonConfigured()) {
       if (session.teacherId !== ROOT_TEACHER_ID) {
         const dbTeacher = await getTeacherByIdNeon(session.teacherId).catch(() => null);
-        if (!dbTeacher || !dbTeacher.is_active) {
+        if (!dbTeacher || (!dbTeacher.is_active && !isAdminRole(dbTeacher.role))) {
           return NextResponse.json(
             { error: 'Tài khoản giáo viên này đã bị khóa.' },
             { status: 401 }
@@ -135,7 +136,7 @@ export async function POST(request: NextRequest) {
     );
     let effectiveGeminiKey = effectiveGeminiKeys[0] || '';
 
-    if (session?.role === 'teacher' && effectiveGeminiKeys.length === 0 && !allowSystemKeyFallback) {
+    if (session && !isAdminRole(session.role) && effectiveGeminiKeys.length === 0 && !allowSystemKeyFallback) {
       return NextResponse.json(
         {
           code: 'MISSING_TEACHER_GEMINI_KEY',

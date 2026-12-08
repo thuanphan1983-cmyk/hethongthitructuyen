@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ADMIN_COOKIE_NAME, getAdminSessionFromToken } from '@/lib/adminAuth';
+import { isAdminRole } from '@/lib/types';
 
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
@@ -31,9 +32,9 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith('/api/admin/teachers') ||
     pathname.startsWith('/api/admin/invite-codes')
   ) {
-    if (!session || session.role !== 'super_admin') {
+    if (!session || !isAdminRole(session.role)) {
       return NextResponse.json(
-        { error: 'Chỉ quản trị gốc (Super Admin) mới có quyền thực hiện thao tác này.' },
+        { error: 'Chỉ quản trị gốc (Admin / Super Admin) mới có quyền thực hiện thao tác này.' },
         { status: session ? 403 : 401 }
       );
     }
@@ -49,7 +50,7 @@ export async function middleware(request: NextRequest) {
       }
       return NextResponse.redirect(loginUrl);
     }
-    if (pathname.startsWith('/admin/teachers') && session.role !== 'super_admin') {
+    if (pathname.startsWith('/admin/teachers') && !isAdminRole(session.role)) {
       return NextResponse.redirect(new URL('/', request.url));
     }
   }

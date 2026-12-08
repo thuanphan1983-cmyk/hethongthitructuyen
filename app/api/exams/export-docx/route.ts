@@ -13,11 +13,11 @@ import {
 import { examQuestionsToParsedData } from '@/lib/examMapper';
 import { isNeonConfigured } from '@/lib/neon';
 import {
+  getExamByIdNeon,
   getTeacherByIdNeon,
   listExamQuestionsNeon,
-  listExamsNeon,
 } from '@/lib/neonDb';
-import type { ParsedExamData, TeacherSession } from '@/lib/types';
+import { isAdminRole, type ParsedExamData, type TeacherSession } from '@/lib/types';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -30,9 +30,14 @@ async function resolveActiveSession(request: NextRequest): Promise<TeacherSessio
 
   if (session.teacherId !== ROOT_TEACHER_ID && isNeonConfigured()) {
     const dbTeacher = await getTeacherByIdNeon(session.teacherId).catch(() => null);
-    if (!dbTeacher || !dbTeacher.is_active) {
+    if (!dbTeacher || (!dbTeacher.is_active && !isAdminRole(dbTeacher.role))) {
       return null;
     }
+    return {
+      ...session,
+      role: dbTeacher.role,
+      fullName: dbTeacher.full_name || session.fullName,
+    };
   }
   return session;
 }
@@ -79,13 +84,13 @@ function normalizeIncomingParsedExam(raw: unknown): ParsedExamData | null {
 
 async function loadExamFromDatabase(
   examId: string,
-  teacherId: string
+  teacherId: string,
+  isAdmin = false
 ): Promise<ParsedExamData | null> {
   if (!isNeonConfigured()) return null;
-  const exams = await listExamsNeon(teacherId);
-  const record = exams.find((item) => item.id === examId);
+  const record = await getExamByIdNeon(examId, teacherId, isAdmin);
   if (!record) return null;
-  const questions = await listExamQuestionsNeon(examId, teacherId);
+  const questions = await listExamQuestionsNeon(examId, teacherId, isAdmin);
   return examQuestionsToParsedData(record, questions);
 }
 
@@ -126,7 +131,11 @@ export async function POST(request: NextRequest) {
     let parsedExam = normalizeIncomingParsedExam(body?.exam);
 
     if (!parsedExam && typeof body?.examId === 'string' && body.examId.trim()) {
-      parsedExam = await loadExamFromDatabase(body.examId.trim(), session.teacherId);
+      parsedExam = await loadExamFromDatabase(
+        body.examId.trim(),
+        session.teacherId,
+        isAdminRole(session.role)
+      );
     }
 
     if (!parsedExam) {
@@ -182,7 +191,11 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Thiếu tham số examId.' }, { status: 400 });
     }
 
-    const parsedExam = await loadExamFromDatabase(examId, session.teacherId);
+    const parsedExam = await loadExamFromDatabase(
+      examId,
+      session.teacherId,
+      isAdminRole(session.role)
+    );
     if (!parsedExam) {
       return NextResponse.json(
         { error: 'Không tìm thấy đề thi hoặc bạn không có quyền truy cập.' },

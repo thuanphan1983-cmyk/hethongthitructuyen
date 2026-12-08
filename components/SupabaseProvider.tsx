@@ -12,7 +12,7 @@ import {
 } from '@/lib/supabase';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import { GeminiKeyModal } from './GeminiKeyModal';
-import type { TeacherSession } from '@/lib/types';
+import { isAdminRole, type TeacherSession } from '@/lib/types';
 
 export type DbProviderKind = 'supabase' | 'neon' | 'local';
 
@@ -254,7 +254,7 @@ export function Provider({
     typeof window !== 'undefined' ? getSavedGeminiKey(teacherSession?.teacherId) : '';
   const hasTeacherGeminiKey = Boolean(
     teacherSession?.hasGeminiKey ||
-      (teacherSession?.role === 'super_admin' && teacherSession?.serverGeminiConfigured)
+      (isAdminRole(teacherSession?.role) && teacherSession?.serverGeminiConfigured)
   );
   const hasEffectiveGeminiKey = Boolean(
     hasTeacherGeminiKey ||

@@ -36,7 +36,7 @@ import {
   listLessonPlansNeon,
   saveLessonPlanNeon,
 } from '@/lib/neonDb';
-import type { TeacherSession } from '@/lib/types';
+import { isAdminRole, type TeacherSession } from '@/lib/types';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -260,7 +260,7 @@ export async function POST(request: NextRequest) {
         teacherId: auth.session.teacherId,
         apiKey: auth.clientApiKey,
         apiKeys: auth.clientApiKeys,
-        allowSystemKeyFallback: auth.session.role === 'super_admin',
+        allowSystemKeyFallback: isAdminRole(auth.session.role),
       });
       return NextResponse.json({
         success: true,
@@ -308,7 +308,7 @@ export async function POST(request: NextRequest) {
       teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
       apiKeys: auth.clientApiKeys,
-      allowSystemKeyFallback: auth.session.role === 'super_admin',
+      allowSystemKeyFallback: isAdminRole(auth.session.role),
     };
 
     if (action === 'generate_tutoring_outline') {

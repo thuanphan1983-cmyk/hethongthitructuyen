@@ -21,6 +21,8 @@ import {
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
 
+import { isAdminRole } from '@/lib/types';
+
 const BASE_NAV_ITEMS = [
   { href: '/', label: 'Trang chủ', icon: Home, exact: true },
   { href: '/admin/classes', label: 'Lớp & Học sinh', icon: Users, exact: false },
@@ -44,7 +46,7 @@ export function Navbar() {
   const [loggingOut, setLoggingOut] = useState(false);
 
   const navItems = useMemo(() => {
-    if (teacherSession?.role === 'super_admin') {
+    if (isAdminRole(teacherSession?.role)) {
       return [
         ...BASE_NAV_ITEMS,
         { href: '/admin/teachers', label: 'Quản lý Giáo viên', icon: UserCog, exact: false },
@@ -135,12 +137,12 @@ export function Navbar() {
               </span>
               <span
                 className={`rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${
-                  teacherSession.role === 'super_admin'
+                  isAdminRole(teacherSession.role)
                     ? 'bg-indigo-100 text-indigo-700'
                     : 'bg-blue-100 text-blue-700'
                 }`}
               >
-                {teacherSession.role === 'super_admin' ? 'Admin' : 'Giáo viên'}
+                {isAdminRole(teacherSession.role) ? 'Admin' : 'Giáo viên'}
               </span>
             </div>
           )}

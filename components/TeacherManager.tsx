@@ -25,7 +25,12 @@ import {
   Users,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
-import type { InviteCodeRecord, TeacherAdminStats, TeacherRecord } from '@/lib/types';
+import {
+  isAdminRole,
+  type InviteCodeRecord,
+  type TeacherAdminStats,
+  type TeacherRecord,
+} from '@/lib/types';
 
 function generateRandomInviteCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -134,7 +139,7 @@ export function TeacherManager() {
   }, []);
 
   useEffect(() => {
-    if (!authLoading && teacherSession?.role === 'super_admin') {
+    if (!authLoading && isAdminRole(teacherSession?.role)) {
       void loadAll();
     } else if (!authLoading) {
       setLoading(false);
@@ -354,10 +359,10 @@ export function TeacherManager() {
     );
   }
 
-  if (teacherSession?.role !== 'super_admin') {
+  if (!isAdminRole(teacherSession?.role)) {
     return (
       <div className="rounded-2xl border border-red-200 bg-red-50 p-6 text-sm text-red-800">
-        Chỉ tài khoản <strong>Quản trị gốc (Super Admin)</strong> mới có quyền truy cập trang Quản lý Giáo viên.
+        Chỉ tài khoản <strong>Quản trị (Admin / Super Admin)</strong> mới có quyền truy cập trang Quản lý Giáo viên.
       </div>
     );
   }
@@ -756,7 +761,7 @@ export function TeacherManager() {
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
                 {teachers.map((t) => {
-                  const isRoot = t.role === 'super_admin' || t.id === 'admin_thuan';
+                  const isRoot = isAdminRole(t.role) || t.id === 'admin_thuan';
                   const isBusy = busyId === t.id;
                   const isResetting = resetId === t.id;
 

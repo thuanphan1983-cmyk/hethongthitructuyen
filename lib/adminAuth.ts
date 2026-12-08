@@ -1,4 +1,4 @@
-import type { TeacherRole, TeacherSession } from './types';
+import { isAdminRole, type TeacherRole, type TeacherSession } from './types';
 
 export const ROOT_TEACHER_ID = 'admin_thuan';
 export const ROOT_TEACHER_USERNAME = 'thuanphan';
@@ -12,7 +12,7 @@ export function getAdminPassword(): string {
   if (configured && configured.trim().length > 0) {
     return configured.trim();
   }
-  return 'thuanphan1983';
+  return 'Thuan@1983';
 }
 
 function getSigningSecret(): string {
@@ -103,7 +103,7 @@ export async function createAdminSessionToken(
       teacherId: ROOT_TEACHER_ID,
       username: ROOT_TEACHER_USERNAME,
       fullName: ROOT_TEACHER_FULLNAME,
-      role: 'super_admin',
+      role: 'admin',
     },
     ttlSeconds
   );
@@ -138,7 +138,7 @@ export async function getAdminSessionFromToken(
     if (
       typeof payload.teacherId !== 'string' ||
       !payload.teacherId.trim() ||
-      (payload.role !== 'super_admin' && payload.role !== 'teacher') ||
+      (!isAdminRole(payload.role) && payload.role !== 'teacher') ||
       typeof payload.exp !== 'number' ||
       payload.exp <= Math.floor(Date.now() / 1000)
     ) {
@@ -149,7 +149,7 @@ export async function getAdminSessionFromToken(
       teacherId: payload.teacherId.trim(),
       username: typeof payload.username === 'string' ? payload.username : payload.teacherId,
       fullName: typeof payload.fullName === 'string' ? payload.fullName : 'Giáo viên',
-      role: payload.role,
+      role: payload.role as TeacherRole,
       exp: payload.exp,
     };
   } catch {

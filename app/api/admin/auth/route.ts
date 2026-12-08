@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { isAdminRole, type TeacherRole } from '@/lib/types';
 import {
   ADMIN_COOKIE_NAME,
   ROOT_TEACHER_FULLNAME,
@@ -62,7 +63,7 @@ export async function GET(request: NextRequest) {
 
   if (session.teacherId !== ROOT_TEACHER_ID && isNeonConfigured()) {
     const dbTeacher = await getTeacherByIdNeon(session.teacherId).catch(() => null);
-    if (!dbTeacher || !dbTeacher.is_active) {
+    if (!dbTeacher || (!dbTeacher.is_active && !isAdminRole(dbTeacher.role))) {
       const res = NextResponse.json({ authenticated: false, session: null });
       res.cookies.set(ADMIN_COOKIE_NAME, '', {
         httpOnly: true,
@@ -91,6 +92,7 @@ export async function GET(request: NextRequest) {
       session: {
         ...session,
         fullName: dbRoot?.full_name?.trim() || session.fullName || ROOT_TEACHER_FULLNAME,
+        role: dbRoot?.role && isAdminRole(dbRoot.role) ? dbRoot.role : session.role,
         ...keyExtras,
       },
     });
@@ -109,9 +111,18 @@ export async function POST(request: NextRequest) {
   try {
     const body = (await request.json().catch(() => ({}))) as {
       username?: string;
+      email?: string;
       password?: string;
     };
-    const rawUsername = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+    const rawIdentifier = (
+      typeof body.username === 'string' && body.username.trim()
+        ? body.username
+        : typeof body.email === 'string'
+        ? body.email
+        : ''
+    )
+      .trim()
+      .toLowerCase();
     const password = typeof body.password === 'string' ? body.password : '';
 
     if (!password) {
@@ -125,36 +136,24 @@ export async function POST(request: NextRequest) {
       teacherId: string;
       username: string;
       fullName: string;
-      role: 'super_admin' | 'teacher';
+      role: TeacherRole;
     } | null = null;
 
-    // 1. Tài khoản Quản trị gốc (thuanphan / admin_thuan hoặc bỏ trống tên đăng nhập + mật khẩu gốc)
+    // 1. Kiểm tra đăng nhập trong bảng teachers (hỗ trợ cả username lẫn email)
     const isRootAlias =
-      !rawUsername ||
-      rawUsername === ROOT_TEACHER_USERNAME ||
-      rawUsername === ROOT_TEACHER_ID;
+      !rawIdentifier ||
+      rawIdentifier === ROOT_TEACHER_USERNAME ||
+      rawIdentifier === ROOT_TEACHER_ID;
 
-    if (isRootAlias && verifyAdminPassword(password)) {
-      let rootFullName = ROOT_TEACHER_FULLNAME;
-      if (isNeonConfigured()) {
-        const dbRoot = await getTeacherByIdNeon(ROOT_TEACHER_ID).catch(() => null);
-        if (dbRoot?.full_name?.trim()) {
-          rootFullName = dbRoot.full_name.trim();
-        }
-      }
-      sessionPayload = {
-        teacherId: ROOT_TEACHER_ID,
-        username: ROOT_TEACHER_USERNAME,
-        fullName: rootFullName,
-        role: 'super_admin',
-      };
-    } else if (rawUsername && isNeonConfigured()) {
-      // 2. Tài khoản đồng nghiệp hoặc tài khoản giáo viên lưu trong bảng teachers
-      const teacher = await getTeacherByUsernameNeon(rawUsername);
+    if (rawIdentifier && isNeonConfigured()) {
+      const teacher = await getTeacherByUsernameNeon(rawIdentifier);
       if (teacher) {
-        const validPwd = await verifyTeacherPassword(password, teacher.password);
+        const isRootRecord = teacher.id === ROOT_TEACHER_ID;
+        const validPwd =
+          (await verifyTeacherPassword(password, teacher.password)) ||
+          (isRootRecord && verifyAdminPassword(password));
         if (validPwd) {
-          if (!teacher.is_active) {
+          if (!teacher.is_active && !isRootRecord && !isAdminRole(teacher.role)) {
             return NextResponse.json(
               {
                 error:
@@ -171,6 +170,31 @@ export async function POST(request: NextRequest) {
           };
         }
       }
+    }
+
+    // 2. Tài khoản Quản trị gốc qua alias (thuanphan / admin_thuan / bỏ trống username + ADMIN_PASSWORD)
+    if (!sessionPayload && isRootAlias && verifyAdminPassword(password)) {
+      let rootFullName = ROOT_TEACHER_FULLNAME;
+      let rootRole: TeacherRole = 'admin';
+      let rootUsername = ROOT_TEACHER_USERNAME;
+      if (isNeonConfigured()) {
+        const dbRoot = await getTeacherByIdNeon(ROOT_TEACHER_ID).catch(() => null);
+        if (dbRoot?.full_name?.trim()) {
+          rootFullName = dbRoot.full_name.trim();
+        }
+        if (dbRoot?.username?.trim()) {
+          rootUsername = dbRoot.username.trim();
+        }
+        if (dbRoot?.role && isAdminRole(dbRoot.role)) {
+          rootRole = dbRoot.role;
+        }
+      }
+      sessionPayload = {
+        teacherId: ROOT_TEACHER_ID,
+        username: rootUsername,
+        fullName: rootFullName,
+        role: rootRole,
+      };
     }
 
     if (!sessionPayload) {

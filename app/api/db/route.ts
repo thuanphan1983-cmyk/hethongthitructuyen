@@ -37,7 +37,7 @@ import {
   upsertStudentsNeon,
   upsertSubmissionNeon,
 } from '@/lib/neonDb';
-import type { TeacherSession } from '@/lib/types';
+import { isAdminRole, type TeacherSession } from '@/lib/types';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -93,14 +93,23 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     getClassCenterDataNeon(String(p?.classId || ''), session!.teacherId),
   listExams: (_p, session) => listExamsNeon(session!.teacherId),
   listExamQuestions: (p, session) =>
-    listExamQuestionsNeon(String(p?.examId || ''), session!.teacherId),
+    listExamQuestionsNeon(
+      String(p?.examId || ''),
+      session!.teacherId,
+      isAdminRole(session?.role)
+    ),
   saveExamWithQuestions: (p, session) =>
-    saveExamWithQuestionsNeon(p, session!.teacherId),
-  deleteExam: (p, session) => deleteExamNeon(String(p?.examId || ''), session!.teacherId),
+    saveExamWithQuestionsNeon(p, session!.teacherId, isAdminRole(session?.role)),
+  deleteExam: (p, session) =>
+    deleteExamNeon(String(p?.examId || ''), session!.teacherId, isAdminRole(session?.role)),
   listAssignmentsWithDetails: (_p, session) =>
     listAssignmentsWithDetailsNeon(session!.teacherId),
   upsertAssignments: (p, session) =>
-    upsertAssignmentsNeon(Array.isArray(p?.rows) ? p.rows : [], session!.teacherId),
+    upsertAssignmentsNeon(
+      Array.isArray(p?.rows) ? p.rows : [],
+      session!.teacherId,
+      isAdminRole(session?.role)
+    ),
   updateAssignmentAntiCheat: (p, session) =>
     updateAssignmentAntiCheatNeon(
       String(p?.id || ''),
@@ -160,12 +169,22 @@ async function resolveActiveSession(request: NextRequest): Promise<TeacherSessio
   if (!session) return null;
 
   if (session.teacherId !== ROOT_TEACHER_ID) {
-    const dbTeacher = await getTeacherByIdNeon(session.teacherId);
-    if (!dbTeacher || !dbTeacher.is_active) {
+    const dbTeacher = await getTeacherByIdNeon(session.teacherId).catch(() => null);
+    if (!dbTeacher || (!dbTeacher.is_active && !isAdminRole(dbTeacher.role))) {
       return null;
     }
+    return {
+      ...session,
+      role: dbTeacher.role,
+      fullName: dbTeacher.full_name || session.fullName,
+    };
   }
-  return session;
+  const dbRoot = await getTeacherByIdNeon(ROOT_TEACHER_ID).catch(() => null);
+  return {
+    ...session,
+    role: dbRoot?.role && isAdminRole(dbRoot.role) ? dbRoot.role : session.role,
+    fullName: dbRoot?.full_name?.trim() || session.fullName,
+  };
 }
 
 export async function POST(request: NextRequest) {

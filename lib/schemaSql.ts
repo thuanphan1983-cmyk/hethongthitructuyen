@@ -4,10 +4,11 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE IF NOT EXISTS teachers (
     id text PRIMARY KEY DEFAULT ('teacher_' || replace(gen_random_uuid()::text, '-', '')),
     username text NOT NULL UNIQUE,
+    email text,
     password text NOT NULL,
     full_name text NOT NULL,
     phone text,
-    role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
+    role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'admin', 'teacher')),
     is_active boolean NOT NULL DEFAULT true,
     gemini_api_key text,
     allow_system_key_fallback boolean NOT NULL DEFAULT false,
@@ -27,7 +28,7 @@ CREATE TABLE IF NOT EXISTS invite_codes (
 );
 
 INSERT INTO teachers (id, username, password, full_name, role, is_active)
-VALUES ('admin_thuan', 'thuanphan', 'thuanphan1983', 'Quản trị viên', 'super_admin', true)
+VALUES ('admin_thuan', 'thuanphan', 'Thuan@1983', 'Quản trị viên', 'admin', true)
 ON CONFLICT (id) DO NOTHING;
 
 CREATE TABLE IF NOT EXISTS classes (

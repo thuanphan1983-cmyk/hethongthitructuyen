@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { createClient } from '@supabase/supabase-js';
 import { Navbar } from '@/components/Navbar';
+import { isAdminRole } from '@/lib/types';
 import { useSupabase } from '@/components/SupabaseProvider';
 import { fetchDashboardData } from '@/lib/db';
 import { SUPABASE_SCHEMA_SQL } from '@/lib/schemaSql';
@@ -76,7 +77,7 @@ export default function HomePage() {
     saveQuickCredentials,
     clearQuickCredentials,
   } = useSupabase();
-  const isSuperAdmin = teacherSession?.role === 'super_admin';
+  const isSuperAdmin = isAdminRole(teacherSession?.role);
 
   const [stats, setStats] = useState<DashboardStats>({
     classesCount: 0,

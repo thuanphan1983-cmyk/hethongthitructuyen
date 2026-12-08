@@ -60,6 +60,13 @@ function toIso(value: unknown): string {
   return new Date().toISOString();
 }
 
+function normalizeTeacherRole(rawRole: unknown): TeacherRole {
+  if (rawRole === 'super_admin' || rawRole === 'admin') {
+    return rawRole;
+  }
+  return 'teacher';
+}
+
 function mapTeacherRow(row: Record<string, unknown>): TeacherRecord {
   const allKeys = parseGeminiKeysFromDbFields(row.gemini_api_keys, row.gemini_api_key);
   const maskedList = allKeys
@@ -69,9 +76,10 @@ function mapTeacherRow(row: Record<string, unknown>): TeacherRecord {
   return {
     id: String(row.id),
     username: String(row.username),
+    email: typeof row.email === 'string' && row.email.trim() ? row.email.trim() : null,
     full_name: String(row.full_name || row.username),
     phone: typeof row.phone === 'string' && row.phone.trim() ? row.phone.trim() : null,
-    role: row.role === 'super_admin' ? 'super_admin' : 'teacher',
+    role: normalizeTeacherRole(row.role),
     is_active: row.is_active !== false,
     has_gemini_key: maskedList.length > 0,
     gemini_api_key_masked: primaryMasked,
@@ -409,10 +417,11 @@ export async function ensureTeacherIsolationSchemaNeon(
         CREATE TABLE IF NOT EXISTS teachers (
           id text PRIMARY KEY DEFAULT ('teacher_' || replace(gen_random_uuid()::text, '-', '')),
           username text NOT NULL UNIQUE,
+          email text,
           password text NOT NULL,
           full_name text NOT NULL,
           phone text,
-          role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'teacher')),
+          role text NOT NULL DEFAULT 'teacher' CHECK (role IN ('super_admin', 'admin', 'teacher')),
           is_active boolean NOT NULL DEFAULT true,
           gemini_api_key text,
           gemini_api_keys text,
@@ -421,10 +430,32 @@ export async function ensureTeacherIsolationSchemaNeon(
           created_at timestamp with time zone DEFAULT now()
         )
       `);
+      await sql.query(`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS email text`);
+      await sql.query(
+        `CREATE UNIQUE INDEX IF NOT EXISTS idx_teachers_email_lower ON teachers (lower(email)) WHERE email IS NOT NULL AND btrim(email) <> ''`
+      );
       await sql.query(`ALTER TABLE teachers ADD COLUMN IF NOT EXISTS phone text`);
       await sql.query(
         `ALTER TABLE teachers ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true`
       );
+      await sql.query(`
+        DO $$
+        DECLARE
+          c_name text;
+        BEGIN
+          FOR c_name IN
+            SELECT con.conname
+            FROM pg_constraint con
+            INNER JOIN pg_class rel ON rel.oid = con.conrelid
+            WHERE rel.relname = 'teachers'
+              AND con.contype = 'c'
+              AND pg_get_constraintdef(con.oid) ILIKE '%role%'
+          LOOP
+            EXECUTE format('ALTER TABLE teachers DROP CONSTRAINT IF EXISTS %I', c_name);
+          END LOOP;
+          ALTER TABLE teachers ADD CONSTRAINT teachers_role_check CHECK (role IN ('super_admin', 'admin', 'teacher'));
+        END $$;
+      `);
       await sql.query(
         `ALTER TABLE teachers ADD COLUMN IF NOT EXISTS gemini_api_key text`
       );
@@ -588,7 +619,7 @@ export async function ensureTeacherIsolationSchemaNeon(
       await sql.query(
         `
         INSERT INTO teachers (id, username, password, full_name, role, is_active)
-        VALUES ($1, $2, $3, $4, 'super_admin', true)
+        VALUES ($1, $2, $3, $4, 'admin', true)
         ON CONFLICT (id) DO NOTHING
         `,
         [ROOT_TEACHER_ID, ROOT_TEACHER_USERNAME, rootPasswordHash, ROOT_TEACHER_FULLNAME]
@@ -602,13 +633,14 @@ export async function ensureTeacherIsolationSchemaNeon(
 }
 
 export async function getTeacherByUsernameNeon(
-  username: string
+  usernameOrEmail: string
 ): Promise<(TeacherRecord & { password: string }) | null> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
+  const identifier = usernameOrEmail.trim();
   const rows = await sql.query(
-    `SELECT * FROM teachers WHERE lower(username) = lower($1) LIMIT 1`,
-    [username.trim()]
+    `SELECT * FROM teachers WHERE lower(username) = lower($1) OR lower(COALESCE(email, '')) = lower($1) LIMIT 1`,
+    [identifier]
   );
   if (rows.length === 0) return null;
   const row = rows[0] as Record<string, unknown>;
@@ -637,6 +669,7 @@ export async function listTeachersWithStatsNeon(): Promise<{
       SELECT
         t.id,
         t.username,
+        t.email,
         t.full_name,
         t.phone,
         t.role,
@@ -656,7 +689,7 @@ export async function listTeachersWithStatsNeon(): Promise<{
         ON ea.teacher_id = t.id
       LEFT JOIN (SELECT teacher_id, COUNT(*)::int AS cnt FROM submissions GROUP BY teacher_id) sub
         ON sub.teacher_id = t.id
-      ORDER BY (t.role = 'super_admin') DESC, t.created_at DESC
+      ORDER BY (t.role IN ('super_admin', 'admin')) DESC, t.created_at DESC
     `),
     sql.query(`
       SELECT
@@ -779,6 +812,7 @@ export async function updateTeacherGeminiKeyNeon(
 
 export async function createTeacherNeon(params: {
   username: string;
+  email?: string | null;
   password: string;
   full_name: string;
   phone?: string | null;
@@ -790,6 +824,12 @@ export async function createTeacherNeon(params: {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
   const username = params.username.trim().toLowerCase();
+  const email =
+    typeof params.email === 'string' && params.email.trim()
+      ? params.email.trim().toLowerCase()
+      : username.includes('@')
+      ? username
+      : null;
   const fullName = params.full_name.trim();
   const phone = typeof params.phone === 'string' && params.phone.trim() ? params.phone.trim() : null;
   const geminiApiKey =
@@ -816,7 +856,7 @@ export async function createTeacherNeon(params: {
   }
 
   const passwordHash = await hashTeacherPassword(rawPassword);
-  const role: TeacherRole = params.role === 'super_admin' ? 'super_admin' : 'teacher';
+  const role: TeacherRole = normalizeTeacherRole(params.role);
 
   const initialKeysJson = geminiApiKey ? JSON.stringify([geminiApiKey]) : JSON.stringify([]);
 
@@ -824,14 +864,15 @@ export async function createTeacherNeon(params: {
     const rows = await sql.query(
       `
       INSERT INTO teachers (
-        username, password, full_name, phone, role, is_active,
+        username, email, password, full_name, phone, role, is_active,
         gemini_api_key, gemini_api_keys, allow_system_key_fallback, invite_code_used
       )
-      VALUES ($1, $2, $3, $4, $5, true, $6, $7, $8, $9)
-      RETURNING id, username, full_name, phone, role, is_active, gemini_api_key, gemini_api_keys, allow_system_key_fallback, invite_code_used, created_at
+      VALUES ($1, $2, $3, $4, $5, $6, true, $7, $8, $9, $10)
+      RETURNING id, username, email, full_name, phone, role, is_active, gemini_api_key, gemini_api_keys, allow_system_key_fallback, invite_code_used, created_at
       `,
       [
         username,
+        email,
         passwordHash,
         fullName,
         phone,
@@ -1061,7 +1102,7 @@ export async function precheckInviteRegistrationNeon(params: {
   }
 
   const existingUser = await sql.query(
-    `SELECT id FROM teachers WHERE lower(username) = lower($1) LIMIT 1`,
+    `SELECT id FROM teachers WHERE lower(username) = lower($1) OR lower(COALESCE(email, '')) = lower($1) LIMIT 1`,
     [cleanUsername]
   );
   if (existingUser.length > 0) {
@@ -1636,27 +1677,64 @@ export async function listExamsNeon(teacherId = ROOT_TEACHER_ID): Promise<ExamRe
   return (rows as Record<string, unknown>[]).map(mapExamRow);
 }
 
+export async function getExamByIdNeon(
+  examId: string,
+  teacherId?: string,
+  isAdmin = false
+): Promise<ExamRecord | null> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows =
+    teacherId && !isAdmin
+      ? await sql.query(
+          `
+          SELECT e.*, COALESCE(qc.question_count, 0)::int AS question_count
+          FROM exams e
+          LEFT JOIN (SELECT exam_id, COUNT(*)::int AS question_count FROM exam_questions GROUP BY exam_id) qc
+            ON qc.exam_id = e.id
+          WHERE e.id = $1::uuid AND e.teacher_id = $2
+          LIMIT 1
+          `,
+          [examId, teacherId]
+        )
+      : await sql.query(
+          `
+          SELECT e.*, COALESCE(qc.question_count, 0)::int AS question_count
+          FROM exams e
+          LEFT JOIN (SELECT exam_id, COUNT(*)::int AS question_count FROM exam_questions GROUP BY exam_id) qc
+            ON qc.exam_id = e.id
+          WHERE e.id = $1::uuid
+          LIMIT 1
+          `,
+          [examId]
+        );
+  if (rows.length === 0) return null;
+  return mapExamRow(rows[0] as Record<string, unknown>);
+}
+
 export async function listExamQuestionsNeon(
   examId: string,
-  teacherId?: string
+  teacherId?: string,
+  isAdmin = false
 ): Promise<ExamQuestionRecord[]> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
-  const rows = teacherId
-    ? await sql.query(
-        `
-        SELECT eq.*
-        FROM exam_questions eq
-        INNER JOIN exams e ON e.id = eq.exam_id
-        WHERE eq.exam_id = $1::uuid AND e.teacher_id = $2
-        ORDER BY eq.question_number ASC
-        `,
-        [examId, teacherId]
-      )
-    : await sql.query(
-        `SELECT * FROM exam_questions WHERE exam_id = $1::uuid ORDER BY question_number ASC`,
-        [examId]
-      );
+  const rows =
+    teacherId && !isAdmin
+      ? await sql.query(
+          `
+          SELECT eq.*
+          FROM exam_questions eq
+          INNER JOIN exams e ON e.id = eq.exam_id
+          WHERE eq.exam_id = $1::uuid AND e.teacher_id = $2
+          ORDER BY eq.question_number ASC
+          `,
+          [examId, teacherId]
+        )
+      : await sql.query(
+          `SELECT * FROM exam_questions WHERE exam_id = $1::uuid ORDER BY question_number ASC`,
+          [examId]
+        );
   return (rows as Record<string, unknown>[]).map(mapQuestionRow);
 }
 
@@ -1666,7 +1744,8 @@ export async function saveExamWithQuestionsNeon(
     examData: ParsedExamData;
     sourceFilename: string | null;
   },
-  teacherId = ROOT_TEACHER_ID
+  teacherId = ROOT_TEACHER_ID,
+  isAdmin = false
 ): Promise<{ examId: string; questionCount: number }> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
@@ -1689,10 +1768,15 @@ export async function saveExamWithQuestionsNeon(
   const description = examData.description.trim() || null;
 
   if (targetExamId) {
-    const updatedExamRows = await sql.query(
-      `UPDATE exams SET title = $1, description = $2, subject = $3, total_points = $4 WHERE id = $5::uuid AND teacher_id = $6 RETURNING id`,
-      [title, description, subject, totalPoints, targetExamId, teacherId]
-    );
+    const updatedExamRows = isAdmin
+      ? await sql.query(
+          `UPDATE exams SET title = $1, description = $2, subject = $3, total_points = $4 WHERE id = $5::uuid RETURNING id`,
+          [title, description, subject, totalPoints, targetExamId]
+        )
+      : await sql.query(
+          `UPDATE exams SET title = $1, description = $2, subject = $3, total_points = $4 WHERE id = $5::uuid AND teacher_id = $6 RETURNING id`,
+          [title, description, subject, totalPoints, targetExamId, teacherId]
+        );
     if (updatedExamRows.length === 0) {
       throw new Error('Không tìm thấy đề thi hoặc bạn không có quyền chỉnh sửa đề này.');
     }
@@ -1855,10 +1939,15 @@ export async function saveExamWithQuestionsNeon(
 
 export async function deleteExamNeon(
   examId: string,
-  teacherId = ROOT_TEACHER_ID
+  teacherId = ROOT_TEACHER_ID,
+  isAdmin = false
 ): Promise<void> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
+  if (isAdmin) {
+    await sql.query(`DELETE FROM exams WHERE id = $1::uuid`, [examId]);
+    return;
+  }
   await sql.query(`DELETE FROM exams WHERE id = $1::uuid AND teacher_id = $2`, [
     examId,
     teacherId,
@@ -1905,7 +1994,8 @@ export async function upsertAssignmentsNeon(
     anti_cheat_enabled?: boolean;
     solution_visibility?: AssignmentSolutionVisibility;
   }>,
-  teacherId = ROOT_TEACHER_ID
+  teacherId = ROOT_TEACHER_ID,
+  isAdmin = false
 ): Promise<ExamAssignmentRecord[]> {
   if (rows.length === 0) return [];
 
@@ -1951,15 +2041,19 @@ export async function upsertAssignmentsNeon(
     new Set(regularRows.map((r) => r.class_id).filter((id): id is string => Boolean(id)))
   );
   const [ownedExams, ownedClasses] = await Promise.all([
-    sql.query(`SELECT id FROM exams WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
-      examIds,
-      teacherId,
-    ]),
-    classIds.length > 0
-      ? sql.query(`SELECT id FROM classes WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
-          classIds,
+    isAdmin
+      ? sql.query(`SELECT id FROM exams WHERE id = ANY($1::uuid[])`, [examIds])
+      : sql.query(`SELECT id FROM exams WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
+          examIds,
           teacherId,
-        ])
+        ]),
+    classIds.length > 0
+      ? isAdmin
+        ? sql.query(`SELECT id FROM classes WHERE id = ANY($1::uuid[])`, [classIds])
+        : sql.query(`SELECT id FROM classes WHERE id = ANY($1::uuid[]) AND teacher_id = $2`, [
+            classIds,
+            teacherId,
+          ])
       : Promise.resolve([]),
   ]);
   if (ownedExams.length !== examIds.length || ownedClasses.length !== classIds.length) {

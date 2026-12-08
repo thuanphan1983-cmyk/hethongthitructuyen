@@ -95,7 +95,7 @@ function LoginForm() {
                 onChange={(e) => setUsername(e.target.value)}
                 autoFocus
                 autoComplete="username"
-                placeholder="Nhập Email hoặc tên đăng nhập..."
+                placeholder="Nhập tên đăng nhập (VD: thuanphan) hoặc Email..."
                 className="w-full rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 py-2.5 text-sm text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
               />
             </div>
