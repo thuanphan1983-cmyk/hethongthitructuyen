@@ -37,6 +37,17 @@ function parseExamOrdinalToken(rawToken?: string): number | null {
   return null;
 }
 
+function normalizeExamCodeToken(rawToken?: string): string | null {
+  const token = (rawToken || '').replace(/\s+/g, '').trim().toUpperCase();
+  if (!token) return null;
+  if (/^(?:\d{1,4}[A-Z]?|[A-Z]\d{1,4}|[A-H])$/.test(token)) {
+    if (/^20[2-3]\d$/.test(token)) return null;
+    return token;
+  }
+  const roman = parseExamOrdinalToken(token);
+  return roman !== null ? String(roman) : null;
+}
+
 export function isAnswerSectionHeadingText(text?: string): boolean {
   const norm = (text || '').replace(/\s+/g, ' ').trim();
   if (!norm) return false;
@@ -47,23 +58,38 @@ export function isAnswerSectionHeadingText(text?: string): boolean {
 
 /**
  * Chuẩn hóa nhãn đề về khóa so sánh ổn định:
- * "ĐỀ SỐ 03 - TOÁN 12 - NĂM HỌC 2026 - 2027" -> "ĐỀ 3", "Mã đề 101" -> "MÃ ĐỀ 101".
+ * "ĐỀ SỐ 03 - TOÁN 12 - NĂM HỌC 2026 - 2027" -> "ĐỀ 3", "Mã đề 101" -> "MÃ ĐỀ 101", "Mã đề 0101" -> "MÃ ĐỀ 0101".
  * Tuyệt đối không để số năm ("2027"), số lớp ("12"), học kì ("1") ở cuối chuỗi làm sai lệch số đề.
  */
 export function normalizeExamLabelKey(label?: string): string {
   const raw = (label || '').replace(/\s+/g, ' ').trim();
   if (!raw) return '';
 
-  // 1. Ưu tiên mẫu tường minh: ĐỀ SỐ k, ĐỀ ÔN TẬP SỐ k, MÃ ĐỀ k, PHIẾU SỐ k, BÀI THI SỐ k...
+  // 1a. Ưu tiên tuyệt đối MÃ ĐỀ (1-4 chữ số giữ nguyên số 0 đầu như 0101, mã chữ+số 101A, hoặc A..H)
+  const maDeRe =
+    /\bMÃ\s*ĐỀ(?:\s*THI)?\s*[:#\-]?\s*([0-9]{1,4}[A-Z]?|[A-Z]\d{1,4}|[IVX]{1,4}|[A-H])(?=\s*(?:$|[\s\-–—:.,)\]/]))/gi;
+  const maDeMatches = Array.from(raw.matchAll(maDeRe));
+  if (maDeMatches.length > 0) {
+    for (let i = maDeMatches.length - 1; i >= 0; i -= 1) {
+      const code = normalizeExamCodeToken(maDeMatches[i][1]);
+      if (code) return `MÃ ĐỀ ${code}`;
+    }
+  }
+
+  // 1b. Mẫu tường minh: ĐỀ SỐ k, ĐỀ ÔN TẬP SỐ k, MÃ ĐỀ k, PHIẾU SỐ k, BÀI THI SỐ k...
   const explicitRe =
-    /(?:(MÃ\s*ĐỀ(?:\s*THI)?)|ĐỀ(?:\s+(?:ÔN\s*TẬP|LUYỆN\s*TẬP|THI(?:\s*THỬ)?|MINH\s*HỌA|KIỂM\s*TRA(?:\s*(?:GIỮA|CUỐI)\s*(?:HỌC\s*)?K[ÌI]\s*(?:I{1,3}|1|2))?|THAM\s*KHẢO|CHÍNH\s*THỨC))?\s*(?:SỐ|SO|NO\.?)|PHIẾU(?:\s*BÀI\s*TẬP)?\s*(?:SỐ)?|BÀI\s*(?:THI|KIỂM\s*TRA)\s*(?:SỐ)?)\s*[:#\-]?\s*(\d{1,3}|[IVX]{1,4})\b/gi;
+    /(?:(MÃ\s*ĐỀ(?:\s*THI)?)|ĐỀ(?:\s+(?:ÔN\s*TẬP|LUYỆN\s*TẬP|THI(?:\s*THỬ)?|MINH\s*HỌA|KIỂM\s*TRA(?:\s*(?:GIỮA|CUỐI)\s*(?:HỌC\s*)?K[ÌI]\s*(?:I{1,3}|1|2))?|THAM\s*KHẢO|CHÍNH\s*THỨC))?\s*(?:SỐ|SO|NO\.?)|PHIẾU(?:\s*BÀI\s*TẬP)?\s*(?:SỐ)?|BÀI\s*(?:THI|KIỂM\s*TRA)\s*(?:SỐ)?)\s*[:#\-]?\s*(\d{1,4}|[IVX]{1,4})\b/gi;
   const explicitMatches = Array.from(raw.matchAll(explicitRe));
   if (explicitMatches.length > 0) {
     const chosen = explicitMatches[explicitMatches.length - 1];
     const isCode = Boolean(chosen[1]);
+    if (isCode) {
+      const code = normalizeExamCodeToken(chosen[2]);
+      if (code) return `MÃ ĐỀ ${code}`;
+    }
     const ord = parseExamOrdinalToken(chosen[2]);
     if (ord !== null) {
-      return isCode ? `MÃ ĐỀ ${ord}` : `ĐỀ ${ord}`;
+      return `ĐỀ ${ord}`;
     }
   }
 
@@ -153,7 +179,7 @@ function collectGroupOrder(exam: ParsedExamData): {
   return { order, labels, titles };
 }
 
-function splitExamEntriesByLabel(exam: ParsedExamData): Array<{
+export function splitExamEntriesByLabel(exam: ParsedExamData): Array<{
   key: string;
   label: string;
   exam: ParsedExamData;

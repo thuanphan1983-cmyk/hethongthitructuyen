@@ -734,15 +734,32 @@ export function assignExamLabelsToChunk(
         const matchedHeading = sortedHeadings.find(
           (h) => normalizeExamLabelKey(h.label) === aiKey
         );
-        if (!title && matchedHeading?.title && !isAnswerSectionHeadingText(matchedHeading.title)) {
-          title = matchedHeading.title.trim();
+        const prevSeenIdx = state.seenKeys.indexOf(aiKey);
+        const curSeenIdx = state.lastKey ? state.seenKeys.indexOf(state.lastKey) : -1;
+        const looksLikeStaleRegression =
+          !chunkIsAnswerSection &&
+          !matchedHeading &&
+          prevSeenIdx !== -1 &&
+          curSeenIdx !== -1 &&
+          prevSeenIdx < curSeenIdx &&
+          num > 1 &&
+          num > (state.lastNumByPart[part] || 0);
+
+        if (looksLikeStaleRegression) {
+          key = state.lastKey;
+          label = state.lastLabel || state.lastKey;
+          title = state.lastTitle;
+        } else {
+          if (!title && matchedHeading?.title && !isAnswerSectionHeadingText(matchedHeading.title)) {
+            title = matchedHeading.title.trim();
+          }
+          if (aiKey !== state.lastKey) {
+            state.lastNumByPart = {};
+          }
+          state.lastKey = aiKey;
+          if (label) state.lastLabel = label;
+          if (title) state.lastTitle = title;
         }
-        if (aiKey !== state.lastKey) {
-          state.lastNumByPart = {};
-        }
-        state.lastKey = aiKey;
-        if (label) state.lastLabel = label;
-        if (title) state.lastTitle = title;
       } else {
         // 1. Nếu câu khuyết nhãn nằm hẳn trên tiêu đề đề mới giữa trang (hoặc thuộc phần sau khi Phần I mở đề mới), giữ thuộc đề cũ
         const sitsAboveMidHeading =
@@ -764,6 +781,7 @@ export function assignExamLabelsToChunk(
             qY !== null &&
             qY >= midHeading!.y;
           const lastNum = state.lastNumByPart[part] || 0;
+          const hasSeenMcBefore = (state.lastNumByPart.multiple_choice || 0) > 0;
           const isMcMultiExamRestart =
             part === 'multiple_choice' &&
             !chunkIsAnswerSection &&
@@ -771,8 +789,14 @@ export function assignExamLabelsToChunk(
             num > 0 &&
             num < lastNum &&
             num <= 2 &&
-            (state.seenKeys.length >= 1 || lastNum >= 8);
-          if (sitsBelowNewMidHeading || isMcMultiExamRestart) {
+            (state.seenKeys.length >= 1 || lastNum >= 4);
+          const isNonMcOnlyMultiExamRestart =
+            !hasSeenMcBefore &&
+            (part === 'true_false' || part === 'short_answer' || part === 'essay') &&
+            !chunkIsAnswerSection &&
+            lastNum >= 3 &&
+            num === 1;
+          if (sitsBelowNewMidHeading || isMcMultiExamRestart || isNonMcOnlyMultiExamRestart) {
             const candidateHeading = sitsBelowNewMidHeading
               ? midHeading
               : midHeading || topHeading;
@@ -852,14 +876,47 @@ export function mergeParsedExamChunks(
   const first = chunks[0];
   const keyOf = (q: { exam_label?: string }) => normalizeExamLabelKey(q.exam_label);
 
+  let firstLabeledKey = '';
+  let firstLabeledChunkIdx = -1;
+  let sawFirstLabeled = false;
+  const leadingUnlabeledItems: Array<{
+    chunkIdx: number;
+    part: (typeof PART_KEYS)[number];
+    qNum: number;
+  }> = [];
+  const firstLabeledNumKeys = new Set<string>();
+  let firstLabeledMinMc = Infinity;
+  let leadingMaxMcNum = 0;
+
   const order: string[] = [];
   const displayLabels = new Map<string, string>();
   const titles = new Map<string, string>();
-  for (const chunk of chunks) {
+  for (let cIdx = 0; cIdx < chunks.length; cIdx += 1) {
+    const chunk = chunks[cIdx];
     for (const part of PART_KEYS) {
       for (const q of (chunk[part] || []) as ChunkQuestionBase[]) {
         const k = keyOf(q);
-        if (!k) continue;
+        const qNum = Number(q.question_number) || 0;
+        if (!k) {
+          if (!sawFirstLabeled && !isAnswerOnlyQuestionStub(q)) {
+            leadingUnlabeledItems.push({ chunkIdx: cIdx, part, qNum });
+            if (part === 'multiple_choice' && qNum > leadingMaxMcNum) {
+              leadingMaxMcNum = qNum;
+            }
+          }
+          continue;
+        }
+        sawFirstLabeled = true;
+        if (!firstLabeledKey && !isAnswerOnlyQuestionStub(q)) {
+          firstLabeledKey = k;
+          firstLabeledChunkIdx = cIdx;
+        }
+        if (firstLabeledKey && k === firstLabeledKey && !isAnswerOnlyQuestionStub(q)) {
+          if (qNum > 0) firstLabeledNumKeys.add(`${part}:${qNum}`);
+          if (part === 'multiple_choice' && qNum > 0 && qNum < firstLabeledMinMc) {
+            firstLabeledMinMc = qNum;
+          }
+        }
         if (!isAnswerOnlyQuestionStub(q) && !order.includes(k)) {
           order.push(k);
         }
@@ -880,6 +937,43 @@ export function mergeParsedExamChunks(
           }
         }
       }
+    }
+  }
+
+  // Nếu các trang đầu tiên bị AI bỏ sót exam_label trong khi mã đề tiếp theo (VD: Mã đề 102 / ĐỀ SỐ 2) đã xuất hiện ở sau,
+  // tự động giữ các câu đầu chưa gắn nhãn thành Đề đầu tiên thay vì gộp nhầm vào Mã đề 102.
+  const leadingMaxChunk =
+    leadingUnlabeledItems.length > 0
+      ? Math.max(...leadingUnlabeledItems.map((item) => item.chunkIdx))
+      : -1;
+  const overlapsFirstLabeled =
+    Boolean(firstLabeledKey) &&
+    leadingUnlabeledItems.some(
+      (item) => item.qNum > 0 && firstLabeledNumKeys.has(`${item.part}:${item.qNum}`)
+    );
+  const restartedAfterLeading =
+    Boolean(firstLabeledKey) &&
+    leadingMaxMcNum >= 3 &&
+    firstLabeledMinMc !== Infinity &&
+    firstLabeledMinMc <= 2;
+  const clearlyNextOrdinalExam =
+    Boolean(firstLabeledKey) &&
+    leadingUnlabeledItems.length > 0 &&
+    leadingMaxChunk < firstLabeledChunkIdx &&
+    /^(?:ĐỀ\s*[2-9]\d*|MÃ\s*ĐỀ\s*(?:0*[2-9]|[1-9]\d*[2-9]|010[2-9]|[B-H]))$/i.test(
+      firstLabeledKey
+    );
+  if (overlapsFirstLabeled || restartedAfterLeading || clearlyNextOrdinalExam) {
+    const syntheticLeadingKey = firstLabeledKey === 'ĐỀ 1' ? 'ĐỀ ĐẦU TIÊN' : 'ĐỀ 1';
+    const syntheticLeadingDisplay =
+      syntheticLeadingKey === 'ĐỀ ĐẦU TIÊN'
+        ? 'Đề đầu tiên'
+        : firstLabeledKey.startsWith('MÃ ĐỀ')
+        ? 'Mã đề đầu tiên (Đề 1)'
+        : 'ĐỀ SỐ 1';
+    if (!order.includes(syntheticLeadingKey)) {
+      order.unshift(syntheticLeadingKey);
+      displayLabels.set(syntheticLeadingKey, syntheticLeadingDisplay);
     }
   }
   // Phòng trường hợp toàn bộ tài liệu chỉ trích xuất được stub chưa gắn nhãn non-stub nào
@@ -929,8 +1023,23 @@ export function mergeParsedExamChunks(
       short_answer: [],
       essay: [],
     };
-    // Câu chưa gắn nhãn (đề đầu tiên khi AI bỏ sót) thuộc đề đầu tiên
     const firstKey = order[0];
+    const resolvedKeyMap = new WeakMap<object, string>();
+    let rollingMergedKey = '';
+    for (const chunk of chunks) {
+      for (const part of PART_KEYS) {
+        for (const q of (chunk[part] || []) as ChunkQuestionBase[]) {
+          const rawK = keyOf(q);
+          if (rawK) {
+            rollingMergedKey = rawK;
+            resolvedKeyMap.set(q, rawK);
+          } else {
+            resolvedKeyMap.set(q, rollingMergedKey || firstKey);
+          }
+        }
+      }
+    }
+
     for (const k of order) {
       for (const part of PART_KEYS) {
         const lists = chunks.map((c) =>
@@ -939,7 +1048,7 @@ export function mergeParsedExamChunks(
             answer_source?: string;
             prompt: string;
             exam_label?: string;
-          }>).filter((q) => (keyOf(q) || firstKey) === k)
+          }>).filter((q) => (resolvedKeyMap.get(q) || keyOf(q) || firstKey) === k)
         );
         const merged = mergeExamPartItems(lists, true).map((q) => ({
           ...q,
@@ -2339,11 +2448,21 @@ export async function runQueuedExamFilesParse(params: {
 
         const expectedContextByPage: string[] = [];
         let rollingLabel = examLabelState.lastLabel;
+        let sawScannedPageWithoutHeadings = false;
         for (const p of batchPages) {
-          expectedContextByPage.push(rollingLabel);
           const hs = p.examHeadings || [];
           if (hs.length > 0) {
+            expectedContextByPage.push(rollingLabel);
             rollingLabel = hs[hs.length - 1].label;
+            sawScannedPageWithoutHeadings = false;
+          } else if (!p.hasTextLayer && sawScannedPageWithoutHeadings) {
+            // Trang scan đứng sau một trang scan khác không có text-layer: tránh gán nhãn cũ sang trang sau nếu trang giữa đã đổi Mã đề
+            expectedContextByPage.push('');
+          } else {
+            expectedContextByPage.push(rollingLabel);
+            if (!p.hasTextLayer) {
+              sawScannedPageWithoutHeadings = true;
+            }
           }
         }
 

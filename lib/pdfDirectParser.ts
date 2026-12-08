@@ -312,6 +312,13 @@ export function tryParseAnswerKeyPageDirectly(params: {
     const t = cleanLineStr(line.text);
     if (!t) continue;
 
+    if (
+      /^(?:Trang|Page)\s+\d+(?:\s*\/\s*\d+)?$/i.test(t) ||
+      (line.bbox[0] >= 885 && /(?:Trang|Page)\s+\d+/i.test(t))
+    ) {
+      continue;
+    }
+
     const headingHit = params.examHeadings.find((h) => Math.abs(h.y - line.bbox[0]) <= 12);
     if (headingHit && headingHit.label) {
       activeExamLabel = headingHit.label;
@@ -674,8 +681,24 @@ export function tryParseDigitalPdfPageDirectly(params: {
     const t = cleanLineStr(line.text);
     if (!t) continue;
 
-    // Bỏ qua chân trang kiểu "Trang 1/10", "Mã đề 101 - Trang 2"
-    if (/^(?:Trang|Page)\s+\d+(?:\s*\/\s*\d+)?$/i.test(t)) continue;
+    // Bỏ qua chân trang / tiêu đề trang chạy lặp (VD: "Trang 1/10", "Mã đề 101 - Trang 2/4", "Trang 2 - Mã đề 101")
+    const isFooterOrContinuationMarker =
+      /^(?:Trang|Page)\s+\d+(?:\s*\/\s*\d+)?$/i.test(t) ||
+      (line.bbox[0] >= 885 && /(?:Trang|Page)\s+\d+/i.test(t)) ||
+      /^(?:Trang|Page)\s+[2-9]\d*(?:\s*\/\s*\d+)?\s*[-–—|]\s*(?:MÃ\s*ĐỀ|ĐỀ)/i.test(t) ||
+      /^(?:MÃ\s*ĐỀ(?:\s*THI)?\s*[:#\-]?\s*[A-Z0-9-]+)\s*[-–—|]\s*(?:Trang|Page)\s+\d+(?:\s*\/\s*\d+)?$/i.test(t);
+    if (isFooterOrContinuationMarker) {
+      // Nếu là dòng Trang 1 trên đầu trang có nhãn Mã đề mới, vẫn cập nhật activeExamLabel trước khi bỏ qua text
+      const topPage1Hit =
+        line.bbox[0] < 885
+          ? params.examHeadings.find((h) => !h.isAnswerSection && Math.abs(h.y - line.bbox[0]) <= 12)
+          : undefined;
+      if (topPage1Hit) {
+        activeExamLabel = topPage1Hit.label;
+        if (topPage1Hit.title) activeExamTitle = topPage1Hit.title;
+      }
+      continue;
+    }
 
     const headingHit = params.examHeadings.find((h) => Math.abs(h.y - line.bbox[0]) <= 12);
     if (headingHit && !headingHit.isAnswerSection) {

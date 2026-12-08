@@ -46,13 +46,20 @@ export interface RenderedExamPage {
 }
 
 const EXAM_SERIES_OR_PROSE_PREFIX_RE =
-  /^(?:Câu|Bài\s+\d|Phần\s+[IVX0-9]|Mục\s|Trang\s|Page\s|Bộ\s*\d+\s*đề|Tổng\s*hợp\s*\d+\s*đề|Tuyển\s*tập\s*\d+\s*đề|Họ\s*và\s*tên)/i;
+  /^(?:Câu|Bài\s+\d|Phần\s+[IVX0-9]|Mục\s|Trang\s|Page\s|Bộ\s*\d+\s*đề|Tổng\s*hợp\s*\d+\s*đề|Tuyển\s*tập\s*\d+\s*đề|Họ\s*(?:và\s*)?tên)/i;
+
+const EXAM_MA_DE_INLINE_RE =
+  /(?:^|[\s\-–—:|(\[])(MÃ\s*ĐỀ(?:\s*THI)?\s*[:#\-]?\s*([0-9]{1,4}[A-Z]?|[A-Z]\d{1,4}|[IVX]{1,4}|[A-H]))(?=\s*(?:$|[\s\-–—:.,)\]/]))/i;
 
 const EXAM_BANNER_MARKER_RE =
-  /(?:^|[\s\-–—:|(\[])((?:ĐỀ(?:\s+(?:ÔN\s*TẬP|LUYỆN\s*TẬP|THI(?:\s*THỬ)?|MINH\s*HỌA|KIỂM\s*TRA(?:\s*(?:GIỮA|CUỐI)\s*(?:HỌC\s*)?K[ÌI]\s*(?:I{1,3}|1|2))?|THAM\s*KHẢO|CHÍNH\s*THỨC))?\s*(?:SỐ|SO|NO\.?)|MÃ\s*ĐỀ(?:\s*THI)?|PHIẾU(?:\s*BÀI\s*TẬP)?\s*(?:SỐ)?|BÀI\s*(?:THI|KIỂM\s*TRA)\s*(?:SỐ)?)\s*[:#\-]?\s*(\d{1,3}|[IVX]{1,4})\b)/i;
+  /(?:^|[\s\-–—:|(\[])((?:ĐỀ(?:\s+(?:ÔN\s*TẬP|LUYỆN\s*TẬP|THI(?:\s*THỬ)?|MINH\s*HỌA|KIỂM\s*TRA(?:\s*(?:GIỮA|CUỐI)\s*(?:HỌC\s*)?K[ÌI]\s*(?:I{1,3}|1|2))?|THAM\s*KHẢO|CHÍNH\s*THỨC))?\s*(?:SỐ|SO|NO\.?)|MÃ\s*ĐỀ(?:\s*THI)?|PHIẾU(?:\s*BÀI\s*TẬP)?\s*(?:SỐ)?|BÀI\s*(?:THI|KIỂM\s*TRA)\s*(?:SỐ)?)\s*[:#\-]?\s*([0-9]{1,4}[A-Z]?|[A-Z]\d{1,4}|[IVX]{1,4}|[A-H]))(?=\s*(?:$|[\s\-–—:.,)\]/]))/i;
 
 const SHORT_EXAM_HEADER_RE =
-  /^(?:ĐỀ|MÃ\s*ĐỀ|PHIẾU)\s*[:#\-]?\s*(\d{1,3}|[IVX]{1,4})(?:\b|$)/i;
+  /^(?:MÃ\s*ĐỀ(?:\s*THI)?\s*[:#\-]?\s*(?:[0-9]{1,4}[A-Z]?|[A-Z]\d{1,4}|[IVX]{1,4}|[A-H])|(?:ĐỀ|PHIẾU)\s*[:#\-]?\s*(?:\d{1,3}|[IVX]{1,4}))(?:\b|$)/i;
+
+const RUNNING_PAGE_MARKER_RE = /(?:^|[\s\-–—|,./(\[])(?:Trang|Page)\s+(\d+)(?:\s*\/\s*\d+)?(?:\b|$)/i;
+const STUDENT_FORM_META_RE =
+  /^(?:Họ\s*(?:và\s*)?tên|Thí\s*sinh|SBD|Số\s*báo\s*danh|Lớp|Trường|Chữ\s*k[ýi]|Phòng\s*thi|Thời\s*gian\s*làm\s*bài)/i;
 
 /**
  * Nhận diện dòng tiêu đề từng đề (ĐỀ SỐ 1, ĐỀ ÔN TẬP SỐ 2, MÃ ĐỀ 101...) từ các dòng văn bản PDF
@@ -77,21 +84,48 @@ export function detectExamHeadingsFromTextLines(
   for (let i = 0; i < ordered.length; i += 1) {
     const line = ordered[i];
     const text = (line.text || '').replace(/\s+/g, ' ').trim();
-    if (!text || text.length > 110 || EXAM_SERIES_OR_PROSE_PREFIX_RE.test(text)) {
+    if (!text) continue;
+
+    // Bỏ qua chân trang chạy lặp (VD: "Mã đề 101 - Trang 2/4" ở đáy trang hoặc Trang 2+ trên đầu trang)
+    const pageMarkerMatch = text.match(RUNNING_PAGE_MARKER_RE);
+    if (pageMarkerMatch) {
+      const pageNum = Number(pageMarkerMatch[1] || 0);
+      if (line.bbox[0] >= 885 || pageNum >= 2) {
+        continue;
+      }
+    }
+
+    // Vẫn bắt được "MÃ ĐỀ 0101" ngay cả khi nằm cùng dòng "Họ và tên: ....... SBD: .... Mã đề: 0101"
+    const maDeInlineMatch = text.match(EXAM_MA_DE_INLINE_RE);
+    const startsWithStudentForm = STUDENT_FORM_META_RE.test(text);
+    if (!maDeInlineMatch && (text.length > 110 || EXAM_SERIES_OR_PROSE_PREFIX_RE.test(text))) {
       continue;
     }
 
-    const explicitMatch = text.match(EXAM_BANNER_MARKER_RE);
-    const shortMatch = !explicitMatch ? text.match(SHORT_EXAM_HEADER_RE) : null;
+    const explicitMatch = maDeInlineMatch || text.match(EXAM_BANNER_MARKER_RE);
+    const shortMatch = !explicitMatch && !startsWithStudentForm ? text.match(SHORT_EXAM_HEADER_RE) : null;
     if (!explicitMatch && !shortMatch) continue;
 
+    if (explicitMatch && /^20[2-3]\d$/i.test((explicitMatch[2] || '').trim())) {
+      continue;
+    }
+
     // Loại bỏ dòng giải thích dài giữa đoạn văn ("... theo đề số 1 ta có ...")
-    if (!shortMatch && !/^[A-ZÀ-Ỹ0-9\s\-–—:|()./]+$/.test(text) && text.length > 72) {
+    if (!shortMatch && !maDeInlineMatch && !/^[A-ZÀ-Ỹ0-9\s\-–—:|()./]+$/.test(text) && text.length > 72) {
       const idxMarker = text.search(EXAM_BANNER_MARKER_RE);
       if (idxMarker > 45) continue;
     }
 
-    const rawMarker = (explicitMatch?.[1] || text).replace(/\s+/g, ' ').trim();
+    const cleanedMaDeMarker = maDeInlineMatch
+      ? (maDeInlineMatch[1] || '').replace(/\s*[:#\-]+\s*/g, ' ').replace(/\s+/g, ' ').trim()
+      : '';
+    const rawMarker = (
+      cleanedMaDeMarker ||
+      explicitMatch?.[1] ||
+      text.replace(/\s*[-–—|]\s*(?:Trang|Page)\s+\d+(?:\s*\/\s*\d+)?/gi, '')
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
     const normKey = normalizeExamLabelKey(rawMarker) || rawMarker;
     const isAnswerSection =
       isAnswerSectionHeadingText(text) ||
@@ -99,10 +133,32 @@ export function detectExamHeadingsFromTextLines(
         text
       );
 
-    // Gộp thêm 1 dòng tiêu đề phụ ngay bên dưới (y cách <= 34/1000) nếu không phải Câu/Phần/Thông tin thí sinh
-    let fullTitle = text.slice(0, 150);
+    // Dựng fullTitle chuẩn sạch: nếu marker nằm trên dòng "Họ và tên... Mã đề 101", lấy tên đề/kỳ thi sạch phía trên
+    let fullTitle = '';
+    if (startsWithStudentForm) {
+      const aboveClean: string[] = [];
+      for (let back = i - 1; back >= 0 && aboveClean.length < 2; back -= 1) {
+        const prevLine = ordered[back];
+        const prevT = (prevLine.text || '').replace(/\s+/g, ' ').trim();
+        const gapFromLine = line.bbox[0] - prevLine.bbox[2];
+        if (!prevT || gapFromLine > 65) break;
+        if (
+          prevT.length >= 6 &&
+          prevT.length <= 105 &&
+          !STUDENT_FORM_META_RE.test(prevT) &&
+          !RUNNING_PAGE_MARKER_RE.test(prevT) &&
+          !/^BỘ\s*\d+\s*ĐỀ/i.test(prevT)
+        ) {
+          aboveClean.unshift(prevT);
+        }
+      }
+      fullTitle = aboveClean.length > 0 ? `${aboveClean.join(' — ')} — ${rawMarker}`.slice(0, 160) : rawMarker;
+    } else {
+      fullTitle = text.replace(/\s*[-–—|]\s*(?:Trang|Page)\s+\d+(?:\s*\/\s*\d+)?/gi, '').trim().slice(0, 150);
+    }
+
     const nextLine = ordered[i + 1];
-    if (!isAnswerSection && nextLine) {
+    if (!isAnswerSection && !startsWithStudentForm && nextLine) {
       const nextText = (nextLine.text || '').replace(/\s+/g, ' ').trim();
       const yGap = nextLine.bbox[0] - line.bbox[2];
       if (
@@ -113,12 +169,12 @@ export function detectExamHeadingsFromTextLines(
         yGap <= 34 &&
         !EXAM_SERIES_OR_PROSE_PREFIX_RE.test(nextText) &&
         !EXAM_BANNER_MARKER_RE.test(nextText) &&
-        !/^(?:PHẦN\s+[IVX]|TRẮC\s*NGHIỆM|Thời\s*gian\s*làm\s*bài|Họ\s*tên|Số\s*báo\s*danh)/i.test(
-          nextText
-        ) &&
-        text.length < 48
+        !STUDENT_FORM_META_RE.test(nextText) &&
+        !RUNNING_PAGE_MARKER_RE.test(nextText) &&
+        !/^(?:PHẦN\s+[IVX]|TRẮC\s*NGHIỆM)/i.test(nextText) &&
+        fullTitle.length < 48
       ) {
-        fullTitle = `${text} — ${nextText}`.slice(0, 160);
+        fullTitle = `${fullTitle} — ${nextText}`.slice(0, 160);
       }
     }
 

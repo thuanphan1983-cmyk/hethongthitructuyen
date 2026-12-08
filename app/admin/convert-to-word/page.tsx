@@ -26,7 +26,11 @@ import { ExamUploadDropzone } from '@/components/ExamUploadDropzone';
 import { ExportWordButton } from '@/components/ExportWordButton';
 import { useSupabase } from '@/components/SupabaseProvider';
 import { saveExamWithQuestions } from '@/lib/db';
-import { splitExamByLabel, summarizeExamGroups } from '@/lib/examGroups';
+import {
+  splitExamByLabel,
+  splitExamEntriesByLabel,
+  summarizeExamGroups,
+} from '@/lib/examGroups';
 import {
   runQueuedExamFilesParse,
   type ExamFileParseProgress,
@@ -684,27 +688,79 @@ export default function ConvertToWordPage() {
                         .
                       </p>
                     )}
-                    {examGroups.length >= 2 && (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                        {examGroups.map((grp) => {
-                          const grpTotal =
-                            grp.counts.multiple_choice +
-                            grp.counts.true_false +
-                            grp.counts.short_answer +
-                            grp.counts.essay;
-                          return (
-                            <span
-                              key={grp.key}
-                              className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-800"
-                              title={grp.title}
-                            >
-                              <span>{grp.label}</span>
-                              <span className="text-indigo-500">({grpTotal} câu)</span>
+                    {examGroups.length >= 2 && (() => {
+                      const hasAnswersInConverted = [
+                        ...convertedExam.multiple_choice,
+                        ...convertedExam.true_false,
+                        ...convertedExam.short_answer,
+                        ...convertedExam.essay,
+                      ].some(
+                        (q) =>
+                          q.answer_source === 'file' ||
+                          Boolean((('explanation' in q ? q.explanation : q.solution) || '').trim())
+                      );
+                      const examEntries = !converting ? splitExamEntriesByLabel(convertedExam) : [];
+                      return (
+                        <div className="space-y-2 pt-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[11px] font-bold text-indigo-800 mr-0.5">
+                              Đã tách {examGroups.length} mã đề theo đúng thứ tự gốc:
                             </span>
-                          );
-                        })}
-                      </div>
-                    )}
+                            {examGroups.map((grp) => {
+                              const grpTotal =
+                                grp.counts.multiple_choice +
+                                grp.counts.true_false +
+                                grp.counts.short_answer +
+                                grp.counts.essay;
+                              return (
+                                <span
+                                  key={grp.key}
+                                  className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-800"
+                                  title={grp.title}
+                                >
+                                  <span>{grp.label}</span>
+                                  <span className="text-indigo-500">({grpTotal} câu)</span>
+                                </span>
+                              );
+                            })}
+                          </div>
+
+                          {!converting && examEntries.length >= 2 && (
+                            <div className="rounded-lg border border-indigo-200/80 bg-white/80 p-2.5 space-y-1.5">
+                              <div className="text-[11px] font-bold text-indigo-900">
+                                Tải riêng từng file Word theo đúng mã đề gốc ({examEntries.length} file · giữ nguyên thứ tự &amp; hình ảnh):
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {examEntries.map((entry) => {
+                                  const grpTotal =
+                                    entry.exam.multiple_choice.length +
+                                    entry.exam.true_false.length +
+                                    entry.exam.short_answer.length +
+                                    entry.exam.essay.length;
+                                  const entryExam: ParsedExamData = {
+                                    ...entry.exam,
+                                    ...(convertedExam.part_headings && !entry.exam.part_headings
+                                      ? { part_headings: convertedExam.part_headings }
+                                      : {}),
+                                  };
+                                  return (
+                                    <ExportWordButton
+                                      key={entry.key}
+                                      exam={entryExam}
+                                      db={db}
+                                      size="sm"
+                                      defaultMode={hasAnswersInConverted ? 'full' : 'exam_only'}
+                                      buttonLabel={`${entry.label} (${grpTotal}c)`}
+                                      onError={(msg) => setErrorText(msg)}
+                                    />
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
