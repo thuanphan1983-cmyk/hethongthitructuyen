@@ -130,6 +130,7 @@ export async function POST(request: NextRequest) {
       success: true,
       part: result.part,
       question: result.question,
+      ...(result.figureOnlyUpdated ? { figureOnlyUpdated: true } : {}),
       ...(result.audit ? { audit: result.audit } : {}),
       modelUsed: result.modelUsed,
     });

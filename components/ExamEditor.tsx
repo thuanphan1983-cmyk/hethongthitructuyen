@@ -25,6 +25,7 @@ import { useSupabase } from './SupabaseProvider';
 import { serializeQuestionForAi } from '@/lib/examMapper';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
 import { sanitizeFriendlyErrorMessage } from '@/lib/geminiError';
+import { analyzeQuestionEditVisualIntent } from '@/lib/questionContent';
 import {
   MathRenderer,
   getOptionsGridClass,
@@ -552,6 +553,7 @@ export function ExamEditor({
     savedKey: string
   ): Promise<{
     question: ParsedExamData[ExamPartKey][number];
+    figureOnlyUpdated?: boolean;
     modelUsed?: string;
   }> => {
     const doFetch = () =>
@@ -570,6 +572,7 @@ export function ExamEditor({
     let response = await doFetch();
     let payload = (await response.json().catch(() => ({}))) as {
       question?: ParsedExamData[ExamPartKey][number];
+      figureOnlyUpdated?: boolean;
       modelUsed?: string;
       error?: string;
     };
@@ -579,6 +582,7 @@ export function ExamEditor({
       response = await doFetch();
       payload = (await response.json().catch(() => ({}))) as {
         question?: ParsedExamData[ExamPartKey][number];
+        figureOnlyUpdated?: boolean;
         modelUsed?: string;
         error?: string;
       };
@@ -597,6 +601,7 @@ export function ExamEditor({
 
     return {
       question: payload.question,
+      figureOnlyUpdated: payload.figureOnlyUpdated,
       modelUsed: payload.modelUsed,
     };
   };
@@ -627,7 +632,7 @@ export function ExamEditor({
         .filter(Boolean)
         .slice(0, 15);
 
-      const { question: replacementRaw } = await postAiQuestionAction(
+      const { question: replacementRaw, figureOnlyUpdated } = await postAiQuestionAction(
         '/api/exams/regenerate-question',
         {
           part,
@@ -653,62 +658,92 @@ export function ExamEditor({
       const nextList = [...list];
       const replacementQ = replacementRaw as typeof targetQ;
       const isCustomRegen = options.mode === 'custom_description';
-      const customWantsKeepFigure =
+      const isPureDrawFallback =
         isCustomRegen &&
         Boolean(options.customInstruction) &&
-        /giữ(?:\s*(?:lại|nguyên))?\s*(?:cả\s*)?hình(?:\s*(?:vẽ|ảnh))?/i.test(
-          options.customInstruction || ''
-        );
-      const customWantsRemoveFigure =
-        isCustomRegen &&
-        Boolean(options.customInstruction) &&
-        /(?:bỏ\s*hình|xóa\s*hình|không\s*(?:cần|vẽ|kèm|có)\s*hình|chỉ\s*(?:có|lấy)\s*chữ|loại\s*bỏ\s*hình)/i.test(
-          options.customInstruction || ''
-        );
-      const hasReplacementVisual = Boolean(
-        replacementQ.figure_url ||
+        analyzeQuestionEditVisualIntent(options.customInstruction).keepContentAddOrBeautifyFigure;
+      const isFigureOnlyUpdate = Boolean(figureOnlyUpdated || isPureDrawFallback);
+
+      if (isFigureOnlyUpdate) {
+        const hasNewVisual = Boolean(
           replacementQ.figure_svg ||
-          replacementQ.variation_table ||
-          replacementQ.function_graph
-      );
-      nextList[index] = {
-        ...replacementQ,
-        ...(customWantsRemoveFigure
-          ? {
-              figure_url: undefined,
-              figure_svg: undefined,
-              variation_table: undefined,
-              function_graph: undefined,
-            }
-          : customWantsKeepFigure && !hasReplacementVisual && targetQ.figure_url
-          ? { figure_url: targetQ.figure_url }
-          : {}),
-        question_number: index + 1,
-        points: targetQ.points,
-        ...(targetQ.cognitive_level && !replacementQ.cognitive_level
-          ? { cognitive_level: targetQ.cognitive_level }
-          : {}),
-        ...(!isCustomRegen && targetQ.spec_code && !replacementQ.spec_code
-          ? { spec_code: targetQ.spec_code }
-          : {}),
-        ...(!isCustomRegen && targetQ.spec_unit && !replacementQ.spec_unit
-          ? { spec_unit: targetQ.spec_unit }
-          : {}),
-        ...(!isCustomRegen && targetQ.spec_yccd && !replacementQ.spec_yccd
-          ? { spec_yccd: targetQ.spec_yccd }
-          : {}),
-        answer_source: 'ai',
-      };
+            replacementQ.variation_table ||
+            replacementQ.function_graph
+        );
+        nextList[index] = {
+          ...targetQ,
+          ...(hasNewVisual
+            ? {
+                figure_url: undefined,
+                figure_original_url:
+                  targetQ.figure_original_url ||
+                  replacementQ.figure_original_url ||
+                  targetQ.figure_url,
+                figure_svg: replacementQ.figure_svg,
+                variation_table: replacementQ.variation_table,
+                function_graph: replacementQ.function_graph,
+              }
+            : {}),
+        };
+      } else {
+        const customWantsKeepFigure =
+          isCustomRegen &&
+          Boolean(options.customInstruction) &&
+          /giữ(?:\s*(?:lại|nguyên))?\s*(?:cả\s*)?hình(?:\s*(?:vẽ|ảnh))?/i.test(
+            options.customInstruction || ''
+          );
+        const customWantsRemoveFigure =
+          isCustomRegen &&
+          Boolean(options.customInstruction) &&
+          /(?:bỏ\s*hình|xóa\s*hình|không\s*(?:cần|vẽ|kèm|có)\s*hình|chỉ\s*(?:có|lấy)\s*chữ|loại\s*bỏ\s*hình)/i.test(
+            options.customInstruction || ''
+          );
+        const hasReplacementVisual = Boolean(
+          replacementQ.figure_url ||
+            replacementQ.figure_svg ||
+            replacementQ.variation_table ||
+            replacementQ.function_graph
+        );
+        nextList[index] = {
+          ...replacementQ,
+          ...(customWantsRemoveFigure
+            ? {
+                figure_url: undefined,
+                figure_svg: undefined,
+                variation_table: undefined,
+                function_graph: undefined,
+              }
+            : customWantsKeepFigure && !hasReplacementVisual && targetQ.figure_url
+            ? { figure_url: targetQ.figure_url }
+            : {}),
+          question_number: index + 1,
+          points: targetQ.points,
+          ...(targetQ.cognitive_level && !replacementQ.cognitive_level
+            ? { cognitive_level: targetQ.cognitive_level }
+            : {}),
+          ...(!isCustomRegen && targetQ.spec_code && !replacementQ.spec_code
+            ? { spec_code: targetQ.spec_code }
+            : {}),
+          ...(!isCustomRegen && targetQ.spec_unit && !replacementQ.spec_unit
+            ? { spec_unit: targetQ.spec_unit }
+            : {}),
+          ...(!isCustomRegen && targetQ.spec_yccd && !replacementQ.spec_yccd
+            ? { spec_yccd: targetQ.spec_yccd }
+            : {}),
+          answer_source: 'ai',
+        };
+      }
       onChange({
         ...exam,
         [part]: nextList,
       });
       setRegenerateNotice({
         type: 'success',
-        text:
-          options.mode === 'custom_description'
-            ? `Đã tạo, giải chi tiết & kiểm tra lại ${partLabelMap[part]} — Câu ${index + 1} theo mô tả của bạn (${targetQ.points} đ).`
-            : `Đã tạo lại, giải chi tiết & kiểm tra ${partLabelMap[part]} — Câu ${index + 1} (${targetQ.points} đ).`,
+        text: isFigureOnlyUpdate
+          ? `Đã vẽ hình minh họa mới cho ${partLabelMap[part]} — Câu ${index + 1} (${targetQ.points} đ) (giữ nguyên nguyên văn đề bài, đáp án & lời giải gốc).`
+          : options.mode === 'custom_description'
+          ? `Đã tạo, giải chi tiết & kiểm tra lại ${partLabelMap[part]} — Câu ${index + 1} theo mô tả của bạn (${targetQ.points} đ).`
+          : `Đã tạo lại, giải chi tiết & kiểm tra ${partLabelMap[part]} — Câu ${index + 1} (${targetQ.points} đ).`,
       });
     } catch (err) {
       setRegenerateNotice({

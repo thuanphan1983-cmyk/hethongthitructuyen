@@ -48,13 +48,17 @@ import { ROOT_TEACHER_ID } from './adminAuth';
 import { isNeonConfigured } from './neon';
 import { getTeacherGeminiKeysNeon } from './neonDb';
 import {
+  analyzeQuestionEditVisualIntent,
   hasQuestionTable,
+  hasVisualIllustrationRequest,
   mentionsStandaloneVisualFigure,
   normalizeQuestionContent,
   restoreLatexControlCharsInText,
   stripVariationMarkdownTablesFromText,
   transposeVerticalStatsMarkdownInText,
 } from './questionContent';
+
+export { analyzeQuestionEditVisualIntent, hasVisualIllustrationRequest };
 import {
   auditFunctionGraphConsistency,
   auditVariationTableConsistency,
@@ -5333,7 +5337,7 @@ export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
         parts: retryParts,
         systemInstruction: sysInstruction,
         responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
-        modelChain: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest'],
+        modelChain: GEMINI_FREE_MODEL_CHAIN,
         temperature: 0.25,
         firstChunkTimeoutMs: 9_500,
         totalBudgetMs: 26_000,
@@ -5449,22 +5453,6 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
    - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).
    ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
 
-const VISUAL_DRAWING_REQUEST_RE =
-  /(?:vẽ\s*(?:thêm\s*|lại\s*|kèm\s*)?(?:hình|đồ\s*thị|sơ\s*đồ|biểu\s*đồ|bảng\s*biến\s*thiên)|hình\s*(?:vẽ\s*)?minh\s*họa|có\s+hình\s*(?:vẽ|minh\s*họa)|kèm\s*(?:theo\s*)?hình|bổ\s*sung\s*hình|thêm\s*hình|minh\s*họa\s*(?:trực\s*quan|bằng\s*hình|màu\s*sắc|đẹp)|yêu\s*cầu\s*hình\s*vẽ|như\s+hình\s+vẽ|hình\s+bên|svg_code|geometry_figure)/i;
-
-const QUESTION_REWRITE_INTENT_RE =
-  /(?:đổi\s*sang|thay\s*(?:bằng|thế\s*bằng)|câu\s*mới|viết\s*lại\s*câu|chuyển\s*sang|bài\s*toán\s*mới|thay\s*đổi\s*số\s*liệu|thay\s*số|dạng\s*khác|chủ\s*đề\s*khác|mức\s*độ\s*khác)/i;
-
-export function hasVisualIllustrationRequest(text?: string | null): boolean {
-  if (!text || typeof text !== 'string') return false;
-  return VISUAL_DRAWING_REQUEST_RE.test(text);
-}
-
-const QUESTION_REMOVE_VISUAL_RE =
-  /(?:bỏ\s*hình|xóa\s*hình|không\s*(?:cần|vẽ|kèm|có)\s*hình|chỉ\s*(?:có|lấy)\s*chữ|loại\s*bỏ\s*hình)/i;
-const QUESTION_KEEP_ORIGINAL_FIGURE_RE =
-  /giữ(?:\s*(?:lại|nguyên))?\s*(?:cả\s*)?hình(?:\s*(?:vẽ|ảnh))?/i;
-
 export function inferCognitiveLevelFromCustomInstruction(
   customInstruction?: string | null
 ): CognitiveLevel | undefined {
@@ -5475,42 +5463,6 @@ export function inferCognitiveLevelFromCustomInstruction(
   if (/(?:thông\s*hiểu|\bTH\b)/i.test(instr)) return 'TH';
   if (/(?:nhận\s*biết|\bNB\b)/i.test(instr)) return 'NB';
   return undefined;
-}
-
-export function analyzeQuestionEditVisualIntent(
-  customInstruction?: string | null,
-  currentQuestion?: { prompt?: string; has_original_figure?: boolean }
-): {
-  requestsDrawing: boolean;
-  keepContentAddOrBeautifyFigure: boolean;
-  keepOriginalFigure: boolean;
-  removeFigure: boolean;
-} {
-  const instr = (customInstruction || '').trim();
-  if (!instr) {
-    return {
-      requestsDrawing: Boolean(currentQuestion?.has_original_figure),
-      keepContentAddOrBeautifyFigure: false,
-      keepOriginalFigure: false,
-      removeFigure: false,
-    };
-  }
-  const removeFigure = QUESTION_REMOVE_VISUAL_RE.test(instr);
-  const keepOriginalFigure = !removeFigure && QUESTION_KEEP_ORIGINAL_FIGURE_RE.test(instr);
-  const mentionsDrawOrStyle =
-    !removeFigure &&
-    (hasVisualIllustrationRequest(instr) ||
-      /(?:màu\s*sắc|tô\s*màu|đẹp\s*mắt|sinh\s*động|gradient|làm\s*đẹp\s*hình|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|đồ\s*thị|hình\s*chóp|lăng\s*trụ|sơ\s*đồ|biểu\s*đồ|hình\s*vẽ)/i.test(
-        instr
-      ));
-  const requestsRewrite = QUESTION_REWRITE_INTENT_RE.test(instr);
-  return {
-    requestsDrawing: mentionsDrawOrStyle,
-    keepContentAddOrBeautifyFigure:
-      mentionsDrawOrStyle && !requestsRewrite && !keepOriginalFigure,
-    keepOriginalFigure,
-    removeFigure,
-  };
 }
 
 export const COLORFUL_ILLUSTRATION_DIRECTIVE = `QUY CHUẨN VẼ HÌNH MINH HỌA ĐẸP & MÀU SẮC ĐẸP MẮT (ÁP DỤNG CHO MỌI MÔN KHI CÂU HỎI CÓ HOẶC YÊU CẦU VẼ HÌNH):
@@ -9707,6 +9659,7 @@ export async function regenerateSingleQuestionWithGemini(params: {
   question: ParsedExamData[ExamMatrixPartKey][number];
   audit?: QuestionAuditMeta;
   modelUsed: string;
+  figureOnlyUpdated?: boolean;
 }> {
   const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
@@ -9744,6 +9697,82 @@ export async function regenerateSingleQuestionWithGemini(params: {
   const trimmedCustomInstruction = (params.customInstruction || '').trim();
   const isCustomMode =
     params.mode === 'custom_description' && Boolean(trimmedCustomInstruction);
+
+  // Khi giáo viên dùng Tùy chọn 2 và CHỈ yêu cầu vẽ thêm / làm đẹp hình minh họa:
+  // TUYỆT ĐỐI KHÔNG tạo lại hoặc giải lại đề bài — chỉ tập trung vẽ hình đẹp khớp 100% nội dung đề gốc.
+  if (isCustomMode && visualIntent.keepContentAddOrBeautifyFigure) {
+    const refDetails: string[] = [srcQ.prompt];
+    if (srcQ.options?.length) {
+      refDetails.push(
+        `[Các phương án hiện có để đối chiếu số liệu]: ${srcQ.options.map((o) => `${o.label}. ${o.text}`).join(' | ')}`
+      );
+    }
+    if (srcQ.statements?.length) {
+      refDetails.push(
+        `[Các mệnh đề Đúng/Sai để đối chiếu]: ${srcQ.statements.map((s) => `${s.label}) ${s.text}`).join(' | ')}`
+      );
+    }
+    if (srcQ.solution) {
+      refDetails.push(`[Tóm tắt lời giải gốc để vẽ chính xác đỉnh/cực trị/tọa độ]: ${srcQ.solution.slice(0, 600)}`);
+    }
+
+    const shouldReferenceOriginalImage =
+      Boolean(srcQ.image_url && !srcQ.svg_code) &&
+      /(?:vẽ\s*lại|dựng\s*lại|làm\s*đẹp|tô\s*màu|dựa\s*theo\s*hình)/i.test(trimmedCustomInstruction);
+
+    const redrawn = await redrawSingleQuestionFigureToSgkWithGemini({
+      ...(shouldReferenceOriginalImage && srcQ.image_url ? { imageUrl: srcQ.image_url } : {}),
+      prompt: refDetails.join('\n'),
+      instruction: trimmedCustomInstruction,
+      currentSvg: srcQ.svg_code || undefined,
+      subject: resolvedSubject,
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+    });
+
+    const basePreserved: Record<string, unknown> = {
+      question_number: targetNum,
+      points: targetPoints,
+      prompt: srcQ.prompt,
+      ...(expectedLevel ? { cognitive_level: expectedLevel } : {}),
+      ...(resolvedSpecCode ? { spec_code: resolvedSpecCode } : {}),
+      ...(resolvedSpecUnit ? { spec_unit: resolvedSpecUnit } : {}),
+      ...(resolvedSpecYccd ? { spec_yccd: resolvedSpecYccd } : {}),
+      ...(srcQ.shared_passage_id ? { shared_passage_id: srcQ.shared_passage_id } : {}),
+      ...(srcQ.shared_passage_title ? { shared_passage_title: srcQ.shared_passage_title } : {}),
+      ...(srcQ.shared_passage ? { shared_passage: srcQ.shared_passage } : {}),
+      figure_svg: redrawn.figure_svg,
+      ...(redrawn.variation_table ? { variation_table: redrawn.variation_table } : {}),
+      ...(redrawn.function_graph ? { function_graph: redrawn.function_graph } : {}),
+      ...(srcQ.image_url ? { figure_original_url: srcQ.image_url } : {}),
+    };
+
+    if (params.part === 'multiple_choice') {
+      basePreserved.options = srcQ.options || [];
+      basePreserved.correct_answer = srcQ.correct_answer || 'A';
+      basePreserved.explanation = srcQ.solution || '';
+    } else if (params.part === 'true_false') {
+      basePreserved.statements = srcQ.statements || [];
+      basePreserved.explanation = srcQ.solution || '';
+    } else if (params.part === 'short_answer') {
+      basePreserved.correct_answer = srcQ.correct_answer || '';
+      basePreserved.accepted_variants = srcQ.accepted_variants || [];
+      basePreserved.explanation = srcQ.solution || '';
+    } else {
+      basePreserved.solution = srcQ.solution || '';
+      basePreserved.rubric = srcQ.rubric || [];
+    }
+
+    return {
+      part: params.part,
+      question: basePreserved as unknown as ParsedExamData[ExamMatrixPartKey][number],
+      modelUsed: redrawn.modelUsed,
+      figureOnlyUpdated: true,
+    };
+  }
+
   const explicitCustomLevel = isCustomMode
     ? inferCognitiveLevelFromCustomInstruction(trimmedCustomInstruction)
     : undefined;
@@ -10012,6 +10041,7 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   question: ParsedExamData[ExamMatrixPartKey][number];
   audit?: QuestionAuditMeta;
   modelUsed: string;
+  figureOnlyUpdated?: boolean;
 }> {
   return regenerateSingleQuestionWithGemini({
     part: params.part,

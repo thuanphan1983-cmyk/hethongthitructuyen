@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { getSavedGeminiKey, saveGeminiKey } from '@/lib/geminiClientKey';
+import { analyzeQuestionEditVisualIntent } from '@/lib/questionContent';
 import type { QuestionPart, TeacherSession } from '@/lib/types';
 
 export type RegenerateOptionMode = 'keep_type_new_numbers' | 'custom_description';
@@ -238,14 +239,34 @@ export function RegenerateQuestionModal({
               ))}
             </div>
 
-            <button
-              type="submit"
-              disabled={!customInstruction.trim()}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-slate-800 disabled:opacity-45 transition-colors"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Tạo câu thay thế</span>
-            </button>
+            {(() => {
+              const isPureIllustrationOnly =
+                analyzeQuestionEditVisualIntent(customInstruction).keepContentAddOrBeautifyFigure;
+              return (
+                <>
+                  {isPureIllustrationOnly && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-[11px] font-medium leading-relaxed text-emerald-800">
+                      Chế độ chỉ vẽ hình minh họa: Giữ nguyên 100% nội dung đề bài &amp; đáp án hiện tại, không tạo hoặc giải lại đề.
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={!customInstruction.trim()}
+                    className={`w-full inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm disabled:opacity-45 transition-colors ${
+                      isPureIllustrationOnly
+                        ? 'bg-emerald-700 hover:bg-emerald-600'
+                        : 'bg-slate-900 hover:bg-slate-800'
+                    }`}
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>
+                      {isPureIllustrationOnly ? 'Vẽ hình minh họa cho câu này' : 'Tạo câu thay thế'}
+                    </span>
+                  </button>
+                </>
+              );
+            })()}
           </form>
 
           {formError && (

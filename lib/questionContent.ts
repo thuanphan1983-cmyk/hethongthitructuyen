@@ -1143,3 +1143,66 @@ export function groupQuestionsBySharedPassage<T>(
 
   return groups;
 }
+
+const VISUAL_DRAWING_REQUEST_RE =
+  /(?:(?:vẽ|tạo|bổ\s*sung|thêm|cho(?:\s*thêm)?|làm\s*đẹp|chỉnh\s*(?:lại\s*)?|sửa\s*(?:lại\s*)?|tô\s*màu)\s*(?:thêm\s*|lại\s*|kèm\s*|mới\s*)?(?:cả\s*)?(?:hình(?:\s*(?:vẽ|ảnh))?(?:\s*minh\s*họa)?|đồ\s*thị|sơ\s*đồ|biểu\s*đồ|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu)|hình\s*(?:vẽ\s*)?minh\s*họa|có\s+hình\s*(?:vẽ|minh\s*họa)|kèm\s*(?:theo\s*)?hình|minh\s*họa\s*(?:trực\s*quan|bằng\s*hình|màu\s*sắc|đẹp|đề\s*bài)|yêu\s*cầu\s*hình\s*vẽ|như\s+hình\s+vẽ|hình\s+bên|svg_code|geometry_figure)/i;
+
+const QUESTION_REWRITE_INTENT_RE =
+  /(?:đổi\s*sang\s*(?:câu|bài|dạng|chủ\s*đề|mức|bối\s*cảnh)|chuyển\s*sang\s*(?:câu|bài|dạng|chủ\s*đề|mức|bối\s*cảnh)|thay\s*(?:bằng|thế\s*bằng)\s*(?:câu|bài|dạng|chủ\s*đề|bối\s*cảnh)|thay\s*đổi\s*(?:số\s*liệu|đề|câu)|thay\s*số|viết\s*lại\s*(?:câu|đề|bài)|tạo\s*(?:câu|bài|đề)\s*mới|câu\s*mới|bài\s*toán\s*mới|dạng\s*khác|chủ\s*đề\s*khác|mức\s*độ\s*khác|tăng\s*độ\s*khó|giảm\s*độ\s*khó|sửa\s*(?:nội\s*dung|đề\s*bài|số\s*liệu)|đổi\s*đáp\s*án|giải\s*lại)/i;
+
+const QUESTION_REMOVE_VISUAL_RE =
+  /(?:bỏ\s*hình|xóa\s*hình|không\s*(?:cần|vẽ|kèm|có)\s*hình|chỉ\s*(?:có|lấy)\s*chữ|loại\s*bỏ\s*hình)/i;
+
+const QUESTION_KEEP_ORIGINAL_FIGURE_RE =
+  /giữ(?:\s*(?:lại|nguyên))?\s*(?:cả\s*)?hình(?:\s*(?:vẽ|ảnh))?/i;
+
+export function hasVisualIllustrationRequest(text?: string | null): boolean {
+  if (!text || typeof text !== 'string') return false;
+  return VISUAL_DRAWING_REQUEST_RE.test(text);
+}
+
+export function analyzeQuestionEditVisualIntent(
+  customInstruction?: string | null,
+  currentQuestion?: { prompt?: string; has_original_figure?: boolean }
+): {
+  requestsDrawing: boolean;
+  keepContentAddOrBeautifyFigure: boolean;
+  keepOriginalFigure: boolean;
+  removeFigure: boolean;
+} {
+  const instr = (customInstruction || '').trim();
+  if (!instr) {
+    return {
+      requestsDrawing: Boolean(currentQuestion?.has_original_figure),
+      keepContentAddOrBeautifyFigure: false,
+      keepOriginalFigure: false,
+      removeFigure: false,
+    };
+  }
+  const removeFigure = QUESTION_REMOVE_VISUAL_RE.test(instr);
+  const keepOriginalFigure = !removeFigure && QUESTION_KEEP_ORIGINAL_FIGURE_RE.test(instr);
+  const mentionsDrawOrStyle =
+    !removeFigure &&
+    (hasVisualIllustrationRequest(instr) ||
+      /(?:màu\s*sắc|tô\s*màu|đẹp\s*mắt|sinh\s*động|gradient|làm\s*đẹp\s*hình|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|đồ\s*thị|hình\s*chóp|lăng\s*trụ|sơ\s*đồ|biểu\s*đồ|hình\s*vẽ)/i.test(
+        instr
+      ));
+  // Loại bỏ mệnh đề phủ định ("không tạo lại đề", "không giải lại...") và cụm nói riêng về hình/màu trước khi xét ý định đổi nội dung đề
+  const instrWithoutNegationsAndVisual = instr
+    .replace(
+      /(?:tuyệt\s*đối\s*)?(?:không|chẳng|đừng|khỏi)\s+(?:tạo|giải|viết|sửa|đổi|thay)[^,.;!\n]*/gi,
+      ' '
+    )
+    .replace(
+      /(?:vẽ|tạo|đổi|thay|làm\s*mới|chỉnh|sửa|bổ\s*sung|thêm|tô)\s*(?:thêm\s*|lại\s*)?(?:cả\s*)?(?:hình(?:\s*(?:vẽ|ảnh|minh\s*họa))?|đồ\s*thị|sơ\s*đồ|biểu\s*đồ|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|màu(?:\s*sắc)?)/gi,
+      ' '
+    );
+  const requestsRewrite = QUESTION_REWRITE_INTENT_RE.test(instrWithoutNegationsAndVisual);
+  return {
+    requestsDrawing: mentionsDrawOrStyle,
+    keepContentAddOrBeautifyFigure:
+      mentionsDrawOrStyle && !requestsRewrite && !keepOriginalFigure,
+    keepOriginalFigure,
+    removeFigure,
+  };
+}
