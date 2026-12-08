@@ -5577,8 +5577,10 @@ function mapSelfVerifiedRawQuestions(list: unknown[]): Array<Record<string, unkn
     const promptText =
       typeof obj.question_text === 'string' && obj.question_text.trim()
         ? obj.question_text
-        : typeof obj.prompt === 'string'
+        : typeof obj.prompt === 'string' && obj.prompt.trim()
         ? obj.prompt
+        : typeof obj.question === 'string' && obj.question.trim()
+        ? obj.question
         : '';
     const stepSolution =
       typeof obj.step_by_step_solution === 'string'
@@ -7367,6 +7369,7 @@ function applySingleQuestionSpecAndCleanup<T extends { question_number: number; 
   specUnit?: string;
   specYccd?: string;
   existingSharedPassage?: { id: string; title?: string; text: string };
+  preserveVisualRef?: boolean;
 }): ParsedExamData[ExamMatrixPartKey][number] {
   const withPoints = enforceSingleQuestionPoints(
     params.part,
@@ -7399,6 +7402,7 @@ function applySingleQuestionSpecAndCleanup<T extends { question_number: number; 
     rec.prompt = sanitizeShortAnswerBlankPrompt(rec.prompt);
   }
   if (
+    !params.preserveVisualRef &&
     hasOrphanedVisualReference(rec as Parameters<typeof hasOrphanedVisualReference>[0]) &&
     typeof rec.prompt === 'string'
   ) {
@@ -7442,7 +7446,7 @@ function buildBlindAuditJsonTemplate(
   "audit_note": "Tóm tắt 1 câu về kết quả giải độc lập, tính thực tiễn và mức độ nhận thức.",
   "revised_question": null
 }
-/* CHỈ KHI question_has_flaw = true (hoặc !realism_ok hoặc !matches_level): thay "revised_question": null bằng 01 OBJECT CÂU HỎI HOÀN CHỈNH (theo cấu trúc phần tử trong "questions" dưới đây) đã sửa chuẩn đề bài, lời giải và đáp án:
+/* CHỈ KHI question_has_flaw = true (hoặc !realism_ok hoặc !matches_level hoặc !matches_spec): thay "revised_question": null bằng 01 OBJECT CÂU HỎI HOÀN CHỈNH (theo cấu trúc phần tử trong "questions" dưới đây) — BẮT BUỘC điền ĐẦY ĐỦ "question_text", các phương án/ý, đáp án, lời giải và GIỮ/VẼ LẠI ĐẦY ĐỦ "variation_table" / "function_graph" / "svg_code" (KHÔNG ĐƯỢC bỏ trống hay xóa null nếu câu có hình):
 ${fullTpl} */`;
 }
 
@@ -7703,6 +7707,62 @@ export function validateMatrixQuestionFastWithCode(params: {
   };
 }
 
+function isValidNormalizedCandidate(
+  part: ExamMatrixPartKey,
+  cand: Record<string, unknown> | undefined
+): boolean {
+  if (!cand) return false;
+  const prompt = String(cand.prompt || '').trim();
+  if (prompt.length < 8) return false;
+  if (part === 'multiple_choice') {
+    const opts = Array.isArray(cand.options)
+      ? (cand.options as Array<{ text?: string }>).filter((o) => String(o?.text || '').trim())
+      : [];
+    const ans = String(cand.correct_answer || '').trim().toUpperCase();
+    return opts.length === 4 && ['A', 'B', 'C', 'D'].includes(ans);
+  }
+  if (part === 'true_false') {
+    const sts = Array.isArray(cand.statements)
+      ? (cand.statements as Array<{ text?: string; is_true?: unknown }>).filter(
+          (s) => String(s?.text || '').trim() && typeof s?.is_true === 'boolean'
+        )
+      : [];
+    return sts.length === 4;
+  }
+  if (part === 'short_answer') {
+    return String(cand.correct_answer ?? '').trim().length > 0;
+  }
+  return String(cand.solution || '').trim().length > 0;
+}
+
+function mergeMissingDraftVisuals<T extends Record<string, unknown>>(
+  revised: T,
+  draft: Record<string, unknown>,
+  conflictHint = ''
+): T {
+  const hasRevVisual = Boolean(
+    revised.figure_svg || revised.variation_table || revised.function_graph
+  );
+  if (hasRevVisual) return revised;
+
+  const hasDraftSvgOnly = Boolean(
+    typeof draft.figure_svg === 'string' &&
+      draft.figure_svg.trim() &&
+      !draft.variation_table &&
+      !draft.function_graph
+  );
+  const visualIsBroken = /sai\s*(?:hình|đồ thị|biến thiên)|thiếu\s*nhãn|chồng\s*lên\s*nhau|lệch\s*chiều/i.test(
+    conflictHint
+  );
+  if (hasDraftSvgOnly && !visualIsBroken && auditQuestionVisualConsistency(draft).ok) {
+    return {
+      ...revised,
+      figure_svg: draft.figure_svg,
+    };
+  }
+  return revised;
+}
+
 async function reconcileQuestionConflictWithGemini(params: {
   part: ExamMatrixPartKey;
   subject: ExamSubject;
@@ -7748,7 +7808,7 @@ NHIỆM VỤ:
 1. Kiểm tra kỹ từ đầu nguyên văn đề bài, hình vẽ (\`variation_table\`, \`function_graph\`, \`svg_code\`), lời giải nháp ban đầu và lời giải độc lập không nhìn đáp án cũ.
 2. Phân tích sai sót tính toán, mâu thuẫn giả thiết, lỗi sai chiều biến thiên / tọa độ điểm trên đồ thị / cạnh khuất-nhãn hình học SVG, chi tiết phi thực tế, thiếu quy tắc làm tròn hoặc độ khó lệch mức mục tiêu [${params.expectedLevel}] ${expectedLevelVi}.
 3. Tự do dùng số liệu thực tế tự nhiên (KHÔNG gượng ép số chẵn nhân tạo), bảo đảm có nghĩa thực tiễn/vật lý và ghi rõ quy ước làm tròn nếu kết quả thập phân.
-4. Sửa dứt điểm đề bài, cập nhật lại đồng bộ \`variation_table\` / \`function_graph\` / \`svg_code\` (nếu có hình), viết lại lời giải chi tiết từng bước chuẩn 100% và chốt đáp án duy nhất vào "revised_question".
+4. Sửa dứt điểm đề bài, BẮT BUỘC điền ĐẦY ĐỦ "question_text" (tuyệt đối không để trống), giữ lại hoặc vẽ lại ĐẦY ĐỦ \`variation_table\` / \`function_graph\` / \`svg_code\` (nếu đề bài có hình hoặc yêu cầu hình vẽ màu sắc + tên điểm rõ ràng), viết lại lời giải chi tiết từng bước chuẩn 100% và chốt đáp án duy nhất vào "revised_question".
 
 ${getSubjectDomainQualityRules(params.subject)}
 ${getSubjectSolutionAndVerificationRules(params.subject, false)}
@@ -7762,6 +7822,12 @@ Cấu trúc tham chiếu:
 ${fullTpl}`;
 
   const draftSummary = {
+    ...(params.draftQuestion.prompt ? { draft_question_text: params.draftQuestion.prompt } : {}),
+    ...(params.draftQuestion.figure_svg &&
+    !params.draftQuestion.variation_table &&
+    !params.draftQuestion.function_graph
+      ? { draft_svg_code: String(params.draftQuestion.figure_svg).slice(0, 4500) }
+      : {}),
     ...(params.draftQuestion.correct_answer !== undefined
       ? { draft_correct_answer: params.draftQuestion.correct_answer }
       : {}),
@@ -7776,6 +7842,7 @@ ${fullTpl}`;
     `MÔN HỌC: ${params.subject} · VỊ TRÍ: ${params.slotCode || `Câu ${params.questionNumber}`} (${params.points}đ) · MỨC MỤC TIÊU: [${params.expectedLevel}] ${expectedLevelVi}`,
     params.unitName ? `ĐƠN VỊ KIẾN THỨC: ${params.unitName}` : '',
     params.yccd ? `YCCĐ: ${params.yccd}` : '',
+    params.matrixContext ? `NGỮ CẢNH MA TRẬN / MÔ TẢ:\n${params.matrixContext.slice(0, 2000)}` : '',
     `NGUYÊN VĂN ĐỀ BÀI:\n${JSON.stringify(params.verbatimQuestionOnly, null, 2)}`,
     `LỜI GIẢI & ĐÁP ÁN NHÁP BAN ĐẦU:\n${JSON.stringify(draftSummary, null, 2)}`,
     `KẾT QUẢ GIẢI ĐỘC LẬP TỪ ĐẦU:\n${params.blindSolution}\nĐáp án độc lập: ${params.blindAnswerHint}`,
@@ -7820,8 +7887,17 @@ ${fullTpl}`;
     return null;
   }
 
+  const mergedCandidate = mergeMissingDraftVisuals(
+    normalizedList[0] as unknown as Record<string, unknown>,
+    params.draftQuestion,
+    params.conflictReason
+  );
+  if (!isValidNormalizedCandidate(params.part, mergedCandidate)) {
+    return null;
+  }
+
   return {
-    question: normalizedList[0],
+    question: mergedCandidate as unknown as ParsedExamData[ExamMatrixPartKey][number],
     revisionReason:
       String(reconciled.revision_reason || '').trim() ||
       `Đã đối chiếu giải độc lập và tự sửa lại cho chính xác (${params.conflictReason}).`,
@@ -7878,6 +7954,7 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
     specUnit: params.unitName,
     specYccd: params.yccd,
     existingSharedPassage: params.existingSharedPassage,
+    preserveVisualRef: true,
   });
 
   const auditChain = getAuditModelChain(resolvedSubject, params.part, expectedLevel);
@@ -8036,9 +8113,18 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
             : undefined),
       });
 
+    const requiresExplicitVisual = Boolean(
+      draftObj.figure_svg ||
+        draftObj.variation_table ||
+        draftObj.function_graph ||
+        /(?:svg_code|bắt\s*buộc\s*(?:sinh|kèm|có|vẽ)\s*(?:hình|svg)|hình\s*minh\s*họa|vẽ\s+hình|như\s+hình\s+vẽ)/i.test(
+          `${params.yccd || ''}\n${params.matrixContext || ''}\n${String(draftObj.prompt || '')}`
+        )
+    );
+
     // Trường hợp 1: Verifier đã phát hiện lỗi giả thiết/phi thực tế/lệch mức và tự sửa xong revised_question
     if (
-      (rawHasFlaw || !rawRealismOk || !rawMatchesLevel) &&
+      (rawHasFlaw || !rawRealismOk || !rawMatchesLevel || !rawMatchesSpec) &&
       rawBlind?.revised_question &&
       typeof rawBlind.revised_question === 'object'
     ) {
@@ -8052,31 +8138,48 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       });
 
       if (normalizedRevised && normalizedRevised.length > 0) {
-        const finalQuestion = finalizeCandidate(normalizedRevised[0]);
-        const reason = String(
-          rawBlind.flaw_reason ||
-            rawBlind.audit_note ||
-            'Đã tự sửa lại đề bài và lời giải cho hợp lý thực tế và đúng mức độ.'
+        const mergedRev = mergeMissingDraftVisuals(
+          normalizedRevised[0] as unknown as Record<string, unknown>,
+          draftObj,
+          String(rawBlind.flaw_reason || '')
         );
-        const auditMeta = buildQuestionAuditMeta({
-          expectedLevel,
-          actualLevel: expectedLevel,
-          matchesLevel: true,
-          matchesSpec: true,
-          accuracyOk: true,
-          realismOk: true,
-          independentMatch: true,
-          adjusted: true,
-          note: reason,
-        });
-        return {
-          question: {
-            ...(finalQuestion as unknown as Record<string, unknown>),
+        const revHasVisual = Boolean(
+          mergedRev.figure_svg || mergedRev.variation_table || mergedRev.function_graph
+        );
+        const validRev =
+          isValidNormalizedCandidate(params.part, mergedRev) &&
+          (!requiresExplicitVisual || revHasVisual) &&
+          auditQuestionVisualConsistency(mergedRev).ok;
+
+        if (validRev) {
+          const finalQuestion = finalizeCandidate(
+            mergedRev as unknown as ParsedExamData[ExamMatrixPartKey][number]
+          );
+          const reason = String(
+            rawBlind.flaw_reason ||
+              rawBlind.audit_note ||
+              'Đã tự sửa lại đề bài và lời giải cho hợp lý thực tế và đúng mức độ.'
+          );
+          const auditMeta = buildQuestionAuditMeta({
+            expectedLevel,
+            actualLevel: expectedLevel,
+            matchesLevel: true,
+            matchesSpec: true,
+            accuracyOk: true,
+            realismOk: true,
+            independentMatch: true,
+            adjusted: true,
+            note: reason,
+          });
+          return {
+            question: {
+              ...(finalQuestion as unknown as Record<string, unknown>),
+              audit: auditMeta,
+            } as unknown as ParsedExamData[ExamMatrixPartKey][number],
             audit: auditMeta,
-          } as unknown as ParsedExamData[ExamMatrixPartKey][number],
-          audit: auditMeta,
-          auditModelUsed,
-        };
+            auditModelUsed,
+          };
+        }
       }
     }
 
@@ -8088,9 +8191,16 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       blindData: rawBlind || {},
     });
 
+    const missingRequiredVisual =
+      requiresExplicitVisual &&
+      !draftObj.figure_svg &&
+      !draftObj.variation_table &&
+      !draftObj.function_graph;
+
     const needsReconcile =
       !comparison.matched ||
       !visualConsistency.ok ||
+      missingRequiredVisual ||
       rawHasFlaw ||
       !rawRealismOk ||
       !rawMatchesLevel ||
@@ -8122,10 +8232,13 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       };
     }
 
-    // Trường hợp 3: Phát hiện lệch đáp án (Draft !== Blind) hoặc lỗi chưa có revised_question -> Đối chiếu & Tự sửa
+    // Trường hợp 3: Phát hiện lệch đáp án (Draft !== Blind) hoặc lỗi chưa có revised_question hợp lệ -> Đối chiếu & Tự sửa
     const conflictSummary = [
       !comparison.matched ? comparison.mismatchSummary : '',
       !visualConsistency.ok && visualConsistency.issue ? visualConsistency.issue : '',
+      missingRequiredVisual
+        ? 'Thiếu dữ liệu hình vẽ minh họa bắt buộc (svg_code / variation_table / function_graph) theo yêu cầu đề/ma trận.'
+        : '',
       rawHasFlaw && rawBlind?.flaw_reason ? rawBlind.flaw_reason : '',
       !rawRealismOk && rawBlind?.realism_check ? rawBlind.realism_check : '',
       !rawMatchesLevel && rawBlind?.level_evaluation ? rawBlind.level_evaluation : '',
@@ -8429,16 +8542,15 @@ ${getSectionJsonTemplate(params.part, !useFastCodeAudit, useFastCodeAudit, resol
     specUnit: params.unitName,
     specYccd: params.yccd,
     existingSharedPassage: params.existingSharedPassage,
+    preserveVisualRef: !useFastCodeAudit,
   });
-
-  // Đảm bảo không còn tham chiếu hình vẽ rỗng trước khi sang bước kiểm tra
-  if (hasOrphanedVisualReference(draftQuestion as Parameters<typeof hasOrphanedVisualReference>[0])) {
-    const promptOnly = (draftQuestion.prompt || '').replace(ORPHAN_FIGURE_REF_RE, '').replace(/\s{2,}/g, ' ').trim();
-    draftQuestion = { ...draftQuestion, prompt: promptOnly };
-  }
 
   // Kiểm tra nhanh bằng logic code khi bật chế độ tối ưu tốc độ (không kẹp cuộc gọi AI kiểm chứng nặng thứ 2)
   if (useFastCodeAudit) {
+    if (hasOrphanedVisualReference(draftQuestion as Parameters<typeof hasOrphanedVisualReference>[0])) {
+      const promptOnly = (draftQuestion.prompt || '').replace(ORPHAN_FIGURE_REF_RE, '').replace(/\s{2,}/g, ' ').trim();
+      draftQuestion = { ...draftQuestion, prompt: promptOnly };
+    }
     const validated = validateMatrixQuestionFastWithCode({
       part: params.part,
       subject: resolvedSubject,
@@ -8469,7 +8581,9 @@ ${getSectionJsonTemplate(params.part, !useFastCodeAudit, useFastCodeAudit, resol
     tfLevelBreakdown: params.tfLevelBreakdown,
     examTitle: params.examTitle,
     examDescription: params.examDescription,
-    matrixContext: [params.matrixSummary, params.sectionInstruction].filter(Boolean).join('\n'),
+    matrixContext: [params.matrixSummary, params.sectionInstruction, params.promptText]
+      .filter(Boolean)
+      .join('\n'),
     draftQuestion,
     existingSharedPassage: params.existingSharedPassage,
     avoidTopics: params.avoidTopics,
