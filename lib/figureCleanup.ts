@@ -48,6 +48,67 @@ export interface FigureTextLineBarrier {
   isStrictQuestionOrOption?: boolean;
 }
 
+export function hasBarrierBetweenNormBoxes(
+  a: [number, number, number, number],
+  b: [number, number, number, number],
+  barriers: FigureTextLineBarrier[] = []
+): boolean {
+  if (!barriers || barriers.length === 0) return false;
+  const minY = Math.min(a[0], b[0]);
+  const maxY = Math.max(a[2], b[2]);
+  const minX = Math.min(a[1], b[1]);
+  const maxX = Math.max(a[3], b[3]);
+  const verticalGapTop = Math.min(a[2], b[2]);
+  const verticalGapBot = Math.max(a[0], b[0]);
+  const horizGapLeft = Math.min(a[3], b[3]);
+  const horizGapRight = Math.max(a[1], b[1]);
+
+  for (const bar of barriers) {
+    if (!bar?.isProseBoundary && !bar?.isStrictQuestionOrOption) continue;
+    const [by0, bx0, by1, bx1] = bar.bbox;
+    if (verticalGapBot > verticalGapTop + 2) {
+      const bCy = (by0 + by1) / 2;
+      const xOv = Math.min(maxX, bx1) - Math.max(minX, bx0);
+      if (
+        bCy >= verticalGapTop - 2 &&
+        bCy <= verticalGapBot + 2 &&
+        (bar.isStrictQuestionOrOption ? xOv >= 4 : xOv >= 14)
+      ) {
+        return true;
+      }
+    }
+    if (horizGapRight > horizGapLeft + 2) {
+      const bCx = (bx0 + bx1) / 2;
+      const yOv = Math.min(maxY, by1) - Math.max(minY, by0);
+      if (
+        bCx >= horizGapLeft - 2 &&
+        bCx <= horizGapRight + 2 &&
+        (bar.isStrictQuestionOrOption ? yOv >= 4 : yOv >= 8)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function doesBoxContainStrictBarrier(
+  box: [number, number, number, number],
+  barriers: FigureTextLineBarrier[] = []
+): boolean {
+  if (!barriers || barriers.length === 0) return false;
+  for (const bar of barriers) {
+    if (!bar?.isStrictQuestionOrOption) continue;
+    const [by0, bx0, by1, bx1] = bar.bbox;
+    const bCy = (by0 + by1) / 2;
+    const bCx = (bx0 + bx1) / 2;
+    if (bCy >= box[0] - 2 && bCy <= box[2] + 2 && bCx >= box[1] - 2 && bCx <= box[3] + 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface FigureCorridorContext {
   stemBottomY?: number | null;
   nextBarrierTopY?: number | null;
@@ -126,7 +187,18 @@ export function refineFigureBboxOnRgba(
     return { barrier, by0, bx0, by1, bx1 };
   });
 
-  // Gọt biên trên theo thứ tự từ trên xuống để loại bỏ cả các dòng đề liên tiếp bị lẹm (kể cả nhãn ngắn như "D.", "A.")
+  // Gọt biên trên theo thứ tự từ trên xuống để loại bỏ cả các dòng đề liên tiếp bị lẹm (kể cả nhãn ngắn như "D.", "A.", "KQ:")
+  const isStrictColResultOrQuestion = (barrier: FigureTextLineBarrier, bx0: number, bx1: number) => {
+    if (!barrier.isStrictQuestionOrOption) return false;
+    const bCx = (bx0 + bx1) / 2;
+    const inCol = bCx >= limitXmin - 8 && bCx <= limitXmax + 8;
+    return (
+      inCol &&
+      /^\[?\s*(?:KQ|K\s*\.\s*Q|Kết\s*quả|ĐS|Đ\s*\.\s*S|Đáp\s*số|Trả\s*lời|Câu|Bài)\b/i.test(
+        (barrier.text || '').trim()
+      )
+    );
+  };
   const isVerticalBarrierEligible = (
     barrier: FigureTextLineBarrier,
     bx0: number,
@@ -135,7 +207,7 @@ export function refineFigureBboxOnRgba(
     curW: number
   ) =>
     barrier.isStrictQuestionOrOption
-      ? xOverlap >= 4
+      ? xOverlap >= 4 || isStrictColResultOrQuestion(barrier, bx0, bx1)
       : xOverlap > 0 && (bx1 - bx0 >= 220 || xOverlap / Math.max(1, curW) >= 0.34);
 
   const trimmedTopBands: Array<[number, number]> = [];
@@ -257,10 +329,11 @@ export function refineFigureBboxOnRgba(
     const xOverlap = Math.min(xmax + 24, bx1) - Math.max(xmin - 24, bx0);
     const yOverlap = Math.min(ymax + 24, by1) - Math.max(ymin - 24, by0);
     const hasHorizOverlap =
-      xOverlap > 0 &&
-      (barrier.isStrictQuestionOrOption
-        ? xOverlap >= 4
-        : bx1 - bx0 >= 220 || xOverlap / Math.max(1, xmax - xmin) >= 0.34);
+      (xOverlap > 0 &&
+        (barrier.isStrictQuestionOrOption
+          ? xOverlap >= 4
+          : bx1 - bx0 >= 220 || xOverlap / Math.max(1, xmax - xmin) >= 0.34)) ||
+      isStrictColResultOrQuestion(barrier, bx0, bx1);
     const hasVertOverlap = yOverlap > 0 && (yOverlap / Math.max(1, ymax - ymin) >= 0.14 || yOverlap >= 30);
 
     if (hasHorizOverlap) {
@@ -464,13 +537,26 @@ export function refineFigureBboxOnRgba(
           : 0
         : 0;
     const hasWideWordToken = row.some((c) => c.maxX - c.minX + 1 >= Math.round(28 * scaleFactor));
-    // Bảo vệ các hàng số ngắn / nhãn trục sát mép biểu đồ scan (gap nhỏ & token hẹp)
+    // Bảo vệ các hàng nhãn đỉnh đơn (S, A, B, C, H, O...) hoặc số trục sát mép dưới/phải của hình vẽ/biểu đồ
+    const hitsNormBarrier =
+      normBarriers.length > 0 &&
+      row.some((rc) => {
+        const rx0 = ((scanSx + rc.minX) / pageW) * 1000;
+        const ry0 = ((scanSy + rc.minY) / pageH) * 1000;
+        const rx1 = ((scanSx + rc.maxX) / pageW) * 1000;
+        const ry1 = ((scanSy + rc.maxY) / pageH) * 1000;
+        return normBarriers.some(
+          ({ by0, bx0, by1, bx1 }) =>
+            Math.min(rx1, bx1) - Math.max(rx0, bx0) > 2 &&
+            Math.min(ry1, by1) - Math.max(ry0, by0) > 2
+        );
+      });
     const isLikelyAxisTickRow =
-      normBarriers.length === 0 &&
+      !hitsNormBarrier &&
       strictlyOutsideBig &&
-      gapToBig < Math.round(26 * scaleFactor) &&
+      gapToBig < Math.round(32 * scaleFactor) &&
       !hasWideWordToken &&
-      row.length < 6;
+      row.length <= 7;
     if (isLikelyAxisTickRow) continue;
 
     const minReqSpan =
@@ -486,10 +572,35 @@ export function refineFigureBboxOnRgba(
     }
   }
 
-  // Giữ toàn bộ thành phần chạm vùng lõi + cứu các nhãn/đỉnh/mũi tên/chú giải tách rời nhẹ sát mép (scale chuẩn 300 DPI)
-  const rescueGapPx = Math.max(28, Math.round(Math.min(pageW, pageH) * 0.056));
-  const maxRescueLabelW = Math.max(250, Math.round(scanW * 0.55));
-  const maxRescueLabelH = Math.max(160, Math.round(scanH * 0.45));
+  // Giữ toàn bộ thành phần chạm vùng lõi + cứu các nhãn/đỉnh/mũi tên/chú giải tách rời sát mép (ưu tiên đáy & phải)
+  const topLeftRescueGapPx = Math.max(18, Math.round(Math.min(pageW, pageH) * 0.022));
+  const bottomRightRescueGapPx = Math.max(26, Math.round(Math.min(pageW, pageH) * 0.032));
+  const maxRescueLabelW = Math.max(190, Math.round(scanW * 0.42));
+  const maxRescueLabelH = Math.max(110, Math.round(scanH * 0.34));
+  const maxCompactVertexW = Math.round(85 * scaleFactor);
+  const maxCompactVertexH = Math.round(62 * scaleFactor);
+
+  const compTouchesActiveBarrier = (c: LocalComp): boolean => {
+    if (normBarriers.length === 0) return false;
+    const rx0 = ((scanSx + c.minX) / pageW) * 1000;
+    const ry0 = ((scanSy + c.minY) / pageH) * 1000;
+    const rx1 = ((scanSx + c.maxX) / pageW) * 1000;
+    const ry1 = ((scanSy + c.maxY) / pageH) * 1000;
+    const coreNorm: [number, number, number, number] = [
+      (coreSy / pageH) * 1000,
+      (coreSx / pageW) * 1000,
+      (coreEy / pageH) * 1000,
+      (coreEx / pageW) * 1000,
+    ];
+    if (hasBarrierBetweenNormBoxes(coreNorm, [ry0, rx0, ry1, rx1], activeBarriers)) {
+      return true;
+    }
+    return normBarriers.some(({ by0, bx0, by1, bx1 }) => {
+      const xOv = Math.min(rx1, bx1) - Math.max(rx0, bx0);
+      const yOv = Math.min(ry1, by1) - Math.max(ry0, by0);
+      return xOv > 2 && yOv > 2;
+    });
+  };
 
   let inkLeft = scanW;
   let inkRight = -1;
@@ -500,7 +611,7 @@ export function refineFigureBboxOnRgba(
   for (const c of comps) {
     if (outerProseCompIds.has(c.id)) continue;
     let keep = c.touchesCore;
-    if (!keep && coreTouchComps.length > 0) {
+    if (!keep && coreTouchComps.length > 0 && !compTouchesActiveBarrier(c)) {
       const bw = c.maxX - c.minX + 1;
       const bh = c.maxY - c.minY + 1;
       if (bw <= maxRescueLabelW && bh <= maxRescueLabelH && c.pixelCount >= 2) {
@@ -531,7 +642,12 @@ export function refineFigureBboxOnRgba(
             ? c.minY - coreInkMaxY
             : 0;
         const distToCoreInk = Math.hypot(dxInk, dyInk);
-        if (distToCoreBox <= rescueGapPx && distToCoreInk <= rescueGapPx * 1.45) {
+        const sitsBelowOrRight = c.minY >= coreInkMaxY - 4 || c.minX >= coreInkMaxX - 4;
+        const allowedGap =
+          sitsBelowOrRight && bw <= maxCompactVertexW && bh <= maxCompactVertexH
+            ? bottomRightRescueGapPx
+            : topLeftRescueGapPx;
+        if (distToCoreBox <= allowedGap && distToCoreInk <= allowedGap * 1.25) {
           keep = true;
         }
       }
@@ -550,18 +666,18 @@ export function refineFigureBboxOnRgba(
   const absTop = keptAny ? scanSy + inkTop : coreSy;
   const absBottom = keptAny ? scanSy + inkBottom : coreEy;
 
-  // Thêm vùng đệm trắng cân đối quanh biên nét mực thật, nhưng tuyệt đối tôn trọng ranh giới đề/hình khác
-  // Đệm trắng an toàn 10–15px quanh biên nét mực thật, tuyệt đối không vượt hành lang văn bản
-  const padPx = Math.max(10, Math.min(15, Math.round(Math.min(pageW, pageH) * 0.0062)));
+  // Biên đệm mảnh 8–12px quanh biên nét mực thật (ưu tiên cạnh dưới/phải chứa nhãn đỉnh), khóa cứng trong ranh giới văn bản
+  const padTopLeftPx = Math.max(8, Math.min(10, Math.round(Math.min(pageW, pageH) * 0.004)));
+  const padBottomRightPx = Math.max(10, Math.min(12, Math.round(Math.min(pageW, pageH) * 0.0052)));
   const minBoundSx = Math.floor((limitXmin / 1000) * pageW);
   const minBoundSy = Math.floor((limitYmin / 1000) * pageH);
   const maxBoundEx = Math.min(pageW, Math.ceil((limitXmax / 1000) * pageW));
   const maxBoundEy = Math.min(pageH, Math.ceil((limitYmax / 1000) * pageH));
 
-  const finalSx = Math.max(minBoundSx, absLeft - padPx);
-  const finalSy = Math.max(minBoundSy, absTop - padPx);
-  const finalEx = Math.min(maxBoundEx, absRight + 1 + padPx);
-  const finalEy = Math.min(maxBoundEy, absBottom + 1 + padPx);
+  const finalSx = Math.max(minBoundSx, absLeft - padTopLeftPx);
+  const finalSy = Math.max(minBoundSy, absTop - padTopLeftPx);
+  const finalEx = Math.min(maxBoundEx, absRight + 1 + padBottomRightPx);
+  const finalEy = Math.min(maxBoundEy, absBottom + 1 + padBottomRightPx);
 
   if (finalEx - finalSx < 12 || finalEy - finalSy < 12) {
     return clampDefault();
@@ -1273,20 +1389,29 @@ export function detectGraphicRegionInCorridorOnRgba(
     .filter((g) => g.bh >= 36 && g.bw >= 44 && g.count >= 16)
     .sort((a, b) => b.bw * b.bh - a.bw * a.bh);
 
-  if (realGraphics.length === 0) return null;
+  const validGraphics = realGraphics.filter(
+    (g) => !doesBoxContainStrictBarrier([g.y0, g.x0, g.y1, g.x1], activeBarriers)
+  );
+  const candidatesList = validGraphics.length > 0 ? validGraphics : realGraphics;
+  if (candidatesList.length === 0) return null;
 
-  // Chọn khối đồ họa chính lớn nhất trong hành lang và mở rộng ôm kèm các khối phụ / chú giải sát bên (theo khoảng hở biên thực tế)
-  const primary = realGraphics[0];
+  // Chọn khối đồ họa chính lớn nhất trong hành lang và mở rộng ôm kèm các khối phụ / chú giải sát bên (chặn tuyệt đối trước text/KQ:)
+  const primary = candidatesList[0];
   let outY0 = primary.y0;
   let outX0 = primary.x0;
   let outY1 = primary.y1;
   let outX1 = primary.x1;
 
   for (let pass = 0; pass < 2; pass += 1) {
-    for (const g of realGraphics.slice(1)) {
+    for (const g of candidatesList.slice(1)) {
       const dx = g.x1 < outX0 ? outX0 - g.x1 : g.x0 > outX1 ? g.x0 - outX1 : 0;
       const dy = g.y1 < outY0 ? outY0 - g.y1 : g.y0 > outY1 ? g.y0 - outY1 : 0;
-      if (dx <= 260 && dy <= 115) {
+      const gBox: [number, number, number, number] = [g.y0, g.x0, g.y1, g.x1];
+      if (
+        dx <= 135 &&
+        dy <= 55 &&
+        !hasBarrierBetweenNormBoxes([outY0, outX0, outY1, outX1], gBox, activeBarriers)
+      ) {
         outY0 = Math.min(outY0, g.y0);
         outX0 = Math.min(outX0, g.x0);
         outY1 = Math.max(outY1, g.y1);
@@ -1295,7 +1420,7 @@ export function detectGraphicRegionInCorridorOnRgba(
     }
   }
 
-  // Quét thêm nhãn nhỏ (chú giải hình tròn, số % trên biểu đồ...) trong phạm vi lân cận của hình (2 vòng lan truyền ôm hết nhãn bên cạnh)
+  // Quét thêm nhãn nhỏ (đỉnh hình, chú giải, số trên trục...) ngay sát rìa mà không vượt qua rào cản chữ / KQ:
   for (let pass = 0; pass < 2; pass += 1) {
     for (const c of clusters) {
       if (c.count < 2) continue;
@@ -1303,9 +1428,12 @@ export function detectGraphicRegionInCorridorOnRgba(
       const x1 = ((sx + Math.min(ex, c.maxGx * step + step)) / pageW) * 1000;
       const y0 = ((sy + c.minGy * step) / pageH) * 1000;
       const y1 = ((sy + Math.min(ey, c.maxGy * step + step)) / pageH) * 1000;
+      const cBox: [number, number, number, number] = [y0, x0, y1, x1];
+      if (doesBoxContainStrictBarrier(cBox, activeBarriers)) continue;
+      if (hasBarrierBetweenNormBoxes([outY0, outX0, outY1, outX1], cBox, activeBarriers)) continue;
       const dx = x1 < outX0 ? outX0 - x1 : x0 > outX1 ? x0 - outX1 : 0;
       const dy = y1 < outY0 ? outY0 - y1 : y0 > outY1 ? y0 - outY1 : 0;
-      if (dy <= 75 && dx <= 260 && y1 - y0 <= 95) {
+      if (dy <= 36 && dx <= 115 && y1 - y0 <= 85) {
         outY0 = Math.min(outY0, y0);
         outX0 = Math.min(outX0, x0);
         outY1 = Math.max(outY1, y1);
@@ -1315,10 +1443,10 @@ export function detectGraphicRegionInCorridorOnRgba(
   }
 
   return [
-    Math.max(cY0, Math.round(outY0 - 6)),
-    Math.max(cX0, Math.round(outX0 - 6)),
-    Math.min(cY1, Math.round(outY1 + 6)),
-    Math.min(cX1, Math.round(outX1 + 6)),
+    Math.max(cY0, Math.round(outY0 - 2)),
+    Math.max(cX0, Math.round(outX0 - 2)),
+    Math.min(cY1, Math.round(outY1 + 3)),
+    Math.min(cX1, Math.round(outX1 + 3)),
   ];
 }
 
@@ -1461,7 +1589,7 @@ export function refineOrRecoverFigureBboxOnCanvas(
       return null;
     }
   } else if (corridorContext?.stemBottomY != null || corridorContext?.nextBarrierTopY != null) {
-    // Mở rộng khéo léo trong đúng hành lang & cột câu hiện tại khi model cắt hụt một phần biểu đồ hoặc chú giải bên cạnh
+    // Mở rộng chừng mực trong hành lang & cột câu hiện tại để cứu nhãn đỉnh/chú giải sát biên, nhưng chặn cứng trước văn bản / KQ:
     const terTop = corridorContext?.territoryTopY ?? 0;
     const terBot = corridorContext?.territoryBottomY ?? 1000;
     const rawAboveStem =
@@ -1469,11 +1597,11 @@ export function refineOrRecoverFigureBboxOnCanvas(
     const corTop =
       corridorContext?.stemBottomY != null && rawAboveStem && rY0 >= corridorContext.stemBottomY - 6
         ? Math.max(terTop, corridorContext.stemBottomY + 2)
-        : Math.max(terTop, Math.min(rY0, rY1) - 80);
+        : Math.max(terTop, Math.min(rY0, rY1) - 40);
     const corBot =
       corridorContext?.nextBarrierTopY != null && corridorContext.nextBarrierTopY > Math.max(corTop + 40, rY1 - 12)
         ? Math.min(terBot, corridorContext.nextBarrierTopY - 2)
-        : Math.min(terBot, Math.max(rY0, rY1) + 120);
+        : Math.min(terBot, Math.max(rY0, rY1) + 50);
     const corGraphic =
       corBot > corTop + 28
         ? detectGraphicRegionInCorridorOnRgba(
@@ -1485,7 +1613,11 @@ export function refineOrRecoverFigureBboxOnCanvas(
             textBarriers
           )
         : null;
-    if (corGraphic) {
+    if (
+      corGraphic &&
+      !doesBoxContainStrictBarrier(corGraphic, activeProse) &&
+      !hasBarrierBetweenNormBoxes([rY0, rX0, rY1, rX1], corGraphic, activeProse)
+    ) {
       const cMinY = Math.min(rY0, rY1);
       const cMaxY = Math.max(rY0, rY1);
       const cMinX = Math.min(rX0, rX1);
@@ -1494,7 +1626,7 @@ export function refineOrRecoverFigureBboxOnCanvas(
       const gYOv = Math.min(cMaxY, corGraphic[2]) - Math.max(cMinY, corGraphic[0]);
       const xGap = cMaxX < corGraphic[1] ? corGraphic[1] - cMaxX : cMinX > corGraphic[3] ? cMinX - corGraphic[3] : 0;
       const yGap = cMaxY < corGraphic[0] ? corGraphic[0] - cMaxY : cMinY > corGraphic[2] ? cMinY - corGraphic[2] : 0;
-      if ((gXOv > 20 || xGap <= 190) && (gYOv > 20 || yGap <= 95)) {
+      if ((gXOv > 20 || xGap <= 95) && (gYOv > 20 || yGap <= 38)) {
         const uY0 = Math.max(corTop, Math.min(cMinY, corGraphic[0]));
         const uX0 = Math.max(colX0, Math.min(cMinX, corGraphic[1]));
         const uY1 = Math.min(corBot, Math.max(cMaxY, corGraphic[2]));

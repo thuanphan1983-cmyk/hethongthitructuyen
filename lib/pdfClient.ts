@@ -1,6 +1,8 @@
 import type { ParsedExamData } from './types';
 import {
   cleanEdgeArtifactsOnCanvas,
+  doesBoxContainStrictBarrier,
+  hasBarrierBetweenNormBoxes,
   recoverGraphicInTerritoryOnCanvas,
   refineFigureBboxOnCanvas,
   refineOrRecoverFigureBboxOnCanvas,
@@ -386,10 +388,18 @@ export function classifyPdfTextLineBarrier(
       ? Math.max(0, posHint.xmax - posHint.xmin)
       : 260;
 
+  const isResultBoxLabel =
+    /^\[?\s*(?:KQ|K\s*\.\s*Q|Kết\s*quả|ĐS|Đ\s*\.\s*S|Đáp\s*số|Trả\s*lời|Điền\s*đáp\s*án)\s*[:.\]]/i.test(
+      text
+    ) ||
+    /^KQ\s*(?:[:.]|$)/i.test(text) ||
+    /(?:^|\s)KQ\s*:\s*(?:\S|$)/i.test(text);
+
   const isStrictQuestionOrOption =
     /^(?:Câu|Bài|Phần|Mục|Ví\s*dụ|Lời\s*giải|Hướng\s*dẫn|Đáp\s*án|Chứng\s*minh)\s*\d*\s*(?:[:.]|\(|$)/i.test(
       text
     ) ||
+    isResultBoxLabel ||
     /^[A-D]\s*\.\s*(?:\S|$)/.test(text) ||
     /^[a-d]\s*\)\s*(?:\S|$)/.test(text) ||
     /(?:^|\s)[A-D]\s*\.\s+\S.*?\s+[B-D]\s*\.\s+\S/.test(text);
@@ -496,44 +506,6 @@ function intersectClipBoxes(a: PdfNormBox | null, b: PdfNormBox | null): PdfNorm
   return [ymin, xmin, ymax, xmax];
 }
 
-function hasBarrierBetweenPdfBoxes(
-  a: PdfNormBox,
-  b: PdfNormBox,
-  barriers: FigureTextLineBarrier[] = []
-): boolean {
-  if (barriers.length === 0) return false;
-  const minY = Math.min(a[0], b[0]);
-  const maxY = Math.max(a[2], b[2]);
-  const minX = Math.min(a[1], b[1]);
-  const maxX = Math.max(a[3], b[3]);
-  const verticalGapTop = Math.min(a[2], b[2]);
-  const verticalGapBot = Math.max(a[0], b[0]);
-  const horizGapLeft = Math.min(a[3], b[3]);
-  const horizGapRight = Math.max(a[1], b[1]);
-
-  for (const bar of barriers) {
-    if (!bar.isProseBoundary && !bar.isStrictQuestionOrOption) continue;
-    const [by0, bx0, by1, bx1] = bar.bbox;
-    // Có dòng chữ đề/đáp án chen giữa 2 hình theo chiều dọc
-    if (verticalGapBot > verticalGapTop + 2) {
-      const bCy = (by0 + by1) / 2;
-      const xOv = Math.min(maxX, bx1) - Math.max(minX, bx0);
-      if (bCy >= verticalGapTop - 2 && bCy <= verticalGapBot + 2 && xOv >= 14) {
-        return true;
-      }
-    }
-    // Có dòng chữ đề/cột chữ chen giữa 2 hình theo chiều ngang
-    if (horizGapRight > horizGapLeft + 2) {
-      const bCx = (bx0 + bx1) / 2;
-      const yOv = Math.min(maxY, by1) - Math.max(minY, by0);
-      if (bCx >= horizGapLeft - 2 && bCx <= horizGapRight + 2 && yOv >= 8) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 export function mergePdfGraphicBoxes(
   boxes: PdfNormBox[],
   hGap = 36,
@@ -554,7 +526,13 @@ export function mergePdfGraphicBoxes(
         const candW = Math.max(a[3], b[3]) - Math.min(a[1], b[1]);
         const candH = Math.max(a[2], b[2]) - Math.min(a[0], b[0]);
         if (candW >= 860 || candH >= 820) continue;
-        if (hasBarrierBetweenPdfBoxes(a, b, barriers)) continue;
+        if (
+          doesBoxContainStrictBarrier(a, barriers) ||
+          doesBoxContainStrictBarrier(b, barriers) ||
+          hasBarrierBetweenNormBoxes(a, b, barriers)
+        ) {
+          continue;
+        }
         list[i] = [
           Math.min(a[0], b[0]),
           Math.min(a[1], b[1]),
@@ -605,7 +583,8 @@ export function attachDiagramTextLabelsToPdfBoxes(
     if (ln.isProseBoundary || ln.isStrictQuestionOrOption) return false;
     const t = ln.text.replace(/\s+/g, ' ').trim();
     if (!t || t.length > 36) return false;
-    if (/^(?:Câu|Bài|Question|Phần|Mục|Trang|Page|HẾT|---)/i.test(t)) return false;
+    if (/^(?:Câu|Bài|Question|Phần|Mục|Trang|Page|HẾT|KQ|ĐS|Kết\s*quả|Đáp\s*số|Trả\s*lời|---)/i.test(t)) return false;
+    if (/\b(?:KQ|ĐS|Đáp\s*số|Kết\s*quả)\s*:/i.test(t)) return false;
     if (/^[A-D]\s*\./.test(t) || /^[a-d]\s*\)/.test(t)) return false;
     const words = t.match(/[A-Za-zÀ-ỹ]{2,}/g) || [];
     if (words.length >= 3 && /[?:.!]$/.test(t) && !/%$/.test(t)) return false;
@@ -634,15 +613,17 @@ export function attachDiagramTextLabelsToPdfBoxes(
         if (lx0 < colMinX || lx1 > colMaxX) continue;
         const dx = lx1 < cur[1] ? cur[1] - lx1 : lx0 > cur[3] ? lx0 - cur[3] : 0;
         const dy = ly1 < cur[0] ? cur[0] - ly1 : ly0 > cur[2] ? ly0 - cur[2] : 0;
-        if (dx > 34 || dy > 26) continue;
+        const maxDx = lx0 >= cur[3] ? 38 : 34;
+        const maxDy = ly0 >= cur[2] ? 36 : 26;
+        if (dx > maxDx || dy > maxDy) continue;
         const candidate: PdfNormBox = [
           Math.max(0, Math.min(cur[0], ly0 - 2)),
           Math.max(0, Math.min(cur[1], lx0 - 2)),
-          Math.min(1000, Math.max(cur[2], ly1 + 2)),
-          Math.min(1000, Math.max(cur[3], lx1 + 2)),
+          Math.min(1000, Math.max(cur[2], ly1 + 3)),
+          Math.min(1000, Math.max(cur[3], lx1 + 3)),
         ];
         if (candidate[3] - candidate[1] >= 860 || candidate[2] - candidate[0] >= 740) continue;
-        if (hasBarrierBetweenPdfBoxes(cur, lbl.bbox, proseBarriers)) continue;
+        if (hasBarrierBetweenNormBoxes(cur, lbl.bbox, proseBarriers)) continue;
         if (crossesProse(candidate)) continue;
         cur = candidate;
       }
@@ -2285,9 +2266,13 @@ function deriveCorridorContextForQuestion(
   const searchAfterY = Math.max(stemBottomY != null ? stemBottomY + 26 : rawTopY + 26, rawTopY + 20);
   for (const line of sortedLines) {
     if (line.bbox[0] <= searchAfterY) continue;
-    // Bỏ qua dòng chữ Wrap Text nằm lệch hẳn sang trái/phải hộp hình
+    // Bỏ qua dòng chữ Wrap Text nằm lệch hẳn sang trái/phải ở thân giữa hình (nhưng KHÔNG bỏ qua mốc KQ: / Câu / Bài ở mép dưới)
+    const isHardFooterOrResultMarker =
+      /^\[?\s*(?:KQ|K\s*\.\s*Q|Kết\s*quả|ĐS|Đ\s*\.\s*S|Đáp\s*số|Trả\s*lời|Câu|Bài)\b/i.test(
+        line.text.trim()
+      );
     const horizOv = Math.min(rawRightX, line.bbox[3]) - Math.max(rawLeftX, line.bbox[1]);
-    const isBesideOnly = horizOv <= 8 && line.bbox[0] < rawBotY - 4;
+    const isBesideOnly = !isHardFooterOrResultMarker && horizOv <= 8 && line.bbox[0] < rawBotY - 4;
     if (isBesideOnly) continue;
 
     const normL = normalizeAnchorText(line.text);
@@ -2515,7 +2500,8 @@ function computeBoxIoU(
 function clampBoxExtensionAgainstBarriers(
   opUnion: PdfNormBox,
   desiredBox: PdfNormBox,
-  barriers: FigureTextLineBarrier[]
+  barriers: FigureTextLineBarrier[],
+  territory?: { colX0: number; colX1: number; confident: boolean }
 ): PdfNormBox {
   let [y0, x0, y1, x1] = desiredBox;
   for (const b of barriers) {
@@ -2523,10 +2509,15 @@ function clampBoxExtensionAgainstBarriers(
     const [by0, bx0, by1, bx1] = b.bbox;
     const xOv = Math.min(x1, bx1) - Math.max(x0, bx0);
     const yOv = Math.min(y1, by1) - Math.max(y0, by0);
-    if (xOv > 10 && by1 <= opUnion[0] + 2 && y0 < by1 + 3) {
+    const bCx = (bx0 + bx1) / 2;
+    const inSameColumn = territory?.confident
+      ? bCx >= territory.colX0 - 8 && bCx <= territory.colX1 + 8
+      : true;
+    const isStrictMarkerInColumn = Boolean(b.isStrictQuestionOrOption && inSameColumn);
+    if ((xOv > 10 || isStrictMarkerInColumn) && by1 <= opUnion[0] + 2 && y0 < by1 + 3) {
       y0 = Math.max(y0, Math.min(opUnion[0], Math.ceil(by1) + 4));
     }
-    if (xOv > 10 && by0 >= opUnion[2] - 2 && y1 > by0 - 3) {
+    if ((xOv > 10 || isStrictMarkerInColumn) && by0 >= opUnion[2] - 2 && y1 > by0 - 3) {
       y1 = Math.min(y1, Math.max(opUnion[2], Math.floor(by0) - 4));
     }
     if (yOv > 6 && bx1 <= opUnion[1] + 2 && x0 < bx1 + 3) {
@@ -2613,7 +2604,10 @@ export function reconcileQuestionBboxWithPdfOperators(
   const primaryOp = scoredMatches[0].op;
   const acceptedOps: PdfNormBox[] = [primaryOp];
   for (const m of scoredMatches.slice(1)) {
-    if (!hasBarrierBetweenPdfBoxes(primaryOp, m.op, barriers)) {
+    if (
+      !doesBoxContainStrictBarrier(m.op, barriers) &&
+      !hasBarrierBetweenNormBoxes(primaryOp, m.op, barriers)
+    ) {
       acceptedOps.push(m.op);
     }
   }
@@ -2625,16 +2619,17 @@ export function reconcileQuestionBboxWithPdfOperators(
     Math.max(...acceptedOps.map((b) => b[3])),
   ];
 
-  // Bám sát opUnion ±12 (chống cắt hụt & chống AI khoanh thừa ra dòng chữ đề/đáp án bên ngoài)
-  const haloSlack = 12;
+  // Top/Left bám chặt ±12; Bottom/Right ưu tiên giữ trọn nhãn đỉnh (tối đa +24) nhưng vẫn dừng cứng trước văn bản / KQ:
+  const topLeftSlack = 12;
+  const bottomRightSlack = 24;
   const desiredBox: PdfNormBox = [
-    Math.max(0, Math.max(opUnion[0] - haloSlack, Math.min(opUnion[0] - 4, rawBox[0]))),
-    Math.max(0, Math.max(opUnion[1] - haloSlack, Math.min(opUnion[1] - 4, rawBox[1]))),
-    Math.min(1000, Math.min(opUnion[2] + haloSlack, Math.max(opUnion[2] + 4, rawBox[2]))),
-    Math.min(1000, Math.min(opUnion[3] + haloSlack, Math.max(opUnion[3] + 4, rawBox[3]))),
+    Math.max(0, Math.max(opUnion[0] - topLeftSlack, Math.min(opUnion[0] - 4, rawBox[0]))),
+    Math.max(0, Math.max(opUnion[1] - topLeftSlack, Math.min(opUnion[1] - 4, rawBox[1]))),
+    Math.min(1000, Math.min(opUnion[2] + bottomRightSlack, Math.max(opUnion[2] + 5, rawBox[2]))),
+    Math.min(1000, Math.min(opUnion[3] + bottomRightSlack, Math.max(opUnion[3] + 5, rawBox[3]))),
   ];
 
-  const clipped = clampBoxExtensionAgainstBarriers(opUnion, desiredBox, barriers);
+  const clipped = clampBoxExtensionAgainstBarriers(opUnion, desiredBox, barriers, territory);
   if (territory?.confident) {
     return [
       Math.max(territory.topY, clipped[0]),
