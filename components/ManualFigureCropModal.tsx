@@ -21,6 +21,10 @@ import {
   type RenderedExamPage,
 } from '@/lib/pdfClient';
 import { refineFigureBboxOnCanvas } from '@/lib/figureCleanup';
+import {
+  normalizeSvgDimensionsAndViewport,
+  normalizeSvgXmlEntities,
+} from '@/lib/mathSvgRenderer';
 
 interface ManualFigureCropModalProps {
   isOpen: boolean;
@@ -29,6 +33,7 @@ interface ManualFigureCropModalProps {
   initialPageNumber?: number;
   initialBbox?: number[];
   currentFigureUrl?: string;
+  currentFigureSvg?: string;
   onApply: (patch: {
     figure_url: string;
     figure_bbox?: number[];
@@ -101,6 +106,33 @@ async function decodeFileToCanvas(file: File): Promise<HTMLCanvasElement> {
   }
 }
 
+async function decodeSvgMarkupToCanvas(svgMarkup: string): Promise<HTMLCanvasElement> {
+  const prepared = normalizeSvgDimensionsAndViewport(normalizeSvgXmlEntities(svgMarkup));
+  const vbMatch = prepared.match(
+    /\bviewBox\s*=\s*["']\s*[+-]?\d+(?:\.\d+)?[\s,]+[+-]?\d+(?:\.\d+)?[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)\s*["']/i
+  );
+  const wAttr = prepared.match(/\bwidth\s*=\s*["'](\d+(?:\.\d+)?)/i);
+  const hAttr = prepared.match(/\bheight\s*=\s*["'](\d+(?:\.\d+)?)/i);
+  const baseW = Math.max(120, Math.round(Number(vbMatch?.[1] || wAttr?.[1] || 380)));
+  const baseH = Math.max(80, Math.round(Number(vbMatch?.[2] || hAttr?.[1] || 250)));
+  const scale = Math.min(3, Math.max(1, 1080 / Math.max(baseW, baseH)));
+  const targetW = Math.round(baseW * scale);
+  const targetH = Math.round(baseH * scale);
+  const sizedSvg = prepared.replace(/<svg\b([^>]*)>/i, (_m, attrs: string) => {
+    const cleanAttrs = attrs
+      .replace(/\s*\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s*\bheight\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    return `<svg${cleanAttrs} width="${targetW}" height="${targetH}">`;
+  });
+  const blob = new Blob([sizedSvg], { type: 'image/svg+xml;charset=utf-8' });
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    return await decodeImageSourceToCanvas(objectUrl);
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function ManualFigureCropModal({
   isOpen,
   questionLabel,
@@ -108,6 +140,7 @@ export function ManualFigureCropModal({
   initialPageNumber,
   initialBbox,
   currentFigureUrl,
+  currentFigureSvg,
   onApply,
   onClose,
 }: ManualFigureCropModalProps) {
@@ -175,8 +208,19 @@ export function ManualFigureCropModal({
               : 'Không thể nạp ảnh hiện tại. Hãy nhấn Ctrl+V để dán ảnh chụp màn hình.'
           );
         });
+    } else if (currentFigureSvg && currentFigureSvg.trim()) {
+      decodeSvgMarkupToCanvas(currentFigureSvg)
+        .then((canvas) => {
+          setFallbackCanvas(canvas);
+          setBbox([0, 0, 1000, 1000]);
+        })
+        .catch(() => {
+          setFallbackError(
+            'Không thể nạp hình SVG hiện tại để cắt lại. Hãy nhấn Ctrl+V để dán ảnh chụp màn hình.'
+          );
+        });
     }
-  }, [isOpen, sourcePages, initialPageNumber, initialBbox, currentFigureUrl]);
+  }, [isOpen, sourcePages, initialPageNumber, initialBbox, currentFigureUrl, currentFigureSvg]);
 
   const selectedSourcePage = useMemo(
     () => sourcePages.find((p) => p.pageNumber === selectedPageNum) || sourcePages[0] || null,
@@ -531,6 +575,28 @@ export function ManualFigureCropModal({
                   );
                 })}
               </>
+            )}
+
+            {currentFigureSvg && currentFigureSvg.trim() && (sourcePages.length > 0 || currentFigureUrl) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorMsg(null);
+                  void decodeSvgMarkupToCanvas(currentFigureSvg)
+                    .then((canvas) => {
+                      setCustomCanvas(canvas);
+                      setCustomLabel('Hình SVG minh họa hiện tại');
+                      setBbox([0, 0, 1000, 1000]);
+                      setPasteNotice(null);
+                    })
+                    .catch(() => {
+                      setErrorMsg('Không thể chuyển hình SVG hiện tại sang khung cắt.');
+                    });
+                }}
+                className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 font-semibold text-violet-700 hover:bg-violet-100"
+              >
+                Cắt trên hình SVG hiện tại
+              </button>
             )}
 
             {customCanvas && (

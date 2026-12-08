@@ -393,8 +393,8 @@ export function ExamEditor({
         figure_svg: data.figure_svg,
         ...(sourceRaster ? { figure_original_url: sourceRaster } : {}),
         figure_url: undefined,
-        ...(data.variation_table ? { variation_table: data.variation_table } : {}),
-        ...(data.function_graph ? { function_graph: data.function_graph } : {}),
+        variation_table: data.variation_table ?? undefined,
+        function_graph: data.function_graph ?? undefined,
       });
       setRegenerateNotice({
         type: 'success',
@@ -675,13 +675,14 @@ export function ExamEditor({
           ...(hasNewVisual
             ? {
                 figure_url: undefined,
+                figure_handwritten: false,
                 figure_original_url:
                   targetQ.figure_original_url ||
                   replacementQ.figure_original_url ||
                   targetQ.figure_url,
                 figure_svg: replacementQ.figure_svg,
-                variation_table: replacementQ.variation_table,
-                function_graph: replacementQ.function_graph,
+                variation_table: replacementQ.variation_table ?? undefined,
+                function_graph: replacementQ.function_graph ?? undefined,
               }
             : {}),
         };
@@ -2318,6 +2319,7 @@ export function ExamEditor({
         initialPageNumber={activeCropQuestion?.figure_page}
         initialBbox={activeCropQuestion?.figure_bbox}
         currentFigureUrl={activeCropQuestion?.figure_url || activeCropQuestion?.figure_original_url}
+        currentFigureSvg={activeCropQuestion?.figure_svg}
         onClose={() => setCropTarget(null)}
         onApply={(patch) => {
           if (!cropTarget) return;

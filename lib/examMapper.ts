@@ -159,11 +159,20 @@ export function serializeQuestionForAi(
   if ('options' in q) {
     base.options = q.options;
     base.correct_answer = q.correct_answer;
+    if (q.explanation && q.explanation.trim()) {
+      base.solution = q.explanation.trim().slice(0, 600);
+    }
   } else if ('statements' in q) {
     base.statements = q.statements;
+    if (q.explanation && q.explanation.trim()) {
+      base.solution = q.explanation.trim().slice(0, 600);
+    }
   } else if ('accepted_variants' in q) {
     base.correct_answer = q.correct_answer;
     base.accepted_variants = q.accepted_variants;
+    if (q.explanation && q.explanation.trim()) {
+      base.solution = q.explanation.trim().slice(0, 600);
+    }
   } else if ('rubric' in q) {
     base.solution = q.solution;
     base.rubric = q.rubric;

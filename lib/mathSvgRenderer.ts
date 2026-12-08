@@ -53,7 +53,90 @@ export function normalizeSvgXmlEntities(svg: string): string {
     return SVG_HTML_ENTITY_MAP[name] || '';
   });
   out = out.replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[0-9a-fA-F]+;)/g, '&amp;');
+  // Bảo vệ dấu '<' hoặc '>' trần nằm bên trong text node của <text>...</text> (VD: x < 2) khỏi lỗi parse XML SVG
+  out = out.replace(/(<text\b[^>]*>)([\s\S]*?)(<\/text>)/gi, (_full, open: string, body: string, close: string) => {
+    const safeBody = body.replace(/<(\/?tspan\b[^>]*>)|<|>/gi, (m, tspanTag: string | undefined) => {
+      if (tspanTag) return `<${tspanTag}`;
+      return m === '<' ? '&lt;' : '&gt;';
+    });
+    return `${open}${safeBody}${close}`;
+  });
   return out;
+}
+
+/**
+ * Chuẩn hóa viewBox và bảo đảm <svg> luôn có kích thước pixel gọn gàng, cân đối
+ * để không bị sập kích thước 0px trong khung flex trên web và in vừa trang Word A4.
+ */
+export function normalizeSvgDimensionsAndViewport(svgMarkup: string): string {
+  if (!svgMarkup || typeof svgMarkup !== 'string') return '';
+  const openTagMatch = svgMarkup.match(/<svg\b([^>]*)>/i);
+  if (!openTagMatch) return svgMarkup;
+
+  let attrs = openTagMatch[1] || '';
+  const isVariation = /id\s*=\s*["']vt-arrow["']/i.test(svgMarkup);
+  const maxBoxW = isVariation ? 560 : 360;
+  const maxBoxH = isVariation ? 240 : 250;
+
+  let vx = 0;
+  let vy = 0;
+  let vw = 0;
+  let vh = 0;
+
+  const vbMatch = attrs.match(
+    /\bviewBox\s*=\s*["']\s*([+-]?\d+(?:\.\d+)?)[\s,]+([+-]?\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)\s*["']/i
+  );
+  if (vbMatch) {
+    vx = parseFloat(vbMatch[1]);
+    vy = parseFloat(vbMatch[2]);
+    vw = parseFloat(vbMatch[3]);
+    vh = parseFloat(vbMatch[4]);
+  }
+
+  const wMatch = attrs.match(/\bwidth\s*=\s*["']\s*([^"']+)\s*["']/i);
+  const hMatch = attrs.match(/\bheight\s*=\s*["']\s*([^"']+)\s*["']/i);
+  const rawWStr = (wMatch?.[1] || '').trim();
+  const rawHStr = (hMatch?.[1] || '').trim();
+  const numericW = rawWStr && !rawWStr.includes('%') ? parseFloat(rawWStr) : NaN;
+  const numericH = rawHStr && !rawHStr.includes('%') ? parseFloat(rawHStr) : NaN;
+
+  if (!Number.isFinite(vw) || vw <= 0 || !Number.isFinite(vh) || vh <= 0) {
+    vx = 0;
+    vy = 0;
+    vw = Number.isFinite(numericW) && numericW > 20 ? numericW : 380;
+    vh = Number.isFinite(numericH) && numericH > 20 ? numericH : 250;
+  }
+
+  const normalizedVb = `${Number.isInteger(vx) ? vx : vx.toFixed(1)} ${Number.isInteger(vy) ? vy : vy.toFixed(1)} ${Number.isInteger(vw) ? vw : vw.toFixed(1)} ${Number.isInteger(vh) ? vh : vh.toFixed(1)}`;
+  if (/\bviewBox\s*=/i.test(attrs)) {
+    attrs = attrs.replace(/\bviewBox\s*=\s*["'][^"']*["']/i, `viewBox="${normalizedVb}"`);
+  } else {
+    attrs += ` viewBox="${normalizedVb}"`;
+  }
+
+  if (!/\bxmlns\s*=/i.test(attrs)) {
+    attrs += ' xmlns="http://www.w3.org/2000/svg"';
+  }
+
+  const needsSizedAttrs =
+    !Number.isFinite(numericW) ||
+    !Number.isFinite(numericH) ||
+    numericW <= 0 ||
+    numericH <= 0 ||
+    numericW > maxBoxW ||
+    numericH > maxBoxH;
+
+  if (needsSizedAttrs) {
+    const scale = Math.min(1, maxBoxW / vw, maxBoxH / vh);
+    const outW = Math.max(120, Math.round(vw * scale));
+    const outH = Math.max(80, Math.round(vh * scale));
+    attrs = attrs
+      .replace(/\s*\bwidth\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s*\bheight\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    attrs += ` width="${outW}" height="${outH}"`;
+  }
+
+  return svgMarkup.replace(/^<svg\b[^>]*>/i, `<svg${attrs}>`);
 }
 
 /**
@@ -2286,9 +2369,10 @@ export function extractAutoFallbackFunctionGraph(input: {
   correct_answer?: string;
   explanation?: string;
   solution?: string;
+  allowWithoutHint?: boolean;
 }): { function_graph: FunctionGraphData; figure_svg: string } | null {
   const promptText = (input.prompt || '').trim();
-  if (!promptText || !GRAPH_CONTEXT_HINT_RE.test(promptText)) {
+  if (!promptText || (!input.allowWithoutHint && !GRAPH_CONTEXT_HINT_RE.test(promptText))) {
     return null;
   }
 

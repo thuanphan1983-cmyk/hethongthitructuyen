@@ -1145,10 +1145,13 @@ export function groupQuestionsBySharedPassage<T>(
 }
 
 const VISUAL_DRAWING_REQUEST_RE =
-  /(?:(?:vẽ|tạo|bổ\s*sung|thêm|cho(?:\s*thêm)?|làm\s*đẹp|chỉnh\s*(?:lại\s*)?|sửa\s*(?:lại\s*)?|tô\s*màu)\s*(?:thêm\s*|lại\s*|kèm\s*|mới\s*)?(?:cả\s*)?(?:hình(?:\s*(?:vẽ|ảnh))?(?:\s*minh\s*họa)?|đồ\s*thị|sơ\s*đồ|biểu\s*đồ|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu)|hình\s*(?:vẽ\s*)?minh\s*họa|có\s+hình\s*(?:vẽ|minh\s*họa)|kèm\s*(?:theo\s*)?hình|minh\s*họa\s*(?:trực\s*quan|bằng\s*hình|màu\s*sắc|đẹp|đề\s*bài)|yêu\s*cầu\s*hình\s*vẽ|như\s+hình\s+vẽ|hình\s+bên|svg_code|geometry_figure)/i;
+  /(?:(?:vẽ|tạo|bổ\s*sung|thêm|cho(?:\s*thêm)?|làm\s*đẹp|chỉnh\s*(?:lại\s*)?|sửa\s*(?:lại\s*)?|tô\s*màu)\s*(?:thêm\s*|lại\s*|kèm\s*|mới\s*)?(?:cả\s*)?(?:hình(?:\s*(?:vẽ|ảnh|chóp|lăng\s*trụ|hộp|nón|trụ|cầu|không\s*gian|phẳng))?(?:\s*minh\s*họa)?|đồ\s*thị|sơ\s*đồ(?:\s*lực|\s*mạch\s*điện|\s*thí\s*nghiệm)?|biểu\s*đồ|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|tam\s*giác|tứ\s*giác|đường\s*tròn|mạch\s*điện|vectơ|vector|parabol|elip|mặt\s*cầu|mặt\s*cắt|lực)|hình\s*(?:vẽ\s*)?minh\s*họa|minh\s*họa\s*(?:cho\s*)?(?:đề\s*bài|câu\s*hỏi|bài\s*toán|trực\s*quan|bằng\s*hình|màu\s*sắc|đẹp)|bổ\s*sung\s*minh\s*họa|có\s+hình\s*(?:vẽ|minh\s*họa)|kèm\s*(?:theo\s*)?hình|yêu\s*cầu\s*hình\s*vẽ|như\s+hình\s+vẽ|hình\s+bên|svg_code|geometry_figure)/i;
 
 const QUESTION_REWRITE_INTENT_RE =
   /(?:đổi\s*sang\s*(?:câu|bài|dạng|chủ\s*đề|mức|bối\s*cảnh)|chuyển\s*sang\s*(?:câu|bài|dạng|chủ\s*đề|mức|bối\s*cảnh)|thay\s*(?:bằng|thế\s*bằng)\s*(?:câu|bài|dạng|chủ\s*đề|bối\s*cảnh)|thay\s*đổi\s*(?:số\s*liệu|đề|câu)|thay\s*số|viết\s*lại\s*(?:câu|đề|bài)|tạo\s*(?:câu|bài|đề)\s*mới|câu\s*mới|bài\s*toán\s*mới|dạng\s*khác|chủ\s*đề\s*khác|mức\s*độ\s*khác|tăng\s*độ\s*khó|giảm\s*độ\s*khó|sửa\s*(?:nội\s*dung|đề\s*bài|số\s*liệu)|đổi\s*đáp\s*án|giải\s*lại)/i;
+
+const QUESTION_KEEP_CONTENT_EXPLICIT_RE =
+  /(?:giữ(?:\s*lại|\s*nguyên)?(?:\s*toàn\s*bộ|\s*nguyên\s*văn)?\s*(?:nội\s*dung|đề(?:\s*bài)?|câu\s*(?:hỏi|chữ)|dữ\s*kiện|đáp\s*án)|nguyên\s*văn\s*(?:nội\s*dung|đề(?:\s*bài)?|câu\s*hỏi)|đúng\s*(?:với\s*|theo\s*)?nội\s*dung\s*đề)/i;
 
 const QUESTION_REMOVE_VISUAL_RE =
   /(?:bỏ\s*hình|xóa\s*hình|không\s*(?:cần|vẽ|kèm|có)\s*hình|chỉ\s*(?:có|lấy)\s*chữ|loại\s*bỏ\s*hình)/i;
@@ -1188,20 +1191,28 @@ export function analyzeQuestionEditVisualIntent(
         instr
       ));
   // Loại bỏ mệnh đề phủ định ("không tạo lại đề", "không giải lại...") và cụm nói riêng về hình/màu trước khi xét ý định đổi nội dung đề
+  // Loại bỏ mệnh đề phủ định ("không tạo lại đề", "không làm thay đổi...", "không giải lại...") và cụm nói riêng về hình/màu trước khi xét ý định đổi nội dung đề
   const instrWithoutNegationsAndVisual = instr
     .replace(
-      /(?:tuyệt\s*đối\s*)?(?:không|chẳng|đừng|khỏi)\s+(?:tạo|giải|viết|sửa|đổi|thay)[^,.;!\n]*/gi,
+      /(?:tuyệt\s*đối\s*)?(?:không|chẳng|đừng|khỏi|tránh)(?:\s+(?:cần|được|làm|tự\s*ý))?\s+(?:tạo|giải|viết|chỉnh\s*sửa|sửa|thay\s*đổi|đổi|thay|biến\s*đổi)[^,.;!\n]*/gi,
       ' '
     )
     .replace(
-      /(?:vẽ|tạo|đổi|thay|làm\s*mới|chỉnh|sửa|bổ\s*sung|thêm|tô)\s*(?:thêm\s*|lại\s*)?(?:cả\s*)?(?:hình(?:\s*(?:vẽ|ảnh|minh\s*họa))?|đồ\s*thị|sơ\s*đồ|biểu\s*đồ|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|màu(?:\s*sắc)?)/gi,
+      /(?:vẽ|tạo|đổi|thay|làm\s*mới|chỉnh(?:\s*sửa)?|sửa|bổ\s*sung|thêm|tô)\s*(?:thêm\s*|lại\s*)?(?:cả\s*)?(?:hình(?:\s*(?:vẽ|ảnh|minh\s*họa))?|đồ\s*thị|sơ\s*đồ|biểu\s*đồ|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|màu(?:\s*sắc)?)/gi,
       ' '
     );
   const requestsRewrite = QUESTION_REWRITE_INTENT_RE.test(instrWithoutNegationsAndVisual);
+  const explicitKeepContent = QUESTION_KEEP_CONTENT_EXPLICIT_RE.test(instr);
+  const strongContentChange =
+    /(?:đổi\s*sang\s*(?:câu|bài|dạng|chủ\s*đề)|chuyển\s*sang\s*(?:câu|bài|dạng|chủ\s*đề)|thay\s*(?:bằng|thế\s*bằng)\s*(?:câu|bài|dạng)|thay\s*số(?:\s*liệu)?|viết\s*lại\s*(?:câu|bài|đề)|tạo\s*(?:câu|bài)\s*mới|dạng\s*khác|chủ\s*đề\s*khác|tăng\s*độ\s*khó|giảm\s*độ\s*khó)/i.test(
+      instrWithoutNegationsAndVisual
+    );
   return {
     requestsDrawing: mentionsDrawOrStyle,
     keepContentAddOrBeautifyFigure:
-      mentionsDrawOrStyle && !requestsRewrite && !keepOriginalFigure,
+      mentionsDrawOrStyle &&
+      !keepOriginalFigure &&
+      (!requestsRewrite || (explicitKeepContent && !strongContentChange)),
     keepOriginalFigure,
     removeFigure,
   };

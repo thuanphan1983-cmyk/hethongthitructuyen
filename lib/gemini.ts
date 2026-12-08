@@ -64,6 +64,7 @@ import {
   auditVariationTableConsistency,
   extractAutoFallbackFunctionGraph,
   isSvgMonochrome,
+  normalizeSvgDimensionsAndViewport,
   normalizeSvgXmlEntities,
   polishGeneratedSvgForSgk,
   renderFunctionGraphSvg,
@@ -110,6 +111,13 @@ export type GeminiModelCandidate = string | GeminiModelAttempt;
 // Chuỗi Model ổn định mặc định: ưu tiên gemini-2.5-flash -> gemini-2.5-flash-lite (+ chốt cuối gemini-flash-lite-latest cho key AQ.Ab8...)
 export const GEMINI_FREE_MODEL_CHAIN = [
   'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-flash-lite-latest',
+] as const;
+
+// Chuỗi Model dựng hình minh họa & SVG: giữ gemini-2.5-flash chính (thinkingBudget gọn 512 tránh treo >10s) -> gemini-2.5-flash-lite dự phòng
+export const GEMINI_FIGURE_MODEL_CHAIN: readonly GeminiModelCandidate[] = [
+  { model: 'gemini-2.5-flash', thinkingBudget: 512 },
   'gemini-2.5-flash-lite',
   'gemini-flash-lite-latest',
 ] as const;
@@ -863,7 +871,7 @@ export async function generateStructuredJsonWithFallback<T>(params: {
 
   const totalBudgetMs = params.totalBudgetMs ?? 45_000;
   const deadlineAt = Date.now() + totalBudgetMs;
-  const firstChunkLimit = Math.min(10_000, Math.max(8_000, params.firstChunkTimeoutMs ?? 9_000));
+  const firstChunkLimit = Math.min(22_000, Math.max(8_000, params.firstChunkTimeoutMs ?? 9_000));
   let lastTruncatedFallback: {
     data: T;
     modelUsed: string;
@@ -2921,25 +2929,37 @@ export function analyzeCustomSolveInstruction(rawInstruction?: string): {
   trimmed: string;
   hasCustomSolveRule: boolean;
   explicitNoSolveOnly: boolean;
+  requestsDrawMissingFigures: boolean;
 } {
   const trimmed = (rawInstruction || '').trim().slice(0, 1500);
   if (!trimmed) {
-    return { trimmed: '', hasCustomSolveRule: false, explicitNoSolveOnly: false };
+    return {
+      trimmed: '',
+      hasCustomSolveRule: false,
+      explicitNoSolveOnly: false,
+      requestsDrawMissingFigures: false,
+    };
   }
+  const withoutNegatedSolveClauses = trimmed.replace(
+    /(?:không|chẳng|đừng|khỏi|tránh)(?:\s+(?:cần|phải|tự\s*ý))?\s+(?:tạo|giải(?:\s*lại|\s*chi\s*tiết)?|sửa|đổi|thay\s*đổi)[^.;!\n]*/gi,
+    ' '
+  );
   const hasCustomSolveRule =
     /(?:giải|lời\s*giải|đáp\s*án|trắc\s*nghiệm|đúng\s*[\/,\s-]*sai|trả\s*lời\s*ngắn|tự\s*luận|\btn\b|\btln\b|\btl\b|\bnb\b|\bth\b|\bvd\b|\bvdc\b|vận\s*dụng|nhận\s*biết|thông\s*hiểu|chi\s*tiết)/i.test(
-      trimmed
+      withoutNegatedSolveClauses
     );
   const hasNegateSolveOrExtractOnly =
     /(?:không\s*(?:cần\s*)?giải|bỏ\s*lời\s*giải|chỉ\s*(?:bóc|trích(?:\s*xuất)?))/i.test(trimmed);
-  const withoutNegatedSolveClauses = trimmed.replace(
-    /(?:không\s*(?:cần\s*)?giải(?:\s*chi\s*tiết)?|bỏ\s*(?:phần\s*)?lời\s*giải)[^.;!\n]*/gi,
-    ' '
-  );
   const explicitNoSolveOnly =
     hasNegateSolveOrExtractOnly &&
     !/\b(?:giải|lập\s*rubric)\b/i.test(withoutNegatedSolveClauses);
-  return { trimmed, hasCustomSolveRule, explicitNoSolveOnly };
+  const requestsDrawMissingFigures = hasVisualIllustrationRequest(trimmed);
+  return {
+    trimmed,
+    hasCustomSolveRule,
+    explicitNoSolveOnly,
+    requestsDrawMissingFigures,
+  };
 }
 
 /**
@@ -3330,6 +3350,14 @@ export function sanitizeSvgMarkup(rawSvg: unknown): string | undefined {
     .replace(/\s*```$/i, '')
     .trim();
 
+  if (
+    /<svg\b/i.test(cleaned) &&
+    !/<\/svg>/i.test(cleaned) &&
+    /<(?:path|line|rect|circle|ellipse|polygon|polyline)\b/i.test(cleaned)
+  ) {
+    cleaned = `${cleaned}</svg>`;
+  }
+
   const match = cleaned.match(/<svg\b[\s\S]*<\/svg>/i);
   if (!match) return undefined;
 
@@ -3340,7 +3368,9 @@ export function sanitizeSvgMarkup(rawSvg: unknown): string | undefined {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
-  cleaned = normalizeSvgXmlEntities(polishGeneratedSvgForSgk(cleaned));
+  cleaned = normalizeSvgDimensionsAndViewport(
+    normalizeSvgXmlEntities(polishGeneratedSvgForSgk(cleaned))
+  );
 
   return cleaned || undefined;
 }
@@ -4621,7 +4651,121 @@ Nhiệm vụ của bạn:
     }
   }
 
+  // Bước 2c: Nếu giáo viên nhập yêu cầu vẽ thêm hình minh họa trong mô tả file (nhưng giữ nguyên nội dung đề gốc):
+  // Chỉ vẽ hình bổ sung cho các câu chưa có hình, giữ nguyên 100% câu chữ/phương án/đáp án/lời giải gốc.
+  const remainingForDrawMs = routeDeadlineAt - Date.now();
+  if (customRule.requestsDrawMissingFigures && remainingForDrawMs >= 9_000) {
+    finalExam = await addRequestedIllustrationsForParsedExamWithGemini({
+      exam: finalExam,
+      instruction: customRule.trimmed,
+      subject: resolvedSubject,
+      teacherId: params.teacherId,
+      apiKey: params.apiKey,
+      apiKeys: params.apiKeys,
+      allowSystemKeyFallback: params.allowSystemKeyFallback,
+      totalBudgetMs: Math.max(8_000, remainingForDrawMs - 1_500),
+    });
+  }
+
   return finalExam;
+}
+
+const QUESTION_MAY_NEED_ILLUSTRATION_RE =
+  /(?:hình\s*chóp|lăng\s*trụ|hình\s*hộp|hình\s*nón|hình\s*trụ|mặt\s*cầu|tứ\s*diện|tam\s*giác|tứ\s*giác|hình\s*vuông|hình\s*chữ\s*nhật|hình\s*thang|hình\s*bình\s*hành|đường\s*tròn|elip|parabol|đồ\s*thị|bảng\s*biến\s*thiên|bảng\s*xét\s*dấu|mạch\s*điện|thấu\s*kính|gương|con\s*lắc|lò\s*xo|ròng\s*rọc|lực|vận\s*tốc|quỹ\s*đạo|cầu\s*vòm|ngọn\s*hải\s*đăng|tháp|bể\s*nước|mặt\s*phẳng\s*nghiêng|góc|vuông\s*góc|tiếp\s*tuyến|diện\s*tích\s*hình\s*phẳng|thể\s*tích)/i;
+
+async function addRequestedIllustrationsForParsedExamWithGemini(params: {
+  exam: ParsedExamData;
+  instruction: string;
+  subject: string;
+  teacherId?: string;
+  apiKey?: string;
+  apiKeys?: string[];
+  allowSystemKeyFallback?: boolean;
+  totalBudgetMs: number;
+}): Promise<ParsedExamData> {
+  const partsOrder: ExamMatrixPartKey[] = ['multiple_choice', 'true_false', 'short_answer', 'essay'];
+  const allMissing: Array<{ part: ExamMatrixPartKey; index: number; visualHintScore: number }> = [];
+
+  for (const partKey of partsOrder) {
+    const list = params.exam[partKey] || [];
+    list.forEach((q, index) => {
+      if (!q || q.figure_url || q.figure_svg || q.variation_table || q.function_graph) {
+        return;
+      }
+      const promptStr = String(q.prompt || '').trim();
+      if (!promptStr) return;
+      const visualHintScore = QUESTION_MAY_NEED_ILLUSTRATION_RE.test(promptStr) ? 2 : 1;
+      allMissing.push({ part: partKey, index, visualHintScore });
+    });
+  }
+
+  if (allMissing.length === 0) return params.exam;
+
+  // Ưu tiên câu có nội dung hình học/thực tế/vật lý; nếu không có dấu hiệu riêng thì vẫn vẽ cho tối đa 6 câu đầu
+  const visualMatches = allMissing.filter((item) => item.visualHintScore >= 2);
+  const targets = (visualMatches.length > 0 ? visualMatches : allMissing).slice(0, 6);
+  const nextExam: ParsedExamData = {
+    ...params.exam,
+    multiple_choice: [...params.exam.multiple_choice],
+    true_false: [...params.exam.true_false],
+    short_answer: [...params.exam.short_answer],
+    essay: [...params.exam.essay],
+  };
+
+  const deadlineAt = Date.now() + params.totalBudgetMs;
+  const CONCURRENCY = 3;
+  for (let start = 0; start < targets.length; start += CONCURRENCY) {
+    const leftMs = deadlineAt - Date.now();
+    if (leftMs < 5_000) break;
+    const chunk = targets.slice(start, start + CONCURRENCY);
+    const results = await Promise.allSettled(
+      chunk.map(async (target) => {
+        const orig = nextExam[target.part][target.index];
+        if (!orig) return null;
+        const promptParts: string[] = [orig.prompt];
+        if ('options' in orig && Array.isArray(orig.options) && orig.options.length > 0) {
+          promptParts.push(
+            `[Phương án tham chiếu]: ${orig.options.map((o) => `${o.label}. ${o.text}`).join(' | ')}`
+          );
+        }
+        const drawn = await redrawSingleQuestionFigureToSgkWithGemini({
+          prompt: promptParts.join('\n'),
+          instruction: params.instruction,
+          subject: params.subject,
+          options: 'options' in orig ? orig.options : undefined,
+          correct_answer: 'correct_answer' in orig ? orig.correct_answer : undefined,
+          solution:
+            'solution' in orig
+              ? orig.solution
+              : 'explanation' in orig
+              ? orig.explanation
+              : undefined,
+          teacherId: params.teacherId,
+          apiKey: params.apiKey,
+          apiKeys: params.apiKeys,
+          allowSystemKeyFallback: params.allowSystemKeyFallback,
+          totalBudgetMs: Math.min(18_000, Math.max(8_000, leftMs - 500)),
+        });
+        return { target, drawn };
+      })
+    );
+
+    for (const res of results) {
+      if (res.status !== 'fulfilled' || !res.value) continue;
+      const { target, drawn } = res.value;
+      const orig = nextExam[target.part][target.index];
+      if (!orig || !drawn.figure_svg) continue;
+      nextExam[target.part][target.index] = {
+        ...orig,
+        figure_handwritten: false,
+        figure_svg: drawn.figure_svg,
+        ...(drawn.variation_table ? { variation_table: drawn.variation_table } : {}),
+        ...(drawn.function_graph ? { function_graph: drawn.function_graph } : {}),
+      } as ParsedExamData[typeof target.part][number];
+    }
+  }
+
+  return nextExam;
 }
 
 export interface MissingSolveTaskRef {
@@ -4971,6 +5115,8 @@ interface HandwrittenFigureRebuildCandidate {
   function_graph?: unknown;
   geometry_figure?: unknown;
   svg_code?: unknown;
+  figure_svg?: unknown;
+  svg?: unknown;
 }
 
 const HANDWRITTEN_SGK_SYSTEM_RULES = `Bạn là chuyên gia dựng hình Sách giáo khoa Kết nối tri thức (Toán – Lý – Hóa – Sinh) chuẩn mực Bộ GD&ĐT, chú trọng màu sắc hài hòa, bắt mắt và tên điểm rõ ràng tuyệt đối.
@@ -4997,6 +5143,7 @@ function compileHandwrittenSgkFigure(
     correct_answer?: string;
     explanation?: string;
     solution?: string;
+    allowExpressionGraphFallback?: boolean;
   }
 ): {
   figure_svg?: string;
@@ -5007,7 +5154,9 @@ function compileHandwrittenSgkFigure(
   const variation_table = normalizeVariationTableData(candidate.variation_table);
   let function_graph = normalizeFunctionGraphData(candidate.function_graph);
   const geometry_figure = normalizeGeometryFigureData(candidate.geometry_figure);
-  const rawSvg = sanitizeSvgMarkup(candidate.svg_code);
+  const rawSvg = sanitizeSvgMarkup(
+    candidate.svg_code ?? candidate.figure_svg ?? candidate.svg
+  );
 
   let figure_svg =
     (variation_table ? renderVariationTableSvg(variation_table) : '') ||
@@ -5023,6 +5172,7 @@ function compileHandwrittenSgkFigure(
       correct_answer: fallbackContext.correct_answer,
       explanation: fallbackContext.explanation,
       solution: fallbackContext.solution,
+      allowWithoutHint: fallbackContext.allowExpressionGraphFallback,
     });
     if (autoGraph) {
       function_graph = autoGraph.function_graph;
@@ -5199,6 +5349,18 @@ QUY TẮC CHỌN DẠNG HÌNH & THẨM MỸ BẮT BUỘC:
    - **NGHIÊM CẤM vẽ đen-trắng đơn điệu!** Bắt buộc khai báo \`<defs><linearGradient>...</linearGradient></defs>\` tạo mảng màu tươi sáng tự nhiên (bầu trời \`#e0f2fe -> #bae6fd\`, mặt nước \`#38bdf8 -> #0284c7\`, cây cối/nền \`#dcfce7 -> #86efac\`, vật thể/kiến trúc/dụng cụ \`#fde68a -> #f59e0b\` hoặc \`#bfdbfe -> #2563eb\`, điểm nhấn \`#dc2626\`, \`#8b5cf6\`).
    - Có đường gióng kích thước nét đứt (\`stroke-dasharray="5,4"\`), mũi tên chiều dài rõ ràng, nhãn thông số/tên điểm *Times New Roman Bold Italic* hoặc *sans-serif* sắc nét có halo trắng \`paint-order="stroke fill" stroke="#ffffff" stroke-width="3.5"\` đặt gọn không chồng đè nét vẽ (không \`<foreignObject>\`, không \`<script>\`, không \`&nbsp;\`).`;
 
+const TEXT_ILLUSTRATION_SVG_RETRY_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  required: ['figure_type', 'svg_code'],
+  properties: {
+    figure_type: {
+      type: Type.STRING,
+      enum: ['variation_table', 'function_graph', 'geometry', 'diagram'],
+    },
+    svg_code: { type: Type.STRING },
+  },
+};
+
 export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
   imageUrl?: string;
   imageBase64?: string;
@@ -5207,10 +5369,14 @@ export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
   instruction?: string;
   currentSvg?: string;
   subject?: string;
+  options?: Array<{ label: string; text: string }>;
+  correct_answer?: string;
+  solution?: string;
   teacherId?: string;
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
 }): Promise<{
   figure_svg: string;
   variation_table?: VariationTableData;
@@ -5278,22 +5444,38 @@ export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
         {
           text: [
             `MÔN HỌC: ${resolvedSubject}.`,
-            cleanPrompt ? `NỘI DUNG CÂU HỎI CẦN VẼ HÌNH MINH HỌA:\n${cleanPrompt.slice(0, 1200)}` : '',
+            cleanPrompt ? `NỘI DUNG CÂU HỎI CẦN VẼ HÌNH MINH HỌA:\n${cleanPrompt.slice(0, 1400)}` : '',
             cleanInstruction
               ? `YÊU CẦU CỤ THỂ TỪ GIÁO VIÊN KHI SỬA / VẼ HÌNH:\n${cleanInstruction}`
               : 'YÊU CẦU: Vẽ hình minh họa trực quan, bố cục cân đối, đẹp mắt, phối màu sắc hài hòa hiện đại (dùng gradient/pastel, nhãn điểm và kích thước rõ nét).',
             cleanCurrentSvg
               ? `MÃ SVG HIỆN TẠI CẦN LÀM ĐẸP / TÔ MÀU / SỬA LẠI:\n${cleanCurrentSvg.slice(0, 3200)}`
               : '',
-            'Hãy xuất ĐÚNG 1 hình minh họa chuẩn SGK trong `figures[0]` với `part: "multiple_choice", index: 0` (chọn 1 trong `variation_table`, `function_graph`, `geometry_figure`, hoặc `svg_code` nhiều màu sắc đẹp mắt có `<linearGradient>`). TUYỆT ĐỐI KHÔNG vẽ đen trắng đơn điệu.',
+            'Hãy xuất ĐÚNG 1 hình minh họa chuẩn SGK trong `figures[0]` với `part: "multiple_choice", index: 0`: ưu tiên điền `geometry_figure` (hình học phẳng/không gian), `variation_table` (BBT), `function_graph` (đồ thị), hoặc `svg_code` là vector `<svg viewBox="0 0 380 250" width="360" height="236" xmlns="http://www.w3.org/2000/svg">...</svg>` đầy đủ ký hiệu, góc, lực, nhãn đỉnh và màu sắc hài hòa (KHÔNG để trống cả `svg_code` lẫn dữ liệu hình).',
           ]
             .filter(Boolean)
             .join('\n\n'),
         },
       ];
 
+  const primaryBudgetMs = Math.max(12_000, Math.min(34_000, params.totalBudgetMs ?? 28_000));
+  const fallbackContext = {
+    prompt: params.prompt,
+    options: params.options,
+    correct_answer: params.correct_answer,
+    solution: params.solution,
+    allowExpressionGraphFallback: !hasRasterSource,
+  };
+
   const primaryRes = await generateStructuredJsonWithFallback<{
     figures?: HandwrittenFigureRebuildCandidate[];
+    figure_type?: unknown;
+    variation_table?: unknown;
+    function_graph?: unknown;
+    geometry_figure?: unknown;
+    svg_code?: unknown;
+    figure_svg?: unknown;
+    svg?: unknown;
   }>({
     teacherId: params.teacherId,
     apiKey: params.apiKey,
@@ -5302,17 +5484,29 @@ export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
     parts: baseParts,
     systemInstruction: sysInstruction,
     responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
-    modelChain: GEMINI_FREE_MODEL_CHAIN,
+    modelChain: GEMINI_FIGURE_MODEL_CHAIN,
     temperature: hasRasterSource ? 0.1 : 0.2,
-    firstChunkTimeoutMs: 9_500,
-    totalBudgetMs: 38_000,
+    firstChunkTimeoutMs: 14_000,
+    attemptTimeoutMs: 16_000,
+    totalBudgetMs: primaryBudgetMs,
   });
 
   let modelUsed = primaryRes.modelUsed;
-  const first = primaryRes.data?.figures?.[0] || {};
-  let compiled = compileHandwrittenSgkFigure(first, { prompt: params.prompt });
+  const first: HandwrittenFigureRebuildCandidate =
+    primaryRes.data?.figures?.[0] ||
+    (primaryRes.data &&
+    typeof primaryRes.data === 'object' &&
+    (primaryRes.data.svg_code ||
+      primaryRes.data.figure_svg ||
+      primaryRes.data.svg ||
+      primaryRes.data.geometry_figure ||
+      primaryRes.data.function_graph ||
+      primaryRes.data.variation_table)
+      ? (primaryRes.data as HandwrittenFigureRebuildCandidate)
+      : {});
+  let compiled = compileHandwrittenSgkFigure(first, fallbackContext);
 
-  // Nếu lần gọi đầu trả khung rỗng thiếu points/segments, tự động thử lại 1 lượt rõ ràng trên model dự phòng ổn định
+  // Nếu lần gọi đầu trả khung rỗng, tự động thử lại bằng schema ép buộc svg_code (với text) hoặc đầy đủ điểm/nét (với ảnh)
   if (!compiled.figure_svg) {
     try {
       const retryParts: Part[] = hasRasterSource
@@ -5324,26 +5518,34 @@ export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
           ]
         : [
             {
-              text: `${baseParts[0].text}\nLƯU Ý QUAN TRỌNG: Lần trước bị trống dữ liệu hình. Hãy điền ĐẦY ĐỦ \`svg_code\` có màu sắc gradient đẹp mắt (hoặc \`geometry_figure\` / \`function_graph\` / \`variation_table\`) trong \`figures[0]\`.`,
+              text: `${baseParts[0].text}\nLƯU Ý QUAN TRỌNG: Hãy trả về trực tiếp mã SVG hoàn chỉnh \`<svg viewBox="0 0 380 250" width="360" height="236" xmlns="http://www.w3.org/2000/svg">...</svg>\` trong trường \`svg_code\`, phối màu sắc hài hòa (<linearGradient>, mảng màu pastel), đầy đủ nhãn điểm/kích thước/ký hiệu góc vuông/lực rõ nét không chồng đè.`,
             },
           ];
-      const retryRes = await generateStructuredJsonWithFallback<{
-        figures?: HandwrittenFigureRebuildCandidate[];
-      }>({
+      const retryRes = await generateStructuredJsonWithFallback<
+        HandwrittenFigureRebuildCandidate & {
+          figures?: HandwrittenFigureRebuildCandidate[];
+        }
+      >({
         teacherId: params.teacherId,
         apiKey: params.apiKey,
         apiKeys: params.apiKeys,
         allowSystemKeyFallback: params.allowSystemKeyFallback,
         parts: retryParts,
         systemInstruction: sysInstruction,
-        responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
-        modelChain: GEMINI_FREE_MODEL_CHAIN,
+        responseSchema: hasRasterSource
+          ? HANDWRITTEN_SGK_FIGURE_SCHEMA
+          : TEXT_ILLUSTRATION_SVG_RETRY_SCHEMA,
+        modelChain: GEMINI_FIGURE_MODEL_CHAIN,
         temperature: 0.25,
-        firstChunkTimeoutMs: 9_500,
-        totalBudgetMs: 26_000,
+        firstChunkTimeoutMs: 12_000,
+        attemptTimeoutMs: 14_000,
+        totalBudgetMs: 16_000,
       });
-      const retryCandidate = retryRes.data?.figures?.[0] || {};
-      const retryCompiled = compileHandwrittenSgkFigure(retryCandidate, { prompt: params.prompt });
+      const retryCandidate: HandwrittenFigureRebuildCandidate =
+        retryRes.data?.figures?.[0] ||
+        (retryRes.data as HandwrittenFigureRebuildCandidate) ||
+        {};
+      const retryCompiled = compileHandwrittenSgkFigure(retryCandidate, fallbackContext);
       if (retryCompiled.figure_svg) {
         compiled = retryCompiled;
         modelUsed = retryRes.modelUsed;
@@ -9726,6 +9928,9 @@ export async function regenerateSingleQuestionWithGemini(params: {
       instruction: trimmedCustomInstruction,
       currentSvg: srcQ.svg_code || undefined,
       subject: resolvedSubject,
+      options: srcQ.options,
+      correct_answer: srcQ.correct_answer,
+      solution: srcQ.solution,
       teacherId: params.teacherId,
       apiKey: params.apiKey,
       apiKeys: params.apiKeys,
@@ -9743,6 +9948,7 @@ export async function regenerateSingleQuestionWithGemini(params: {
       ...(srcQ.shared_passage_id ? { shared_passage_id: srcQ.shared_passage_id } : {}),
       ...(srcQ.shared_passage_title ? { shared_passage_title: srcQ.shared_passage_title } : {}),
       ...(srcQ.shared_passage ? { shared_passage: srcQ.shared_passage } : {}),
+      figure_handwritten: false,
       figure_svg: redrawn.figure_svg,
       ...(redrawn.variation_table ? { variation_table: redrawn.variation_table } : {}),
       ...(redrawn.function_graph ? { function_graph: redrawn.function_graph } : {}),

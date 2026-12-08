@@ -23,7 +23,7 @@ const MAX_RASTER_DIM_PX = 2600;
 
 function extractSvgViewportSize(svgMarkup: string): { width: number; height: number } {
   const vbMatch = svgMarkup.match(
-    /\bviewBox\s*=\s*["']\s*[+-]?\d*\.?\d+\s+[+-]?\d*\.?\d+\s+(\d*\.?\d+)\s+(\d*\.?\d+)\s*["']/i
+    /\bviewBox\s*=\s*["']\s*[+-]?\d*\.?\d+[\s,]+[+-]?\d*\.?\d+[\s,]+(\d*\.?\d+)[\s,]+(\d*\.?\d+)\s*["']/i
   );
   if (vbMatch) {
     const w = parseFloat(vbMatch[1]);

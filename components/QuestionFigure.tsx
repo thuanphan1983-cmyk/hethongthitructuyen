@@ -6,6 +6,7 @@ import { ArrowLeftRight, RotateCcw, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-
 import { hasNonVariationQuestionTable } from '@/lib/questionContent';
 import {
   classifySvgFigureKind,
+  normalizeSvgDimensionsAndViewport,
   normalizeSvgXmlEntities,
   polishGeneratedSvgForSgk,
   renderFunctionGraphSvg,
@@ -40,11 +41,19 @@ interface FigureLightboxModalProps {
  */
 export function sanitizeClientSvg(rawSvg?: string | null): string | null {
   if (!rawSvg || typeof rawSvg !== 'string') return null;
-  const trimmed = rawSvg
+  let trimmed = rawSvg
     .trim()
     .replace(/^```(?:svg|xml|html)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
+
+  if (
+    /<svg\b/i.test(trimmed) &&
+    !/<\/svg>/i.test(trimmed) &&
+    /<(?:path|line|rect|circle|ellipse|polygon|polyline)\b/i.test(trimmed)
+  ) {
+    trimmed = `${trimmed}</svg>`;
+  }
 
   const match = trimmed.match(/<svg\b[\s\S]*<\/svg>/i);
   if (!match) return null;
@@ -56,18 +65,11 @@ export function sanitizeClientSvg(rawSvg?: string | null): string | null {
     .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
     .replace(/(href|xlink:href)\s*=\s*(['"])\s*javascript:[^'"]*\2/gi, '');
 
-  cleaned = normalizeSvgXmlEntities(polishGeneratedSvgForSgk(cleaned));
+  cleaned = normalizeSvgDimensionsAndViewport(
+    normalizeSvgXmlEntities(polishGeneratedSvgForSgk(cleaned))
+  );
 
-  const openTagMatch = cleaned.match(/^<svg\b[^>]*>/i);
-  if (openTagMatch && !/\bviewBox\s*=/i.test(openTagMatch[0])) {
-    const widthMatch = openTagMatch[0].match(/\bwidth\s*=\s*['"]?(\d+(?:\.\d+)?)/i);
-    const heightMatch = openTagMatch[0].match(/\bheight\s*=\s*['"]?(\d+(?:\.\d+)?)/i);
-    const w = widthMatch ? widthMatch[1] : '320';
-    const h = heightMatch ? heightMatch[1] : '240';
-    cleaned = cleaned.replace(/^<svg\b/i, `<svg viewBox="0 0 ${w} ${h}"`);
-  }
-
-  return cleaned;
+  return cleaned || null;
 }
 
 export function FigureLightboxModal({
@@ -292,7 +294,7 @@ export function QuestionFigure({
             <FunctionGraphSVG data={functionGraph} />
           ) : safeSvg ? (
             <div
-              className={`question-figure-svg question-figure-svg--${svgKind} w-full overflow-x-auto`}
+              className={`question-figure-svg question-figure-svg--${svgKind} w-auto max-w-full overflow-x-auto`}
               dangerouslySetInnerHTML={{ __html: safeSvg }}
             />
           ) : null}

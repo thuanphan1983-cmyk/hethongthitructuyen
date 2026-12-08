@@ -197,7 +197,8 @@ export function normalizeGeometryFigureData(raw: unknown): GeometryFigureData | 
       if (points.length >= MAX_POINTS) break;
     }
   }
-  if (points.length < 2) return undefined;
+  const hasRawCircles = Array.isArray(obj.circles) && obj.circles.length > 0;
+  if (points.length === 0 || (points.length < 2 && !hasRawCircles)) return undefined;
 
   const segments: GeometryFigureSegment[] = [];
   const segKeys = new Set<string>();

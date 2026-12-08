@@ -121,7 +121,7 @@
 }
 
 .question-figure-svg--geometry > svg {
-  max-width: min(100%, 320px);
+  max-width: min(100%, 360px);
   max-height: 260px;
 }
 
