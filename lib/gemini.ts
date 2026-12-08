@@ -59,6 +59,7 @@ import {
   auditFunctionGraphConsistency,
   auditVariationTableConsistency,
   extractAutoFallbackFunctionGraph,
+  isSvgMonochrome,
   normalizeSvgXmlEntities,
   polishGeneratedSvgForSgk,
   renderFunctionGraphSvg,
@@ -5055,11 +5056,25 @@ ${JSON.stringify(targets, null, 2)}`;
   }
 }
 
+const ILLUSTRATION_FROM_PROMPT_SYSTEM_RULES = `Bạn là họa sĩ sư phạm & chuyên gia dựng hình Sách giáo khoa Kết nối tri thức (Toán – Lý – Hóa – Sinh – Công nghệ – Địa lý) chuẩn Bộ GD&ĐT.
+NHIỆM VỤ: Dựa vào nội dung câu hỏi và yêu cầu mô tả của giáo viên (cùng mã SVG cũ nếu có), hãy SÁNG TÁC hoặc LÀM ĐẸP 01 HÌNH VẼ MINH HỌA SẮC NÉT, ĐẸP MẮT, MÀU SẮC HÀI HÒA VÀ CHÍNH XÁC 100% KHOA HỌC.
+
+QUY TẮC CHỌN DẠNG HÌNH & THẨM MỸ BẮT BUỘC:
+1. Bảng biến thiên / Xét dấu -> \`figure_type = "variation_table"\` + điền đầy đủ \`variation_table\`.
+2. Đồ thị hàm số -> \`figure_type = "function_graph"\` + điền đầy đủ \`function_graph\` (\`expression\`, \`key_points\` khớp 100%).
+3. Hình học phẳng / Không gian (hình chóp, lăng trụ, nón, trụ, cầu, tam giác, tứ giác, đường tròn, vectơ) -> ưu tiên \`figure_type = "geometry"\` + điền ĐẦY ĐỦ \`geometry_figure\` (\`y_down: true\`, hệ tọa độ \`0..1000\` thẳng hàng đường cao & song song, \`fills\` màu pastel \`#dbeafe\`/\`#fef3c7\`/\`#dcfce7\`/\`#ede9fe\`, \`dashed: true\` cho cạnh khuất, \`right_angles\`, \`angle_arcs\`, đủ tên điểm in hoa).
+4. Bài toán thực tế, thí nghiệm, mạch điện, quang học, hóa chất, tế bào, bản vẽ kỹ thuật hoặc hình cần phối cảnh sinh động -> \`figure_type = "diagram"\` + xuất \`svg_code\`:
+   - \`<svg viewBox="0 0 400 260" xmlns="http://www.w3.org/2000/svg">...</svg>\` nền sáng sạch KHÔNG khung viền chữ nhật đen bao ngoài.
+   - **NGHIÊM CẤM vẽ đen-trắng đơn điệu!** Bắt buộc khai báo \`<defs><linearGradient>...</linearGradient></defs>\` tạo mảng màu tươi sáng tự nhiên (bầu trời \`#e0f2fe -> #bae6fd\`, mặt nước \`#38bdf8 -> #0284c7\`, cây cối/nền \`#dcfce7 -> #86efac\`, vật thể/kiến trúc/dụng cụ \`#fde68a -> #f59e0b\` hoặc \`#bfdbfe -> #2563eb\`, điểm nhấn \`#dc2626\`, \`#8b5cf6\`).
+   - Có đường gióng kích thước nét đứt (\`stroke-dasharray="5,4"\`), mũi tên chiều dài rõ ràng, nhãn thông số/tên điểm *Times New Roman Bold Italic* hoặc *sans-serif* sắc nét có halo trắng \`paint-order="stroke fill" stroke="#ffffff" stroke-width="3.5"\` đặt gọn không chồng đè nét vẽ (không \`<foreignObject>\`, không \`<script>\`, không \`&nbsp;\`).`;
+
 export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
   imageUrl?: string;
   imageBase64?: string;
   mimeType?: string;
   prompt?: string;
+  instruction?: string;
+  currentSvg?: string;
   subject?: string;
   teacherId?: string;
   apiKey?: string;
@@ -5091,24 +5106,60 @@ export async function redrawSingleQuestionFigureToSgkWithGemini(params: {
     }
   }
 
-  if (!base64) {
-    throw new Error('Thiếu dữ liệu ảnh hình vẽ tay cần dựng lại chuẩn SGK.');
+  const cleanPrompt = (params.prompt || '').trim();
+  const cleanInstruction = (params.instruction || '').trim();
+  const cleanCurrentSvg = (params.currentSvg || '').trim();
+
+  if (!base64 && !cleanPrompt && !cleanInstruction && !cleanCurrentSvg) {
+    throw new Error('Thiếu ảnh nguồn hoặc nội dung câu hỏi để vẽ hình minh họa chuẩn SGK.');
   }
 
-  const resolvedSubject = normalizeExamSubject(params.subject, params.prompt || '');
-  const baseParts: Part[] = [
-    {
-      inlineData: {
-        data: base64,
-        mimeType: mimeType || 'image/png',
-      },
-    },
-    {
-      text: `Môn học: ${resolvedSubject}.
-Hãy đọc hình vẽ tay đính kèm${params.prompt ? ` (ngữ cảnh đề bài: ${params.prompt.slice(0, 700)})` : ''} và dựng lại thành đúng 1 hình chuẩn Sách giáo khoa trong \`figures[0]\` với \`part: "multiple_choice", index: 0\`.
-BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "geometry"\` phải có đủ danh sách \`points\` >= 3 điểm và \`segments\` / \`circles\`; KHÔNG trả object rỗng; không giữ nét vẽ tay nguệch ngoạc).`,
-    },
-  ];
+  const resolvedSubject = normalizeExamSubject(
+    params.subject,
+    `${cleanPrompt} ${cleanInstruction}`.trim()
+  );
+
+  const hasRasterSource = Boolean(base64);
+  const sysInstruction = hasRasterSource
+    ? HANDWRITTEN_SGK_SYSTEM_RULES
+    : ILLUSTRATION_FROM_PROMPT_SYSTEM_RULES;
+
+  const baseParts: Part[] = hasRasterSource
+    ? [
+        {
+          inlineData: {
+            data: base64,
+            mimeType: mimeType || 'image/png',
+          },
+        },
+        {
+          text: [
+            `Môn học: ${resolvedSubject}.`,
+            `Hãy đọc hình vẽ tay đính kèm${cleanPrompt ? ` (ngữ cảnh đề bài: ${cleanPrompt.slice(0, 800)})` : ''} và dựng lại thành đúng 1 hình chuẩn Sách giáo khoa màu sắc hài hòa trong \`figures[0]\` với \`part: "multiple_choice", index: 0\`.`,
+            cleanInstruction ? `YÊU CẦU THÊM CỦA GIÁO VIÊN: ${cleanInstruction}` : '',
+            `BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "geometry"\` phải có đủ \`points\` >= 3 điểm, \`fills\` tô màu dịu và \`segments\` / \`circles\`; với \`"diagram"\` phải dùng màu sắc đẹp có \`<linearGradient>\`; không giữ nét vẽ tay nguệch ngoạc).`,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        },
+      ]
+    : [
+        {
+          text: [
+            `MÔN HỌC: ${resolvedSubject}.`,
+            cleanPrompt ? `NỘI DUNG CÂU HỎI CẦN VẼ HÌNH MINH HỌA:\n${cleanPrompt.slice(0, 1200)}` : '',
+            cleanInstruction
+              ? `YÊU CẦU CỤ THỂ TỪ GIÁO VIÊN KHI SỬA / VẼ HÌNH:\n${cleanInstruction}`
+              : 'YÊU CẦU: Vẽ hình minh họa trực quan, bố cục cân đối, đẹp mắt, phối màu sắc hài hòa hiện đại (dùng gradient/pastel, nhãn điểm và kích thước rõ nét).',
+            cleanCurrentSvg
+              ? `MÃ SVG HIỆN TẠI CẦN LÀM ĐẸP / TÔ MÀU / SỬA LẠI:\n${cleanCurrentSvg.slice(0, 3200)}`
+              : '',
+            'Hãy xuất ĐÚNG 1 hình minh họa chuẩn SGK trong `figures[0]` với `part: "multiple_choice", index: 0` (chọn 1 trong `variation_table`, `function_graph`, `geometry_figure`, hoặc `svg_code` nhiều màu sắc đẹp mắt có `<linearGradient>`). TUYỆT ĐỐI KHÔNG vẽ đen trắng đơn điệu.',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+        },
+      ];
 
   const primaryRes = await generateStructuredJsonWithFallback<{
     figures?: HandwrittenFigureRebuildCandidate[];
@@ -5118,10 +5169,10 @@ BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "g
     apiKeys: params.apiKeys,
     allowSystemKeyFallback: params.allowSystemKeyFallback,
     parts: baseParts,
-    systemInstruction: HANDWRITTEN_SGK_SYSTEM_RULES,
+    systemInstruction: sysInstruction,
     responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
     modelChain: GEMINI_FREE_MODEL_CHAIN,
-    temperature: 0.1,
+    temperature: hasRasterSource ? 0.1 : 0.2,
     firstChunkTimeoutMs: 9_500,
     totalBudgetMs: 38_000,
   });
@@ -5133,6 +5184,18 @@ BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "g
   // Nếu lần gọi đầu trả khung rỗng thiếu points/segments, tự động thử lại 1 lượt rõ ràng trên model dự phòng ổn định
   if (!compiled.figure_svg) {
     try {
+      const retryParts: Part[] = hasRasterSource
+        ? [
+            baseParts[0],
+            {
+              text: `${baseParts[1].text}\nLƯU Ý QUAN TRỌNG: Lần trích xuất trước bị thiếu dữ liệu điểm/nét vẽ. Hãy liệt kê đầy đủ từng đỉnh (tên, x, y), các cạnh nối (from, to, dashed), fills hoặc variation_table/function_graph/svg_code hoàn chỉnh trong \`figures[0]\`.`,
+            },
+          ]
+        : [
+            {
+              text: `${baseParts[0].text}\nLƯU Ý QUAN TRỌNG: Lần trước bị trống dữ liệu hình. Hãy điền ĐẦY ĐỦ \`svg_code\` có màu sắc gradient đẹp mắt (hoặc \`geometry_figure\` / \`function_graph\` / \`variation_table\`) trong \`figures[0]\`.`,
+            },
+          ];
       const retryRes = await generateStructuredJsonWithFallback<{
         figures?: HandwrittenFigureRebuildCandidate[];
       }>({
@@ -5140,16 +5203,11 @@ BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "g
         apiKey: params.apiKey,
         apiKeys: params.apiKeys,
         allowSystemKeyFallback: params.allowSystemKeyFallback,
-        parts: [
-          baseParts[0],
-          {
-            text: `${baseParts[1].text}\nLƯU Ý QUAN TRỌNG: Lần trích xuất trước bị thiếu dữ liệu điểm/nét vẽ. Hãy liệt kê đầy đủ từng đỉnh (tên, x, y), các cạnh nối (from, to, dashed) hoặc variation_table/function_graph hoàn chỉnh trong \`figures[0]\`.`,
-          },
-        ],
-        systemInstruction: HANDWRITTEN_SGK_SYSTEM_RULES,
+        parts: retryParts,
+        systemInstruction: sysInstruction,
         responseSchema: HANDWRITTEN_SGK_FIGURE_SCHEMA,
         modelChain: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-lite-latest'],
-        temperature: 0.2,
+        temperature: 0.25,
         firstChunkTimeoutMs: 9_500,
         totalBudgetMs: 26_000,
       });
@@ -5165,7 +5223,11 @@ BẮT BUỘC điền ĐẦY ĐỦ dữ liệu (ví dụ với \`figure_type = "g
   }
 
   if (!compiled.figure_svg) {
-    throw new Error('AI chưa nhận diện được cấu trúc hình học/đồ thị để dựng lại chuẩn SGK từ ảnh này.');
+    throw new Error(
+      hasRasterSource
+        ? 'AI chưa nhận diện được cấu trúc hình học/đồ thị để dựng lại chuẩn SGK từ ảnh này.'
+        : 'AI chưa tạo được hình minh họa hợp lệ cho câu hỏi này. Vui lòng thử lại với mô tả cụ thể hơn.'
+    );
   }
 
   return {
@@ -5260,11 +5322,52 @@ const STRICT_MATH_QUALITY_RULES = `BỘ QUY TẮC RÀNG BUỘC CHUYÊN MÔN NGHI
    - Không ra kiến thức vượt chương trình hoặc kiến thức của kỳ sau (VD: không đưa Tích phân, Oxyz của HK2 vào đề kiểm tra HK1).
    ${VIETNAMESE_LIMIT_SUM_LATEX_RULE}`;
 
+const VISUAL_DRAWING_REQUEST_RE =
+  /(?:vẽ\s*(?:thêm\s*|lại\s*|kèm\s*)?(?:hình|đồ\s*thị|sơ\s*đồ|biểu\s*đồ|bảng\s*biến\s*thiên)|hình\s*(?:vẽ\s*)?minh\s*họa|có\s+hình\s*(?:vẽ|minh\s*họa)|kèm\s*(?:theo\s*)?hình|bổ\s*sung\s*hình|thêm\s*hình|minh\s*họa\s*(?:trực\s*quan|bằng\s*hình|màu\s*sắc|đẹp)|yêu\s*cầu\s*hình\s*vẽ|như\s+hình\s+vẽ|hình\s+bên|svg_code|geometry_figure)/i;
+
+const QUESTION_REWRITE_INTENT_RE =
+  /(?:đổi\s*sang|thay\s*(?:bằng|thế\s*bằng)|câu\s*mới|viết\s*lại\s*câu|chuyển\s*sang|bài\s*toán\s*mới|thay\s*đổi\s*số\s*liệu|thay\s*số|dạng\s*khác|chủ\s*đề\s*khác|mức\s*độ\s*khác)/i;
+
+export function hasVisualIllustrationRequest(text?: string | null): boolean {
+  if (!text || typeof text !== 'string') return false;
+  return VISUAL_DRAWING_REQUEST_RE.test(text);
+}
+
+export function analyzeQuestionEditVisualIntent(
+  customInstruction?: string | null,
+  currentQuestion?: { prompt?: string; has_original_figure?: boolean }
+): {
+  requestsDrawing: boolean;
+  keepContentAddOrBeautifyFigure: boolean;
+} {
+  const instr = (customInstruction || '').trim();
+  if (!instr) {
+    return {
+      requestsDrawing: Boolean(currentQuestion?.has_original_figure),
+      keepContentAddOrBeautifyFigure: false,
+    };
+  }
+  const mentionsDrawOrStyle =
+    hasVisualIllustrationRequest(instr) ||
+    /(?:màu\s*sắc|tô\s*màu|đẹp\s*mắt|sinh\s*động|gradient|làm\s*đẹp\s*hình)/i.test(instr);
+  const requestsRewrite = QUESTION_REWRITE_INTENT_RE.test(instr);
+  return {
+    requestsDrawing: mentionsDrawOrStyle,
+    keepContentAddOrBeautifyFigure: mentionsDrawOrStyle && !requestsRewrite,
+  };
+}
+
+export const COLORFUL_ILLUSTRATION_DIRECTIVE = `QUY CHUẨN VẼ HÌNH MINH HỌA ĐẸP & MÀU SẮC ĐẸP MẮT (ÁP DỤNG CHO MỌI MÔN KHI CÂU HỎI CÓ HOẶC YÊU CẦU VẼ HÌNH):
+- NẾU ma trận, bản đặc tả, mô tả đề thi, hoặc yêu cầu sửa câu hỏi có nhắc vẽ hình minh họa / sơ đồ / đồ thị / hình học / bối cảnh thực tế -> BẮT BUỘC điền 1 trong 4 trường hình: \`variation_table\`, \`function_graph\`, \`geometry_figure\`, hoặc \`svg_code\` (tuyệt đối KHÔNG bỏ trống cả 4!).
+- **Hình học phẳng / không gian:** Khuyến khích điền \`geometry_figure\` (tô mặt đáy/thiết diện bằng màu pastel \`#dbeafe\`, \`#fef3c7\`, \`#dcfce7\`, đường cao & góc vuông màu nổi bật, nét khuất đứt đoạn, đủ tên điểm) HOẶC \`svg_code\` đa màu sắc chuẩn SGK.
+- **Hình minh họa thực tế, Vật lý, Hóa học, Sinh học, Công nghệ, Địa lý (\`svg_code\`):** NGHIÊM CẤM vẽ nét đen-trắng đơn điệu (\`stroke="#000"\`, \`fill="none"\`). BẮT BUỘC dùng \`<defs><linearGradient>...</linearGradient></defs>\` và phối ít nhất 3–4 gam màu tươi sáng hài hòa (\`#2563eb\`, \`#0ea5e9\`, \`#10b981\`, \`#f59e0b\`, \`#dc2626\`, \`#8b5cf6\`), đường gióng kích thước nét đứt rõ ràng, nhãn thông số/tên điểm sắc nét có halo trắng \`paint-order="stroke fill" stroke="#ffffff" stroke-width="3.5"\` không đè nét vẽ, không khung viền đen bao ngoài.`;
+
 export const VISUAL_JSON_SCHEMA_NOTE = `TÙY CHỌN DỮ LIỆU HÌNH VẼ CHUẨN SGK (ĐỂ \`null\` NẾU CÂU KHÔNG CẦN HÌNH):
 - \`"cognitive_level"\`: bắt buộc 1 trong 4 mã \`"NB"\` | \`"TH"\` | \`"VD"\` | \`"VDC"\` đúng vị trí ma trận.
 - \`"variation_table"\`: BẮT BUỘC điền khi câu có Bảng biến thiên / Xét dấu. Mẫu hàm đa thức: \`{ "x_values": ["-\\\\infty", "-1", "1", "+\\\\infty"], "y_prime_signs": ["+", "0", "-", "0", "+"], "y_values": ["-\\\\infty", "4", "0", "+\\\\infty"], "asymptotes": [] }\`. Mẫu hàm phân thức có tiệm cận đứng \`x = 1\`: nếu \`y'\` mang dấu \`+\` thì \`{ "x_values": ["-\\\\infty", "1", "+\\\\infty"], "y_prime_signs": ["+", "||", "+"], "y_values": ["4", "+\\\\infty||-\\\\infty", "4"], "asymptotes": ["1"] }\` (nếu \`y'\` mang dấu \`-\` thì \`y_values\` tại \`||\` PHẢI là \`"-\\\\infty||+\\\\infty"\`). Kiểm tra chéo: thứ tự \`x_values\` tăng dần; khoảng dấu \`+\` giá trị trái < phải; khoảng dấu \`-\` giá trị trái > phải. KHI ĐÃ ĐIỀN \`variation_table\`, NGHIÊM CẤM lặp lại bảng \`| x | ... |\` trong \`question_text\`!
 - \`"function_graph"\`: BẮT BUỘC điền bất cứ khi nào câu nhắc "đồ thị", "hình vẽ bên dưới", "đường cong", hoặc nhận diện đồ thị hàm số: \`{ "expression": "x^3 - 3*x + 2", "x_min": -3, "x_max": 3, "y_min": -2, "y_max": 6, "asymptotes_x": [], "asymptotes_y": [], "key_points": [{ "x": -1, "y": 4, "dashed_to_axes": true }, { "x": 1, "y": 0, "dashed_to_axes": true }] }\` (mọi điểm trong \`key_points\` phải thỏa \`y = expression\`).
-- \`"svg_code"\`: chuỗi \`"<svg viewBox=\\"0 0 380 280\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền sạch KHÔNG khung viền chữ nhật đen bao ngoài; phối **MÀU SẮC HÀI HÒA CHUYÊN NGHIỆP** (đặc biệt với **bài toán thực tế**: dùng \`<linearGradient>\`, mảng màu tươi sáng tự nhiên \`#2563eb\`, \`#0ea5e9\`, \`#10b981\`, \`#f59e0b\`, \`#dc2626\`, cảnh nền trời/nước/vật thể + đường gióng kích thước rõ ràng; với **hình học không gian/phẳng**: tô nhạt mặt đáy/thiết diện \`fill="#dbeafe"\`/\`#fef3c7\` \`fill-opacity="0.35"\`, cạnh thấy \`1.6px\` \`#1e293b\`, cạnh khuất \`#475569\` \`stroke-dasharray="5,4"\`, góc vuông \`8x8\` & đường cao \`#dc2626\`/\`#0284c7\`, chấm đỉnh \`<circle r="2.4" fill="#0f172a" stroke="#ffffff" stroke-width="0.9"/>\`, và **tên mọi điểm rõ nét** \`Times New Roman Italic Bold 15px\` có \`paint-order="stroke" stroke="#ffffff" stroke-width="4"\` đặt ngoài đỉnh \`11-16px\` trong vùng \`x: 40..340, y: 34..246\`, không \`<foreignObject>\` hay \`&nbsp;\`).
+- \`"geometry_figure"\`: Dành cho Hình học phẳng & không gian (\`{ "y_down": true, "points": [{ "name": "S", "x": 180, "y": 80 }, { "name": "A", "x": 180, "y": 420 }, ...], "segments": [{ "from": "S", "to": "A", "dashed": true }, ...], "fills": [{ "points": ["A", "B", "C", "D"], "fill": "#dbeafe", "opacity": 0.35 }], "right_angles": [{ "vertex": "A", "from": "S", "to": "D" }], "angle_arcs": [], "circles": [] }\`) — hệ thống tự dựng hình 3D/2D tô màu pastel đẹp, đường cao thẳng đứng, nét khuất đứt đoạn và tên điểm không chồng đè!
+- \`"svg_code"\`: chuỗi \`"<svg viewBox=\\"0 0 400 260\\" xmlns=\\"http://www.w3.org/2000/svg\\">...</svg>"\` nền sạch KHÔNG khung viền chữ nhật đen bao ngoài; **BẮT BUỘC VẼ ĐẸP VÀ CÓ MÀU SẮC HÀI HÒA ĐẸP MẮT** (tuyệt đối tránh nét đen trắng đơn điệu): với **bài toán thực tế / Vật lý / Hóa / Sinh / Công nghệ / Địa lý**, dùng \`<defs><linearGradient>...</linearGradient></defs>\` phối mảng màu tươi sáng tự nhiên (\`#2563eb\`, \`#0ea5e9\`, \`#10b981\`, \`#f59e0b\`, \`#dc2626\`, \`#8b5cf6\`, \`fill-opacity\`), cảnh nền trời/nước/dụng cụ/vật thể + đường gióng kích thước rõ ràng; với **hình học không gian/phẳng**, tô nhạt mặt đáy/thiết diện \`fill="#dbeafe"\`/\`#fef3c7\`/\`#dcfce7\` \`fill-opacity="0.35"\`, cạnh thấy \`1.6px\` \`#1e293b\`, cạnh khuất \`#475569\` \`stroke-dasharray="5,4"\`, góc vuông \`8x8\` & đường cao \`#dc2626\`/\`#0284c7\`, chấm đỉnh \`<circle r="2.4" fill="#0f172a" stroke="#ffffff" stroke-width="0.9"/>\`, và **tên mọi điểm rõ nét** \`Times New Roman Italic Bold 15px\` có \`paint-order="stroke" stroke="#ffffff" stroke-width="4"\` đặt ngoài đỉnh \`11-16px\` trong vùng \`x: 40..360, y: 34..228\`, không \`<foreignObject>\` hay \`&nbsp;\`.
 - \`"shared_passage_id"\`, \`"shared_passage_title"\`, \`"shared_passage"\`: BẮT BUỘC dùng khi nhiều câu liên tiếp chia sẻ chung 1 đoạn đọc hiểu / bài thơ / đoạn điền khuyết / tư liệu / thí nghiệm (VD Ngữ văn Đọc hiểu, Tiếng Anh Reading/Cloze). Các câu dùng chung PHẢI mang cùng \`shared_passage_id\` (VD \`"reading-1"\`), chỉ cần điền nguyên văn đoạn ngữ liệu vào \`shared_passage\` ở câu đầu nhóm (hoặc giống hệt nhau trong cùng nhóm) và KHÔNG lặp lại cả đoạn văn dài vào \`question_text\` từng câu con; câu hỏi độc lập để \`null\`.`;
 
 export function getSubjectExpertPersona(
@@ -5863,6 +5966,7 @@ export function getSectionJsonTemplate(
       ${sharedFields}
       "variation_table": null,
       "function_graph": null,
+      "geometry_figure": null,
       "svg_code": null,${auditLines}
       "options": [
         { "label": "A", "text": "..." },
@@ -5904,6 +6008,7 @@ export function getSectionJsonTemplate(
       ${sharedFields}
       "variation_table": null,
       "function_graph": null,
+      "geometry_figure": null,
       "svg_code": null,${auditLines}
       "statements": [
         { "label": "a", "text": "Mệnh đề a...", "is_true": true },
@@ -5938,6 +6043,7 @@ export function getSectionJsonTemplate(
       ${sharedFields}
       "variation_table": null,
       "function_graph": null,
+      "geometry_figure": null,
       "svg_code": null,${auditLines}
       "correct_answer": "12,5",
       "accepted_variants": ["12.5", "25/2"],
@@ -5975,6 +6081,7 @@ export function getSectionJsonTemplate(
       ${sharedFields}
       "variation_table": null,
       "function_graph": null,
+      "geometry_figure": null,
       "svg_code": null,${essayAuditLines}
       "solution": "${
         isLiteratureEssay
@@ -6239,11 +6346,13 @@ ${solutionRules}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
+${COLORFUL_ILLUSTRATION_DIRECTIVE}
+
 ĐỊNH DẠNG CHUẨN WEB & DOCX:
 ${subjectLatexNote}
 - Không ghi tiền tố "Câu X:" ở đầu "question_text"; không chèn dòng "Đáp số: ..." vào câu trả lời ngắn.
 - Bảng số liệu thống kê/mẫu số liệu viết dạng BẢNG NGANG 2-3 HÀNG bằng Markdown | Nhóm | ... |\\n| :---: | ... |\\n| Tần số | ... |.
-- Chỉ đặt trường "svg_code" với hình vẽ minh họa; Bảng biến thiên dùng "variation_table"; Đồ thị dùng "function_graph". KHÔNG sinh <br>, <img> hay ASCII art.
+- Dùng \`geometry_figure\` cho hình học chuẩn SGK (tô màu pastel & đủ tên điểm), \`svg_code\` đa màu sắc gradient cho hình minh họa thực tế/khoa học, \`variation_table\` cho BBT, \`function_graph\` cho đồ thị. KHÔNG sinh <br>, <img> hay ASCII art.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU:
 ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, conciseMode, resolvedSubject)}`;
@@ -6563,9 +6672,11 @@ ${getSubjectSolutionAndVerificationRules(resolvedSubject, true)}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
+${COLORFUL_ILLUSTRATION_DIRECTIVE}
+
 ĐỊNH DẠNG CHUẨN WEB & DOCX:
 ${bundleFormatNote}
-- Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, bảng thống kê dạng BẢNG NGANG Markdown, dùng \`variation_table\`/\`function_graph\`/\`svg_code\` khi cần hình.
+- Không ghi "Câu X:" ở đầu "question_text", không chèn "Đáp số: ..." trong câu Trả lời ngắn, bảng thống kê dạng BẢNG NGANG Markdown, dùng \`variation_table\`/\`function_graph\`/\`geometry_figure\`/\`svg_code\` nhiều màu sắc khi cần hình.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO MẪU:
 {
@@ -6773,6 +6884,7 @@ export async function generateSimilarExamSectionWithGemini(params: {
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
   auditMode?: 'code_fast' | 'blind_ai';
+  requiresVisual?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   questions: ParsedExamData[ExamMatrixPartKey];
@@ -7527,6 +7639,13 @@ export function auditQuestionVisualConsistency(
           }
         }
       }
+      if (isSvgMonochrome(svg)) {
+        return {
+          ok: false,
+          issue:
+            'hình minh họa SVG đang đơn sắc đen-trắng đơn điệu, cần phối gradient & bảng màu hài hòa bắt mắt chuẩn SGK.',
+        };
+      }
     }
   }
 
@@ -7788,6 +7907,7 @@ async function reconcileQuestionConflictWithGemini(params: {
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
   auditMode?: 'code_fast' | 'blind_ai';
+  requiresVisual?: boolean;
 }): Promise<{
   question: ParsedExamData[ExamMatrixPartKey][number];
   revisionReason: string;
@@ -7808,8 +7928,9 @@ NHIỆM VỤ:
 1. Kiểm tra kỹ từ đầu nguyên văn đề bài, hình vẽ (\`variation_table\`, \`function_graph\`, \`svg_code\`), lời giải nháp ban đầu và lời giải độc lập không nhìn đáp án cũ.
 2. Phân tích sai sót tính toán, mâu thuẫn giả thiết, lỗi sai chiều biến thiên / tọa độ điểm trên đồ thị / cạnh khuất-nhãn hình học SVG, chi tiết phi thực tế, thiếu quy tắc làm tròn hoặc độ khó lệch mức mục tiêu [${params.expectedLevel}] ${expectedLevelVi}.
 3. Tự do dùng số liệu thực tế tự nhiên (KHÔNG gượng ép số chẵn nhân tạo), bảo đảm có nghĩa thực tiễn/vật lý và ghi rõ quy ước làm tròn nếu kết quả thập phân.
-4. Sửa dứt điểm đề bài, BẮT BUỘC điền ĐẦY ĐỦ "question_text" (tuyệt đối không để trống), giữ lại hoặc vẽ lại ĐẦY ĐỦ \`variation_table\` / \`function_graph\` / \`svg_code\` (nếu đề bài có hình hoặc yêu cầu hình vẽ màu sắc + tên điểm rõ ràng), viết lại lời giải chi tiết từng bước chuẩn 100% và chốt đáp án duy nhất vào "revised_question".
+4. Sửa dứt điểm đề bài, BẮT BUỘC điền ĐẦY ĐỦ "question_text" (tuyệt đối không để trống), giữ lại hoặc vẽ lại ĐẦY ĐỦ \`variation_table\` / \`function_graph\` / \`geometry_figure\` / \`svg_code\` (nếu đề bài có hình hoặc yêu cầu vẽ hình minh họa thì BẮT BUỘC vẽ đẹp, phối \`<linearGradient>\` & mảng màu sắc hài hòa đẹp mắt thay vì đen trắng, tên điểm rõ ràng), viết lại lời giải chi tiết từng bước chuẩn 100% và chốt đáp án duy nhất vào "revised_question".
 
+${COLORFUL_ILLUSTRATION_DIRECTIVE}
 ${getSubjectDomainQualityRules(params.subject)}
 ${getSubjectSolutionAndVerificationRules(params.subject, false)}
 
@@ -7929,6 +8050,7 @@ export async function auditAndRefineSingleQuestionWithGemini(params: {
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
   auditMode?: 'code_fast' | 'blind_ai';
+  requiresVisual?: boolean;
 }): Promise<{
   question: ParsedExamData[ExamMatrixPartKey][number];
   audit: QuestionAuditMeta;
@@ -8114,12 +8236,11 @@ ${buildBlindAuditJsonTemplate(params.part, resolvedSubject)}`;
       });
 
     const requiresExplicitVisual = Boolean(
-      draftObj.figure_svg ||
+      params.requiresVisual ||
+        draftObj.figure_svg ||
         draftObj.variation_table ||
         draftObj.function_graph ||
-        /(?:svg_code|bắt\s*buộc\s*(?:sinh|kèm|có|vẽ)\s*(?:hình|svg)|hình\s*minh\s*họa|vẽ\s+hình|như\s+hình\s+vẽ)/i.test(
-          `${params.yccd || ''}\n${params.matrixContext || ''}\n${String(draftObj.prompt || '')}`
-        )
+        hasVisualIllustrationRequest(`${params.yccd || ''}\n${params.matrixContext || ''}\n${String(draftObj.prompt || '')}`)
     );
 
     // Trường hợp 1: Verifier đã phát hiện lỗi giả thiết/phi thực tế/lệch mức và tự sửa xong revised_question
@@ -8374,6 +8495,7 @@ export async function generateAndAuditSingleMatrixQuestionWithGemini(params: {
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
   auditMode?: 'code_fast' | 'blind_ai';
+  requiresVisual?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -8461,11 +8583,13 @@ ${formatSpecificSolveRules[params.part]}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
+${COLORFUL_ILLUSTRATION_DIRECTIVE}
+
 ĐỊNH DẠNG WEB & DOCX:
 ${subjectLatexNote}
 - Không ghi tiền tố "Câu ${targetNum}:" ở đầu "question_text"; không chèn dòng "Đáp số: ..." vào đề bài.
 - Bảng số liệu thống kê/mẫu số liệu viết dạng BẢNG NGANG 2-3 HÀNG bằng Markdown.
-- Chỉ dùng \`svg_code\` cho hình vẽ; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
+- Dùng \`geometry_figure\` hoặc \`svg_code\` nhiều màu sắc cho hình vẽ minh họa; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG CẤU TRÚC MẪU SAU (chỉ gồm ĐÚNG 1 phần tử trong mảng "questions"):
 ${getSectionJsonTemplate(params.part, !useFastCodeAudit, useFastCodeAudit, resolvedSubject, useFastCodeAudit)}`;
@@ -8587,6 +8711,7 @@ ${getSectionJsonTemplate(params.part, !useFastCodeAudit, useFastCodeAudit, resol
     draftQuestion,
     existingSharedPassage: params.existingSharedPassage,
     avoidTopics: params.avoidTopics,
+    requiresVisual: hasVisualIllustrationRequest(`${params.yccd || ''}\n${params.unitName || ''}`),
     teacherId: params.teacherId,
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,
@@ -8694,6 +8819,7 @@ export async function generateAndAuditMatrixBatchWithGemini(params: {
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
   auditMode?: 'code_fast' | 'blind_ai';
+  requiresVisual?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   questions: ParsedExamData[ExamMatrixPartKey];
@@ -8819,10 +8945,12 @@ ${formatSpecificSolveRules[params.part]}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
+${COLORFUL_ILLUSTRATION_DIRECTIVE}
+
 ĐỊNH DẠNG WEB & DOCX:
 ${subjectLatexNote}
 - Không ghi tiền tố "Câu X:" ở đầu "question_text"; không chèn dòng "Đáp số: ...".
-- Bảng số liệu viết dạng BẢNG NGANG Markdown; chỉ dùng \`svg_code\`, \`variation_table\`, \`function_graph\` (không sinh <br> hay <img>).
+- Bảng số liệu viết dạng BẢNG NGANG Markdown; dùng \`geometry_figure\`, \`svg_code\` nhiều màu sắc, \`variation_table\`, \`function_graph\` (không sinh <br> hay <img>).
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ CHỨA ĐÚNG ${slots.length} PHẦN TỬ TRONG "questions":
 ${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, useFastCodeAudit)}`;
@@ -9075,7 +9203,7 @@ ${getSectionJsonTemplate(params.part, false, useFastCodeAudit, resolvedSubject, 
 
   const verifySystemInstruction = `Bạn là CHUYÊN GIA GIẢI ĐỀ & KIỂM CHỨNG ĐỘC LẬP môn ${resolvedSubject}.
 NGUYÊN TẮC BẮT BUỘC: Bạn CHỈ nhận được NGUYÊN VĂN ĐỀ BÀI của ${cleanDrafts.length} câu hỏi (KHÔNG hề có đáp án hay lời giải cũ). Hãy đọc từng câu, tự giải độc lập từ đầu và thẩm định nghiêm ngặt từng câu:
-1. TỰ GIẢI ĐỘC LẬP TỪ ĐẦU & KIỂM TRA ĐỒNG BỘ HÌNH/BBT/ĐỒ THỊ: Tính/xét đáp án cho TỪNG câu trong "independent_solution" rồi chốt rõ "solved_correct_answer" (hoặc "solved_statements" cho Đúng-Sai). Nếu câu có \`variation_table\`, \`function_graph\` hoặc \`figure_svg\`, BẮT BUỘC đối chiếu chiều biến thiên, tiệm cận, tọa độ cực trị/giao trục, nét khuất đứt đoạn và **độ rõ tên các điểm hình học** ($S, A, B, C, D, H, O...$) với đề bài; nếu sai dữ kiện, mâu thuẫn, thiếu tên điểm hoặc chữ chồng đè nét vẽ -> đánh dấu "question_has_flaw": true và ghi rõ lỗi ở "flaw_reason".
+1. TỰ GIẢI ĐỘC LẬP TỪ ĐẦU & KIỂM TRA ĐỒNG BỘ HÌNH/BBT/ĐỒ THỊ: Tính/xét đáp án cho TỪNG câu trong "independent_solution" rồi chốt rõ "solved_correct_answer" (hoặc "solved_statements" cho Đúng-Sai). Nếu câu có \`variation_table\`, \`function_graph\` hoặc \`figure_svg\`, BẮT BUỘC đối chiếu chiều biến thiên, tiệm cận, tọa độ cực trị/giao trục, nét khuất đứt đoạn, **màu sắc sinh động không đen trắng đơn điệu** và **độ rõ tên các điểm hình học** ($S, A, B, C, D, H, O...$) với đề bài; nếu sai dữ kiện, mâu thuẫn, thiếu hình khi đề/đặc tả yêu cầu, thiếu tên điểm hoặc chữ chồng đè nét vẽ -> đánh dấu "question_has_flaw": true và ghi rõ lỗi ở "flaw_reason".
 2. TÍNH HỢP LÝ THỰC TIỄN ("realism_ok"): KHÔNG ép buộc số liệu thực tế phải chẵn/đẹp nhân tạo; chỉ kiểm tra số liệu đúng bản chất, hợp lý thực tiễn, không vi phạm điều kiện và có quy ước làm tròn nếu thập phân.
 3. KHỚP 100% MA TRẬN / MÔ TẢ ("matches_spec") & MỨC ĐỘ NHẬN THỨC ("matches_level"): Đối chiếu từng câu với đúng \`unit_name\`, \`yccd\`, \`tf_level_breakdown\`, \`expected_level\` (NB/TH/VD/VDC) và yêu cầu mô tả của giáo viên (nếu có). Nếu câu hỏi sai chủ đề, sai phân bổ Đúng/Sai, sai lỗi giả thiết hoặc lệch mức nghiêm trọng -> đặt "matches_spec": false hoặc "question_has_flaw": true và nêu ngắn gọn "flaw_reason".
 
@@ -9191,10 +9319,16 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
         blindData: blindItem,
       });
       const visualConsistency = auditQuestionVisualConsistency(draftObj);
+      const slotRequiresVisual =
+        hasVisualIllustrationRequest(`${slot.yccd || ''}\n${slot.unitName || ''}\n${String(draftObj.prompt || '')}`) &&
+        !draftObj.figure_svg &&
+        !draftObj.variation_table &&
+        !draftObj.function_graph;
 
       const needsReconcile =
         !comparison.matched ||
         !visualConsistency.ok ||
+        slotRequiresVisual ||
         rawHasFlaw ||
         !rawRealismOk ||
         !rawMatchesLevel ||
@@ -9227,6 +9361,9 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (đủ đúng ${cleanDrafts.length} phần
         const conflictSummary = [
           !comparison.matched ? comparison.mismatchSummary : '',
           !visualConsistency.ok && visualConsistency.issue ? visualConsistency.issue : '',
+          slotRequiresVisual
+            ? 'Thiếu hình vẽ minh họa bắt buộc (cần geometry_figure / svg_code có màu sắc đẹp mắt / function_graph / variation_table).'
+            : '',
           rawHasFlaw && blindItem.flaw_reason ? blindItem.flaw_reason : '',
           !rawRealismOk ? 'Cần điều chỉnh hợp lý thực tế.' : '',
           !rawMatchesLevel ? `Lệch mức độ (thực tế: ${parsedActualLevel}).` : '',
@@ -9379,6 +9516,7 @@ export async function regenerateSingleQuestionWithGemini(params: {
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
   auditMode?: 'code_fast' | 'blind_ai';
+  requiresVisual?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -9417,15 +9555,25 @@ export async function regenerateSingleQuestionWithGemini(params: {
     standardModelChain: GEMINI_MATRIX_MODEL_CHAIN,
   });
 
+  const visualIntent = analyzeQuestionEditVisualIntent(params.customInstruction, srcQ);
+
+  const visualModeNote = visualIntent.keepContentAddOrBeautifyFigure
+    ? `\n- ĐẶC BIỆT (YÊU CẦU VẼ / LÀM ĐẸP HÌNH MINH HỌA CHO CÂU HIỆN TẠI):
+  + Giáo viên đang yêu cầu BỔ SUNG hoặc VẼ LẠI HÌNH MINH HỌA ĐẸP MẮT cho câu hỏi này.
+  + Hãy GIỮ NGUYÊN nội dung cốt lõi, số liệu, các phương án A/B/C/D (hoặc ý a/b/c/d), đáp án đúng và lời giải của câu hiện tại (chỉ thêm cụm nối tự nhiên như "như hình vẽ bên" nếu cần), đồng thời BẮT BUỘC điền ĐẦY ĐỦ dữ liệu hình trong \`geometry_figure\` / \`svg_code\` (phối gradient & mảng màu sắc hài hòa bắt mắt, KHÔNG vẽ đen trắng) / \`function_graph\` / \`variation_table\`.`
+    : visualIntent.requestsDrawing
+    ? `\n- ĐẶC BIỆT (CÓ YÊU CẦU VẼ HÌNH MINH HỌA): BẮT BUỘC xuất kèm dữ liệu hình vẽ đẹp và có màu sắc hài hòa đẹp mắt (\`geometry_figure\`, \`svg_code\` có \`<linearGradient>\` & bảng màu 3–4 gam màu nổi bật, \`function_graph\` hoặc \`variation_table\`) khớp 100% với nội dung câu hỏi mới.`
+    : '';
+
   const modeInstruction =
     params.mode === 'custom_description'
-      ? `CHẾ ĐỘ ĐỔI CÂU 2 — THEO MÔ TẢ CỤ THỂ CỦA GIÁO VIÊN:
-- BẮT BUỘC biên soạn 01 câu hỏi MỚI đáp ứng chính xác yêu cầu/mô tả của giáo viên dưới đây:
+      ? `CHẾ ĐỘ ĐỔI / SỬA CÂU 2 — THEO MÔ TẢ CỤ THỂ CỦA GIÁO VIÊN:
+- BẮT BUỘC đáp ứng chính xác yêu cầu/mô tả của giáo viên dưới đây:
   "${(params.customInstruction || '').trim()}"
-- Vẫn BẮT BUỘC giữ đúng định dạng loại câu hỏi của ${EXAM_PART_NAME_MAP[params.part]} và giữ đúng thang điểm points = ${targetPoints}.`
+- Vẫn BẮT BUỘC giữ đúng định dạng loại câu hỏi của ${EXAM_PART_NAME_MAP[params.part]} và giữ đúng thang điểm points = ${targetPoints}.${visualModeNote}`
       : `CHẾ ĐỘ TẠO LẠI / ĐỔI CÂU MỚI KHỚP ĐẶC TẢ MA TRẬN (TẠO → GIẢI → KIỂM TRA):
 - Giữ nguyên 100% dạng câu hỏi, mức độ nhận thức (${expectedLevel ? `${expectedLevel} — ${COGNITIVE_LEVEL_LABEL_VI[expectedLevel]}` : 'NB/TH/VD/VDC'})${resolvedSpecUnit ? `, đơn vị kiến thức "${resolvedSpecUnit}"` : ''} và thang điểm points = ${targetPoints}.
-- PHẢI BIÊN SOẠN MỚI HOÀN TOÀN 100% số liệu, hệ số, hàm số/phương trình, hoặc ngữ liệu/tình huống tương đương và giải chi tiết + kiểm chứng đáp án mới CHÍNH XÁC (tuyệt đối KHÔNG giữ lại y nguyên nội dung cũ).
+- PHẢI BIÊN SOẠN MỚI HOÀN TOÀN 100% số liệu, hệ số, hàm số/phương trình, hoặc ngữ liệu/tình huống tương đương và giải chi tiết + kiểm chứng đáp án mới CHÍNH XÁC (tuyệt đối KHÔNG giữ lại y nguyên nội dung cũ).${srcQ.has_original_figure ? '\n- Câu hiện tại đang có hình minh họa -> BẮT BUỘC vẽ lại hình mới (`variation_table` / `function_graph` / `geometry_figure` / `svg_code` nhiều màu sắc đẹp mắt) khớp số liệu mới.' : ''}
 - Nếu câu hiện tại có bảng số liệu dạng Markdown ("| ... |"), bắt buộc giữ nguyên cấu trúc cột và hàng phân cách "| --- | --- |" (xuống dòng \\n giữa mỗi hàng), nhưng thay mới toàn bộ các số bên trong và tính lại đáp án theo bảng mới.`;
 
   const systemInstruction = `Bạn là ${getSubjectExpertPersona(resolvedSubject, 'exam')}.
@@ -9441,11 +9589,13 @@ ${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
+${COLORFUL_ILLUSTRATION_DIRECTIVE}
+
 ĐỊNH DẠNG WEB & DOCX:
 - Không ghi tiền tố "Câu ${targetNum}:" ở đầu "question_text", không chèn "Đáp số: ...". Nếu câu cũ có \`shared_passage_id\` thì giữ nguyên nhóm ngữ liệu chung nếu giáo viên không yêu cầu đổi bài đọc.
 - Mọi công thức Toán/Lý bọc trong $...$ hoặc $$...$$; Hóa học dùng $\\ce{...}$; Phát âm Tiếng Anh giữ thẻ \`<u>...</u>\` (escape backslash JSON chuẩn).
 - Bảng số liệu thống kê viết dạng BẢNG NGANG 2-3 HÀNG chuẩn Markdown.
-- Chỉ dùng \`svg_code\` cho hình vẽ; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
+- Dùng \`geometry_figure\` hoặc \`svg_code\` đa màu sắc gradient cho hình vẽ minh họa; BBT dùng \`variation_table\`; Đồ thị dùng \`function_graph\`. Không sinh <br> hay <img>.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO ĐÚNG MẪU:
 ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedSubject)}`;
@@ -9462,6 +9612,9 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
     ...(srcQ.shared_passage ? { shared_passage: srcQ.shared_passage } : {}),
     prompt: srcQ.prompt,
     has_original_figure: Boolean(srcQ.has_original_figure),
+    ...(srcQ.variation_table ? { current_variation_table: srcQ.variation_table } : {}),
+    ...(srcQ.function_graph ? { current_function_graph: srcQ.function_graph } : {}),
+    ...(srcQ.svg_code ? { current_svg_code: srcQ.svg_code.slice(0, 3500) } : {}),
     has_markdown_table: hasTable,
     ...(srcQ.options ? { current_options: srcQ.options, current_correct_answer: srcQ.correct_answer } : {}),
     ...(srcQ.statements ? { current_statements: srcQ.statements } : {}),
@@ -9566,6 +9719,7 @@ ${getSectionJsonTemplate(params.part, routing.useDeepReasoning, false, resolvedS
           }
         : undefined,
     avoidTopics: params.avoidTopics,
+    requiresVisual: visualIntent.requestsDrawing,
     teacherId: params.teacherId,
     apiKey: params.apiKey,
     apiKeys: params.apiKeys,
@@ -9601,6 +9755,7 @@ export async function regenerateSingleQuestionFromMatrixWithGemini(params: {
   allowSystemKeyFallback?: boolean;
   totalBudgetMs?: number;
   auditMode?: 'code_fast' | 'blind_ai';
+  requiresVisual?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
@@ -9998,17 +10153,19 @@ ${getSubjectSolutionAndVerificationRules(resolvedSubject, true)}
 
 ${VISUAL_JSON_SCHEMA_NOTE}
 
-ĐỊNH DẠNG: Bọc công thức Toán/Lý bằng \`$...$\` hoặc \`$$...$$\`; công thức Hóa học dùng \`$\\\\ce{...}$\`; Phát âm Tiếng Anh dùng \`<u>...</u>\`; KHÔNG ghi "Câu 1:", bảng thống kê viết BẢNG NGANG 2-3 HÀNG Markdown \`| Nhóm | ... |\`, dùng \`shared_passage\` cho ngữ liệu đọc hiểu chung, dùng \`variation_table\` / \`function_graph\` / \`svg_code\` khi cần hình, KHÔNG sinh \`<br>\` hay \`<img>\`.
+${COLORFUL_ILLUSTRATION_DIRECTIVE}
+
+ĐỊNH DẠNG: Bọc công thức Toán/Lý bằng \`$...$\` hoặc \`$$...$$\`; công thức Hóa học dùng \`$\\\\ce{...}$\`; Phát âm Tiếng Anh dùng \`<u>...</u>\`; KHÔNG ghi "Câu 1:", bảng thống kê viết BẢNG NGANG 2-3 HÀNG Markdown \`| Nhóm | ... |\`, dùng \`shared_passage\` cho ngữ liệu đọc hiểu chung, dùng \`variation_table\` / \`function_graph\` / \`geometry_figure\` / \`svg_code\` có màu sắc hài hòa khi cần hình, KHÔNG sinh \`<br>\` hay \`<img>\`.
 
 TRẢ VỀ DUY NHẤT JSON HỢP LỆ THEO CẤU TRÚC:
 {
   "title": "...",
   "description": "...",
   "subject": "${resolvedSubject}",
-  "multiple_choice": [{ "question_number": 1, "points": 0.25, "cognitive_level": "NB", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
-  "true_false": [{ "question_number": 1, "points": 1.0, "cognitive_level": "TH", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
-  "short_answer": [{ "question_number": 1, "points": 0.5, "cognitive_level": "VD", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "12,5", "accepted_variants": ["12.5"], "explanation": "..." }],
-  "essay": [{ "question_number": 1, "points": 1.0, "cognitive_level": "VD", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5},{"step":"Bước 2","description":"...","points":0.5}] }]
+  "multiple_choice": [{ "question_number": 1, "points": 0.25, "cognitive_level": "NB", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "geometry_figure": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "options": [{"label":"A","text":"..."},{"label":"B","text":"..."},{"label":"C","text":"..."},{"label":"D","text":"..."}], "correct_answer": "A", "explanation": "..." }],
+  "true_false": [{ "question_number": 1, "points": 1.0, "cognitive_level": "TH", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "geometry_figure": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "statements": [{"label":"a","text":"...","is_true":true},{"label":"b","text":"...","is_true":false},{"label":"c","text":"...","is_true":true},{"label":"d","text":"...","is_true":false}], "explanation": "..." }],
+  "short_answer": [{ "question_number": 1, "points": 0.5, "cognitive_level": "VD", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "geometry_figure": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "correct_answer": "12,5", "accepted_variants": ["12.5"], "explanation": "..." }],
+  "essay": [{ "question_number": 1, "points": 1.0, "cognitive_level": "VD", "question_text": "...", "shared_passage_id": null, "shared_passage_title": null, "shared_passage": null, "variation_table": null, "function_graph": null, "geometry_figure": null, "svg_code": null, "step_by_step_solution": "...", "verification_check": "...", "solution": "...", "rubric": [{"step":"Bước 1","description":"...","points":0.5},{"step":"Bước 2","description":"...","points":0.5}] }]
 }`;
 
   const { data: parsed, modelUsed } = await generateStructuredJsonWithFallback<ParsedExamData>({

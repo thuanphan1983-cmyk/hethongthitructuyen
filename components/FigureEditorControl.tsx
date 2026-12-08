@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { ArrowLeftRight, Code2, Crop, ImagePlus, Loader2, Trash2, Wand2 } from 'lucide-react';
+import { ArrowLeftRight, Code2, Crop, ImagePlus, Loader2, Palette, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { QuestionFigure } from './QuestionFigure';
 
 interface FigureEditorControlProps {
@@ -12,6 +12,7 @@ interface FigureEditorControlProps {
   redrawing?: boolean;
   onOpenManualCrop?: () => void;
   onRedrawSgk?: () => void;
+  onGenerateAiFigure?: (instruction?: string) => void;
   onChange: (patch: {
     figure_url?: string;
     figure_svg?: string;
@@ -28,9 +29,12 @@ export function FigureEditorControl({
   redrawing = false,
   onOpenManualCrop,
   onRedrawSgk,
+  onGenerateAiFigure,
   onChange,
 }: FigureEditorControlProps) {
   const [svgOpen, setSvgOpen] = useState(false);
+  const [aiDrawOpen, setAiDrawOpen] = useState(false);
+  const [aiDrawInstruction, setAiDrawInstruction] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -101,6 +105,29 @@ export function FigureEditorControl({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {onGenerateAiFigure && (
+            <button
+              type="button"
+              disabled={redrawing}
+              onClick={() => setAiDrawOpen((prev) => !prev)}
+              title="Dùng AI vẽ hình minh họa chuẩn SGK có màu sắc đẹp mắt cho câu hỏi này"
+              className="inline-flex items-center gap-1 rounded-md border border-violet-300 bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-60"
+            >
+              {redrawing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-700" />
+              ) : (
+                <Palette className="h-3.5 w-3.5 text-violet-700" />
+              )}
+              <span>
+                {redrawing
+                  ? 'Đang vẽ hình...'
+                  : hasSvg
+                  ? 'Vẽ lại màu đẹp (AI)'
+                  : 'Vẽ hình đẹp (AI)'}
+              </span>
+            </button>
+          )}
+
           {onRedrawSgk && (hasRaster || hasOriginal) && (
             <button
               type="button"
@@ -215,6 +242,42 @@ export function FigureEditorControl({
       </div>
 
       {uploadError && <p className="text-[11px] text-red-600">{uploadError}</p>}
+
+      {onGenerateAiFigure && aiDrawOpen && (
+        <div className="rounded-lg border border-violet-200 bg-violet-50/70 p-2 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-violet-900">
+            <span>Vẽ hình minh họa chuẩn SGK nhiều màu sắc (từ nội dung câu hỏi &amp; mô tả)</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="text"
+              value={aiDrawInstruction}
+              onChange={(e) => setAiDrawInstruction(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  onGenerateAiFigure(aiDrawInstruction.trim() || undefined);
+                  setAiDrawOpen(false);
+                }
+              }}
+              placeholder="Mô tả thêm (tùy chọn): VD hình chóp tô màu đáy, cầu vòm xanh, đồ thị..."
+              className="flex-1 min-w-[200px] rounded-md border border-violet-200 bg-white px-2.5 py-1 text-[11px] text-slate-800 focus:border-violet-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={redrawing}
+              onClick={() => {
+                onGenerateAiFigure(aiDrawInstruction.trim() || undefined);
+                setAiDrawOpen(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-md bg-violet-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-violet-700 disabled:opacity-60"
+            >
+              <Sparkles className="h-3 w-3" />
+              <span>{redrawing ? 'Đang vẽ...' : 'Vẽ ngay (AI)'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {hasFigure && !svgOpen && (
         <div className="rounded-md border border-slate-200 bg-slate-50/80 p-2 flex items-center justify-center">

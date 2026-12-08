@@ -14,6 +14,8 @@ export async function POST(request: NextRequest) {
       imageBase64?: string;
       mimeType?: string;
       prompt?: string;
+      instruction?: string;
+      currentSvg?: string;
       subject?: string;
       geminiApiKey?: string;
     };
@@ -26,9 +28,12 @@ export async function POST(request: NextRequest) {
 
     const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
     const imageBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
-    if (!imageUrl && !imageBase64) {
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
+    const currentSvg = typeof body.currentSvg === 'string' ? body.currentSvg.trim() : '';
+    if (!imageUrl && !imageBase64 && !prompt && !instruction && !currentSvg) {
       return NextResponse.json(
-        { error: 'Thiếu ảnh hình vẽ gốc để dựng lại chuẩn SGK.' },
+        { error: 'Thiếu ảnh gốc hoặc nội dung câu hỏi/mô tả để vẽ hình minh họa chuẩn SGK.' },
         { status: 400 }
       );
     }
@@ -37,7 +42,9 @@ export async function POST(request: NextRequest) {
       imageUrl: imageUrl || undefined,
       imageBase64: imageBase64 || undefined,
       mimeType: typeof body.mimeType === 'string' ? body.mimeType.trim() : undefined,
-      prompt: typeof body.prompt === 'string' ? body.prompt.trim() : undefined,
+      prompt: prompt || undefined,
+      instruction: instruction || undefined,
+      currentSvg: currentSvg || undefined,
       subject: typeof body.subject === 'string' ? body.subject.trim() : undefined,
       teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,

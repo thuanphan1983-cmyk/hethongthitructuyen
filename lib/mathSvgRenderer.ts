@@ -1550,9 +1550,304 @@ export function stripAccidentalSvgOuterBorderFrame(svgMarkup: string): string {
   });
 }
 
+const NEUTRAL_SVG_COLORS = new Set([
+  'none',
+  'transparent',
+  'inherit',
+  'currentcolor',
+  'black',
+  'white',
+  'gray',
+  'grey',
+  'silver',
+  'dimgray',
+  'dimgrey',
+  'darkgray',
+  'darkgrey',
+  'lightgray',
+  'lightgrey',
+  'whitesmoke',
+  'gainsboro',
+  '#000000',
+  '#111111',
+  '#222222',
+  '#333333',
+  '#444444',
+  '#555555',
+  '#666666',
+  '#777777',
+  '#888888',
+  '#999999',
+  '#aaaaaa',
+  '#bbbbbb',
+  '#cccccc',
+  '#dddddd',
+  '#eeeeee',
+  '#ffffff',
+  '#0f172a',
+  '#1e293b',
+  '#334155',
+  '#475569',
+  '#64748b',
+  '#94a3b8',
+  '#cbd5e1',
+  '#e2e8f0',
+  '#f1f5f9',
+  '#f8fafc',
+  '#111827',
+  '#1f2937',
+  '#374151',
+  '#4b5563',
+  '#6b7280',
+  '#9ca3af',
+  '#d1d5db',
+  '#e5e7eb',
+  '#f3f4f6',
+  '#f9fafb',
+]);
+
+function isNeutralSvgColorToken(rawToken: string): boolean {
+  const tok = rawToken.trim().toLowerCase();
+  if (!tok || tok.startsWith('url(')) return true;
+  let normalized = tok;
+  const shortHex = tok.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+  if (shortHex) {
+    normalized = `#${shortHex[1]}${shortHex[1]}${shortHex[2]}${shortHex[2]}${shortHex[3]}${shortHex[3]}`;
+  }
+  if (NEUTRAL_SVG_COLORS.has(normalized)) return true;
+
+  const fullHex = normalized.match(/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})(?:[0-9a-f]{2})?$/i);
+  if (fullHex) {
+    const r = parseInt(fullHex[1], 16);
+    const g = parseInt(fullHex[2], 16);
+    const b = parseInt(fullHex[3], 16);
+    return Math.max(r, g, b) - Math.min(r, g, b) <= 15;
+  }
+
+  const rgbMatch = tok.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgbMatch) {
+    const r = Number(rgbMatch[1]);
+    const g = Number(rgbMatch[2]);
+    const b = Number(rgbMatch[3]);
+    return Math.max(r, g, b) - Math.min(r, g, b) <= 15;
+  }
+
+  return false;
+}
+
+/**
+ * Kiểm tra xem SVG minh họa do AI sinh có bị đơn sắc đen-trắng / xám thiếu màu sắc hay không.
+ */
+export function isSvgMonochrome(svgMarkup: string): boolean {
+  if (!svgMarkup || typeof svgMarkup !== 'string') return false;
+  if (/id\s*=\s*["'](?:vt-arrow|fg-arrow)["']/i.test(svgMarkup)) {
+    return false;
+  }
+  if (/<(?:linearGradient|radialGradient)\b/i.test(svgMarkup)) {
+    return false;
+  }
+
+  const colorRe = /(?:^|[\s;])(?:fill|stroke|stop-color)\s*(?:=|:)\s*["']?([^"';>]+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = colorRe.exec(svgMarkup)) !== null) {
+    if (!isNeutralSvgColorToken(m[1])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function setOrReplaceSvgAttr(attrs: string, name: string, value: string): string {
+  const attrRe = new RegExp(`\\s${name}\\s*=\\s*(?:"[^"]*"|'[^']*'|[^\\s>]+)`, 'gi');
+  const cleaned = attrs.replace(attrRe, '');
+  return `${cleaned} ${name}="${value}"`;
+}
+
+function getSvgAttr(attrs: string, name: string): string {
+  const attrRe = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
+  const m = attrs.match(attrRe);
+  return (m?.[1] ?? m?.[2] ?? m?.[3] ?? '').trim();
+}
+
+/**
+ * Nâng cấp tự động SVG đen-trắng đơn điệu do AI sinh thành hình minh họa SGK có gradient & bảng màu hài hòa.
+ */
+export function beautifyMonochromeSvgForSgk(svgMarkup: string): string {
+  if (!svgMarkup || !isSvgMonochrome(svgMarkup)) return svgMarkup;
+
+  let vbW = 380;
+  let vbH = 260;
+  const vbMatch = svgMarkup.match(
+    /\bviewBox\s*=\s*["'][\s,]*[\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i
+  );
+  if (vbMatch) {
+    vbW = parseFloat(vbMatch[1]) || vbW;
+    vbH = parseFloat(vbMatch[2]) || vbH;
+  }
+
+  // Tách tạm vùng <defs>...</defs> có sẵn để không tô nhầm vào các <marker> mũi tên
+  const savedDefs: string[] = [];
+  let work = svgMarkup.replace(/<defs\b[\s\S]*?<\/defs>/gi, (block) => {
+    const updatedBlock = block.replace(
+      /\b(fill|stroke)\s*=\s*["'](?:#000000|#000|black|#111|#222|#333|#0f172a)["']/gi,
+      '$1="#2563eb"'
+    );
+    const token = `__SAVED_SVG_DEFS_${savedDefs.length}__`;
+    savedDefs.push(updatedBlock);
+    return token;
+  });
+
+  const gradIds = ['sgk-g-sky', 'sgk-g-mint', 'sgk-g-warm', 'sgk-g-lav'] as const;
+  let fillTurn = 0;
+  const nextGradFill = () => {
+    const id = gradIds[fillTurn % gradIds.length];
+    fillTurn += 1;
+    return `url(#${id})`;
+  };
+
+  const softenLineStroke = (attrs: string, addIfMissing = true): string => {
+    const rawStroke = getSvgAttr(attrs, 'stroke').toLowerCase();
+    if (rawStroke === 'none' || rawStroke === 'transparent') return attrs;
+    const hasDash = /\bstroke-dasharray\s*=/i.test(attrs);
+    const hasArrow = /\bmarker-(?:end|start)\s*=/i.test(attrs);
+    let nextAttrs = attrs;
+    if (hasArrow) {
+      nextAttrs = setOrReplaceSvgAttr(nextAttrs, 'stroke', '#2563eb');
+    } else if (
+      (addIfMissing && !rawStroke) ||
+      rawStroke === '#000' ||
+      rawStroke === '#000000' ||
+      rawStroke === 'black' ||
+      rawStroke === '#111' ||
+      rawStroke === '#222' ||
+      rawStroke === '#333'
+    ) {
+      nextAttrs = setOrReplaceSvgAttr(nextAttrs, 'stroke', hasDash ? '#475569' : '#1e293b');
+    }
+    return nextAttrs;
+  };
+
+  const isBlankFill = (fillVal: string): boolean => {
+    const f = fillVal.trim().toLowerCase();
+    return !f || f === 'none' || f === 'transparent' || f === 'white' || f === '#fff' || f === '#ffffff';
+  };
+
+  work = work.replace(/<polygon\b([^>]*?)\s*(\/?)>/gi, (_full, attrs: string, slash: string) => {
+    let next = softenLineStroke(attrs);
+    if (isBlankFill(getSvgAttr(next, 'fill'))) {
+      next = setOrReplaceSvgAttr(next, 'fill', nextGradFill());
+      if (!getSvgAttr(next, 'fill-opacity')) {
+        next = setOrReplaceSvgAttr(next, 'fill-opacity', '0.42');
+      }
+    }
+    return `<polygon${next}${slash ? '/>' : '>'}`;
+  });
+
+  work = work.replace(/<ellipse\b([^>]*?)\s*(\/?)>/gi, (_full, attrs: string, slash: string) => {
+    const rx = parseFloat(getSvgAttr(attrs, 'rx')) || 0;
+    let next = softenLineStroke(attrs);
+    if (rx >= 6 && isBlankFill(getSvgAttr(next, 'fill'))) {
+      next = setOrReplaceSvgAttr(next, 'fill', nextGradFill());
+      if (!getSvgAttr(next, 'fill-opacity')) {
+        next = setOrReplaceSvgAttr(next, 'fill-opacity', '0.38');
+      }
+    }
+    return `<ellipse${next}${slash ? '/>' : '>'}`;
+  });
+
+  work = work.replace(/<circle\b([^>]*?)\s*(\/?)>/gi, (_full, attrs: string, slash: string) => {
+    const r = parseFloat(getSvgAttr(attrs, 'r')) || 0;
+    const fillVal = getSvgAttr(attrs, 'fill').toLowerCase();
+    let next = attrs;
+    if (r > 0 && r <= 4.5) {
+      if (!fillVal || fillVal === '#000' || fillVal === '#000000' || fillVal === 'black') {
+        next = setOrReplaceSvgAttr(next, 'fill', '#0f172a');
+        next = setOrReplaceSvgAttr(next, 'stroke', '#ffffff');
+        next = setOrReplaceSvgAttr(next, 'stroke-width', '0.9');
+      } else {
+        next = softenLineStroke(next);
+      }
+    } else {
+      next = softenLineStroke(next);
+      if (r >= 6 && isBlankFill(fillVal)) {
+        next = setOrReplaceSvgAttr(next, 'fill', nextGradFill());
+        if (!getSvgAttr(next, 'fill-opacity')) {
+          next = setOrReplaceSvgAttr(next, 'fill-opacity', '0.38');
+        }
+      }
+    }
+    return `<circle${next}${slash ? '/>' : '>'}`;
+  });
+
+  work = work.replace(/<rect\b([^>]*?)\s*(\/?)>/gi, (_full, attrs: string, slash: string) => {
+    const rw = parseFloat(getSvgAttr(attrs, 'width')) || 0;
+    const rh = parseFloat(getSvgAttr(attrs, 'height')) || 0;
+    const isBackdrop = rw >= vbW * 0.82 && rh >= vbH * 0.82;
+    if (isBackdrop) {
+      return `<rect${attrs}${slash ? '/>' : '>'}`;
+    }
+    // Ô góc vuông nhỏ
+    if (rw > 0 && rw <= 13 && rh > 0 && rh <= 13) {
+      let next = setOrReplaceSvgAttr(attrs, 'fill', '#fee2e2');
+      next = setOrReplaceSvgAttr(next, 'fill-opacity', '0.7');
+      next = setOrReplaceSvgAttr(next, 'stroke', '#dc2626');
+      return `<rect${next}${slash ? '/>' : '>'}`;
+    }
+    let next = softenLineStroke(attrs);
+    if (rw > 13 && rh > 13 && isBlankFill(getSvgAttr(next, 'fill'))) {
+      next = setOrReplaceSvgAttr(next, 'fill', nextGradFill());
+      if (!getSvgAttr(next, 'fill-opacity')) {
+        next = setOrReplaceSvgAttr(next, 'fill-opacity', '0.45');
+      }
+    }
+    return `<rect${next}${slash ? '/>' : '>'}`;
+  });
+
+  work = work.replace(/<path\b([^>]*?)\s*(\/?)>/gi, (_full, attrs: string, slash: string) => {
+    const dAttr = getSvgAttr(attrs, 'd');
+    const isClosed = /[Zz]\s*$/.test(dAttr);
+    let next = softenLineStroke(attrs);
+    if (isClosed && isBlankFill(getSvgAttr(next, 'fill'))) {
+      next = setOrReplaceSvgAttr(next, 'fill', nextGradFill());
+      if (!getSvgAttr(next, 'fill-opacity')) {
+        next = setOrReplaceSvgAttr(next, 'fill-opacity', '0.40');
+      }
+    }
+    return `<path${next}${slash ? '/>' : '>'}`;
+  });
+
+  work = work.replace(/<(line|polyline|g)\b([^>]*?)\s*(\/?)>/gi, (_full, tag: string, attrs: string, slash: string) => {
+    const next = softenLineStroke(attrs, tag.toLowerCase() !== 'g');
+    return `<${tag}${next}${slash ? '/>' : '>'}`;
+  });
+
+  savedDefs.forEach((block, idx) => {
+    work = work.replace(`__SAVED_SVG_DEFS_${idx}__`, block);
+  });
+
+  const injectedDefs =
+    '<defs>' +
+    '<linearGradient id="sgk-g-sky" x1="0%" y1="0%" x2="100%" y2="100%">' +
+    '<stop offset="0%" stop-color="#eff6ff"/><stop offset="100%" stop-color="#bfdbfe"/>' +
+    '</linearGradient>' +
+    '<linearGradient id="sgk-g-mint" x1="0%" y1="0%" x2="100%" y2="100%">' +
+    '<stop offset="0%" stop-color="#ecfdf5"/><stop offset="100%" stop-color="#a7f3d0"/>' +
+    '</linearGradient>' +
+    '<linearGradient id="sgk-g-warm" x1="0%" y1="0%" x2="100%" y2="100%">' +
+    '<stop offset="0%" stop-color="#fffbeb"/><stop offset="100%" stop-color="#fde68a"/>' +
+    '</linearGradient>' +
+    '<linearGradient id="sgk-g-lav" x1="0%" y1="0%" x2="100%" y2="100%">' +
+    '<stop offset="0%" stop-color="#f5f3ff"/><stop offset="100%" stop-color="#ddd6fe"/>' +
+    '</linearGradient>' +
+    '</defs>';
+
+  return work.replace(/(<svg\b[^>]*>)/i, `$1${injectedDefs}`);
+}
+
 /**
  * Hoàn thiện SVG do AI sinh:
  * - Gỡ bỏ viền khung thừa bao quanh;
+ * - Tự nâng cấp SVG đơn sắc đen-trắng thành hình SGK có gradient & bảng màu hài hòa;
  * - Bơm viền halo trắng mảnh cho nhãn chữ/tên điểm tối màu để nét vẽ không đè cắt vào chữ;
  * - Tự nới nhẹ viewBox nếu có nhãn đỉnh nằm sát mép dẫn tới bị cắt chữ (S, A, B, C...).
  */
@@ -1565,6 +1860,8 @@ export function polishGeneratedSvgForSgk(svgMarkup: string): string {
   ) {
     return cleaned;
   }
+
+  cleaned = beautifyMonochromeSvgForSgk(cleaned);
 
   // 1. Bảo vệ nhãn tên điểm / chú thích tối màu bằng halo trắng
   cleaned = cleaned.replace(/<text\b([^>]*)>/gi, (full, attrs: string) => {

@@ -44,6 +44,7 @@ const ACCENT_VECTOR = '#2563eb';
 const ACCENT_TICK = '#d97706';
 const DEFAULT_BASE_FILL = '#dbeafe';
 const DEFAULT_CIRCLE_FILL = '#e0f2fe';
+const PASTEL_FILL_PALETTE = ['#dbeafe', '#fef3c7', '#dcfce7', '#ede9fe'] as const;
 
 const DIR_VECTORS: Record<GeometryLabelDir, [number, number]> = {
   n: [0, -1],
@@ -486,16 +487,50 @@ function renderPointLabelMarkup(name: string, cx: number, cy: number): string {
   return `<text x="${num(cx)}" y="${num(baseY)}" ${haloAttrs}>${toMarkup(name)}</text>`;
 }
 
+function areBoundaryVerticesConnected(
+  a: { name: string; p: Pt },
+  b: { name: string; p: Pt },
+  pool: Array<{ name: string; p: Pt }>,
+  segPairSet: Set<string>
+): boolean {
+  if (segPairSet.has([a.name, b.name].sort().join('|'))) return true;
+  const dx = b.p.x - a.p.x;
+  const dy = b.p.y - a.p.y;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-4) return false;
+  const len = Math.sqrt(lenSq);
+
+  const mids = pool
+    .filter((m) => m.name !== a.name && m.name !== b.name)
+    .map((m) => {
+      const mx = m.p.x - a.p.x;
+      const my = m.p.y - a.p.y;
+      const t = (mx * dx + my * dy) / lenSq;
+      const perpDist = Math.abs(mx * dy - my * dx) / len;
+      return { item: m, t, perpDist };
+    })
+    .filter((entry) => entry.t > 0.02 && entry.t < 0.98 && entry.perpDist <= 2.5)
+    .sort((u, v) => u.t - v.t);
+
+  if (mids.length === 0) return false;
+  const chain = [a, ...mids.map((m) => m.item), b];
+  for (let i = 0; i < chain.length - 1; i += 1) {
+    if (!segPairSet.has([chain[i].name, chain[i + 1].name].sort().join('|'))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
- * Tìm đa giác mặt đáy của hình chóp / lăng trụ để tô màu xanh dịu chuẩn SGK KNTT.
+ * Tìm đa giác mặt đáy của hình chóp / lăng trụ / đa giác phẳng để tô màu xanh dịu chuẩn SGK KNTT.
  */
 function inferBasePolygonPoints(
   data: GeometryFigureData,
   pxMap: Map<string, Pt>
 ): Pt[] | null {
-  if ((data.fills && data.fills.length > 0) || data.points.length < 4) return null;
+  if ((data.fills && data.fills.length > 0) || data.points.length < 3) return null;
   const hasDashed = data.segments.some((s) => s.dashed);
-  if (!hasDashed) return null;
 
   let minY = Infinity;
   let maxY = -Infinity;
@@ -509,8 +544,15 @@ function inferBasePolygonPoints(
   const segPairSet = new Set(data.segments.map((s) => [s.from, s.to].sort().join('|')));
   const cross = (o: Pt, a: Pt, b: Pt) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
 
-  for (const frac of [0.58, 0.48, 0.38]) {
-    const thresholdY = minY + spanY * frac;
+  // Với hình học phẳng (không có nét đứt và không phải bài tròn đơn thuần), tô nhạt toàn đa giác chính
+  const fracs = hasDashed
+    ? [0.58, 0.48, 0.38]
+    : (data.circles?.length || 0) === 0
+    ? [0]
+    : [];
+
+  for (const frac of fracs) {
+    const thresholdY = frac === 0 ? -Infinity : minY + spanY * frac;
     const bottomNames = data.points
       .map((pt) => ({ name: pt.name, p: pxMap.get(pt.name)! }))
       .filter((item) => item.p.y >= thresholdY);
@@ -540,9 +582,7 @@ function inferBasePolygonPoints(
 
     let matchedEdges = 0;
     for (let i = 0; i < hull.length; i += 1) {
-      const a = hull[i].name;
-      const b = hull[(i + 1) % hull.length].name;
-      if (segPairSet.has([a, b].sort().join('|'))) {
+      if (areBoundaryVerticesConnected(hull[i], hull[(i + 1) % hull.length], bottomNames, segPairSet)) {
         matchedEdges += 1;
       }
     }
@@ -768,18 +808,20 @@ export function renderGeometryFigureSvg(data: GeometryFigureData): string {
   const { width, height, points: px, segments, labels } = layout;
 
   const fillShapes: string[] = [];
-  for (const f of data.fills || []) {
+  (data.fills || []).forEach((f, fillIdx) => {
     const polyPts = f.points
       .map((name) => px.get(name))
       .filter((p): p is Pt => Boolean(p));
-    if (polyPts.length < 3) continue;
+    if (polyPts.length < 3) return;
     const ptsAttr = polyPts.map((p) => `${num(p.x)},${num(p.y)}`).join(' ');
+    const chosenFill =
+      f.fill || PASTEL_FILL_PALETTE[fillIdx % PASTEL_FILL_PALETTE.length] || DEFAULT_BASE_FILL;
     fillShapes.push(
-      `<polygon points="${ptsAttr}" fill="${escapeXml(f.fill || DEFAULT_BASE_FILL)}" fill-opacity="${
+      `<polygon points="${ptsAttr}" fill="${escapeXml(chosenFill)}" fill-opacity="${
         f.opacity ?? 0.3
       }" stroke="none"/>`
     );
-  }
+  });
 
   if (fillShapes.length === 0) {
     const inferredBase = inferBasePolygonPoints(data, px);

@@ -37,8 +37,9 @@ const PART_TYPE_LABEL: Record<QuestionPart, string> = {
 };
 
 const QUICK_CUSTOM_PROMPTS = [
+  'Vẽ thêm hình minh họa đẹp có màu sắc hài hòa cho câu này (giữ nguyên nội dung)',
   'Đổi sang câu tính phương sai của mẫu số liệu ghép nhóm có 5 nhóm',
-  'Chuyển sang bài toán thực tế về lãi suất ngân hàng mức độ vận dụng',
+  'Chuyển sang bài toán thực tế về cầu vòm parabol có vẽ hình minh họa màu sắc đẹp',
   'Đổi sang câu lý thuyết về tứ phân vị của mẫu số liệu ghép nhóm',
 ];
 

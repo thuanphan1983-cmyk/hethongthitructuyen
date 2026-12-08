@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Wand2,
+  Palette,
   ArrowLeftRight,
 } from 'lucide-react';
 import { useSupabase } from './SupabaseProvider';
@@ -334,11 +335,20 @@ export function ExamEditor({
     }
   };
 
-  const handleRedrawFigureSgk = async (part: ExamPartKey, index: number) => {
+  const handleRedrawFigureSgk = async (
+    part: ExamPartKey,
+    index: number,
+    options?: { fromPrompt?: boolean; instruction?: string }
+  ) => {
     const key = `${part}-${index}`;
     const targetQ = exam[part][index];
-    const sourceRaster = (targetQ?.figure_url || targetQ?.figure_original_url || '').trim();
-    if (!targetQ || !sourceRaster || redrawingFigureKey || isBatchGenerating) return;
+    const sourceRaster = options?.fromPrompt
+      ? ''
+      : (targetQ?.figure_url || targetQ?.figure_original_url || '').trim();
+    const currentSvg = (targetQ?.figure_svg || '').trim();
+    if (!targetQ || (!sourceRaster && !options?.fromPrompt) || redrawingFigureKey || isBatchGenerating) {
+      return;
+    }
 
     setRedrawingFigureKey(key);
     setRegenerateNotice(null);
@@ -352,7 +362,9 @@ export function ExamEditor({
           ...(savedKey ? { 'x-gemini-api-key': savedKey } : {}),
         },
         body: JSON.stringify({
-          imageUrl: sourceRaster,
+          ...(sourceRaster ? { imageUrl: sourceRaster } : {}),
+          ...(options?.fromPrompt && currentSvg ? { currentSvg } : {}),
+          ...(options?.instruction ? { instruction: options.instruction } : {}),
           prompt: targetQ.prompt,
           subject:
             exam.subject ||
@@ -376,16 +388,18 @@ export function ExamEditor({
       }
 
       patchExamQuestion(part, index, {
-        figure_handwritten: true,
+        figure_handwritten: Boolean(sourceRaster),
         figure_svg: data.figure_svg,
-        figure_original_url: sourceRaster,
+        ...(sourceRaster ? { figure_original_url: sourceRaster } : {}),
         figure_url: undefined,
         ...(data.variation_table ? { variation_table: data.variation_table } : {}),
         ...(data.function_graph ? { function_graph: data.function_graph } : {}),
       });
       setRegenerateNotice({
         type: 'success',
-        text: `Đã dựng lại hình vẽ chuẩn SGK (${data.modelUsed || 'gemini-2.5-flash'}) cho ${partLabelMap[part]} — Câu ${index + 1}. Bạn có thể đối chiếu ảnh gốc hoặc bấm Tải Word (.docx) ngay.`,
+        text: options?.fromPrompt
+          ? `Đã vẽ hình minh họa chuẩn SGK có màu sắc hài hòa (${data.modelUsed || 'gemini-2.5-flash'}) cho ${partLabelMap[part]} — Câu ${index + 1}.`
+          : `Đã dựng lại hình vẽ chuẩn SGK (${data.modelUsed || 'gemini-2.5-flash'}) cho ${partLabelMap[part]} — Câu ${index + 1}. Bạn có thể đối chiếu ảnh gốc hoặc bấm Tải Word (.docx) ngay.`,
       });
     } catch (err) {
       setRegenerateNotice({
@@ -465,6 +479,25 @@ export function ExamEditor({
                 )}
                 <span>
                   {isRedrawing ? 'Đang dựng hình SGK...' : 'Dựng lại chuẩn SGK (AI)'}
+                </span>
+              </button>
+            )}
+
+            {q.figure_svg && !q.figure_url && (
+              <button
+                type="button"
+                disabled={isRedrawing || isBatchGenerating}
+                onClick={() => void handleRedrawFigureSgk(part, index, { fromPrompt: true })}
+                title="Làm đẹp lại hình minh họa chuẩn SGK với màu sắc hài hòa bắt mắt"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50/90 px-3 py-1 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-60 transition-colors"
+              >
+                {isRedrawing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Palette className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isRedrawing ? 'Đang làm đẹp hình...' : 'Làm đẹp màu (AI)'}
                 </span>
               </button>
             )}
@@ -1358,6 +1391,12 @@ export function ExamEditor({
                             redrawing={redrawingFigureKey === `multiple_choice-${idx}`}
                             onOpenManualCrop={() => setCropTarget({ part: 'multiple_choice', index: idx })}
                             onRedrawSgk={() => void handleRedrawFigureSgk('multiple_choice', idx)}
+                            onGenerateAiFigure={(instr) =>
+                              void handleRedrawFigureSgk('multiple_choice', idx, {
+                                fromPrompt: true,
+                                instruction: instr,
+                              })
+                            }
                             onChange={(patch) => updateMc(idx, patch)}
                           />
                         </div>
@@ -1558,6 +1597,12 @@ export function ExamEditor({
                       redrawing={redrawingFigureKey === `true_false-${idx}`}
                       onOpenManualCrop={() => setCropTarget({ part: 'true_false', index: idx })}
                       onRedrawSgk={() => void handleRedrawFigureSgk('true_false', idx)}
+                      onGenerateAiFigure={(instr) =>
+                        void handleRedrawFigureSgk('true_false', idx, {
+                          fromPrompt: true,
+                          instruction: instr,
+                        })
+                      }
                       onChange={(patch) => updateTf(idx, patch)}
                     />
                   </div>
@@ -1743,6 +1788,12 @@ export function ExamEditor({
                       redrawing={redrawingFigureKey === `short_answer-${idx}`}
                       onOpenManualCrop={() => setCropTarget({ part: 'short_answer', index: idx })}
                       onRedrawSgk={() => void handleRedrawFigureSgk('short_answer', idx)}
+                      onGenerateAiFigure={(instr) =>
+                        void handleRedrawFigureSgk('short_answer', idx, {
+                          fromPrompt: true,
+                          instruction: instr,
+                        })
+                      }
                       onChange={(patch) => updateSa(idx, patch)}
                     />
                   </div>
@@ -1908,6 +1959,12 @@ export function ExamEditor({
                             redrawing={redrawingFigureKey === `essay-${idx}`}
                             onOpenManualCrop={() => setCropTarget({ part: 'essay', index: idx })}
                             onRedrawSgk={() => void handleRedrawFigureSgk('essay', idx)}
+                            onGenerateAiFigure={(instr) =>
+                              void handleRedrawFigureSgk('essay', idx, {
+                                fromPrompt: true,
+                                instruction: instr,
+                              })
+                            }
                             onChange={(patch) => updateEssay(idx, patch)}
                           />
 
