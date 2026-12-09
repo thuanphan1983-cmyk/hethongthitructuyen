@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { GenerationCheckpointPanel } from './GenerationCheckpointPanel';
+import { PdfPageRangeControl } from './PdfPageRangeControl';
 import { useSupabase } from './SupabaseProvider';
 import { serializeQuestionForAi } from '@/lib/examMapper';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
@@ -38,9 +39,11 @@ import {
 } from '@/lib/generationCheckpoint';
 import {
   attachCroppedFiguresFromPages,
+  inspectPdfPageCount,
   renderPdfToPages,
   type RenderedExamPage,
 } from '@/lib/pdfClient';
+import { parsePdfPageRangeInput } from '@/lib/pdfPageRange';
 import {
   getSubjectMetadata,
   normalizeExamSubject,
@@ -236,6 +239,13 @@ export function HsgExamCreator({
   // Mode 1 state: Existing HSG Exam (PDF / Multi-photo / DOCX)
   const [hasFileAnswers, setHasFileAnswers] = useState(true);
   const [stagedPhotos, setStagedPhotos] = useState<StagedHsgPhoto[]>([]);
+  const [stagedPdfFile, setStagedPdfFile] = useState<File | null>(null);
+  const stagedPdfRef = useRef<File | null>(null);
+  stagedPdfRef.current = stagedPdfFile;
+  const [stagedPdfTotalPages, setStagedPdfTotalPages] = useState<number | undefined>(undefined);
+  const [stagedPdfInspecting, setStagedPdfInspecting] = useState(false);
+  const [stagedPdfInspectError, setStagedPdfInspectError] = useState<string | undefined>(undefined);
+  const [stagedPdfPageRange, setStagedPdfPageRange] = useState('');
   const [editingPhotoId, setEditingPhotoId] = useState<string | null>(null);
   const [cropBox, setCropBox] = useState({ top: 4, left: 4, bottom: 96, right: 96 });
 
@@ -312,13 +322,36 @@ export function HsgExamCreator({
     setSummaryMsg(null);
 
     const firstExt = (files[0].name.split('.').pop() || '').toLowerCase();
-    const firstIsDocOrPdf =
+    const firstIsPdf =
       files.length === 1 &&
-      (firstExt === 'pdf' ||
-        firstExt === 'docx' ||
-        files[0].type === 'application/pdf');
+      (firstExt === 'pdf' || files[0].type === 'application/pdf');
+    const firstIsDocx = files.length === 1 && firstExt === 'docx';
 
-    if (firstIsDocOrPdf) {
+    if (firstIsPdf) {
+      const pdfFile = files[0];
+      setStagedPhotos([]);
+      setStagedPdfFile(pdfFile);
+      setStagedPdfPageRange('');
+      setStagedPdfTotalPages(undefined);
+      setStagedPdfInspectError(undefined);
+      setStagedPdfInspecting(true);
+      void inspectPdfPageCount(pdfFile)
+        .then((count) => {
+          if (stagedPdfRef.current === pdfFile) {
+            setStagedPdfTotalPages(count);
+            setStagedPdfInspecting(false);
+          }
+        })
+        .catch(() => {
+          if (stagedPdfRef.current === pdfFile) {
+            setStagedPdfInspecting(false);
+            setStagedPdfInspectError('Chưa đọc được trước tổng số trang PDF.');
+          }
+        });
+      return;
+    }
+
+    if (firstIsDocx) {
       await runParseHsgUpload({ docOrPdfFile: files[0], photos: [] });
       return;
     }
@@ -589,8 +622,19 @@ export function HsgExamCreator({
 
   const runParseHsgUpload = async (input: {
     docOrPdfFile?: File;
+    pageRangeInput?: string;
     photos: StagedHsgPhoto[];
   }) => {
+    if (input.docOrPdfFile && input.pageRangeInput?.trim()) {
+      const rangeCheck = parsePdfPageRangeInput(
+        input.pageRangeInput,
+        stagedPdfTotalPages ?? null
+      );
+      if (!rangeCheck.isValid) {
+        setErrorMsg(`Tệp "${input.docOrPdfFile.name}": ${rangeCheck.error}`);
+        return;
+      }
+    }
     const keyCheck = ensureTeacherKeyOrModal();
     if (keyCheck === null) return;
     const savedKey = keyCheck;
@@ -621,7 +665,13 @@ export function HsgExamCreator({
         displayFileName = f.name;
         const ext = (f.name.split('.').pop() || '').toLowerCase();
         if (ext === 'pdf' || f.type === 'application/pdf') {
-          renderedPages = await renderPdfToPages(f, (msg) => setStatusMsg(msg));
+          const trimmedRange = (input.pageRangeInput || '').trim();
+          renderedPages = await renderPdfToPages(
+            f,
+            (msg) => setStatusMsg(msg),
+            1,
+            trimmedRange ? { pageRangeInput: trimmedRange } : undefined
+          );
         } else {
           if (f.size > 4.4 * 1024 * 1024) {
             throw new Error(
@@ -1204,6 +1254,68 @@ export function HsgExamCreator({
               className="hidden"
             />
           </label>
+
+          {/* Tệp PDF HSG đã nạp kèm tùy chọn phạm vi trang */}
+          {stagedPdfFile && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                    {stagedPdfFile.name}
+                    {stagedPdfTotalPages ? ` · Tổng ${stagedPdfTotalPages} trang` : ''}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setStagedPdfFile(null);
+                      setStagedPdfTotalPages(undefined);
+                      setStagedPdfPageRange('');
+                      setStagedPdfInspectError(undefined);
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                  >
+                    Bỏ tệp PDF
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void runParseHsgUpload({
+                        docOrPdfFile: stagedPdfFile,
+                        pageRangeInput: stagedPdfPageRange,
+                        photos: [],
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-amber-700 disabled:opacity-60"
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    <span>
+                      {hasFileAnswers
+                        ? 'Bóc tách PDF & ghép đáp án'
+                        : usesPython
+                        ? 'Bóc tách PDF & giải Python từng câu'
+                        : 'Bóc tách PDF & giải chi tiết'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <PdfPageRangeControl
+                totalPages={stagedPdfTotalPages}
+                inspecting={stagedPdfInspecting}
+                inspectError={stagedPdfInspectError}
+                value={stagedPdfPageRange}
+                disabled={busy}
+                onChange={(next) => {
+                  setStagedPdfPageRange(next);
+                  setErrorMsg(null);
+                }}
+              />
+            </div>
+          )}
 
           {/* Danh sách nhiều ảnh chụp đề HSG đã nạp + công cụ Cắt / Xoay */}
           {stagedPhotos.length > 0 && (

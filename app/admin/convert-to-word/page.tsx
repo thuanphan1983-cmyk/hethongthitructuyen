@@ -32,6 +32,7 @@ import {
   summarizeExamGroups,
 } from '@/lib/examGroups';
 import {
+  getQueuedPdfRangeValidationError,
   runQueuedExamFilesParse,
   type ExamFileParseProgress,
   type ExamFileParseSummary,
@@ -135,6 +136,11 @@ export default function ConvertToWordPage() {
   const handleConvert = async (resumeMode = false) => {
     if (queuedFiles.length === 0) {
       setErrorText('Vui lòng chọn hoặc kéo thả ít nhất 1 file PDF, ảnh hoặc bài viết tay.');
+      return;
+    }
+    const pdfRangeError = getQueuedPdfRangeValidationError(queuedFiles);
+    if (pdfRangeError) {
+      setErrorText(pdfRangeError);
       return;
     }
 

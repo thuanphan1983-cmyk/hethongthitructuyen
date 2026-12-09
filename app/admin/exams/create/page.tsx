@@ -34,6 +34,7 @@ import { ExamEditor } from '@/components/ExamEditor';
 import { GenerationCheckpointPanel } from '@/components/GenerationCheckpointPanel';
 import { HsgExamCreator } from '@/components/HsgExamCreator';
 import { ExportWordButton } from '@/components/ExportWordButton';
+import { PdfPageRangeControl } from '@/components/PdfPageRangeControl';
 import {
   SimilarExamModal,
   type GeneratedSimilarExamSummary,
@@ -62,13 +63,17 @@ import {
 import {
   classifyExamUploadFile,
   formatUploadFileSize,
+  getQueuedPdfRangeValidationError,
+  inspectQueuedPdfFilesMetadata,
   runQueuedExamFilesParse,
   type QueuedExamFile,
 } from '@/lib/examFileParseClient';
 import {
+  inspectPdfPageCount,
   renderPdfToPages,
   type RenderedExamPage,
 } from '@/lib/pdfClient';
+import { parsePdfPageRangeInput } from '@/lib/pdfPageRange';
 import {
   deleteExam,
   listExamQuestions,
@@ -410,6 +415,12 @@ export default function CreateExamPage() {
   const [matrixTitle, setMatrixTitle] = useState('');
   const [matrixPrompt, setMatrixPrompt] = useState('');
   const [matrixFile, setMatrixFile] = useState<File | null>(null);
+  const matrixFileRef = useRef<File | null>(null);
+  matrixFileRef.current = matrixFile;
+  const [matrixPdfTotalPages, setMatrixPdfTotalPages] = useState<number | undefined>(undefined);
+  const [matrixPdfInspecting, setMatrixPdfInspecting] = useState(false);
+  const [matrixPdfInspectError, setMatrixPdfInspectError] = useState<string | undefined>(undefined);
+  const [matrixPdfPageRange, setMatrixPdfPageRange] = useState<string>('');
   const [prefilled7991Bridge, setPrefilled7991Bridge] =
     useState<SerializedMatrix7991BridgePayload | null>(null);
   const [lessonPlanBridge, setLessonPlanBridge] =
@@ -631,11 +642,18 @@ export default function CreateExamPage() {
     setTimeout(() => setGeminiSavedToast(false), 2500);
   };
 
+  const handlePatchQueuedFile = (fileId: string, patch: Partial<QueuedExamFile>) => {
+    setQueuedFiles((prev) =>
+      prev.map((f) => (f.id === fileId ? { ...f, ...patch } : f))
+    );
+  };
+
   const handleAddFilesToQueue = (filesInput: FileList | File[]) => {
     const list = Array.from(filesInput || []);
     if (list.length === 0) return;
     const mapped = list.map(classifyExamUploadFile);
     setQueuedFiles((prev) => [...prev, ...mapped]);
+    inspectQueuedPdfFilesMetadata(mapped, handlePatchQueuedFile);
     setParseError(null);
     setParseSummary(null);
   };
@@ -677,6 +695,12 @@ export default function CreateExamPage() {
   const handleParseQueuedFiles = async () => {
     if (queuedFiles.length === 0) {
       setParseError('Vui lòng chọn hoặc kéo thả ít nhất 1 file/ảnh đề thi.');
+      return;
+    }
+
+    const pdfRangeError = getQueuedPdfRangeValidationError(queuedFiles);
+    if (pdfRangeError) {
+      setParseError(pdfRangeError);
       return;
     }
 
@@ -1368,6 +1392,21 @@ export default function CreateExamPage() {
       return;
     }
 
+    if (matrixFile) {
+      const mExt = (matrixFile.name.split('.').pop() || '').toLowerCase();
+      const mIsPdf = mExt === 'pdf' || matrixFile.type === 'application/pdf';
+      if (mIsPdf && matrixPdfPageRange.trim()) {
+        const rangeRes = parsePdfPageRangeInput(
+          matrixPdfPageRange,
+          matrixPdfTotalPages ?? null
+        );
+        if (!rangeRes.isValid) {
+          setMatrixError(`Tệp ma trận "${matrixFile.name}": ${rangeRes.error}`);
+          return;
+        }
+      }
+    }
+
     const savedKey =
       getSavedGeminiKey(teacherSession?.teacherId) || clientGeminiKey.trim();
     if (
@@ -1403,8 +1442,14 @@ export default function CreateExamPage() {
       if (matrixFile) {
         const ext = (matrixFile.name.split('.').pop() || '').toLowerCase();
         const isPdf = ext === 'pdf' || matrixFile.type === 'application/pdf';
-        if (isPdf && matrixFile.size > 4.0 * 1024 * 1024) {
-          matrixPages = await renderPdfToPages(matrixFile, (msg) => setMatrixStatus(msg));
+        const trimmedRange = matrixPdfPageRange.trim();
+        if (isPdf && (matrixFile.size > 4.0 * 1024 * 1024 || Boolean(trimmedRange))) {
+          matrixPages = await renderPdfToPages(
+            matrixFile,
+            (msg) => setMatrixStatus(msg),
+            1,
+            trimmedRange ? { pageRangeInput: trimmedRange } : undefined
+          );
         } else if (!isPdf && matrixFile.size > 4.4 * 1024 * 1024) {
           throw new Error(
             'Dung lượng tệp ma trận vượt quá 4.4 MB (giới hạn serverless Vercel). Vui lòng nén nhẹ tệp hoặc dán nội dung ma trận trực tiếp vào ô văn bản.'
@@ -2258,113 +2303,131 @@ export default function CreateExamPage() {
                   </div>
                 </div>
 
-                <ul className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                <ul className="space-y-2 max-h-[34rem] overflow-y-auto pr-1">
                   {queuedFiles.map((item, idx) => (
                     <li
                       key={item.id}
-                      className={`flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
+                      className={`rounded-xl border px-3 py-2.5 space-y-2 transition-colors ${
                         item.error
                           ? 'border-red-200 bg-red-50/70'
                           : 'border-slate-200 bg-white'
                       }`}
                     >
-                      <div className="flex items-center gap-3 min-w-0 flex-1">
-                        <span
-                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                            item.error
-                              ? 'bg-red-100 text-red-700'
-                              : 'bg-blue-100 text-blue-700'
-                          }`}
-                        >
-                          {idx + 1}
-                        </span>
-
-                        {item.kind === 'image' && item.previewUrl ? (
-                          <img
-                            src={item.previewUrl}
-                            alt={item.name}
-                            className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 object-cover bg-white"
-                          />
-                        ) : (
-                          <div
-                            className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border text-[11px] font-bold uppercase ${
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          <span
+                            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
                               item.error
-                                ? 'border-red-200 bg-red-100 text-red-700'
-                                : item.kind === 'pdf'
-                                ? 'border-rose-200 bg-rose-50 text-rose-700'
-                                : item.kind === 'docx'
-                                ? 'border-blue-200 bg-blue-50 text-blue-700'
-                                : 'border-slate-200 bg-slate-100 text-slate-600'
+                                ? 'bg-red-100 text-red-700'
+                                : 'bg-blue-100 text-blue-700'
                             }`}
                           >
-                            {item.error ? (
-                              <AlertCircle className="h-5 w-5" />
-                            ) : item.kind === 'image' ? (
-                              <ImageIcon className="h-5 w-5" />
-                            ) : item.kind === 'pdf' ? (
-                              'PDF'
-                            ) : item.kind === 'docx' ? (
-                              'DOCX'
-                            ) : (
-                              <FileText className="h-5 w-5" />
+                            {idx + 1}
+                          </span>
+
+                          {item.kind === 'image' && item.previewUrl ? (
+                            <img
+                              src={item.previewUrl}
+                              alt={item.name}
+                              className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 object-cover bg-white"
+                            />
+                          ) : (
+                            <div
+                              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border text-[11px] font-bold uppercase ${
+                                item.error
+                                  ? 'border-red-200 bg-red-100 text-red-700'
+                                  : item.kind === 'pdf'
+                                  ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                  : item.kind === 'docx'
+                                  ? 'border-blue-200 bg-blue-50 text-blue-700'
+                                  : 'border-slate-200 bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {item.error ? (
+                                <AlertCircle className="h-5 w-5" />
+                              ) : item.kind === 'image' ? (
+                                <ImageIcon className="h-5 w-5" />
+                              ) : item.kind === 'pdf' ? (
+                                'PDF'
+                              ) : item.kind === 'docx' ? (
+                                'DOCX'
+                              ) : (
+                                <FileText className="h-5 w-5" />
+                              )}
+                            </div>
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs sm:text-sm font-semibold text-slate-800">
+                              {item.name}
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
+                              <span>{formatUploadFileSize(item.size)}</span>
+                              <span>·</span>
+                              <span>
+                                {item.kind === 'image'
+                                  ? 'Ảnh trang đề'
+                                  : item.kind === 'pdf'
+                                  ? item.pdfTotalPages
+                                    ? `Tài liệu PDF (${item.pdfTotalPages} trang)`
+                                    : 'Tài liệu PDF'
+                                  : item.kind === 'docx'
+                                  ? 'Word (.docx XML)'
+                                  : 'Không hợp lệ'}
+                              </span>
+                            </div>
+                            {item.error && (
+                              <p className="text-[11px] font-semibold text-red-700 mt-0.5">
+                                {item.error}
+                              </p>
                             )}
                           </div>
-                        )}
+                        </div>
 
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs sm:text-sm font-semibold text-slate-800">
-                            {item.name}
-                          </p>
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500 mt-0.5">
-                            <span>{formatUploadFileSize(item.size)}</span>
-                            <span>·</span>
-                            <span>
-                              {item.kind === 'image'
-                                ? 'Ảnh trang đề'
-                                : item.kind === 'pdf'
-                                ? 'Tài liệu PDF'
-                                : item.kind === 'docx'
-                                ? 'Word (.docx XML)'
-                                : 'Không hợp lệ'}
-                            </span>
-                          </div>
-                          {item.error && (
-                            <p className="text-[11px] font-semibold text-red-700 mt-0.5">
-                              {item.error}
-                            </p>
-                          )}
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={parsing || idx === 0}
+                            onClick={() => handleMoveQueuedFile(idx, -1)}
+                            className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                            title="Di chuyển lên"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={parsing || idx === queuedFiles.length - 1}
+                            onClick={() => handleMoveQueuedFile(idx, 1)}
+                            className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                            title="Di chuyển xuống"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={parsing}
+                            onClick={() => handleRemoveQueuedFile(item.id)}
+                            className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-rose-600 hover:bg-rose-50 hover:border-rose-200 disabled:opacity-35"
+                            title="Xóa tệp này"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          disabled={parsing || idx === 0}
-                          onClick={() => handleMoveQueuedFile(idx, -1)}
-                          className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
-                          title="Di chuyển lên"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={parsing || idx === queuedFiles.length - 1}
-                          onClick={() => handleMoveQueuedFile(idx, 1)}
-                          className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
-                          title="Di chuyển xuống"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
+                      {item.kind === 'pdf' && !item.error && (
+                        <PdfPageRangeControl
+                          totalPages={item.pdfTotalPages}
+                          inspecting={item.pdfInspecting}
+                          inspectError={item.pdfInspectError}
+                          value={item.pdfPageRangeInput ?? ''}
                           disabled={parsing}
-                          onClick={() => handleRemoveQueuedFile(item.id)}
-                          className="rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-rose-600 hover:bg-rose-50 hover:border-rose-200 disabled:opacity-35"
-                          title="Xóa tệp này"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                          onChange={(nextRange) => {
+                            handlePatchQueuedFile(item.id, { pdfPageRangeInput: nextRange });
+                            setParseError(null);
+                          }}
+                        />
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -2715,59 +2778,109 @@ export default function CreateExamPage() {
             </div>
 
             {/* Tùy chọn đính kèm file Ma trận (.docx / .pdf) + Nút Sinh đề */}
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <label className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">
-                  <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
-                  <span>Tải file Ma trận (.docx / .pdf) để AI đọc</span>
-                  <input
-                    type="file"
-                    accept=".docx,.pdf,.jpg,.jpeg,.png,.webp,.txt,.csv"
-                    disabled={generatingMatrix}
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) {
-                        setMatrixFile(f);
-                        setPrefilled7991Bridge(null);
-                        setMatrixError(null);
-                      }
-                      e.target.value = '';
-                    }}
-                    className="hidden"
-                  />
-                </label>
-
-                {matrixFile && (
-                  <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800">
-                    <span>
-                      {matrixFile.name} ({Math.max(1, Math.round(matrixFile.size / 1024))} KB)
-                    </span>
-                    <button
-                      type="button"
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer transition-colors">
+                    <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                    <span>Tải file Ma trận (.docx / .pdf) để AI đọc</span>
+                    <input
+                      type="file"
+                      accept=".docx,.pdf,.jpg,.jpeg,.png,.webp,.txt,.csv"
                       disabled={generatingMatrix}
-                      onClick={() => setMatrixFile(null)}
-                      className="rounded p-0.5 text-emerald-700 hover:bg-emerald-200/70"
-                      title="Gỡ file ma trận"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </span>
-                )}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          setMatrixFile(f);
+                          setPrefilled7991Bridge(null);
+                          setMatrixError(null);
+                          setMatrixPdfPageRange('');
+                          setMatrixPdfTotalPages(undefined);
+                          setMatrixPdfInspectError(undefined);
+                          const fExt = (f.name.split('.').pop() || '').toLowerCase();
+                          if (fExt === 'pdf' || f.type === 'application/pdf') {
+                            setMatrixPdfInspecting(true);
+                            void inspectPdfPageCount(f)
+                              .then((count) => {
+                                if (matrixFileRef.current === f) {
+                                  setMatrixPdfTotalPages(count);
+                                  setMatrixPdfInspecting(false);
+                                }
+                              })
+                              .catch(() => {
+                                if (matrixFileRef.current === f) {
+                                  setMatrixPdfInspecting(false);
+                                  setMatrixPdfInspectError(
+                                    'Chưa đọc được trước tổng số trang PDF.'
+                                  );
+                                }
+                              });
+                          } else {
+                            setMatrixPdfInspecting(false);
+                          }
+                        }
+                        e.target.value = '';
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+
+                  {matrixFile && (
+                    <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-medium text-emerald-800">
+                      <span>
+                        {matrixFile.name} ({Math.max(1, Math.round(matrixFile.size / 1024))} KB
+                        {matrixPdfTotalPages ? ` · ${matrixPdfTotalPages} trang` : ''})
+                      </span>
+                      <button
+                        type="button"
+                        disabled={generatingMatrix}
+                        onClick={() => {
+                          setMatrixFile(null);
+                          setMatrixPdfTotalPages(undefined);
+                          setMatrixPdfInspecting(false);
+                          setMatrixPdfInspectError(undefined);
+                          setMatrixPdfPageRange('');
+                        }}
+                        className="rounded p-0.5 text-emerald-700 hover:bg-emerald-200/70"
+                        title="Gỡ file ma trận"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleGenerateFromMatrix}
+                  disabled={generatingMatrix || (!matrixPrompt.trim() && !matrixFile)}
+                  className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60 transition-colors"
+                >
+                  {generatingMatrix ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-4 w-4" />
+                  )}
+                  <span>{generatingMatrix ? 'AI đang biên soạn đề...' : 'Sinh đề thi bằng Gemini AI'}</span>
+                </button>
               </div>
 
-              <button
-                type="button"
-                onClick={handleGenerateFromMatrix}
-                disabled={generatingMatrix || (!matrixPrompt.trim() && !matrixFile)}
-                className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60 transition-colors"
-              >
-                {generatingMatrix ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Wand2 className="h-4 w-4" />
+              {matrixFile &&
+                ((matrixFile.name.split('.').pop() || '').toLowerCase() === 'pdf' ||
+                  matrixFile.type === 'application/pdf') && (
+                  <PdfPageRangeControl
+                    compact
+                    totalPages={matrixPdfTotalPages}
+                    inspecting={matrixPdfInspecting}
+                    inspectError={matrixPdfInspectError}
+                    value={matrixPdfPageRange}
+                    disabled={generatingMatrix}
+                    onChange={(next) => {
+                      setMatrixPdfPageRange(next);
+                      setMatrixError(null);
+                    }}
+                  />
                 )}
-                <span>{generatingMatrix ? 'AI đang biên soạn đề...' : 'Sinh đề thi bằng Gemini AI'}</span>
-              </button>
             </div>
 
             {generatingMatrix && (

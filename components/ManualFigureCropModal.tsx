@@ -570,7 +570,9 @@ export function ManualFigureCropModal({
                           : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
                       }`}
                     >
-                      Trang {p.pageNumber}
+                      {p.sourcePageNumber && p.sourcePageNumber !== p.pageNumber
+                        ? `Trang ${p.pageNumber} (PDF tr. ${p.sourcePageNumber})`
+                        : `Trang ${p.pageNumber}`}
                     </button>
                   );
                 })}

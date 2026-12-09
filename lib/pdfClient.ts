@@ -24,9 +24,11 @@ import type {
   PdfOperatorSummary,
   PdfTextQualityMeta,
 } from './pdfDirectParser';
+import { parsePdfPageRangeInput } from './pdfPageRange';
 
 export interface RenderedExamPage {
-  pageNumber: number; // 1-indexed
+  pageNumber: number; // 1-indexed trong phiên xử lý hiện tại
+  sourcePageNumber?: number; // Số trang gốc trong file PDF (1-indexed) nếu đã lọc/tách trang
   hiResCanvas: HTMLCanvasElement | null;
   uploadFile?: File | null;
   extractedText?: string;
@@ -1370,6 +1372,8 @@ export function extractTrailingAnswerKeyHint(pages: RenderedExamPage[]): string 
 export interface PdfStreamingDocumentHandle {
   fileName: string;
   numPages: number;
+  selectedPages: number[];
+  ignoredOutOfRangePages?: number[];
   trailingAnswerKeyHint: string;
   inspectSinglePage?: (
     localPageNumber: number,
@@ -1481,6 +1485,7 @@ async function renderSinglePdfPageToCanvasAndData(params: {
 
     return {
       pageNumber: params.globalPageNumber,
+      sourcePageNumber: params.localPageNumber,
       hiResCanvas: pageCanvas,
       uploadFile,
       extractedText: textInfo.text,
@@ -1503,18 +1508,54 @@ async function renderSinglePdfPageToCanvasAndData(params: {
 }
 
 /**
+ * Đọc nhanh tổng số trang của một file PDF (không render trang nào, không giữ RAM).
+ */
+export async function inspectPdfPageCount(pdfFile: File): Promise<number> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  if (typeof window !== 'undefined') {
+    pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+  }
+  const arrayBuffer = await pdfFile.arrayBuffer();
+  const loadingTask = pdfjs.getDocument({
+    data: arrayBuffer,
+    disableAutoFetch: true,
+    disableStream: true,
+  });
+  let pdf: { numPages?: number; destroy?: () => Promise<void> } | null = null;
+  try {
+    pdf = (await loadingTask.promise) as unknown as {
+      numPages?: number;
+      destroy?: () => Promise<void>;
+    };
+    return Math.max(0, Number(pdf?.numPages) || 0);
+  } finally {
+    try {
+      await pdf?.destroy?.();
+    } catch {
+      // ignore destroy error
+    }
+  }
+}
+
+/**
  * Mở tệp PDF một lần ở chế độ truyền phát (streaming theo từng 1–2 trang):
- * - KHÔNG giới hạn 16 trang (xử lý toàn bộ 20, 30, 50+ trang).
+ * - KHÔNG giới hạn 16 trang (xử lý toàn bộ 20, 30, 50+ trang hoặc chỉ đúng danh sách trang được chọn).
  * - Hỗ trợ bóc tách lớp văn bản & cấu trúc hình/vector trực tiếp trước khi quyết định có gọi AI hay không.
- * - Đọc nhẹ lớp văn bản + Bảng đáp án cuối đề mà không cấp phát hàng chục Canvas tốn RAM.
+ * - Đọc nhẹ lớp văn bản + Bảng đáp án cuối đề trong phạm vi các trang đã chọn mà không cấp phát Canvas tốn RAM.
  * - Cho phép render từng trang/nhóm nhỏ và giải phóng Canvas ngay sau khi cắt hình.
  */
 export async function openPdfDocumentForStreaming(
   pdfFile: File,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  options?: {
+    pageRangeInput?: string;
+    selectedPages?: number[];
+  }
 ): Promise<PdfStreamingDocumentHandle> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+  if (typeof window !== 'undefined') {
+    pdfjs.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+  }
   const opsMap = (pdfjs.OPS as unknown as Record<string, number>) || PDF_OPS_DEFAULT;
 
   const arrayBuffer = await pdfFile.arrayBuffer();
@@ -1529,14 +1570,60 @@ export async function openPdfDocumentForStreaming(
   const textCache = new Map<number, CachedPdfPageTextMeta>();
   const trailingTextScanEntries: Array<{ pageNumber: number; extractedText: string }> = [];
 
-  // Đọc nhẹ text layer ở tối đa 24 trang nửa sau (không render Canvas) để lập chỉ mục Bảng đáp án nhiều đề
-  const scanStartPage =
-    numPages > 12 ? Math.max(1, Math.min(numPages - 11, Math.max(numPages - 24, Math.floor(numPages * 0.5)))) : 1;
+  let targetPages: number[] = [];
+  let ignoredOutOfRangePages: number[] = [];
+
   if (numPages > 0) {
+    if (Array.isArray(options?.selectedPages) && options.selectedPages.length > 0) {
+      const normalizedSet = new Set<number>();
+      for (const rawP of options.selectedPages) {
+        const p = Math.floor(Number(rawP));
+        if (Number.isFinite(p) && p >= 1 && p <= numPages) {
+          normalizedSet.add(p);
+        } else if (Number.isFinite(p) && p > numPages) {
+          ignoredOutOfRangePages.push(p);
+        }
+      }
+      targetPages = Array.from(normalizedSet).sort((a, b) => a - b);
+      if (targetPages.length === 0) {
+        await pdf.destroy?.().catch(() => {});
+        throw new Error(
+          `Các trang đã chọn của tệp "${pdfFile.name}" đều nằm ngoài phạm vi 1-${numPages}.`
+        );
+      }
+    } else if (options?.pageRangeInput && options.pageRangeInput.trim()) {
+      const parsedRange = parsePdfPageRangeInput(options.pageRangeInput, numPages);
+      if (!parsedRange.isValid) {
+        await pdf.destroy?.().catch(() => {});
+        throw new Error(`Tệp "${pdfFile.name}": ${parsedRange.error || 'Phạm vi trang không hợp lệ.'}`);
+      }
+      targetPages = parsedRange.pages;
+      ignoredOutOfRangePages = parsedRange.ignoredPages;
+    } else {
+      targetPages = Array.from({ length: numPages }, (_, idx) => idx + 1);
+    }
+  }
+
+  // Chỉ quét văn bản tối đa 24 trang cuối TRONG PHẠM VI ĐÃ CHỌN (tuyệt đối không chạm vào các trang không chọn)
+  if (targetPages.length > 0) {
+    const isSubset = targetPages.length < numPages;
+    const scanStartIdx =
+      targetPages.length > 12
+        ? Math.max(
+            0,
+            Math.min(
+              targetPages.length - 12,
+              Math.max(targetPages.length - 24, Math.floor(targetPages.length * 0.5))
+            )
+          )
+        : 0;
+    const pagesToPreScan = targetPages.slice(scanStartIdx);
     onProgress?.(
-      `Đang đọc cấu trúc ${numPages} trang PDF (${pdfFile.name})...`
+      isSubset
+        ? `Đang đọc cấu trúc ${targetPages.length}/${numPages} trang đã chọn (${pdfFile.name})...`
+        : `Đang đọc cấu trúc ${numPages} trang PDF (${pdfFile.name})...`
     );
-    for (let p = scanStartPage; p <= numPages; p += 1) {
+    for (const p of pagesToPreScan) {
       const page = await pdf.getPage(p);
       try {
         const baseViewport = page.getViewport({ scale: 1.0 });
@@ -1627,6 +1714,7 @@ export async function openPdfDocumentForStreaming(
 
     return {
       pageNumber: globalPageNumber,
+      sourcePageNumber: localPageNumber,
       hiResCanvas: null,
       uploadFile: null,
       extractedText: cached.text,
@@ -1678,6 +1766,8 @@ export async function openPdfDocumentForStreaming(
   return {
     fileName: pdfFile.name,
     numPages,
+    selectedPages: targetPages,
+    ...(ignoredOutOfRangePages.length > 0 ? { ignoredOutOfRangePages } : {}),
     trailingAnswerKeyHint: extractTrailingAnswerKeyHintFromTexts(trailingTextScanEntries),
     inspectSinglePage,
     renderPageRange,
@@ -1696,27 +1786,43 @@ export async function openPdfDocumentForStreaming(
 }
 
 /**
- * Đọc lớp văn bản PDF và render toàn bộ (hoặc dải trang chỉ định) sang Canvas độ phân giải cao.
- * Đã gỡ bỏ giới hạn mặc định 16 trang để hỗ trợ tài liệu 20, 30, 50+ trang.
+ * Đọc lớp văn bản PDF và render toàn bộ (hoặc các trang chỉ định) sang Canvas độ phân giải cao.
+ * Đã gỡ bỏ giới hạn mặc định 16 trang để hỗ trợ tài liệu 20, 30, 50+ trang hoặc phạm vi trang tùy chọn.
  */
 export async function renderPdfToPages(
   pdfFile: File,
   onProgress?: (msg: string) => void,
   startPageNumber = 1,
-  options?: { maxPages?: number }
+  options?: { maxPages?: number; pageRangeInput?: string; selectedPages?: number[] }
 ): Promise<RenderedExamPage[]> {
-  const handle = await openPdfDocumentForStreaming(pdfFile, onProgress);
+  const handle = await openPdfDocumentForStreaming(pdfFile, onProgress, {
+    pageRangeInput: options?.pageRangeInput,
+    selectedPages: options?.selectedPages,
+  });
   try {
-    const pageCount =
+    const baseSelected =
+      handle.selectedPages.length > 0
+        ? handle.selectedPages
+        : Array.from({ length: handle.numPages }, (_, idx) => idx + 1);
+    const targetPages =
       typeof options?.maxPages === 'number' && options.maxPages > 0
-        ? Math.min(handle.numPages, options.maxPages)
-        : handle.numPages;
-    if (pageCount === 0) return [];
-    const globalOffset = startPageNumber - 1;
+        ? baseSelected.slice(0, options.maxPages)
+        : baseSelected;
+    if (targetPages.length === 0) return [];
     const pages: RenderedExamPage[] = [];
-    for (let i = 1; i <= pageCount; i += 1) {
-      onProgress?.(`Đang đọc & xử lý trang PDF ${i}/${pageCount} (${pdfFile.name})...`);
-      const renderedSlice = await handle.renderPageRange(i, i, globalOffset);
+    for (let idx = 0; idx < targetPages.length; idx += 1) {
+      const localP = targetPages[idx];
+      const globalP = startPageNumber + idx;
+      onProgress?.(
+        targetPages.length < handle.numPages
+          ? `Đang đọc & xử lý trang PDF ${localP}/${handle.numPages} (${idx + 1}/${targetPages.length} trang đã chọn · ${pdfFile.name})...`
+          : `Đang đọc & xử lý trang PDF ${localP}/${handle.numPages} (${pdfFile.name})...`
+      );
+      const renderedSlice = await handle.renderPageRange(
+        localP,
+        localP,
+        globalP - localP
+      );
       pages.push(...renderedSlice);
     }
     return pages;

@@ -3,12 +3,14 @@
 import {
   attachCroppedFiguresFromPages,
   fitRenderedPagesIntoBudget,
+  inspectPdfPageCount,
   openPdfDocumentForStreaming,
   releaseRenderedPageMemory,
   renderImageFileToPage,
   type PdfStreamingDocumentHandle,
   type RenderedExamPage,
 } from '@/lib/pdfClient';
+import { parsePdfPageRangeInput } from '@/lib/pdfPageRange';
 import {
   classifyPdfPageExtractionStrategy,
   detectEndingActivePartFromTextLines,
@@ -39,6 +41,10 @@ export interface QueuedExamFile {
   kind: 'image' | 'pdf' | 'docx' | 'invalid';
   previewUrl?: string;
   error?: string;
+  pdfTotalPages?: number;
+  pdfInspecting?: boolean;
+  pdfInspectError?: string;
+  pdfPageRangeInput?: string;
 }
 
 export interface ExamFileParseSummary {
@@ -112,7 +118,58 @@ export function classifyExamUploadFile(rawFile: File): QueuedExamFile {
     kind,
     previewUrl,
     error,
+    ...(kind === 'pdf' && !error
+      ? {
+          pdfInspecting: true,
+          pdfPageRangeInput: '',
+        }
+      : {}),
   };
+}
+
+export function getQueuedPdfRangeValidationError(
+  queuedFiles: QueuedExamFile[]
+): string | null {
+  for (const item of queuedFiles) {
+    if (item.error || item.kind !== 'pdf') continue;
+    const raw = item.pdfPageRangeInput?.trim() || '';
+    if (!raw) continue;
+    const res = parsePdfPageRangeInput(raw, item.pdfTotalPages ?? null);
+    if (!res.isValid) {
+      return `Tệp "${item.name}": ${res.error || 'Phạm vi trang PDF không hợp lệ.'}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * Đọc ngầm tổng số trang cho các tệp PDF mới được thêm vào hàng đợi (không chặn UI).
+ */
+export function inspectQueuedPdfFilesMetadata(
+  mappedFiles: QueuedExamFile[],
+  onUpdateFile: (fileId: string, patch: Partial<QueuedExamFile>) => void
+): void {
+  mappedFiles.forEach((item) => {
+    if (item.kind !== 'pdf' || item.error) return;
+    void inspectPdfPageCount(item.file)
+      .then((totalPages) => {
+        onUpdateFile(item.id, {
+          pdfTotalPages: totalPages,
+          pdfInspecting: false,
+          pdfInspectError:
+            totalPages === 0 ? 'Không tìm thấy trang hợp lệ trong tệp PDF này.' : undefined,
+        });
+      })
+      .catch((err) => {
+        onUpdateFile(item.id, {
+          pdfInspecting: false,
+          pdfInspectError:
+            err instanceof Error
+              ? err.message
+              : 'Chưa đọc được trước tổng số trang PDF (sẽ tự kiểm tra khi xử lý).',
+        });
+      });
+  });
 }
 
 type SliceManifestItem = {
@@ -1234,6 +1291,21 @@ export async function runQueuedExamFilesParse(params: {
     throw new Error('Vui lòng chọn hoặc kéo thả ít nhất 1 file PDF, ảnh hoặc bài viết tay.');
   }
 
+  for (const item of queuedFiles) {
+    if (item.error || item.kind !== 'pdf') continue;
+    if (item.pdfPageRangeInput && item.pdfPageRangeInput.trim()) {
+      const rangeCheck = parsePdfPageRangeInput(
+        item.pdfPageRangeInput,
+        item.pdfTotalPages ?? null
+      );
+      if (!rangeCheck.isValid) {
+        throw new Error(
+          `Tệp "${item.name}": ${rangeCheck.error || 'Phạm vi trang PDF không hợp lệ.'}`
+        );
+      }
+    }
+  }
+
   onStatus?.(
     resumeCheckpoint
       ? `Đang khôi phục tiến trình từ Trang ${resumeCheckpoint.pausedAtPage}...`
@@ -1277,19 +1349,28 @@ export async function runQueuedExamFilesParse(params: {
 
       try {
         if (item.kind === 'pdf') {
-          const handle = await openPdfDocumentForStreaming(item.file, (msg) =>
-            onStatus?.(`Đang chuẩn bị tệp ${i + 1}/${queuedFiles.length} · ${msg}`)
+          const rangeText = item.pdfPageRangeInput?.trim() || '';
+          const handle = await openPdfDocumentForStreaming(
+            item.file,
+            (msg) =>
+              onStatus?.(`Đang chuẩn bị tệp ${i + 1}/${queuedFiles.length} · ${msg}`),
+            rangeText ? { pageRangeInput: rangeText } : undefined
           );
           pdfHandles.push(handle);
-          if (handle.numPages === 0) {
+          if (handle.numPages === 0 || handle.selectedPages.length === 0) {
             warnings.push(`${item.name}: không trích xuất được trang PDF nào.`);
             continue;
+          }
+          if (handle.ignoredOutOfRangePages && handle.ignoredOutOfRangePages.length > 0) {
+            warnings.push(
+              `${item.name}: đã tự động bỏ qua ${handle.ignoredOutOfRangePages.length} trang ngoài phạm vi 1-${handle.numPages}.`
+            );
           }
           if (handle.trailingAnswerKeyHint) {
             trailingHints.push(handle.trailingAnswerKeyHint);
           }
           processedSourceNames.push(item.name);
-          for (let localP = 1; localP <= handle.numPages; localP += 1) {
+          for (const localP of handle.selectedPages) {
             visualSlots.push({
               kind: 'pdf',
               handle,
@@ -1920,6 +2001,21 @@ export async function runQueuedExamFilesParse(params: {
       const inspectedCache = new Map<number, SlotInspectionEntry>();
       const endingPartBySlot = new Map<number, PdfQuestionPart | null>();
 
+      const areContiguousPdfSlots = (a?: VisualSlot, b?: VisualSlot): boolean =>
+        Boolean(
+          a &&
+            b &&
+            a.kind === 'pdf' &&
+            b.kind === 'pdf' &&
+            a.handle === b.handle &&
+            a.localPage + 1 === b.localPage
+        );
+
+      const formatPageSlotLabel = (p: RenderedExamPage): string =>
+        p.sourcePageNumber && p.sourcePageNumber !== p.pageNumber
+          ? `Trang ${p.pageNumber}/${totalVisualPages} (gốc tr. ${p.sourcePageNumber})`
+          : `Trang ${p.pageNumber}/${totalVisualPages}`;
+
       const inferEndingPartFromParsedExam = (
         exam?: ParsedExamData | null
       ): PdfQuestionPart | null => {
@@ -1936,7 +2032,10 @@ export async function runQueuedExamFilesParse(params: {
         if (cached) return cached;
 
         let initialActivePart: PdfQuestionPart | null = null;
-        if (slotIdx > 0) {
+        if (
+          slotIdx > 0 &&
+          areContiguousPdfSlots(visualSlots[slotIdx - 1], visualSlots[slotIdx])
+        ) {
           if (!endingPartBySlot.has(slotIdx - 1) && visualSlots[slotIdx - 1]?.kind === 'pdf') {
             await inspectSlotEntry(slotIdx - 1);
           }
@@ -1988,22 +2087,31 @@ export async function runQueuedExamFilesParse(params: {
         prevPageTailText: string;
         nextPageHeadText: string;
       }> => {
-        let partContextHint: PdfQuestionPart | null = rollingPartOverride ?? null;
-        if (!partContextHint && slotIndex > 0) {
+        const isPrevContiguous =
+          slotIndex > 0 &&
+          areContiguousPdfSlots(visualSlots[slotIndex - 1], visualSlots[slotIndex]);
+        const isNextContiguous =
+          slotIndex + 1 < totalVisualPages &&
+          areContiguousPdfSlots(visualSlots[slotIndex], visualSlots[slotIndex + 1]);
+
+        let partContextHint: PdfQuestionPart | null = isPrevContiguous
+          ? rollingPartOverride ?? null
+          : null;
+        if (!partContextHint && isPrevContiguous) {
           if (!endingPartBySlot.has(slotIndex - 1) && visualSlots[slotIndex - 1]?.kind === 'pdf') {
             await inspectSlotEntry(slotIndex - 1);
           }
           partContextHint = endingPartBySlot.get(slotIndex - 1) ?? null;
         }
         let prevPageTailText = '';
-        if (slotIndex > 0) {
+        if (isPrevContiguous) {
           const prevCached = inspectedCache.get(slotIndex - 1);
           if (prevCached?.mode === 'pdf_inspected' && prevCached.page.extractedText) {
             prevPageTailText = prevCached.page.extractedText.trim().slice(-500);
           }
         }
         let nextPageHeadText = '';
-        if (slotIndex + 1 < totalVisualPages && visualSlots[slotIndex + 1]?.kind === 'pdf') {
+        if (isNextContiguous) {
           const nextEntry = await inspectSlotEntry(slotIndex + 1);
           if (nextEntry.mode === 'pdf_inspected' && nextEntry.page.extractedText) {
             nextPageHeadText = nextEntry.page.extractedText.trim().slice(0, 500);
@@ -2051,7 +2159,7 @@ export async function runQueuedExamFilesParse(params: {
         strategyRes: ReturnType<typeof classifyPdfPageExtractionStrategy>
       ): Promise<void> => {
         pushRenderedSourcePages([page]);
-        const singleLabel = `Trang ${page.pageNumber}/${totalVisualPages}`;
+        const singleLabel = formatPageSlotLabel(page);
         const directMsg =
           strategyRes.strategy === 'skip_empty_or_cover'
             ? `${singleLabel}: bỏ qua trang trống / bìa (0 gọi AI)`
@@ -2136,7 +2244,7 @@ export async function runQueuedExamFilesParse(params: {
           }).checkpoint!;
         }
 
-        const singleLabel = `Trang ${singlePage.pageNumber}/${totalVisualPages}`;
+        const singleLabel = formatPageSlotLabel(singlePage);
         const subMsg = textOnlyMode
           ? `Đang chuẩn hóa văn bản thuần ${singleLabel} (không gửi ảnh · ${getActiveModelStatusTag()})...`
           : `Đang xử lý ${singleLabel} (${modeDesc} · ${getActiveModelStatusTag()})...`;
@@ -2472,9 +2580,17 @@ export async function runQueuedExamFilesParse(params: {
           nextPageHeadText: string;
         }> = [];
         let rollingPart: PdfQuestionPart | null =
-          startIdx > 0 ? endingPartBySlot.get(startIdx - 1) ?? null : null;
+          startIdx > 0 && areContiguousPdfSlots(visualSlots[startIdx - 1], batchSlots[0])
+            ? endingPartBySlot.get(startIdx - 1) ?? null
+            : null;
         for (let k = 0; k < batchPages.length; k += 1) {
           const curSlotIdx = startIdx + k;
+          if (
+            k > 0 &&
+            !areContiguousPdfSlots(batchSlots[k - 1], batchSlots[k])
+          ) {
+            rollingPart = null;
+          }
           const ctx = await getNeighborPageContext(curSlotIdx, rollingPart);
           neighborCtxByPage.push(ctx);
           rollingPart =
@@ -2503,7 +2619,7 @@ export async function runQueuedExamFilesParse(params: {
 
         const outcomes: PageWorkerOutcome[] = await Promise.all(
           batchPages.map(async (page, idx): Promise<PageWorkerOutcome> => {
-            const singleLabel = `Trang ${page.pageNumber}/${totalVisualPages}`;
+            const singleLabel = formatPageSlotLabel(page);
             const isTextOnly = Boolean(textOnlyFlags?.[idx]);
             const ctx = neighborCtxByPage[idx];
             try {
@@ -2550,7 +2666,7 @@ export async function runQueuedExamFilesParse(params: {
           const slotIdx = startIdx + idx;
           if (!out.ok) {
             if (isQuotaOrRateLimitPauseError(out.error)) {
-              const singleLabel = `Trang ${out.page.pageNumber}/${totalVisualPages}`;
+              const singleLabel = formatPageSlotLabel(out.page);
               const msg = sanitizeFriendlyErrorMessage(
                 out.error,
                 `API Key tạm quá hạn mức tại ${singleLabel}. Đã lưu toàn bộ kết quả trước đó — hãy nghỉ ít phút hoặc đổi Key rồi bấm Tiếp tục.`
@@ -2592,7 +2708,7 @@ export async function runQueuedExamFilesParse(params: {
                 : {}),
             },
           });
-          const doneMsg = `Đã xong Trang ${out.page.pageNumber}/${totalVisualPages} (${out.payload.modelUsed || 'gemini-2.5-flash'})`;
+          const doneMsg = `Đã xong ${formatPageSlotLabel(out.page)} (${out.payload.modelUsed || 'gemini-2.5-flash'})`;
           onProgress?.({
             currentPage: out.page.pageNumber,
             totalPages: totalVisualPages,
