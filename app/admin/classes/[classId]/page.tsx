@@ -15,16 +15,19 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
   GraduationCap,
   KeyRound,
   Loader2,
   MessageSquareShare,
+  PenTool,
   RefreshCw,
   Save,
   Search,
   Send,
   Trash2,
+  Upload,
   UserCheck,
   UserPlus,
   Users,
@@ -39,8 +42,10 @@ import {
   getClassCenterData,
   updateClass,
   updateStudent,
+  uploadEssayImage,
   upsertStudents,
 } from '@/lib/db';
+import { compressHandwritingImage } from '@/lib/imageCompression';
 import {
   buildAssignmentClassExcelRows,
   buildClassAnalyticsSummary,
@@ -113,6 +118,11 @@ export default function ClassDetailPage({ params }: ClassDetailPageProps) {
   const [editStudentCode, setEditStudentCode] = useState('');
   const [editStudentPin, setEditStudentPin] = useState('');
   const [savingStudent, setSavingStudent] = useState(false);
+
+  const [uploadingSampleStudentId, setUploadingSampleStudentId] = useState<string | null>(null);
+  const [samplePreviewStudent, setSamplePreviewStudent] = useState<StudentRecord | null>(null);
+  const [sampleNoteDraft, setSampleNoteDraft] = useState('');
+  const [savingSampleNote, setSavingSampleNote] = useState(false);
 
   const loadClassCenter = useCallback(async () => {
     setLoading(true);
@@ -420,6 +430,111 @@ export default function ClassDetailPage({ params }: ClassDetailPageProps) {
       await loadClassCenter();
     } catch (err) {
       setStudentMsg(err instanceof Error ? err.message : 'Lỗi cấp mã truy cập.');
+    }
+  };
+
+  const handleUploadStudentSample = async (st: StudentRecord, file: File) => {
+    if (!centerData) return;
+    setUploadingSampleStudentId(st.id);
+    setStudentMsg(null);
+    try {
+      const compressed = await compressHandwritingImage(file, 1400, 0.85);
+      try {
+        URL.revokeObjectURL(compressed.previewUrl);
+      } catch {
+        // Bỏ qua
+      }
+      const url = await uploadEssayImage(db, {
+        examId: `handwriting-samples-${centerData.classInfo.id}`,
+        studentId: st.id,
+        questionId: 'sample',
+        index: 0,
+        file: compressed.file,
+      });
+      const updated = await updateStudent(db, st.id, {
+        handwriting_sample_url: url,
+        handwriting_sample_updated_at: new Date().toISOString(),
+      });
+      setCenterData((prev) =>
+        prev
+          ? {
+              ...prev,
+              students: prev.students.map((item) =>
+                item.id === updated.id ? updated : item
+              ),
+            }
+          : prev
+      );
+      if (samplePreviewStudent?.id === updated.id) {
+        setSamplePreviewStudent(updated);
+      }
+      setStudentMsg(`Đã lưu mẫu chữ viết đăng ký cho em ${st.full_name} (${st.student_code}).`);
+    } catch (err) {
+      setStudentMsg(
+        err instanceof Error ? err.message : 'Không thể tải ảnh mẫu chữ viết đăng ký.'
+      );
+    } finally {
+      setUploadingSampleStudentId(null);
+    }
+  };
+
+  const handleClearStudentSample = async (st: StudentRecord) => {
+    if (
+      !window.confirm(
+        `Xóa mẫu chữ viết đăng ký của học sinh "${st.full_name} (${st.student_code})"?`
+      )
+    ) {
+      return;
+    }
+    setSavingSampleNote(true);
+    try {
+      const updated = await updateStudent(db, st.id, {
+        handwriting_sample_url: null,
+        handwriting_sample_note: null,
+        handwriting_sample_updated_at: null,
+      });
+      setCenterData((prev) =>
+        prev
+          ? {
+              ...prev,
+              students: prev.students.map((item) =>
+                item.id === updated.id ? updated : item
+              ),
+            }
+          : prev
+      );
+      setSamplePreviewStudent(null);
+      setStudentMsg(`Đã xóa mẫu chữ đăng ký của em ${st.full_name}.`);
+    } catch (err) {
+      setStudentMsg(err instanceof Error ? err.message : 'Không xóa được mẫu chữ đăng ký.');
+    } finally {
+      setSavingSampleNote(false);
+    }
+  };
+
+  const handleSaveStudentSampleNote = async () => {
+    if (!samplePreviewStudent) return;
+    setSavingSampleNote(true);
+    try {
+      const updated = await updateStudent(db, samplePreviewStudent.id, {
+        handwriting_sample_note: sampleNoteDraft.trim() || null,
+      });
+      setCenterData((prev) =>
+        prev
+          ? {
+              ...prev,
+              students: prev.students.map((item) =>
+                item.id === updated.id ? updated : item
+              ),
+            }
+          : prev
+      );
+      setSamplePreviewStudent(updated);
+      setStudentMsg(`Đã cập nhật ghi chú mẫu chữ cho em ${updated.full_name}.`);
+    } catch (err) {
+      setStudentMsg(err instanceof Error ? err.message : 'Không cập nhật được ghi chú mẫu chữ.');
+    } finally {
+      setSavingSampleNote(false);
     }
   };
 
@@ -1252,6 +1367,9 @@ export default function ClassDetailPage({ params }: ClassDetailPageProps) {
                             <th className="px-3 py-2.5 text-left text-xs font-semibold text-slate-600">
                               Mã truy cập
                             </th>
+                            <th className="px-3 py-2.5 text-left text-xs font-semibold text-slate-600">
+                              Mẫu chữ ĐK
+                            </th>
                             <th className="px-3 py-2.5 text-right text-xs font-semibold text-slate-600">
                               Sửa / Xóa
                             </th>
@@ -1304,6 +1422,48 @@ export default function ClassDetailPage({ params }: ClassDetailPageProps) {
                                     </span>
                                   ) : (
                                     '—'
+                                  )}
+                                </td>
+                                <td className="px-3 py-2">
+                                  {uploadingSampleStudentId === st.id ? (
+                                    <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-700">
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                      <span>Đang lưu...</span>
+                                    </span>
+                                  ) : st.handwriting_sample_url ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSamplePreviewStudent(st);
+                                        setSampleNoteDraft(st.handwriting_sample_note || '');
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                                      title="Xem / cập nhật mẫu chữ viết đăng ký"
+                                    >
+                                      <img
+                                        src={st.handwriting_sample_url}
+                                        alt={`Mẫu chữ ${st.full_name}`}
+                                        className="h-5 w-7 rounded border border-emerald-200 object-cover"
+                                      />
+                                      <span>Đã lưu mẫu</span>
+                                    </button>
+                                  ) : (
+                                    <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700">
+                                      <Upload className="h-3 w-3" />
+                                      <span>Tải mẫu chữ</span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) => {
+                                          const picked = e.target.files?.[0];
+                                          e.target.value = '';
+                                          if (picked) {
+                                            void handleUploadStudentSample(st, picked);
+                                          }
+                                        }}
+                                      />
+                                    </label>
                                   )}
                                 </td>
                                 <td className="px-3 py-2 text-right">
@@ -1474,6 +1634,106 @@ export default function ClassDetailPage({ params }: ClassDetailPageProps) {
           </>
         ) : null}
       </main>
+
+      {samplePreviewStudent && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <PenTool className="h-4 w-4 text-blue-600" />
+                  <span>
+                    Mẫu chữ viết đăng ký: {samplePreviewStudent.full_name} (
+                    <span className="font-mono text-blue-700">
+                      {samplePreviewStudent.student_code}
+                    </span>
+                    )
+                  </span>
+                </h3>
+                {samplePreviewStudent.handwriting_sample_updated_at && (
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Cập nhật:{' '}
+                    {new Date(samplePreviewStudent.handwriting_sample_updated_at).toLocaleString(
+                      'vi-VN'
+                    )}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSamplePreviewStudent(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {samplePreviewStudent.handwriting_sample_url && (
+                <div className="rounded-xl border border-slate-200 bg-slate-900 p-2 flex items-center justify-center max-h-[380px] overflow-auto">
+                  <img
+                    src={samplePreviewStudent.handwriting_sample_url}
+                    alt={`Mẫu chữ ${samplePreviewStudent.full_name}`}
+                    className="max-w-full max-h-[360px] object-contain rounded"
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={sampleNoteDraft}
+                  onChange={(e) => setSampleNoteDraft(e.target.value)}
+                  placeholder="Ghi chú mẫu chữ (VD: Bản viết tay đầu kỳ / Kiểm tra trực tiếp)"
+                  className="flex-1 min-w-[200px] rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-blue-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveStudentSampleNote}
+                  disabled={savingSampleNote}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                >
+                  {savingSampleNote ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>Lưu ghi chú</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100">
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Chọn ảnh mẫu mới thay thế</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      e.target.value = '';
+                      if (picked && samplePreviewStudent) {
+                        void handleUploadStudentSample(samplePreviewStudent, picked);
+                      }
+                    }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  onClick={() => handleClearStudentSample(samplePreviewStudent)}
+                  disabled={savingSampleNote}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Xóa mẫu chữ ĐK</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

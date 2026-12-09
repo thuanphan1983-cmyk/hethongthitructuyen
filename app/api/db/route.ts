@@ -34,6 +34,7 @@ import {
   updateSubmissionScoreNeon,
   upsertAssignmentsNeon,
   upsertClassByNameNeon,
+  upsertExamEssayReviewNeon,
   upsertStudentsNeon,
   upsertSubmissionNeon,
 } from '@/lib/neonDb';
@@ -84,7 +85,33 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
           ? { access_code: p.access_code === null ? null : String(p.access_code) }
           : {}),
         ...(p?.order_index !== undefined ? { order_index: Number(p.order_index) } : {}),
+        ...(p?.handwriting_sample_url !== undefined
+          ? {
+              handwriting_sample_url:
+                p.handwriting_sample_url === null ? null : String(p.handwriting_sample_url),
+            }
+          : {}),
+        ...(p?.handwriting_sample_note !== undefined
+          ? {
+              handwriting_sample_note:
+                p.handwriting_sample_note === null ? null : String(p.handwriting_sample_note),
+            }
+          : {}),
+        ...(p?.handwriting_sample_updated_at !== undefined
+          ? {
+              handwriting_sample_updated_at:
+                p.handwriting_sample_updated_at === null
+                  ? null
+                  : String(p.handwriting_sample_updated_at),
+            }
+          : {}),
       },
+      session!.teacherId
+    ),
+  saveExamEssayReview: (p, session) =>
+    upsertExamEssayReviewNeon(
+      String(p?.examId || ''),
+      p?.reviewData,
       session!.teacherId
     ),
   deleteStudent: (p, session) =>

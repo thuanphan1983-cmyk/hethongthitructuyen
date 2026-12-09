@@ -407,7 +407,47 @@ export interface StudentRecord {
   full_name: string;
   student_code: string;
   access_code: string | null;
+  handwriting_sample_url?: string | null;
+  handwriting_sample_note?: string | null;
+  handwriting_sample_updated_at?: string | null;
   created_at: string;
+}
+
+export type EssayIntegrityCategory = 'similar_submission' | 'handwriting_mismatch';
+
+export interface EssayIntegrityFinding {
+  id: string;
+  category: EssayIntegrityCategory;
+  category_label: 'Giống nhau' | 'Chữ viết không đúng đăng ký';
+  submission_id: string;
+  student_id: string | null;
+  student_name: string;
+  student_code: string;
+  class_name: string;
+  peer_submission_id?: string | null;
+  peer_student_id?: string | null;
+  peer_student_name?: string | null;
+  peer_student_code?: string | null;
+  peer_class_name?: string | null;
+  question_id?: string | null;
+  question_number?: number | null;
+  confidence?: 'high' | 'medium';
+  reason: string;
+  submission_image_url?: string | null;
+  comparison_image_url?: string | null;
+  submission_images?: string[];
+  comparison_images?: string[];
+}
+
+export interface EssayIntegrityReviewSummary {
+  exam_id: string;
+  reviewed_at: string;
+  total_essay_submissions: number;
+  registered_samples_checked: number;
+  similar_count: number;
+  mismatch_count: number;
+  model_used?: string;
+  findings: EssayIntegrityFinding[];
 }
 
 export interface ExamRecord {

@@ -40,7 +40,7 @@ import type {
 const HSG_CODE_EXECUTION_ATTEMPTS: readonly GeminiModelAttempt[] = [
   {
     model: 'gemini-2.5-flash',
-    thinkingBudget: 4096,
+    thinkingBudget: 2048,
     useCodeExecution: true,
     label: 'gemini-2.5-flash (Python)',
   },
@@ -936,7 +936,7 @@ function getHsgSolveJsonTemplate(part: ExamMatrixPartKey, targetPoints: number):
   if (part === 'multiple_choice') {
     return `{
   "correct_answer": "B",
-  "explanation": "Lời giải chi tiết từng bước từ đầu đến cuối, nêu ĐKXĐ và kết luận Chọn B."
+  "explanation": "Nêu gọn ĐKXĐ / mấu chốt phép tính kiểm chứng (1–3 dòng) và chốt: Chọn B."
 }`;
   }
   if (part === 'true_false') {
@@ -947,18 +947,18 @@ function getHsgSolveJsonTemplate(part: ExamMatrixPartKey, targetPoints: number):
     { "label": "c", "is_true": true },
     { "label": "d", "is_true": false }
   ],
-  "explanation": "Phân tích và tính toán cụ thể từng ý a) Đúng/Sai, b) Đúng/Sai, c) Đúng/Sai, d) Đúng/Sai."
+  "explanation": "Chốt gọn từng ý: a) Đúng (...); b) Sai (...); c) Đúng (...); d) Sai (...)."
 }`;
   }
   if (part === 'short_answer') {
     return `{
   "correct_answer": "12,5",
   "accepted_variants": ["12.5", "25/2"],
-  "explanation": "Lời giải chi tiết từng bước dẫn tới con số đáp án duy nhất."
+  "explanation": "Lời giải chi tiết từng bước (nêu rõ ĐKXĐ, đơn vị, từng bước biến đổi, kiểm chứng ngược, chỉ làm tròn ở bước cuối) dẫn tới con số đáp án duy nhất."
 }`;
   }
   return `{
-  "solution": "Lời giải Tự luận HSG chi tiết từng bước (nêu rõ ĐKXĐ, biến đổi trung gian, điều kiện dấu bằng xảy ra khi nào) và kết thúc bằng **Vậy ...**",
+  "solution": "Lời giải Tự luận chi tiết từng bước (nêu rõ ĐKXĐ, dữ kiện hình/đồ thị nếu có, biến đổi trung gian, điều kiện dấu bằng) và kết thúc bằng **Vậy ...**",
   "rubric": [
     { "step": "Ý 1 - Bước 1", "description": "Đặt điều kiện và phân tích giả thiết", "points": 0.25 },
     { "step": "Ý 1 - Bước 2", "description": "Biến đổi đại số / giải tích / hình học trung gian", "points": 0.5 },
@@ -1128,6 +1128,71 @@ function parseShortAnswerStrict(rawSolved: Record<string, unknown>): {
   };
 }
 
+function normalizeShortAnswerNumericValue(raw: string): number | null {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/\{,\}/g, '.')
+    .replace(/,/g, '.')
+    .replace(/\s+/g, '');
+  if (!cleaned) return null;
+  if (/^-?\d+(?:\.\d+)?$/.test(cleaned)) {
+    const val = Number(cleaned);
+    return Number.isFinite(val) ? val : null;
+  }
+  const fracMatch = cleaned.match(/^(-?\d+)\/(-?\d+)$/);
+  if (fracMatch) {
+    const num = Number(fracMatch[1]);
+    const den = Number(fracMatch[2]);
+    if (Number.isFinite(num) && Number.isFinite(den) && den !== 0) {
+      return num / den;
+    }
+  }
+  return null;
+}
+
+/**
+ * So sánh tính tương đương đáp án giữa hai lượt giải độc lập (Pass 1 và Pass 2).
+ */
+export function areSolvedAnswersEquivalent(
+  part: ExamMatrixPartKey,
+  candA: ParsedExamData[ExamMatrixPartKey][number],
+  candB: ParsedExamData[ExamMatrixPartKey][number]
+): boolean {
+  if (part === 'multiple_choice') {
+    const a = String((candA as ParsedExamData['multiple_choice'][number]).correct_answer || '')
+      .trim()
+      .toUpperCase();
+    const b = String((candB as ParsedExamData['multiple_choice'][number]).correct_answer || '')
+      .trim()
+      .toUpperCase();
+    return Boolean(a && a === b);
+  }
+  if (part === 'true_false') {
+    const stsA = (candA as ParsedExamData['true_false'][number]).statements || [];
+    const stsB = (candB as ParsedExamData['true_false'][number]).statements || [];
+    return (['a', 'b', 'c', 'd'] as const).every((lbl) => {
+      const a = stsA.find((s) => s.label === lbl);
+      const b = stsB.find((s) => s.label === lbl);
+      return Boolean(a && b && Boolean(a.is_true) === Boolean(b.is_true));
+    });
+  }
+  if (part === 'short_answer') {
+    const rawA = String((candA as ParsedExamData['short_answer'][number]).correct_answer || '').trim();
+    const rawB = String((candB as ParsedExamData['short_answer'][number]).correct_answer || '').trim();
+    if (!rawA || !rawB) return false;
+    const normStrA = rawA.replace(/\{,\}/g, '.').replace(/,/g, '.').replace(/\s+/g, '').toLowerCase();
+    const normStrB = rawB.replace(/\{,\}/g, '.').replace(/,/g, '.').replace(/\s+/g, '').toLowerCase();
+    if (normStrA === normStrB) return true;
+    const numA = normalizeShortAnswerNumericValue(rawA);
+    const numB = normalizeShortAnswerNumericValue(rawB);
+    if (numA !== null && numB !== null) {
+      return Math.abs(numA - numB) <= 1e-6;
+    }
+    return false;
+  }
+  return true;
+}
+
 /**
  * Kiểm tra tính nhất quán cục bộ giữa đáp án chốt (correct_answer / statements.is_true),
  * quy tắc làm tròn yêu cầu trong đề bài và phần kết luận cuối của lời giải.
@@ -1156,12 +1221,38 @@ export function auditSolvedConsistency(
         );
       }
     }
+    // Kiểm tra thêm: nếu kết luận nêu một con số cụ thể trùng khớp duy nhất với 1 phương án khác mà không khớp phương án đang chọn
+    const tailNumMatch = tail
+      .replace(/\{,\}/g, '.')
+      .match(/(?:kết\s*quả(?:\s*là)?|giá\s*trị(?:\s*là)?|tính\s*được)\s*[:=≈]?\s*\*{0,2}(-?\d+(?:[.,]\d+)?)\*{0,2}/i);
+    if (tailNumMatch && Array.isArray(mc.options) && mc.options.length === 4) {
+      const tailVal = normalizeShortAnswerNumericValue(tailNumMatch[1]);
+      if (tailVal !== null) {
+        const chosenOpt = mc.options.find((o) => o.label === mc.correct_answer);
+        const chosenNum = chosenOpt
+          ? normalizeShortAnswerNumericValue(chosenOpt.text.replace(/[$\\]/g, ''))
+          : null;
+        const otherMatching = mc.options.find((o) => {
+          if (o.label === mc.correct_answer) return false;
+          const v = normalizeShortAnswerNumericValue(o.text.replace(/[$\\]/g, ''));
+          return v !== null && Math.abs(v - tailVal) <= 1e-6;
+        });
+        if (otherMatching && (chosenNum === null || Math.abs(chosenNum - tailVal) > 1e-6)) {
+          issues.push(
+            `Mâu thuẫn giá trị Trắc nghiệm: lời giải tính ra "${tailNumMatch[1]}" khớp phương án ${otherMatching.label} nhưng correct_answer lại là ${mc.correct_answer}.`
+          );
+        }
+      }
+    }
   } else if (part === 'true_false') {
     const tf = solvedItem as ParsedExamData['true_false'][number];
     const expl = tf.explanation || '';
     for (const label of ['a', 'b', 'c', 'd'] as const) {
       const st = tf.statements.find((s) => s.label === label);
-      if (!st) continue;
+      if (!st) {
+        issues.push(`Thiếu trạng thái mệnh đề ${label}) trong câu Đúng/Sai.`);
+        continue;
+      }
       const verdictRe = new RegExp(
         `(?:^|[\\n.;*]\\s*)(?:[-*•]\\s*)?(?:ý\\s*|mệnh\\s*đề\\s*|phát\\s*biểu\\s*)?${label}\\s*[):.]\\s*(?:\\*{0,2})(đúng|sai)(?:\\*{0,2})(?=[\\s.,:;)]|$)`,
         'gi'
@@ -1182,7 +1273,12 @@ export function auditSolvedConsistency(
     if (!ansClean) {
       issues.push('Thiếu con số đáp án Trả lời ngắn.');
     } else {
-      const normalizedNumStr = ansClean.replace(/,/g, '.');
+      if (/[a-zA-ZÀ-ỹ%°=]/.test(ansClean)) {
+        issues.push(
+          `Đáp án Trả lời ngắn "${ansClean}" có chứa đơn vị hoặc chữ cái thừa (chỉ được phép ghi con số).`
+        );
+      }
+      const normalizedNumStr = ansClean.replace(/\{,\}/g, '.').replace(/,/g, '.');
       if (/^-?\d+(?:\.\d+)?$/.test(normalizedNumStr)) {
         const decimalPart = normalizedNumStr.split('.')[1] || '';
         const promptLower = (originalPrompt || '').toLowerCase();
@@ -1201,6 +1297,14 @@ export function auditSolvedConsistency(
             );
           }
         } else if (
+          /làm\s*tròn(?:\s*kết\s*quả)?\s*(?:đến|tới)\s*hàng\s*phần\s*nghìn\b/.test(promptLower)
+        ) {
+          if (decimalPart.length > 3) {
+            issues.push(
+              `Đề yêu cầu làm tròn đến hàng phần nghìn (tối đa 3 chữ số thập phân), nhưng đáp án "${ansClean}" có ${decimalPart.length} chữ số thập phân.`
+            );
+          }
+        } else if (
           /làm\s*tròn(?:\s*kết\s*quả)?\s*(?:đến|tới)\s*(?:hàng\s*đơn\s*vị|số\s*nguyên)\b/.test(
             promptLower
           )
@@ -1212,9 +1316,9 @@ export function auditSolvedConsistency(
           }
         }
 
-        const explTail = (sa.explanation || '').slice(-220);
+        const explTail = (sa.explanation || '').slice(-260).replace(/\{,\}/g, '.');
         const explicitAnsMatch = explTail.match(
-          /(?:đáp\s*(?:án|số)|kết\s*quả(?:\s*cuối\s*cùng)?)\s*(?:là|:|=|≈)?\s*\*{0,2}(-?\d+(?:[.,]\d+)?)\*{0,2}(?:\s*[.!]?\s*$|\s*[a-zA-Z%°])/i
+          /(?:đáp\s*(?:án|số)|kết\s*quả(?:\s*cuối\s*cùng)?)\s*(?:là|:|=|≈)?\s*\*{0,2}\$?(-?\d+(?:[.,]\d+)?)\$?\*{0,2}(?:\s*[.!]?\s*$|\s*[a-zA-ZÀ-ỹ%°$])/i
         );
         if (explicitAnsMatch) {
           const tailNum = Number(explicitAnsMatch[1].replace(/,/g, '.'));
@@ -1229,6 +1333,9 @@ export function auditSolvedConsistency(
             );
           }
         }
+      }
+      if (!String(sa.explanation || '').trim()) {
+        issues.push('Thiếu lời giải chi tiết từng bước cho câu Trả lời ngắn.');
       }
     }
   } else {
@@ -1558,8 +1665,15 @@ export async function solveHsgQuestionWithPythonGemini(params: {
   const deadlineAt = Date.now() + totalBudgetMs;
   const dualVerificationEnabled = params.enableDualVerification !== false;
   const pass1BudgetMs = dualVerificationEnabled
-    ? Math.min(31_000, Math.max(20_000, totalBudgetMs - 17_000))
+    ? Math.min(24_000, Math.max(15_000, totalBudgetMs - 24_000))
     : totalBudgetMs;
+
+  const mandatoryHypothesesChecklist = `QUY TRÌNH KIỂM SOÁT CHẶT CHẼ TRƯỚC KHI CHỐT ĐÁP ÁN:
+- ĐỌC KỸ TOÀN BỘ GIẢ THIẾT & DỮ KIỆN TRỰC QUAN: kiểm tra điều kiện xác định (ĐKXĐ, điều kiện nghiệm nguyên/dương, mẫu số khác 0, điều kiện dấu "="), đơn vị đo (độ vs radian, %, m vs cm, phút vs giờ, đơn vị trên trục), yêu cầu làm tròn (hàng phần mười/trăm/nghìn/đơn vị) VÀ toàn bộ thông số từ hình vẽ đính kèm, đồ thị (\`function_graph\`), bảng biến thiên (\`variation_table\`), bảng số liệu hoặc \`shared_passage\`.
+- THAY NGƯỢC KIỂM CHỨNG: sau khi tính ra kết quả, BẮT BUỘC thay ngược lại vào phương trình/bất đẳng thức/hệ ràng buộc ban đầu (hoặc kiểm tra cả 4 lựa chọn A/B/C/D / cả 4 ý a/b/c/d) trước khi xuất đáp án cuối cùng.
+- ĐỊNH DẠNG LỜI GIẢI THEO LOẠI CÂU:
+  + Nếu là Trắc nghiệm (\`multiple_choice\`) hoặc Đúng/Sai (\`true_false\`): chốt ĐÁP ÁN CHUẨN XÁC kèm kiểm chứng gọn gàng 1–3 dòng (không lan man dông dài).
+  + Nếu là Trả lời ngắn (\`short_answer\` - TLN) hoặc Tự luận (\`essay\`): trình bày LỜI GIẢI CHI TIẾT TỪNG BƯỚC rõ ràng (từ ĐKXĐ, công thức, phép biến đổi trung gian tới đáp số cuối cùng); với TLN \`correct_answer\` CHỈ ghi con số duy nhất không kèm đơn vị.`;
 
   let rawSolved: Record<string, unknown>;
   let modelUsed: string;
@@ -1571,11 +1685,13 @@ export async function solveHsgQuestionWithPythonGemini(params: {
 MÔN HỌC: ${resolvedSubject}
 NHIỆM VỤ: Giải ĐỘC LẬP & CHUYÊN SÂU từ đầu câu hỏi dưới đây (Câu số ${targetNum}, ${targetPoints} điểm, thuộc ${EXAM_PART_NAME_MAP[params.part]}), giữ nguyên 100% nội dung đề bài gốc.
 
+${mandatoryHypothesesChecklist}
+
 BẮT BUỘC SỬ DỤNG CÔNG CỤ THỰC THI MÃ PYTHON (codeExecution) ĐỂ ĐẢM BẢO CHÍNH XÁC TUYỆT ĐỐI 100%:
-1. Hãy viết và chạy code Python (\`sympy\`, \`fractions.Fraction\`, \`decimal.Decimal\`, \`math\`) giải trực tiếp toàn bộ bài toán (đặc biệt hệ phương trình, hình học tọa độ Oxyz, lực cân bằng, đạo hàm/tích phân, xác suất, thống kê).
+1. Hãy viết và chạy code Python (\`sympy\`, \`fractions.Fraction\`, \`decimal.Decimal\`, \`math\`) giải trực tiếp toàn bộ bài toán (đặc biệt hệ phương trình, hình học tọa độ Oxyz, lực cân bằng, đạo hàm/tích phân, xác suất, thống kê, đọc đúng điểm/tiệm cận trên BBT/đồ thị).
 2. CẤM LÀM TRÒN TRUNG GIAN: Giữ nguyên giá trị chính xác (\`Fraction\` / \`sympy\` hoặc số thực đầy đủ chữ số) trong mọi phép tính trung gian (VD: tính $T_1, T_2, T_3$ dưới dạng phân số chính xác rồi mới cộng $T_1 + T_2 + T_3$, TUYỆT ĐỐI KHÔNG làm tròn từng thành phần rồi mới cộng lại).
-3. QUY TẮC LÀM TRÒN CHUẨN SGK VIỆT NAM: Nếu đề yêu cầu làm tròn (hàng phần mười / phần trăm / đơn vị), chỉ làm tròn DUY NHẤT ở kết quả cuối cùng bằng \`Decimal(str(x)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)\` (không dùng hàm \`round()\` mặc định của Python vì \`round()\` làm tròn chẵn/banker's rounding dễ sai lệch 0,1).
-4. TỰ KIỂM CHỨNG NGƯỢC BẰNG \`assert\` TRONG PYTHON: Kiểm tra đúng chiều/hướng vectơ, đơn vị SI (độ vs radian), điều kiện xác định, kiểm tra đúng đại lượng đề hỏi và thay ngược nghiệm vào hệ phương trình / ràng buộc ban đầu (sai số $< 10^{-9}$) trước khi kết luận.
+3. QUY TẮC LÀM TRÒN CHUẨN SGK VIỆT NAM: Nếu đề yêu cầu làm tròn (hàng phần mười / phần trăm / phần nghìn / đơn vị), chỉ làm tròn DUY NHẤT ở kết quả cuối cùng bằng \`Decimal(str(x)).quantize(..., rounding=ROUND_HALF_UP)\` (không dùng hàm \`round()\` mặc định của Python vì \`round()\` làm tròn chẵn/banker's rounding dễ sai lệch 0,1).
+4. TỰ KIỂM CHỨNG NGƯỢC BẰNG \`assert\` TRONG PYTHON: Kiểm tra đúng chiều/hướng vectơ, đơn vị SI (độ vs radian), điều kiện xác định, đúng đại lượng đề hỏi và thay ngược nghiệm vào hệ phương trình / ràng buộc ban đầu (sai số $< 10^{-9}$) trước khi kết luận.
 5. Nếu là Phần I (Trắc nghiệm), kiểm tra trong Python xem kết quả khớp duy nhất phương án nào trong A/B/C/D. Nếu là Phần II (Đúng/Sai), kiểm tra riêng trong Python cho từng ý a, b, c, d.
 
 ${solutionRules}
@@ -1597,7 +1713,7 @@ ${jsonTemplate}
       systemInstruction,
       temperature: 0.05,
       totalBudgetMs: pass1BudgetMs,
-      perAttemptTimeoutMs: Math.min(25_000, pass1BudgetMs),
+      perAttemptTimeoutMs: Math.min(20_000, pass1BudgetMs),
     });
     rawSolved = execResult.data;
     modelUsed = execResult.modelUsed;
@@ -1607,6 +1723,8 @@ ${jsonTemplate}
 
 MÔN HỌC: ${resolvedSubject}
 NHIỆM VỤ: Giải ĐỘC LẬP & CHUYÊN SÂU từ đầu câu hỏi dưới đây (Câu số ${targetNum}, ${targetPoints} điểm, thuộc ${EXAM_PART_NAME_MAP[params.part]}), giữ nguyên 100% nội dung đề bài gốc.
+
+${mandatoryHypothesesChecklist}
 
 ${getSubjectDomainQualityRules(resolvedSubject)}
 
@@ -1659,9 +1777,235 @@ ${jsonTemplate}`;
 
   const remainingMsForPass2 = deadlineAt - Date.now();
   const shouldRunPass2 =
-    dualVerificationEnabled && remainingMsForPass2 >= 12_000;
+    dualVerificationEnabled && remainingMsForPass2 >= 11_000;
 
-  if (shouldRunPass2) {
+  if (shouldRunPass2 && params.part !== 'essay') {
+    // TẦNG 2 ĐỘC LẬP MÙ (BLIND CROSS-CHECK): Giải hoàn toàn từ đầu KHÔNG nhìn bài giải Tầng 1 để triệt tiêu thiên lệch xác nhận
+    const blindPass2BudgetMs = Math.min(18_000, Math.max(10_000, remainingMsForPass2 - 9_000));
+    const blindPromptText = `${promptDetails}
+
+YÊU CẦU GIẢI ĐỘC LẬP LƯỢT 2 (KIỂM CHỨNG MÙ):
+Hãy tự giải hoàn toàn từ đầu theo một hướng kiểm tra chéo khác (hoặc lập hệ ràng buộc + thay ngược nghiệm).
+Kiểm tra thật kỹ: ĐKXĐ, đơn vị SI (độ vs radian, %, bước quy đổi), hướng vectơ/dấu âm dương, dữ kiện trên hình vẽ/BBT/đồ thị đính kèm, giữ phân số/biểu thức chính xác trung gian và CHỈ làm tròn bằng ROUND_HALF_UP ở kết quả cuối cùng.`;
+
+    const blindParts: Part[] = [
+      { text: blindPromptText },
+      ...(params.extraParts || []),
+    ];
+
+    try {
+      let rawPass2: Record<string, unknown>;
+      let pass2Model = modelUsed;
+      let pass2UsedPython = false;
+
+      if (usesPython) {
+        const blindSystem = `Bạn là ${persona} đang giải KIỂM CHỨNG ĐỘC LẬP LƯỢT 2 bằng Python (codeExecution).
+- Viết và chạy mã Python (\`sympy\`, \`fractions.Fraction\`, \`decimal.Decimal\`) kiểm tra toàn bộ điều kiện, đơn vị, đại lượng đề hỏi và dùng \`assert\` thay ngược nghiệm vào giả thiết ban đầu.
+- CHỈ trả về JSON sạch đặt trong <FINAL_SOLUTION>...</FINAL_SOLUTION> (ẩn code Python):
+<FINAL_SOLUTION>
+${jsonTemplate}
+</FINAL_SOLUTION>`;
+        const p2Res = await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
+          teacherId: params.teacherId,
+          apiKey: params.apiKey,
+          apiKeys: params.apiKeys,
+          allowSystemKeyFallback: params.allowSystemKeyFallback,
+          parts: blindParts,
+          systemInstruction: blindSystem,
+          temperature: 0.1,
+          totalBudgetMs: blindPass2BudgetMs,
+          perAttemptTimeoutMs: Math.min(16_000, blindPass2BudgetMs),
+        });
+        rawPass2 = p2Res.data;
+        pass2Model = p2Res.modelUsed;
+        pass2UsedPython = p2Res.usedPythonTool;
+      } else {
+        const blindSystem = `Bạn là ${persona} đang giải KIỂM CHỨNG ĐỘC LẬP LƯỢT 2 từ dữ kiện gốc (không bỏ bước, rà soát kỹ giả thiết, điều kiện, đơn vị và ngữ liệu).
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ (KHÔNG BỌC MARKDOWN):
+${jsonTemplate}`;
+        const p2Res = await generateStructuredJsonWithFallback<Record<string, unknown>>({
+          teacherId: params.teacherId,
+          apiKey: params.apiKey,
+          apiKeys: params.apiKeys,
+          allowSystemKeyFallback: params.allowSystemKeyFallback,
+          parts: blindParts,
+          systemInstruction: blindSystem,
+          modelChain: GEMINI_DEEP_REASONING_CHAIN,
+          temperature: 0.15,
+          firstChunkTimeoutMs: 11_000,
+          totalBudgetMs: blindPass2BudgetMs,
+        });
+        rawPass2 = p2Res.data;
+        pass2Model = p2Res.modelUsed;
+        pass2UsedPython = false;
+      }
+
+      let pass2Candidate: ParsedExamData[ExamMatrixPartKey][number] | null = null;
+      try {
+        pass2Candidate = buildSolvedCandidateStrict({
+          part: params.part,
+          targetNum,
+          targetPoints,
+          examTitle: params.examTitle,
+          examDescription: params.examDescription,
+          resolvedSubject,
+          question: cleanQuestion,
+          rawSolved: rawPass2,
+        });
+      } catch {
+        pass2Candidate = null;
+      }
+
+      const pass2Consistency = pass2Candidate
+        ? auditSolvedConsistency(params.part, pass2Candidate, cleanQuestion.prompt)
+        : { ok: false, issues: ['Lượt giải độc lập 2 chưa hợp lệ.'] };
+
+      usedPythonTool = usedPythonTool || pass2UsedPython;
+
+      const answersMatch =
+        candidateQuestion &&
+        pass2Candidate &&
+        pass1Consistency.ok &&
+        pass2Consistency.ok &&
+        areSolvedAnswersEquivalent(params.part, candidateQuestion, pass2Candidate);
+
+      if (answersMatch && candidateQuestion && pass2Candidate) {
+        verifiedBySecondPass = true;
+        if (!usedPythonTool && pass2UsedPython) {
+          candidateQuestion = pass2Candidate;
+          modelUsed = pass2Model;
+        }
+      } else {
+        // CÓ KHÁC BIỆT HOẶC CẢNH BÁO GIỮA LƯỢT 1 VÀ LƯỢT 2 -> TẦNG 3 THẨM ĐỊNH TRỌNG TÀI BẰNG PYTHON/LẬP LUẬN
+        const remainingForRefereeMs = deadlineAt - Date.now();
+        if (remainingForRefereeMs >= 9_000) {
+          const p1Summary = candidateQuestion
+            ? JSON.stringify(summarizeCandidateForVerification(params.part, candidateQuestion), null, 2)
+            : JSON.stringify(rawSolved || {}, null, 2);
+          const p2Summary = pass2Candidate
+            ? JSON.stringify(summarizeCandidateForVerification(params.part, pass2Candidate), null, 2)
+            : JSON.stringify(rawPass2 || {}, null, 2);
+
+          const refereePromptText = `${promptDetails}
+
+--- KẾT QUẢ LƯỢT 1 ---
+${p1Summary}
+${!pass1Consistency.ok ? `Cảnh báo Lượt 1: ${pass1Consistency.issues.join('; ')}` : ''}
+
+--- KẾT QUẢ LƯỢT 2 (GIẢI MÙ ĐỘC LẬP) ---
+${p2Summary}
+${!pass2Consistency.ok ? `Cảnh báo Lượt 2: ${pass2Consistency.issues.join('; ')}` : ''}
+
+NHIỆM VỤ TRỌNG TÀI PHÂN XỬ CUỐI CÙNG:
+Hai lượt giải độc lập đang có điểm chưa khớp hoặc cảnh báo nhất quán. Hãy kiểm tra thật kỹ:
+1. Đọc lại từng giả thiết, ĐKXĐ, đơn vị đo, dữ kiện trên hình vẽ/đồ thị/BBT, thứ tự phép tính và quy tắc làm tròn cuối (\`ROUND_HALF_UP\`).
+2. Tự tính lại hoàn toàn bằng phương pháp chắc chắn nhất và THAY NGƯỢC từng nghiệm/đáp số của Lượt 1 & Lượt 2 vào giả thiết gốc để chỉ ra lượt nào sai và vì sao.
+3. Trả về \`"discrepancy_found": true\`, \`"discrepancy_reason"\` ngắn gọn, và điền ĐẦY ĐỦ lời giải + đáp án đúng 100% vào \`"corrected_solution"\`.`;
+
+          const refereeParts: Part[] = [
+            { text: refereePromptText },
+            ...(params.extraParts || []),
+          ];
+
+          let rawReferee: Record<string, unknown>;
+          let refereeModel = modelUsed;
+          let refereeUsedPython = false;
+
+          if (usesPython) {
+            const refereeSystem = `Bạn là ${persona} đóng vai TRỌNG TÀI THẨM ĐỊNH ĐỘC LẬP bằng Python (codeExecution).
+- Chạy mã Python (\`sympy\`, \`fractions.Fraction\`, \`decimal.Decimal\`) đối chiếu cả 2 phương án bằng thay ngược \`assert\` và xuất DUY NHẤT JSON trong <FINAL_SOLUTION>...</FINAL_SOLUTION>:
+<FINAL_SOLUTION>
+{
+  "independent_python_result": "Kết luận thay ngược bằng Python",
+  "discrepancy_found": true,
+  "discrepancy_reason": "Nêu rõ điểm sai được hiệu chỉnh",
+  "corrected_solution": ${jsonTemplate.replace(/\n/g, ' ')}
+}
+</FINAL_SOLUTION>`;
+            const refRes = await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
+              teacherId: params.teacherId,
+              apiKey: params.apiKey,
+              apiKeys: params.apiKeys,
+              allowSystemKeyFallback: params.allowSystemKeyFallback,
+              parts: refereeParts,
+              systemInstruction: refereeSystem,
+              temperature: 0.05,
+              totalBudgetMs: Math.max(8_000, remainingForRefereeMs - 1_000),
+              perAttemptTimeoutMs: Math.min(16_000, remainingForRefereeMs - 1_000),
+            });
+            rawReferee = refRes.data;
+            refereeModel = refRes.modelUsed;
+            refereeUsedPython = refRes.usedPythonTool;
+          } else {
+            const refereeSystem = `Bạn là ${persona} đóng vai TRỌNG TÀI THẨM ĐỊNH ĐỘC LẬP.
+Soát lại toàn bộ giả thiết, điều kiện, đơn vị và phân xử chính xác 100% giữa 2 lượt giải. Trả DUY NHẤT JSON:
+{
+  "independent_python_result": "Tóm tắt đối chiếu",
+  "discrepancy_found": true,
+  "discrepancy_reason": "Nêu rõ điểm hiệu chỉnh",
+  "corrected_solution": ${jsonTemplate.replace(/\n/g, ' ')}
+}`;
+            const refRes = await generateStructuredJsonWithFallback<Record<string, unknown>>({
+              teacherId: params.teacherId,
+              apiKey: params.apiKey,
+              apiKeys: params.apiKeys,
+              allowSystemKeyFallback: params.allowSystemKeyFallback,
+              parts: refereeParts,
+              systemInstruction: refereeSystem,
+              modelChain: GEMINI_DEEP_REASONING_CHAIN,
+              temperature: 0.1,
+              firstChunkTimeoutMs: 10_000,
+              totalBudgetMs: Math.max(8_000, remainingForRefereeMs - 1_000),
+            });
+            rawReferee = refRes.data;
+            refereeModel = refRes.modelUsed;
+          }
+
+          usedPythonTool = usedPythonTool || refereeUsedPython;
+          const rawCorrected =
+            rawReferee?.corrected_solution &&
+            typeof rawReferee.corrected_solution === 'object' &&
+            !Array.isArray(rawReferee.corrected_solution)
+              ? (rawReferee.corrected_solution as Record<string, unknown>)
+              : rawReferee;
+
+          const rebuilt = buildSolvedCandidateStrict({
+            part: params.part,
+            targetNum,
+            targetPoints,
+            examTitle: params.examTitle,
+            examDescription: params.examDescription,
+            resolvedSubject,
+            question: cleanQuestion,
+            rawSolved: rawCorrected,
+          });
+          const refConsistency = auditSolvedConsistency(
+            params.part,
+            rebuilt,
+            cleanQuestion.prompt
+          );
+          if (refConsistency.ok || !candidateQuestion || !pass1Consistency.ok) {
+            candidateQuestion = rebuilt;
+            modelUsed = refereeModel || modelUsed;
+            discrepancyFixed =
+              typeof rawReferee?.discrepancy_reason === 'string' &&
+              rawReferee.discrepancy_reason.trim()
+                ? rawReferee.discrepancy_reason.trim()
+                : 'Đã phân xử độc lập và hiệu chỉnh sai lệch giữa 2 lượt giải.';
+            verifiedBySecondPass = refConsistency.ok;
+          }
+        } else if (pass2Candidate && pass2Consistency.ok && (!candidateQuestion || !pass1Consistency.ok)) {
+          candidateQuestion = pass2Candidate;
+          modelUsed = pass2Model || modelUsed;
+          discrepancyFixed = 'Đã tự động dùng kết quả hợp lệ từ lượt giải độc lập thứ 2.';
+          verifiedBySecondPass = true;
+        }
+      }
+    } catch (pass2Err) {
+      // Nếu Tầng 1 đã hợp lệ & nhất quán hoàn toàn, giữ kết quả Tầng 1 khi Tầng 2 gặp lỗi mạng/rate-limit tạm thời
+      console.warn('[solveHsgQuestionWithPythonGemini] Pass 2 verification fallback:', pass2Err);
+    }
+  } else if (shouldRunPass2) {
     const candidateSummaryText = candidateQuestion
       ? JSON.stringify(
           summarizeCandidateForVerification(params.part, candidateQuestion),
@@ -1681,18 +2025,12 @@ ${jsonTemplate}`;
 ${candidateSummaryText}
 ${criticIssuesNote}
 ${!usedPythonTool && usesPython ? '[LƯU Ý QUAN TRỌNG: Lượt 1 chưa chạy công cụ Python — BẮT BUỘC lượt này phải chạy Python kiểm chứng lại toàn bộ phép tính!]\n' : ''}
-YÊU CẦU THẨM ĐỊNH PHẢN BIỆN ĐỘC LẬP:
+YÊU CẦU THẨM ĐỊNH PHẢN BIỆN ĐỘC LẬP CHO TỰ LUẬN:
 Hãy đóng vai GIÁM KHẢO PHẢN BIỆN CHẤM CHÉO (không tin vào kết quả dự kiến ở trên):
-1. Tự thiết lập lại mô hình/phương trình từ ĐẦU theo đề bài và hình vẽ gốc (tốt nhất dùng một cách giải hoặc kiểm chứng độc lập bằng thay ngược / tính chính xác bằng \`Fraction\` / \`sympy\`).
-2. Soi kỹ 6 lỗi dễ mắc nhất:
-   - Đọc nhầm số liệu, tọa độ, hệ số, đơn vị SI hoặc hướng/dấu vectơ (VD: độ vs radian, hướng trọng lực vs lực căng);
-   - Làm tròn số trung gian quá sớm trước khi cộng/trừ/nhân/chia (chỉ làm tròn DUY NHẤT 1 lần ở bước cuối bằng \`Decimal(..., ROUND_HALF_UP)\`);
-   - Nhầm hàm \`round()\` banker's rounding (2.35 vs 2.25);
-   - Trả lời sai đại lượng đề hỏi (VD: hỏi $T_1+T_2+T_3$ nhưng lấy $60$, hỏi đường kính nhưng lấy bán kính, hỏi số giá trị nguyên nhưng đếm sai đầu mút);
-   - Bỏ sót ĐKXĐ hoặc trường hợp dấu bằng / nghiệm biên;
-   - Kết luận trong lời giải (\`explanation\`/\`solution\`) mâu thuẫn với ký tự A/B/C/D, trạng thái Đúng/Sai của từng ý a/b/c/d hoặc con số \`correct_answer\`.
-3. Nếu kết quả độc lập của bạn KHỚP 100% bài giải dự kiến (và bài giải dự kiến không có mâu thuẫn nội bộ hay làm tròn sai): đặt \`"discrepancy_found": false\`, \`"corrected_solution": null\`.
-4. Nếu phát hiện BẤT KỲ sai lệch dù nhỏ (hoặc bài giải dự kiến có cảnh báo mâu thuẫn/lỗi làm tròn): đặt \`"discrepancy_found": true\`, nêu rõ lý do ở \`"discrepancy_reason"\` và điền ĐẦY ĐỦ lời giải + đáp án đúng 100% vào \`"corrected_solution"\`.`;
+1. Tự thiết lập lại mô hình/phương trình từ ĐẦU theo đề bài và hình vẽ gốc (dùng thay ngược / tính chính xác bằng \`Fraction\` / \`sympy\`).
+2. Soi kỹ các lỗi dễ mắc: đọc nhầm số liệu/hình vẽ, bỏ sót ĐKXĐ/nghiệm biên/dấu "=", làm tròn sớm trung gian, thiếu bước biến đổi, sai tổng điểm \`rubric\`.
+3. Nếu kết quả độc lập KHỚP 100% bài giải dự kiến: đặt \`"discrepancy_found": false\`, \`"corrected_solution": null\`.
+4. Nếu phát hiện BẤT KỲ sai lệch dù nhỏ: đặt \`"discrepancy_found": true\`, nêu rõ lý do ở \`"discrepancy_reason"\` và điền ĐẦY ĐỦ lời giải + rubric chuẩn vào \`"corrected_solution"\`.`;
 
     const pass2Parts: Part[] = [
       { text: pass2PromptText },
@@ -1708,7 +2046,6 @@ Hãy đóng vai GIÁM KHẢO PHẢN BIỆN CHẤM CHÉO (không tin vào kết q
       if (usesPython) {
         const criticSystem = `Bạn là ${persona} đóng vai GIÁM KHẢO PHẢN BIỆN ĐỘC LẬP chấm chéo bằng Python (codeExecution).
 - BẮT BUỘC viết và chạy mã Python (\`sympy\`, \`fractions.Fraction\`, \`decimal.Decimal\`) kiểm chứng lại TỪ ĐẦU toàn bộ bài toán và thay ngược kết quả vào giả thiết gốc.
-- TUYỆT ĐỐI giữ nguyên phân số / độ chính xác đầy đủ khi cộng trừ trung gian, CHỈ làm tròn bằng \`ROUND_HALF_UP\` tại bước cuối cùng nếu đề yêu cầu làm tròn.
 - CHỈ trả về DUY NHẤT JSON sạch đặt trong thẻ <FINAL_SOLUTION>...</FINAL_SOLUTION> (ẩn code Python):
 <FINAL_SOLUTION>
 {
@@ -1808,7 +2145,6 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (KHÔNG BỌC MARKDOWN):
           500
         );
       } else if (discrepancyFound) {
-        // Discrepancy được báo nhưng critic không xuất corrected_solution -> hạ cờ xác thực để không gắn nhãn đã kiểm chứng 2 lượt
         verifiedBySecondPass = false;
       } else if (!discrepancyFound && candidateQuestion && pass1Consistency.ok) {
         verifiedBySecondPass = true;
@@ -1817,7 +2153,6 @@ TRẢ VỀ DUY NHẤT JSON HỢP LỆ (KHÔNG BỌC MARKDOWN):
         }
       }
     } catch (pass2Err) {
-      // Nếu Tầng 1 đã hợp lệ & nhất quán hoàn toàn, giữ kết quả Tầng 1 khi Tầng 2 gặp lỗi mạng/rate-limit tạm thời
       console.warn('[solveHsgQuestionWithPythonGemini] Pass 2 verification fallback:', pass2Err);
     }
   }

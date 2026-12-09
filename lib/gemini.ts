@@ -21,6 +21,7 @@ import {
   isTimeoutErrorMessage,
   isZeroLimitQuotaErrorMessage,
 } from './geminiError';
+import { buildOptionalFigureParts } from './imageParts';
 import {
   MAX_TEACHER_GEMINI_KEYS,
   buildAllKeysExhaustedMessage,
@@ -3856,26 +3857,26 @@ export function normalizeParsedExam(
 }
 
 export const EXPLICIT_SOLUTION_AND_VERIFICATION_RULES = `QUY TẮC BẮT BUỘC VỀ LỜI GIẢI TƯỜNG MINH & KIỂM CHỨNG ĐÁP ÁN (CẤM GIẢI CHUNG CHUNG):
-1. CẤM VIẾT CHUNG CHUNG / BỎ BƯỚC:
-   - Tuyệt đối KHÔNG dùng các cụm từ né tránh làm tắt như "Giải phương trình trên ta được...", "Tương tự ta tìm được...", "Áp dụng bất đẳng thức ta có kết quả...", "Dễ thấy...", "Biến đổi tương đương thu được..." mà bỏ qua biến đổi trung gian hoặc không ra số cuối.
-   - BẮT BUỘC trình bày tường minh: điều kiện xác định, công thức áp dụng, từng bước biến đổi đại số/hình học, dấu bằng ("=") xảy ra khi nào (với bài GTLN/GTNN/BĐT) và tính ra GIÁ TRỊ CỤ THỂ CUỐI CÙNG.
+1. ĐỌC KỸ GIẢ THIẾT, ĐIỀU KIỆN, ĐƠN VỊ, LÀM TRÒN & DỮ KIỆN HÌNH/BẢNG:
+   - Trước khi đặt bút giải, đọc đủ toàn bộ giả thiết, điều kiện xác định (ĐKXĐ, nghiệm biên, dấu "="), quy đổi đúng đơn vị đo (độ vs radian, %, m vs cm...), quy tắc làm tròn (chỉ làm tròn DUY NHẤT ở kết quả cuối cùng) và đối chiếu kỹ dữ kiện trên hình vẽ/đồ thị/bảng biến thiên/bảng số liệu.
+   - Tuyệt đối KHÔNG viết né tránh làm tắt ("Giải phương trình trên ta được...", "Tương tự ta tìm được...", "Dễ thấy...") mà bỏ qua phép biến đổi trung gian hoặc không tính ra giá trị cuối.
+   - BẮT BUỘC trình bày tường minh: điều kiện xác định, công thức áp dụng, từng bước biến đổi đại số/hình học, dấu bằng ("=") xảy ra khi nào và tính ra GIÁ TRỊ CỤ THỂ CUỐI CÙNG.
 2. KIỂM TRA NGƯỢC BẰNG THAY SỐ (BACK-SUBSTITUTION CHECK):
-   - Trước khi xuất đáp án cuối cùng, BẮT BUỘC thay ngược nghiệm/giá trị tham số/đáp số vừa tìm được trở lại giả thiết ban đầu của đề bài ngay trong trường "verification_check" để kiểm chứng 100% tính đúng đắn trước khi chốt "correct_answer".
+   - Trước khi chốt đáp án cuối cùng, BẮT BUỘC thay ngược nghiệm/giá trị tham số/đáp số vừa tìm được trở lại giả thiết ban đầu (hoặc rà soát lại mọi bước tính/biến đổi) ngay trong trường "verification_check" để kiểm chứng 100% tính đúng đắn trước khi chốt "correct_answer".
 3. ĐỊNH DẠNG CHỐT ĐÁP ÁN CHUẨN:
-   - Phần I (Trắc nghiệm 4 lựa chọn): "correct_answer" CHỈ ghi đúng 1 ký tự A, B, C hoặc D khớp tuyệt đối với kết quả vừa tính; cuối "explanation" chốt rõ phương án (VD: "Chọn B.").
-   - Phần II (Đúng/Sai): "explanation" PHẢI chốt rõ từng ý "a) Đúng" / "a) Sai", "b) Đúng" / "b) Sai", "c) Đúng" / "c) Sai", "d) Đúng" / "d) Sai" kèm giá trị tính được của từng ý, khớp tuyệt đối với trường is_true.
-   - Phần III (Trả lời ngắn): "correct_answer" CHỈ xuất ra CON SỐ CỤ THỂ DUY NHẤT (VD: "12,5" hoặc "-3"), tuyệt đối KHÔNG kèm đơn vị, tên biến hay lời giải thích; kèm dạng viết số tương đương (dấu chấm/phẩy/phân số) trong "accepted_variants".
-   - Phần IV (Tự luận / HSG): Chia rõ từng ý nhỏ kèm thang điểm chi tiết tới 0.25 điểm trong "rubric" (tổng điểm các bước bằng đúng points) và bắt buộc có dòng kết luận "**Vậy ...**" in đậm ở cuối "solution".`;
+   - Phần I (Trắc nghiệm 4 lựa chọn): "correct_answer" CHỈ ghi đúng 1 ký tự A, B, C hoặc D khớp tuyệt đối với kết quả vừa tính; cuối "explanation" chốt gọn rõ phương án (VD: "Chọn B.").
+   - Phần II (Đúng/Sai): "explanation" PHẢI chốt rõ từng ý "a) Đúng" / "a) Sai", "b) Đúng" / "b) Sai", "c) Đúng" / "c) Sai", "d) Đúng" / "d) Sai" kèm căn cứ/giá trị ngắn gọn, khớp tuyệt đối với trường is_true.
+   - Phần III (Trả lời ngắn - TLN): BẮT BUỘC trình bày lời giải chi tiết từng bước; "correct_answer" CHỈ xuất ra CON SỐ CỤ THỂ DUY NHẤT (VD: "12,5" hoặc "-3"), tuyệt đối KHÔNG kèm đơn vị, tên biến hay lời giải thích; kèm dạng viết số tương đương trong "accepted_variants".
+   - Phần IV (Tự luận / HSG): Giải chi tiết từng bước, chia rõ từng ý nhỏ kèm thang điểm tới 0.25 điểm trong "rubric" (tổng điểm các bước bằng đúng points) và có dòng kết luận "**Vậy ...**" in đậm ở cuối "solution".`;
 
-export const CONCISE_MATRIX_SOLUTION_RULES = `QUY TẮC TỐI ƯU ĐỘ DÀI LỜI GIẢI TRONG JSON (BẮT BUỘC ĐỂ KHÔNG CẮT NGANG TOKEN):
-1. SÚC TÍCH — ĐI THẲNG VÀO CÔNG THỨC & KẾT QUẢ (3–5 DÒNG/CÂU):
-   - Trường "step_by_step_solution" CHỈ viết ngắn gọn 3–5 dòng/câu: nêu ĐKXĐ (nếu có), công thức/phép biến đổi mấu chốt và GIÁ TRỊ CỤ THỂ CUỐI CÙNG (tránh dài dòng rườm rà; giáo viên sẽ dùng nút "Giải lại chuyên sâu (Pro)" riêng khi muốn xem lời giải chi tiết hơn).
-   - Trường "verification_check" CHỈ viết 1 dòng cực ngắn xác nhận đã thử lại số/đáp án khớp 100%.
-2. ĐỊNH DẠNG CHỐT ĐÁP ÁN CHUẨN:
-   - Phần I (Trắc nghiệm): "correct_answer" CHỈ ghi 1 ký tự A, B, C hoặc D; "explanation" ngắn gọn 2–4 dòng, chốt "Chọn ...".
-   - Phần II (Đúng/Sai): "explanation" chốt rõ từng ý "a) Đúng/Sai", "b) Đúng/Sai", "c) Đúng/Sai", "d) Đúng/Sai" thật ngắn gọn (1 dòng mỗi ý), khớp tuyệt đối với is_true.
-   - Phần III (Trả lời ngắn): "correct_answer" CHỈ xuất CON SỐ DUY NHẤT (VD: "12,5" hoặc "-3"), không kèm đơn vị; "explanation" ngắn gọn 2–4 dòng.
-   - Phần IV (Tự luận): "solution" trình bày đủ các ý chính súc tích, kết thúc bằng dòng in đậm "**Vậy ...**"; "rubric" chia bước đến 0.25 điểm có tổng bằng đúng points.`;
+export const CONCISE_MATRIX_SOLUTION_RULES = `QUY TẮC TỐI ƯU ĐỘ DÀI LỜI GIẢI & KIỂM CHỨNG ĐÁP ÁN (BẮT BUỘC ĐỂ KHÔNG CẮT NGANG TOKEN):
+1. ĐỌC ĐỦ GIẢ THIẾT — KIỂM CHỨNG NGƯỢC NGẮN GỌN:
+   - Rà soát ĐKXĐ, đơn vị đo, dữ kiện hình/đồ thị/bảng và yêu cầu làm tròn; viết ngắn gọn phép kiểm chứng ngược 1 dòng vào "verification_check" để bảo đảm đáp án đúng 100%.
+   - Trường "step_by_step_solution" CHỈ viết súc tích 3–5 dòng/câu cho phép biến đổi mấu chốt và GIÁ TRỊ CỤ THỂ CUỐI CÙNG.
+2. ĐỊNH DẠNG ĐÁP ÁN CHUẨN:
+   - Phần I (Trắc nghiệm) & Phần II (Đúng/Sai): chỉ cần đáp án gọn chuẩn ("correct_answer" 1 ký tự A/B/C/D; "statements[].is_true" đúng thực tế; "explanation" cực ngắn 1–2 dòng chốt đáp án).
+   - Phần III (Trả lời ngắn - TLN): "correct_answer" CHỈ xuất CON SỐ DUY NHẤT không kèm đơn vị; "explanation" trình bày rõ từng bước biến đổi dẫn tới đáp số.
+   - Phần IV (Tự luận): "solution" trình bày chi tiết từng bước rõ ràng kết thúc bằng "**Vậy ...**"; "rubric" chia bước đến 0.25 điểm có tổng bằng đúng points.`;
 
 export const FAST_CODE_SOLUTION_RULES = `QUY TẮC LỜI GIẢI GỌN RÕ, CHÍNH XÁC (TỐI ƯU TỐC ĐỘ):
 1. ĐI THẲNG VÀO LỜI GIẢI & ĐÁP ÁN CHUẨN (KHÔNG NHÁP / KHÔNG VIẾT KIỂM CHỨNG DÀI):
@@ -4220,13 +4221,14 @@ CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 (CHUẨN CẤU TRÚC ĐÁP ÁN / LỜI G
 Nhiệm vụ của bạn:
 1. ${sharedLiteralRules}
 2. QUY TẮC ĐÁP ÁN & LỜI GIẢI CHUẨN XÁC:
-   - Nếu trong đề có đáp án hoặc lời giải gốc vẫn tham chiếu để đảm bảo khớp tuyệt đối.
+   - NẾU file gốc ĐÃ CÓ đáp án hoặc lời giải sẵn -> GIỮ ĐÚNG 100% theo file gốc (\`answer_source = "file"\`, không tự sửa đáp án/lời giải gốc).
+   - Với các câu chưa có đáp án/lời giải (tự giải): PHẢI đọc kỹ giả thiết, điều kiện xác định, đơn vị, yêu cầu làm tròn và dữ kiện trên hình vẽ/đồ thị/BBT/bảng số liệu, đồng thời tự kiểm tra ngược (thay ngược kết quả / rà soát bước tính) trước khi chốt:
    - Đánh giá đúng mức độ nhận thức \`cognitive_level\` (\`NB\`, \`TH\`, \`VD\`, \`VDC\`) cho từng câu.
    - Đối với Phần I (Trắc nghiệm nhiều lựa chọn) và Phần II (Đúng/Sai):
-     + Tính toán chính xác để chốt đúng \`correct_answer\` (\`A\`/\`B\`/\`C\`/\`D\`) và \`statements[].is_true\` (\`true\`/\`false\`).
-     + **CHỈ cần xuất đáp án, TUYỆT ĐỐI đặt \`step_by_step_solution = ""\`** cho MỌI câu Trắc nghiệm nhiều lựa chọn và Đúng/Sai để tối ưu tốc độ!
+     + Tính toán & kiểm chứng ngược chuẩn xác để chốt đúng \`correct_answer\` (\`A\`/\`B\`/\`C\`/\`D\`) và \`statements[].is_true\` (\`true\`/\`false\`).
+     + **CHỈ cần xuất đáp án gọn chuẩn, đặt \`step_by_step_solution = ""\`** cho MỌI câu Trắc nghiệm nhiều lựa chọn và Đúng/Sai!
    - Đối với Phần III (Trả lời ngắn - \`short_answer\`) và Phần IV (Tự luận - \`essay\`):
-     + **Phần III (Trả lời ngắn - TLN):** **BẮT BUỘC giải chi tiết đầy đủ từng bước** dẫn ra kết quả vào \`step_by_step_solution\` cho MỌI câu TLN (tất cả mức độ NB, TH, VD, VDC) kèm đáp số chuẩn \`correct_answer\`.
+     + **Phần III (Trả lời ngắn - TLN):** **BẮT BUỘC giải chi tiết đầy đủ từng bước** (nêu ĐKXĐ, từng bước biến đổi, kiểm chứng ngược, chỉ làm tròn ở bước cuối) dẫn ra kết quả vào \`step_by_step_solution\` kèm đúng con số chuẩn \`correct_answer\` (không kèm đơn vị).
      + **Phần IV (Tự luận \`essay\`):** **BẮT BUỘC giải trọn vẹn chi tiết từng bước** (không giải chung chung) vào \`solution\` kèm kết luận \`**Vậy ...**\`, và lập đủ \`rubric\` chấm từng bước tới 0.25 điểm cho MỌI câu Tự luận.
 3. ${sharedFigureAndTableRules}`
       : `Bạn là ${persona} (chuẩn chương trình Bộ GD&ĐT).
@@ -4235,7 +4237,7 @@ CHẾ ĐỘ ĐANG CHẠY: CHẾ ĐỘ 2 — BÓC TÁCH NGUYÊN VĂN ĐỀ GỐC 
 Nhiệm vụ của bạn:
 1. ${sharedLiteralRules}
 2. TỰ GIẢI CHI TIẾT & KIỂM CHỨNG ĐÁP ÁN TOÀN BỘ CÂU HỎI:
-   - Nếu trong đề tình cờ có đáp án gốc đánh dấu sẵn vẫn tham chiếu để đảm bảo khớp, đồng thời giải chi tiết từng bước rõ ràng cho mọi câu hỏi:
+   - NẾU trong đề gốc đã có đáp án hoặc lời giải gốc đánh dấu sẵn -> giữ nguyên đúng theo file gốc; nếu chưa có thì giải từng bước rõ ràng, đọc kỹ ĐKXĐ/đơn vị/làm tròn/hình vẽ/BBT/đồ thị và kiểm chứng ngược lại trước khi chốt:
    - ${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
 3. ${sharedFigureAndTableRules}`
   ) + customInstructionOverrideBlock;
@@ -4560,6 +4562,12 @@ Nhiệm vụ của bạn:
         missingTasks.map(async (task) => {
           const sourceQ = finalExam[task.part][task.index];
           if (!sourceQ) return null;
+          const extraFigureParts = await buildOptionalFigureParts(
+            sourceQ.figure_url,
+            sourceQ.figure_svg,
+            undefined,
+            `Hình minh họa gốc đính kèm của Câu ${task.questionNumber}`
+          ).catch(() => []);
           const solvedRes = await solveSingleQuestionProWithGemini({
             part: task.part,
             subject: resolvedSubject,
@@ -4568,6 +4576,7 @@ Nhiệm vụ của bạn:
             examTitle: finalExam.title,
             examDescription: finalExam.description,
             question: sourceQ as unknown as SimilarSourceQuestionInput,
+            extraParts: extraFigureParts,
             teacherId: params.teacherId,
             apiKey: params.apiKey,
             apiKeys: params.apiKeys,
@@ -4803,32 +4812,57 @@ export async function solveMissingExamQuestionsBatchWithGemini(params: {
   const trimmedCustom = (params.customInstruction || '').trim();
   const budgetMs = Math.max(6_000, params.totalBudgetMs ?? 38_000);
 
-  const missingPayload = tasks.map((task) => {
-    const q = exam[task.part]?.[task.index];
-    const saExisting =
-      task.part === 'short_answer' && q && 'correct_answer' in q && q.answer_source === 'file'
-        ? String((q as ParsedExamData['short_answer'][number]).correct_answer || '').trim()
-        : '';
-    return {
-      part: task.part,
-      index: task.index,
-      question_number: task.questionNumber,
-      points: q?.points ?? 0.25,
-      prompt: q?.prompt ?? '',
-      ...(saExisting ? { existing_answer: saExisting } : {}),
-      ...('options' in (q || {})
-        ? { options: (q as ParsedExamData['multiple_choice'][number]).options }
-        : {}),
-      ...('statements' in (q || {})
-        ? {
-            statements: (q as ParsedExamData['true_false'][number]).statements.map((s) => ({
-              label: s.label,
-              text: s.text,
-            })),
-          }
-        : {}),
-    };
-  });
+  const attachedFigureParts: Part[] = [];
+  let attachedImagesCount = 0;
+
+  const missingPayload = await Promise.all(
+    tasks.map(async (task) => {
+      const q = exam[task.part]?.[task.index];
+      const saExisting =
+        task.part === 'short_answer' && q && 'correct_answer' in q && q.answer_source === 'file'
+          ? String((q as ParsedExamData['short_answer'][number]).correct_answer || '').trim()
+          : '';
+      if (q && attachedImagesCount < 6 && (q.figure_url || q.figure_svg)) {
+        const figParts = await buildOptionalFigureParts(
+          q.figure_url,
+          q.figure_svg,
+          undefined,
+          `Hình minh họa cho (${task.part} #${task.index} - Câu ${task.questionNumber})`
+        ).catch(() => []);
+        if (figParts.length > 0) {
+          attachedFigureParts.push(...figParts);
+          attachedImagesCount += 1;
+        }
+      }
+      return {
+        part: task.part,
+        index: task.index,
+        question_number: task.questionNumber,
+        points: q?.points ?? 0.25,
+        ...(q?.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+        ...(q?.shared_passage ? { shared_passage: q.shared_passage } : {}),
+        prompt: q?.prompt ?? '',
+        ...(q?.variation_table ? { variation_table: q.variation_table } : {}),
+        ...(q?.function_graph ? { function_graph: q.function_graph } : {}),
+        ...(saExisting ? { existing_answer: saExisting } : {}),
+        ...('options' in (q || {})
+          ? { options: (q as ParsedExamData['multiple_choice'][number]).options }
+          : {}),
+        ...('statements' in (q || {})
+          ? {
+              statements: (q as ParsedExamData['true_false'][number]).statements.map((s) => ({
+                label: s.label,
+                text: s.text,
+              })),
+            }
+          : {}),
+      };
+    })
+  );
+
+  const rigorAccuracyDirective = `NGUYÊN TẮC KIỂM SOÁT CHÍNH XÁC ĐỘC LẬP:
+- Đọc thật kỹ TOÀN BỘ giả thiết, ĐKXĐ, miền xác định, đơn vị đo (độ vs radian, %, SI), yêu cầu làm tròn (chỉ làm tròn DUY NHẤT ở bước cuối cùng) và dữ kiện trên hình vẽ/đồ thị/BBT/bảng số liệu đính kèm.
+- Bắt buộc tự kiểm tra chéo (thay ngược kết quả vào giả thiết đề bài hoặc rà soát lại bước biến đổi/tính toán) trước khi chốt đáp án.`;
 
   const batchRes = await generateStructuredJsonWithFallback<{
     solved?: Array<{
@@ -4849,11 +4883,12 @@ export async function solveMissingExamQuestionsBatchWithGemini(params: {
     parts: [
       {
         text: trimmedCustom
-          ? `Giải bổ sung các câu hỏi sau và TUÂN THỦ TUYỆT ĐỐI YÊU CẦU MÔ TẢ CỦA GIÁO VIÊN: "${trimmedCustom}".\n(Nếu existing_answer có sẵn trên câu TLN, giữ đúng đáp số đó và viết lời giải chi tiết). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
+          ? `Giải bổ sung các câu hỏi sau và TUÂN THỦ TUYỆT ĐỐI YÊU CẦU MÔ TẢ CỦA GIÁO VIÊN: "${trimmedCustom}".\n${rigorAccuracyDirective}\n(Nếu existing_answer có sẵn trên câu TLN, giữ đúng đáp số đó và viết lời giải chi tiết). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
           : solveScope === 'essay_and_vdc'
-          ? `Giải bổ sung chính xác các câu hỏi sau theo đúng quy chuẩn:\n- Trắc nghiệm (multiple_choice) và Đúng/Sai (true_false): CHỈ xuất đáp án đúng ("correct_answer" hoặc "statements[].is_true"), ĐẶT "explanation": "".\n- Trả lời ngắn (short_answer) và Tự luận (essay): BẮT BUỘC viết lời giải chi tiết từng bước ("explanation" cho TLN; "solution" + "rubric" cho Tự luận). Nếu câu TLN có "existing_answer" sẵn thì giải thích chi tiết từng bước dẫn tới đúng đáp số đó.\nTrả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
-          : `Giải bổ sung chi tiết từng bước các câu hỏi sau (nếu TLN có existing_answer sẵn thì giải thích dẫn tới đúng đáp số đó). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`,
+          ? `Giải bổ sung chính xác các câu hỏi sau theo đúng quy chuẩn:\n${rigorAccuracyDirective}\n- Trắc nghiệm (multiple_choice) và Đúng/Sai (true_false): CHỈ xuất đáp án đúng đã kiểm chứng ("correct_answer" hoặc "statements[].is_true"), ĐẶT "explanation": "".\n- Trả lời ngắn (short_answer) và Tự luận (essay): BẮT BUỘC viết lời giải chi tiết từng bước ("explanation" cho TLN kèm "correct_answer" CHỈ là con số duy nhất không đơn vị; "solution" + "rubric" cho Tự luận). Nếu câu TLN có "existing_answer" sẵn thì giữ nguyên đáp số đó và giải thích chi tiết từng bước dẫn tới đúng đáp số đó.\nTrả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`
+          : `Giải bổ sung chi tiết từng bước các câu hỏi sau.\n${rigorAccuracyDirective}\n(Nếu TLN có existing_answer sẵn thì giữ nguyên đáp số đó và giải thích chi tiết dẫn tới đúng đáp số đó). Trả JSON { "solved": [...] }:\n${JSON.stringify(missingPayload)}`,
       },
+      ...attachedFigureParts,
     ],
     systemInstruction: trimmedCustom
       ? `Bạn là giáo viên môn ${resolvedSubject} THPT. Giải bổ sung các câu bị khuyết đáp án và trả JSON { "solved": [{ "part": "...", "index": 0, "correct_answer": "A"|"B"|"C"|"D"|"<số>", "statements": [{"label":"a","is_true":true}], "accepted_variants": [], "explanation": "", "solution": "", "rubric": [] }] }.\nYÊU CẦU ĐẶC BIỆT CỦA GIÁO VIÊN (TUÂN THỦ 100%): "${trimmedCustom}".\nCông thức bọc trong $...$ escape chuẩn JSON.`
@@ -4879,33 +4914,50 @@ export async function solveMissingExamQuestionsBatchWithGemini(params: {
     if (!orig) continue;
     if (item.part === 'multiple_choice') {
       const origMc = orig as ParsedExamData['multiple_choice'][number];
+      const keepFileAns =
+        origMc.answer_source === 'file' &&
+        ['A', 'B', 'C', 'D'].includes(String(origMc.correct_answer || '').trim().toUpperCase());
       const ans = String(item.correct_answer || '').trim().toUpperCase();
       nextExam.multiple_choice[item.index] = {
         ...origMc,
-        correct_answer: (['A', 'B', 'C', 'D'].includes(ans) ? ans : origMc.correct_answer || 'A') as
+        correct_answer: (keepFileAns
+          ? origMc.correct_answer
+          : ['A', 'B', 'C', 'D'].includes(ans)
+          ? ans
+          : origMc.correct_answer || 'A') as
           | 'A'
           | 'B'
           | 'C'
           | 'D',
         explanation:
-          solveScope === 'essay_and_vdc' && !trimmedCustom
+          keepFileAns && origMc.explanation?.trim()
+            ? origMc.explanation
+            : solveScope === 'essay_and_vdc' && !trimmedCustom
             ? ''
             : normalizeQuestionContent(item.explanation || '').trim(),
         answer_source: origMc.answer_source === 'file' ? 'file' : 'ai',
       };
     } else if (item.part === 'true_false') {
       const origTf = orig as ParsedExamData['true_false'][number];
+      const keepFileTf =
+        origTf.answer_source === 'file' &&
+        Array.isArray(origTf.statements) &&
+        origTf.statements.length === 4;
       nextExam.true_false[item.index] = {
         ...origTf,
-        statements: origTf.statements.map((st, sIdx) => ({
-          ...st,
-          is_true:
-            item.statements?.find((s) => s.label === st.label)?.is_true ??
-            item.statements?.[sIdx]?.is_true ??
-            st.is_true,
-        })),
+        statements: keepFileTf
+          ? origTf.statements
+          : origTf.statements.map((st, sIdx) => ({
+              ...st,
+              is_true:
+                item.statements?.find((s) => s.label === st.label)?.is_true ??
+                item.statements?.[sIdx]?.is_true ??
+                st.is_true,
+            })),
         explanation:
-          solveScope === 'essay_and_vdc' && !trimmedCustom
+          keepFileTf && origTf.explanation?.trim()
+            ? origTf.explanation
+            : solveScope === 'essay_and_vdc' && !trimmedCustom
             ? ''
             : normalizeQuestionContent(item.explanation || '').trim(),
         answer_source: origTf.answer_source === 'file' ? 'file' : 'ai',
@@ -4914,6 +4966,8 @@ export async function solveMissingExamQuestionsBatchWithGemini(params: {
       const origSa = orig as ParsedExamData['short_answer'][number];
       const keepFileAns =
         origSa.answer_source === 'file' && Boolean(origSa.correct_answer?.trim());
+      const keepFileExpl =
+        origSa.answer_source === 'file' && Boolean(origSa.explanation?.trim());
       nextExam.short_answer[item.index] = {
         ...origSa,
         correct_answer: keepFileAns
@@ -4924,16 +4978,26 @@ export async function solveMissingExamQuestionsBatchWithGemini(params: {
           : Array.isArray(item.accepted_variants)
           ? item.accepted_variants.map((v) => String(v).trim()).filter(Boolean)
           : [],
-        explanation: normalizeQuestionContent(item.explanation || '').trim(),
+        explanation: keepFileExpl
+          ? origSa.explanation
+          : normalizeQuestionContent(item.explanation || '').trim() || origSa.explanation,
         answer_source: keepFileAns ? 'file' : 'ai',
       };
     } else {
       const origEs = orig as ParsedExamData['essay'][number];
+      const keepFileEssay =
+        origEs.answer_source === 'file' && Boolean(origEs.solution?.trim());
       nextExam.essay[item.index] = {
         ...origEs,
-        solution: normalizeQuestionContent(item.solution || '').trim() || origEs.solution,
+        solution: keepFileEssay
+          ? origEs.solution
+          : normalizeQuestionContent(item.solution || '').trim() || origEs.solution,
         rubric:
-          Array.isArray(item.rubric) && item.rubric.length > 0 ? item.rubric : origEs.rubric,
+          keepFileEssay && Array.isArray(origEs.rubric) && origEs.rubric.length > 0
+            ? origEs.rubric
+            : Array.isArray(item.rubric) && item.rubric.length > 0
+            ? item.rubric
+            : origEs.rubric,
         answer_source: origEs.answer_source === 'file' ? 'file' : 'ai',
       };
     }
@@ -10372,8 +10436,9 @@ NHIỆM VỤ: Giải lại CHUYÊN SÂU từ đầu câu hỏi dưới đây (C�
 ${getSubjectSolutionAndVerificationRules(resolvedSubject, false)}
 
 QUY TẮC BỔ SUNG KHI GIẢI LẠI CHUYÊN SÂU:
-- Tuyệt đối không tin mù quáng vào đáp án cũ đang ghi trên đề — hãy tự giải độc lập hoàn toàn từ dữ kiện gốc (và ngữ liệu/hình vẽ đính kèm nếu có).
-- Trình bày tất cả bước lập luận trung gian rõ ràng, sau đó kiểm chứng ngược lại trong "verification_check".
+- Tuyệt đối không tin mù quáng vào đáp án cũ đang ghi trên đề — hãy tự giải độc lập hoàn toàn từ dữ kiện gốc, điều kiện xác định (ĐKXĐ), đơn vị đo, yêu cầu làm tròn và dữ kiện trên hình vẽ/đồ thị/bảng biến thiên/ngữ liệu đính kèm nếu có.
+- Thực hiện đầy đủ phép tính và thay ngược kiểm chứng kết quả trở lại giả thiết ban đầu ngay trong "verification_check" trước khi chốt đáp án.
+- Quy cách xuất: Trắc nghiệm & Đúng/Sai ghi ngắn gọn căn cứ kiểm chứng và chốt đáp án; Trả lời ngắn (TLN) & Tự luận trình bày lời giải chi tiết từng bước.
 - Mọi công thức Toán/Lý bọc trong $...$ hoặc $$...$$; công thức Hóa học bọc trong $\\ce{...}$; Phát âm Tiếng Anh giải thích kèm IPA rõ ràng (escape chuẩn JSON \\\\frac, \\\\ce...).
 - Với Tự luận: tổng điểm các bước trong "rubric" PHẢI chia nhỏ tới 0.25 điểm và có tổng bằng đúng ${targetPoints}.
 
@@ -10391,6 +10456,8 @@ ${getDeepSolveJsonTemplate(params.part)}`;
         ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
         ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
         prompt: q.prompt,
+        ...(q.variation_table ? { variation_table: q.variation_table } : {}),
+        ...(q.function_graph ? { function_graph: q.function_graph } : {}),
         ...(q.options ? { options: q.options } : {}),
         ...(q.statements
           ? { statements: q.statements.map((s) => ({ label: s.label, text: s.text })) }

@@ -11,6 +11,7 @@ import type {
   AutoScoreBreakdown,
   ClassCenterData,
   ClassRecord,
+  EssayIntegrityReviewSummary,
   ExamAssignmentRecord,
   ExamQuestionRecord,
   ExamRecord,
@@ -76,6 +77,7 @@ interface LocalDatabaseState {
   exam_questions: ExamQuestionRecord[];
   exam_assignments: ExamAssignmentRecord[];
   submissions: SubmissionRecord[];
+  essay_reviews?: Record<string, EssayIntegrityReviewSummary>;
 }
 
 function emptyLocalDb(): LocalDatabaseState {
@@ -86,6 +88,7 @@ function emptyLocalDb(): LocalDatabaseState {
     exam_questions: [],
     exam_assignments: [],
     submissions: [],
+    essay_reviews: {},
   };
 }
 
@@ -104,6 +107,10 @@ function readLocalDb(): LocalDatabaseState {
         ? parsed.exam_assignments
         : [],
       submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
+      essay_reviews:
+        parsed.essay_reviews && typeof parsed.essay_reviews === 'object'
+          ? parsed.essay_reviews
+          : {},
     };
   } catch {
     return emptyLocalDb();
@@ -526,6 +533,9 @@ export async function updateStudent(
     student_code?: string;
     access_code?: string | null;
     order_index?: number;
+    handwriting_sample_url?: string | null;
+    handwriting_sample_note?: string | null;
+    handwriting_sample_updated_at?: string | null;
   }
 ): Promise<StudentRecord> {
   if (supabase === 'neon') {
@@ -550,6 +560,10 @@ export async function updateStudent(
     ) {
       throw new Error(`Số báo danh "${nextCode}" đã tồn tại trong lớp.`);
     }
+    const nextSampleUrl =
+      patch.handwriting_sample_url !== undefined
+        ? patch.handwriting_sample_url?.trim() || null
+        : cur.handwriting_sample_url ?? null;
     db.students[idx] = {
       ...cur,
       full_name:
@@ -565,6 +579,19 @@ export async function updateStudent(
         patch.order_index !== undefined
           ? Math.max(0, Number(patch.order_index) || 0)
           : cur.order_index,
+      handwriting_sample_url: nextSampleUrl,
+      handwriting_sample_note:
+        patch.handwriting_sample_note !== undefined
+          ? patch.handwriting_sample_note?.trim() || null
+          : cur.handwriting_sample_note ?? null,
+      handwriting_sample_updated_at:
+        patch.handwriting_sample_updated_at !== undefined
+          ? patch.handwriting_sample_updated_at
+          : patch.handwriting_sample_url !== undefined
+          ? nextSampleUrl
+            ? new Date().toISOString()
+            : null
+          : cur.handwriting_sample_updated_at ?? null,
     };
     writeLocalDb(db);
     return db.students[idx];
@@ -582,6 +609,19 @@ export async function updateStudent(
   }
   if (patch.order_index !== undefined) {
     updatePayload.order_index = Math.max(0, Number(patch.order_index) || 0);
+  }
+  if (patch.handwriting_sample_url !== undefined) {
+    const trimmedSample = patch.handwriting_sample_url?.trim() || null;
+    updatePayload.handwriting_sample_url = trimmedSample;
+    updatePayload.handwriting_sample_updated_at =
+      patch.handwriting_sample_updated_at !== undefined
+        ? patch.handwriting_sample_updated_at
+        : trimmedSample
+        ? new Date().toISOString()
+        : null;
+  }
+  if (patch.handwriting_sample_note !== undefined) {
+    updatePayload.handwriting_sample_note = patch.handwriting_sample_note?.trim() || null;
   }
   const { data, error } = await supabase
     .from('students')
@@ -2101,6 +2141,7 @@ export async function listExamResultsData(
   submissions: SubmissionRecord[];
   examsById?: Record<string, ExamRecord>;
   questionsByExamId?: Record<string, ExamQuestionRecord[]>;
+  essay_review?: EssayIntegrityReviewSummary | null;
 }> {
   if (supabase === 'neon') {
     return callNeonDbApi('listExamResultsData', { examId });
@@ -2178,7 +2219,15 @@ export async function listExamResultsData(
       }
     }
 
-    return { exam, questions, classes, submissions, examsById, questionsByExamId };
+    return {
+      exam,
+      questions,
+      classes,
+      submissions,
+      examsById,
+      questionsByExamId,
+      essay_review: db.essay_reviews?.[examId] || null,
+    };
   }
 
   const tid = getActiveTeacherId();
@@ -2266,6 +2315,21 @@ export async function listExamResultsData(
     }
   }
 
+  let essayReview: EssayIntegrityReviewSummary | null = null;
+  try {
+    const { data: revRow } = await supabase
+      .from('exam_essay_reviews')
+      .select('review_data')
+      .eq('exam_id', examId)
+      .eq('teacher_id', tid)
+      .single();
+    if (revRow?.review_data && typeof revRow.review_data === 'object') {
+      essayReview = revRow.review_data as EssayIntegrityReviewSummary;
+    }
+  } catch {
+    // Bỏ qua nếu bảng chưa tạo trên Supabase
+  }
+
   return {
     exam: primaryExam,
     questions: primaryQuestions,
@@ -2273,6 +2337,7 @@ export async function listExamResultsData(
     submissions,
     examsById,
     questionsByExamId,
+    essay_review: essayReview,
   };
 }
 
@@ -2382,4 +2447,32 @@ export async function getClassCenterData(
     assignments,
     submissions,
   };
+}
+
+export async function saveExamEssayReview(
+  supabase: DatabaseHandle,
+  examId: string,
+  reviewData: EssayIntegrityReviewSummary
+): Promise<EssayIntegrityReviewSummary> {
+  if (supabase === 'neon') {
+    return callNeonDbApi('saveExamEssayReview', { examId, reviewData });
+  }
+  if (!supabase) {
+    const db = readLocalDb();
+    db.essay_reviews = {
+      ...(db.essay_reviews || {}),
+      [examId]: reviewData,
+    };
+    writeLocalDb(db);
+    return reviewData;
+  }
+
+  const tid = getActiveTeacherId();
+  await supabase.from('exam_essay_reviews').upsert({
+    exam_id: examId,
+    teacher_id: tid,
+    review_data: reviewData,
+    updated_at: new Date().toISOString(),
+  });
+  return reviewData;
 }

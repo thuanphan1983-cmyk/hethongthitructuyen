@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation';
 import * as XLSX from 'xlsx';
 import {
+  AlertTriangle,
   Download,
   Search,
   Eye,
@@ -15,6 +16,7 @@ import {
   Save,
   Loader2,
   CheckCircle2,
+  PenTool,
   RefreshCw,
   ShieldAlert,
   Unlock,
@@ -35,7 +37,9 @@ import {
 import { getBrowserSavedSupabaseCredentials } from '@/lib/supabase';
 import {
   listExamResultsData,
+  saveExamEssayReview,
   unlockSubmissionForRetake,
+  updateStudent,
   updateSubmissionScore,
 } from '@/lib/db';
 import { getSavedGeminiKey } from '@/lib/geminiClientKey';
@@ -46,6 +50,8 @@ import {
 import { normalizeExamSubject } from '@/lib/subjects';
 import type {
   ClassRecord,
+  EssayIntegrityFinding,
+  EssayIntegrityReviewSummary,
   EssayQuestionGrade,
   ExamQuestionRecord,
   ExamRecord,
@@ -137,6 +143,22 @@ export function ResultsTable({ examId }: ResultsTableProps) {
   const [tableNotice, setTableNotice] = useState<string | null>(null);
   const [unlockingId, setUnlockingId] = useState<string | null>(null);
 
+  // Tổng hợp sau khi chấm tự luận: bài giống nhau & chữ viết không đúng đăng ký
+  const [essayReview, setEssayReview] = useState<EssayIntegrityReviewSummary | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewWarning, setReviewWarning] = useState<string | null>(null);
+  const [reviewFilter, setReviewFilter] = useState<
+    'ALL' | 'similar_submission' | 'handwriting_mismatch'
+  >('ALL');
+  const [comparisonFinding, setComparisonFinding] = useState<EssayIntegrityFinding | null>(null);
+  const [compLeftIdx, setCompLeftIdx] = useState(0);
+  const [compRightIdx, setCompRightIdx] = useState(0);
+  const [compLeftRot, setCompLeftRot] = useState(0);
+  const [compRightRot, setCompRightRot] = useState(0);
+  const [compZoom, setCompZoom] = useState(1);
+  const [savingSampleFromSub, setSavingSampleFromSub] = useState(false);
+  const autoReviewedSignatureRef = useRef<string>('');
+
   const loadResults = useCallback(async () => {
     setLoading(true);
     try {
@@ -149,6 +171,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       );
       setClasses(data.classes);
       setSubmissions(data.submissions);
+      setEssayReview(data.essay_review || null);
     } catch (err) {
       console.error('Lỗi tải bảng điểm:', err);
     } finally {
@@ -265,6 +288,209 @@ export function ResultsTable({ examId }: ResultsTableProps) {
     },
     [getSubmissionQuestions]
   );
+
+  const hasAnyEssayActivity = useMemo(() => {
+    if (questions.some((q) => q.part === 'essay')) return true;
+    return submissions.some((sub) =>
+      Object.values(sub.essay_images || {}).some((arr) => Array.isArray(arr) && arr.length > 0)
+    );
+  }, [questions, submissions]);
+
+  const gradedEssayCount = useMemo(
+    () =>
+      submissions.filter(
+        (sub) =>
+          sub.status === 'graded' &&
+          Object.values(sub.essay_images || {}).some((arr) => Array.isArray(arr) && arr.length > 0)
+      ).length,
+    [submissions]
+  );
+
+  const openComparisonModal = useCallback((finding: EssayIntegrityFinding) => {
+    setComparisonFinding(finding);
+    setCompLeftIdx(0);
+    setCompRightIdx(0);
+    setCompLeftRot(0);
+    setCompRightRot(0);
+    setCompZoom(1);
+  }, []);
+
+  const runPostGradingIntegrityReview = useCallback(
+    async (overrideSubmissions?: SubmissionRecord[]) => {
+      const targetSubs = overrideSubmissions || submissions;
+      const essaySubs = targetSubs.filter(
+        (s) =>
+          s.status !== 'in_progress' &&
+          Object.values(s.essay_images || {}).some((arr) => Array.isArray(arr) && arr.length > 0)
+      );
+      if (essaySubs.length === 0) return;
+
+      setReviewLoading(true);
+      setReviewWarning(null);
+      try {
+        const geminiApiKey = getSavedGeminiKey(teacherSession?.teacherId);
+        const browserCreds =
+          dbProvider === 'supabase' ? getBrowserSavedSupabaseCredentials() : null;
+        const allEssayQuestions = Array.from(
+          new Map(
+            [
+              ...questions.filter((q) => q.part === 'essay'),
+              ...Object.values(questionsByExamId)
+                .flat()
+                .filter((q) => q.part === 'essay'),
+            ].map((q) => [q.id, q])
+          ).values()
+        ).sort((a, b) => a.question_number - b.question_number);
+
+        const bodyPayload: Record<string, unknown> =
+          db === 'neon'
+            ? {
+                examId,
+                ...(geminiApiKey ? { geminiApiKey } : {}),
+              }
+            : {
+                examId,
+                examTitle: exam?.title || '',
+                submissions: targetSubs,
+                essayQuestions: allEssayQuestions,
+                ...(geminiApiKey ? { geminiApiKey } : {}),
+                ...(browserCreds
+                  ? {
+                      supabaseUrl: browserCreds.url,
+                      supabaseAnonKey: browserCreds.anonKey,
+                    }
+                  : {}),
+              };
+
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (geminiApiKey) {
+          headers['x-gemini-api-key'] = geminiApiKey;
+        }
+
+        const resp = await fetch('/api/submissions/review-essay-integrity', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(bodyPayload),
+        });
+        const payload = (await resp.json().catch(() => ({}))) as {
+          summary?: EssayIntegrityReviewSummary;
+          warning?: string;
+          error?: string;
+        };
+        if (!resp.ok || !payload.summary) {
+          throw new Error(
+            payload.error || 'Không thể tổng hợp đối chiếu bài tự luận sau khi chấm.'
+          );
+        }
+        setEssayReview(payload.summary);
+        setReviewWarning(payload.warning || null);
+        if (db !== 'neon') {
+          await saveExamEssayReview(db, examId, payload.summary).catch(() => {});
+        }
+      } catch (err) {
+        setReviewWarning(
+          sanitizeFriendlyErrorMessage(
+            err,
+            'Chưa thể hoàn tất đối chiếu tự luận bằng AI. Giáo viên vẫn có thể chấm tay bình thường.'
+          )
+        );
+      } finally {
+        setReviewLoading(false);
+      }
+    },
+    [db, dbProvider, exam?.title, examId, questions, questionsByExamId, submissions, teacherSession?.teacherId]
+  );
+
+  const handleSaveCurrentImageAsHandwritingSample = async (
+    sub: SubmissionRecord,
+    imageUrl: string
+  ) => {
+    if (!sub.student_id || !imageUrl) return;
+    setSavingSampleFromSub(true);
+    setModalNotice(null);
+    try {
+      const updatedStudent = await updateStudent(db, sub.student_id, {
+        handwriting_sample_url: imageUrl,
+        handwriting_sample_note: `Lưu từ bài thi ${exam?.title || 'Tự luận'}`,
+        handwriting_sample_updated_at: new Date().toISOString(),
+      });
+      setSubmissions((prev) =>
+        prev.map((item) =>
+          item.student_id === updatedStudent.id
+            ? {
+                ...item,
+                students: item.students
+                  ? { ...item.students, ...updatedStudent }
+                  : updatedStudent,
+              }
+            : item
+        )
+      );
+      setActiveSubmission((prev) =>
+        prev && prev.student_id === updatedStudent.id
+          ? {
+              ...prev,
+              students: prev.students
+                ? { ...prev.students, ...updatedStudent }
+                : updatedStudent,
+            }
+          : prev
+      );
+      setModalNotice(
+        `Đã lưu ảnh này làm mẫu chữ viết đăng ký cho em ${updatedStudent.full_name} (${updatedStudent.student_code}).`
+      );
+    } catch (err) {
+      setModalNotice(
+        err instanceof Error ? err.message : 'Không thể lưu mẫu chữ viết đăng ký.'
+      );
+    } finally {
+      setSavingSampleFromSub(false);
+    }
+  };
+
+  useEffect(() => {
+    if (loading || reviewLoading || batchGradingProgress !== null || !hasAnyEssayActivity) {
+      return;
+    }
+    const eligibleSubs = submissions.filter(
+      (s) =>
+        s.status === 'graded' &&
+        Object.values(s.essay_images || {}).some((arr) => Array.isArray(arr) && arr.length > 0)
+    );
+    if (eligibleSubs.length === 0) return;
+    const registeredCount = eligibleSubs.filter(
+      (s) => Boolean(s.students?.handwriting_sample_url?.trim())
+    ).length;
+    if (eligibleSubs.length < 2 && registeredCount === 0) return;
+    const localKey = getSavedGeminiKey(teacherSession?.teacherId);
+    if (teacherSession?.role === 'teacher' && !hasEffectiveGeminiKey && !localKey) {
+      return;
+    }
+    const signature = `${examId}:${eligibleSubs.length}:${registeredCount}`;
+    const alreadyCurrent =
+      essayReview &&
+      essayReview.total_essay_submissions >= eligibleSubs.length &&
+      essayReview.registered_samples_checked >= registeredCount;
+    if (alreadyCurrent || autoReviewedSignatureRef.current === signature) {
+      return;
+    }
+    autoReviewedSignatureRef.current = signature;
+    void runPostGradingIntegrityReview(submissions);
+  }, [
+    batchGradingProgress,
+    essayReview,
+    examId,
+    hasAnyEssayActivity,
+    hasEffectiveGeminiKey,
+    loading,
+    reviewLoading,
+    runPostGradingIntegrityReview,
+    submissions,
+    teacherSession?.role,
+    teacherSession?.teacherId,
+  ]);
 
   useEffect(() => {
     if (
@@ -521,6 +747,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
             'Gemini AI đã gợi ý điểm và nhận xét xong. Giáo viên có thể kiểm tra và chỉnh sửa điểm tay bên dưới.'
           );
         }
+        void runPostGradingIntegrityReview();
         return;
       }
 
@@ -533,9 +760,10 @@ export function ResultsTable({ examId }: ResultsTableProps) {
 
       const updatedSub = await gradeLocalSubmission(targetSub, geminiApiKey, questionId);
 
-      setSubmissions((prev) =>
-        prev.map((item) => (item.id === updatedSub.id ? updatedSub : item))
+      const nextSubsList = submissions.map((item) =>
+        item.id === updatedSub.id ? updatedSub : item
       );
+      setSubmissions(nextSubsList);
       if (activeSubmission && activeSubmission.id === submissionId) {
         setActiveSubmission(updatedSub);
         const nextScores: Record<string, string> = {};
@@ -548,6 +776,7 @@ export function ResultsTable({ examId }: ResultsTableProps) {
           'Gemini AI đã gợi ý điểm và nhận xét xong. Giáo viên có thể kiểm tra và chỉnh sửa điểm tay bên dưới.'
         );
       }
+      void runPostGradingIntegrityReview(nextSubsList);
     } catch (err) {
       const msg = sanitizeFriendlyErrorMessage(err, 'Không thể gọi AI chấm tự luận.');
       if (
@@ -657,6 +886,10 @@ export function ResultsTable({ examId }: ResultsTableProps) {
       setTableNotice(
         `Đã chấm gợi ý AI xong ${savedCount}/${queue.length} bài. Giáo viên có thể xem lại và chỉnh sửa điểm tay nếu cần.`
       );
+    }
+
+    if (savedCount > 0) {
+      void runPostGradingIntegrityReview();
     }
   };
 
@@ -826,6 +1059,22 @@ export function ResultsTable({ examId }: ResultsTableProps) {
               )}
             </button>
           )}
+          {hasAnyEssayActivity && (
+            <button
+              type="button"
+              onClick={() => void runPostGradingIntegrityReview()}
+              disabled={reviewLoading || batchGradingProgress !== null || gradedEssayCount === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+              title="Tổng hợp và đối chiếu bài tự luận giống nhau / chữ viết với mẫu đăng ký sau khi chấm"
+            >
+              {reviewLoading ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <PenTool className="h-4 w-4" />
+              )}
+              <span>{reviewLoading ? 'Đang rà soát tự luận...' : 'Tổng hợp sau chấm tự luận'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={loadResults}
@@ -908,6 +1157,201 @@ export function ResultsTable({ examId }: ResultsTableProps) {
         selectedClassFilter={selectedClassFilter}
         onChangeClassFilter={setSelectedClassFilter}
       />
+
+      {/* Tổng hợp sau khi chấm tự luận: Bài giống nhau & Chữ viết không đúng đăng ký */}
+      {hasAnyEssayActivity && (
+        <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <AlertTriangle className="h-5 w-5 text-amber-600" />
+                <span>Tổng hợp đối chiếu tự luận sau khi chấm xong</span>
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Tự động rà soát các bài giống nhau (trùng ảnh, chụp lại cùng tờ bài viết, nét chữ/trình bày giống bất thường) và bài có chữ viết khác mẫu đăng ký để giáo viên xem xét — không khóa chấm điểm hay quyết định xử lý.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void runPostGradingIntegrityReview()}
+              disabled={reviewLoading || submissions.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            >
+              {reviewLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              <span>{reviewLoading ? 'Đang đối chiếu...' : 'Rà soát lại'}</span>
+            </button>
+          </div>
+
+          {reviewWarning && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900">
+              {reviewWarning}
+            </div>
+          )}
+
+          {reviewLoading && !essayReview ? (
+            <div className="flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs font-medium text-blue-800">
+              <Loader2 className="h-4 w-4 animate-spin text-blue-600 shrink-0" />
+              <span>
+                Đang tổng hợp và đối chiếu bài làm tự luận &amp; mẫu chữ viết đăng ký...
+              </span>
+            </div>
+          ) : essayReview ? (
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="rounded-full bg-slate-100 px-3 py-1 font-semibold text-slate-700">
+                    Bài tự luận đã quét: {essayReview.total_essay_submissions}
+                  </span>
+                  <span className="rounded-full bg-blue-50 px-3 py-1 font-semibold text-blue-700">
+                    Mẫu chữ ĐK đã đối chiếu: {essayReview.registered_samples_checked}
+                  </span>
+                  <span
+                    className={`rounded-full px-3 py-1 font-bold ${
+                      essayReview.similar_count > 0
+                        ? 'bg-amber-100 text-amber-900'
+                        : 'bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    Giống nhau: {essayReview.similar_count}
+                  </span>
+                  <span
+                    className={`rounded-full px-3 py-1 font-bold ${
+                      essayReview.mismatch_count > 0
+                        ? 'bg-purple-100 text-purple-900'
+                        : 'bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    Chữ viết không đúng đăng ký: {essayReview.mismatch_count}
+                  </span>
+                </div>
+
+                {essayReview.findings.length > 0 && (
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                    {(
+                      [
+                        { id: 'ALL', label: `Tất cả (${essayReview.findings.length})` },
+                        { id: 'similar_submission', label: `Giống nhau (${essayReview.similar_count})` },
+                        {
+                          id: 'handwriting_mismatch',
+                          label: `Không đúng ĐK (${essayReview.mismatch_count})`,
+                        },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setReviewFilter(tab.id)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          reviewFilter === tab.id
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {essayReview.findings.length === 0 ? (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                  <span className="flex items-center gap-2 font-medium">
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                    <span>
+                      Chưa phát hiện bài nộp tự luận giống nhau hay chữ viết không khớp mẫu đăng ký.
+                    </span>
+                  </span>
+                  {essayReview.registered_samples_checked === 0 && (
+                    <span className="text-[11px] text-emerald-800">
+                      (Mẹo: Vào Danh sách lớp tải &ldquo;Mẫu chữ ĐK&rdquo; hoặc mở &ldquo;Xem bài &amp; Sửa điểm&rdquo; để lưu ảnh mẫu chữ cho từng học sinh.)
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 rounded-xl border border-slate-200 overflow-hidden">
+                  {essayReview.findings
+                    .filter((f) => reviewFilter === 'ALL' || f.category === reviewFilter)
+                    .map((finding) => {
+                      const isSimilar = finding.category === 'similar_submission';
+                      const targetSub = submissions.find((s) => s.id === finding.submission_id);
+                      return (
+                        <div
+                          key={finding.id}
+                          className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 hover:bg-slate-50/80"
+                        >
+                          <div className="space-y-1 min-w-[260px] flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                  isSimilar
+                                    ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                    : 'bg-purple-100 text-purple-900 border border-purple-300'
+                                }`}
+                              >
+                                {finding.category_label}
+                              </span>
+                              <span className="text-xs sm:text-sm font-bold text-slate-900">
+                                {finding.student_name}{' '}
+                                <span className="font-mono text-blue-700">
+                                  ({finding.student_code})
+                                </span>
+                              </span>
+                              {isSimilar && finding.peer_student_name && (
+                                <span className="text-xs text-slate-600 font-semibold">
+                                  ↔ {finding.peer_student_name}{' '}
+                                  <span className="font-mono text-blue-700">
+                                    ({finding.peer_student_code})
+                                  </span>
+                                </span>
+                              )}
+                              {finding.question_number ? (
+                                <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                  Câu TL {finding.question_number}
+                                </span>
+                              ) : null}
+                            </div>
+                            <p className="text-xs text-slate-700">{finding.reason}</p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => openComparisonModal(finding)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>Mở xem đối chiếu nhanh</span>
+                            </button>
+                            {targetSub && (
+                              <button
+                                type="button"
+                                onClick={() => openDetailModal(targetSub)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                <span>Xem &amp; Sửa điểm</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="rounded-lg border border-dashed border-slate-200 px-4 py-3 text-xs text-slate-500">
+              {gradedEssayCount === 0
+                ? 'Danh sách đối chiếu tự động hiển thị sau khi chấm xong các bài tự luận.'
+                : 'Bấm "Rà soát lại" để tổng hợp bài giống nhau và đối chiếu mẫu chữ viết đăng ký.'}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Submissions Table */}
       <div className="rounded-xl border border-slate-200 bg-white shadow-sm overflow-hidden">
@@ -1423,7 +1867,69 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                           <span className="text-xs font-semibold">
                             Ảnh bài làm viết tay ({currentEssayImages.length} ảnh)
                           </span>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {activeSubmission.student_id && currentEssayImages.length > 0 && (
+                              <>
+                                {activeSubmission.students?.handwriting_sample_url && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const disp = getSubmissionDisplayStudent(activeSubmission);
+                                      openComparisonModal({
+                                        id: `quick-sample-${activeSubmission.id}`,
+                                        category: 'handwriting_mismatch',
+                                        category_label: 'Chữ viết không đúng đăng ký',
+                                        submission_id: activeSubmission.id,
+                                        student_id: activeSubmission.student_id,
+                                        student_name: disp.fullName,
+                                        student_code: disp.studentCode,
+                                        class_name: disp.className,
+                                        question_id: currentEssayQuestion.id,
+                                        question_number: currentEssayQuestion.question_number,
+                                        reason:
+                                          'Đối chiếu trực tiếp ảnh bài nộp với mẫu chữ viết đã đăng ký của học sinh.',
+                                        submission_image_url: currentEssayImages[activeImageIdx],
+                                        comparison_image_url:
+                                          activeSubmission.students?.handwriting_sample_url || null,
+                                        submission_images: currentEssayImages,
+                                        comparison_images: activeSubmission.students
+                                          ?.handwriting_sample_url
+                                          ? [activeSubmission.students.handwriting_sample_url]
+                                          : [],
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded bg-indigo-500/85 px-2 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
+                                    title="Mở xem đối chiếu cạnh nhau với mẫu chữ đã đăng ký"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" />
+                                    <span>So mẫu chữ ĐK</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={savingSampleFromSub}
+                                  onClick={() =>
+                                    void handleSaveCurrentImageAsHandwritingSample(
+                                      activeSubmission,
+                                      currentEssayImages[activeImageIdx]
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded bg-emerald-600/90 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                                  title="Lưu ảnh bài viết này làm mẫu chữ đăng ký chuẩn cho học sinh"
+                                >
+                                  {savingSampleFromSub ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <PenTool className="h-3.5 w-3.5" />
+                                  )}
+                                  <span>
+                                    {activeSubmission.students?.handwriting_sample_url
+                                      ? 'Cập nhật mẫu ĐK'
+                                      : 'Lưu làm mẫu ĐK'}
+                                  </span>
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => setImageZoom((z) => Math.max(0.5, z - 0.25))}
@@ -1646,6 +2152,219 @@ export function ResultsTable({ examId }: ResultsTableProps) {
                 </>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ĐỐI CHIẾU NHANH 2 ẢNH CẠNH NHAU */}
+      {comparisonFinding && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-2 sm:p-5">
+          <div className="flex h-[90vh] w-full max-w-7xl flex-col rounded-2xl bg-white shadow-2xl overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                      comparisonFinding.category === 'similar_submission'
+                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                        : 'bg-purple-100 text-purple-900 border border-purple-300'
+                    }`}
+                  >
+                    {comparisonFinding.category_label}
+                  </span>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-900">
+                    {comparisonFinding.student_name} ({comparisonFinding.student_code})
+                    {comparisonFinding.category === 'similar_submission' &&
+                    comparisonFinding.peer_student_name
+                      ? ` ↔ ${comparisonFinding.peer_student_name} (${comparisonFinding.peer_student_code})`
+                      : ' ↔ Mẫu chữ đã đăng ký'}
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-600 mt-1">{comparisonFinding.reason}</p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCompZoom((z) => Math.max(0.6, z - 0.25))}
+                  className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100"
+                  title="Thu nhỏ cả 2 ảnh"
+                >
+                  <ZoomOut className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCompZoom((z) => Math.min(2.5, z + 0.25))}
+                  className="rounded-lg border border-slate-300 bg-white p-1.5 text-slate-700 hover:bg-slate-100"
+                  title="Phóng to cả 2 ảnh"
+                >
+                  <ZoomIn className="h-4 w-4" />
+                </button>
+                {(() => {
+                  const targetSub = submissions.find((s) => s.id === comparisonFinding.submission_id);
+                  if (!targetSub) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setComparisonFinding(null);
+                        openDetailModal(targetSub);
+                      }}
+                      className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                    >
+                      Mở bài &amp; Sửa điểm
+                    </button>
+                  );
+                })()}
+                <button
+                  type="button"
+                  onClick={() => setComparisonFinding(null)}
+                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {(() => {
+              const leftImages =
+                comparisonFinding.submission_images &&
+                comparisonFinding.submission_images.length > 0
+                  ? comparisonFinding.submission_images
+                  : comparisonFinding.submission_image_url
+                  ? [comparisonFinding.submission_image_url]
+                  : [];
+              const rightImages =
+                comparisonFinding.comparison_images &&
+                comparisonFinding.comparison_images.length > 0
+                  ? comparisonFinding.comparison_images
+                  : comparisonFinding.comparison_image_url
+                  ? [comparisonFinding.comparison_image_url]
+                  : [];
+              const safeLeftUrl = leftImages[Math.min(compLeftIdx, Math.max(0, leftImages.length - 1))];
+              const safeRightUrl =
+                rightImages[Math.min(compRightIdx, Math.max(0, rightImages.length - 1))];
+              const peerSub = comparisonFinding.peer_submission_id
+                ? submissions.find((s) => s.id === comparisonFinding.peer_submission_id)
+                : undefined;
+
+              return (
+                <div className="flex-1 overflow-y-auto p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 bg-slate-100">
+                  {/* Khung Trái: Bài nộp cần xem */}
+                  <div className="rounded-xl border border-slate-300 bg-slate-900 p-3 flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between text-white text-xs">
+                      <span className="font-bold">
+                        Bài nộp: {comparisonFinding.student_name} ({comparisonFinding.student_code})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCompLeftRot((r) => (r + 90) % 360)}
+                        className="inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 hover:bg-white/25"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" />
+                        <span>Xoay</span>
+                      </button>
+                    </div>
+                    <div className="flex-1 min-h-[360px] max-h-[60vh] overflow-auto rounded-lg bg-black/50 flex items-center justify-center p-2">
+                      {safeLeftUrl ? (
+                        <img
+                          src={safeLeftUrl}
+                          alt={`Bài nộp ${comparisonFinding.student_name}`}
+                          style={{
+                            transform: `scale(${compZoom}) rotate(${compLeftRot}deg)`,
+                            transformOrigin: 'center center',
+                          }}
+                          className="max-w-full max-h-[55vh] object-contain transition-transform duration-150"
+                        />
+                      ) : (
+                        <span className="text-slate-400 text-xs">Không có ảnh hiển thị.</span>
+                      )}
+                    </div>
+                    {leftImages.length > 1 && (
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {leftImages.map((u, i) => (
+                          <button
+                            key={`${u}-${i}`}
+                            type="button"
+                            onClick={() => setCompLeftIdx(i)}
+                            className={`shrink-0 rounded border-2 overflow-hidden ${
+                              i === compLeftIdx ? 'border-blue-500' : 'border-transparent opacity-60'
+                            }`}
+                          >
+                            <img src={u} alt={`Ảnh ${i + 1}`} className="h-12 w-12 object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Khung Phải: Bài đối chiếu (cặp giống nhau hoặc mẫu chữ ĐK) */}
+                  <div className="rounded-xl border border-slate-300 bg-slate-900 p-3 flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-white text-xs">
+                      <span className="font-bold">
+                        {comparisonFinding.category === 'similar_submission' &&
+                        comparisonFinding.peer_student_name
+                          ? `Đối chiếu: ${comparisonFinding.peer_student_name} (${comparisonFinding.peer_student_code})`
+                          : `Mẫu chữ viết đăng ký: ${comparisonFinding.student_name} (${comparisonFinding.student_code})`}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {peerSub && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setComparisonFinding(null);
+                              openDetailModal(peerSub);
+                            }}
+                            className="rounded bg-blue-600 px-2 py-1 text-[11px] font-semibold hover:bg-blue-500"
+                          >
+                            Mở bài bạn này
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setCompRightRot((r) => (r + 90) % 360)}
+                          className="inline-flex items-center gap-1 rounded bg-white/15 px-2 py-1 hover:bg-white/25"
+                        >
+                          <RotateCw className="h-3.5 w-3.5" />
+                          <span>Xoay</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex-1 min-h-[360px] max-h-[60vh] overflow-auto rounded-lg bg-black/50 flex items-center justify-center p-2">
+                      {safeRightUrl ? (
+                        <img
+                          src={safeRightUrl}
+                          alt="Ảnh đối chiếu"
+                          style={{
+                            transform: `scale(${compZoom}) rotate(${compRightRot}deg)`,
+                            transformOrigin: 'center center',
+                          }}
+                          className="max-w-full max-h-[55vh] object-contain transition-transform duration-150"
+                        />
+                      ) : (
+                        <span className="text-slate-400 text-xs">Không có ảnh đối chiếu.</span>
+                      )}
+                    </div>
+                    {rightImages.length > 1 && (
+                      <div className="flex gap-2 overflow-x-auto pb-1">
+                        {rightImages.map((u, i) => (
+                          <button
+                            key={`${u}-${i}`}
+                            type="button"
+                            onClick={() => setCompRightIdx(i)}
+                            className={`shrink-0 rounded border-2 overflow-hidden ${
+                              i === compRightIdx ? 'border-blue-500' : 'border-transparent opacity-60'
+                            }`}
+                          >
+                            <img src={u} alt={`Ảnh ${i + 1}`} className="h-12 w-12 object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

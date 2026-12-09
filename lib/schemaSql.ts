@@ -150,6 +150,15 @@ CREATE TABLE IF NOT EXISTS submissions (
 ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE classes ADD COLUMN IF NOT EXISTS school_year text;
 ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
+ALTER TABLE students ADD COLUMN IF NOT EXISTS handwriting_sample_url text;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS handwriting_sample_note text;
+ALTER TABLE students ADD COLUMN IF NOT EXISTS handwriting_sample_updated_at timestamp with time zone;
+CREATE TABLE IF NOT EXISTS exam_essay_reviews (
+    exam_id uuid PRIMARY KEY REFERENCES exams(id) ON DELETE CASCADE,
+    teacher_id text NOT NULL DEFAULT 'admin_thuan',
+    review_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+    updated_at timestamp with time zone DEFAULT now()
+);
 ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE exam_assignments ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT 'admin_thuan';
 ALTER TABLE exam_assignments ALTER COLUMN class_id DROP NOT NULL;
@@ -203,6 +212,7 @@ ALTER TABLE exams ENABLE ROW LEVEL SECURITY;
 ALTER TABLE exam_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE exam_assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE submissions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE exam_essay_reviews ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Allow all access on classes" ON classes;
 CREATE POLICY "Allow all access on classes" ON classes FOR ALL USING (true) WITH CHECK (true);
@@ -221,6 +231,9 @@ CREATE POLICY "Allow all access on exam_assignments" ON exam_assignments FOR ALL
 
 DROP POLICY IF EXISTS "Allow all access on submissions" ON submissions;
 CREATE POLICY "Allow all access on submissions" ON submissions FOR ALL USING (true) WITH CHECK (true);
+
+DROP POLICY IF EXISTS "Allow all access on exam_essay_reviews" ON exam_essay_reviews;
+CREATE POLICY "Allow all access on exam_essay_reviews" ON exam_essay_reviews FOR ALL USING (true) WITH CHECK (true);
 
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('essay-images', 'essay-images', true)

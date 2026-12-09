@@ -42,6 +42,7 @@ import type {
   AutoScoreBreakdown,
   ClassCenterData,
   ClassRecord,
+  EssayIntegrityReviewSummary,
   ExamAssignmentRecord,
   ExamQuestionRecord,
   ExamRecord,
@@ -150,6 +151,11 @@ function mapStudentRow(row: Record<string, unknown>): StudentRecord {
     full_name: String(row.full_name),
     student_code: String(row.student_code),
     access_code: row.access_code ? String(row.access_code) : null,
+    handwriting_sample_url: row.handwriting_sample_url ? String(row.handwriting_sample_url) : null,
+    handwriting_sample_note: row.handwriting_sample_note ? String(row.handwriting_sample_note) : null,
+    handwriting_sample_updated_at: row.handwriting_sample_updated_at
+      ? toIso(row.handwriting_sample_updated_at)
+      : null,
     created_at: toIso(row.created_at),
   };
 }
@@ -490,6 +496,19 @@ export async function ensureTeacherIsolationSchemaNeon(
       await sql.query(
         `ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
       );
+      await sql.query(`ALTER TABLE students ADD COLUMN IF NOT EXISTS handwriting_sample_url text`);
+      await sql.query(`ALTER TABLE students ADD COLUMN IF NOT EXISTS handwriting_sample_note text`);
+      await sql.query(
+        `ALTER TABLE students ADD COLUMN IF NOT EXISTS handwriting_sample_updated_at timestamp with time zone`
+      );
+      await sql.query(`
+        CREATE TABLE IF NOT EXISTS exam_essay_reviews (
+          exam_id uuid PRIMARY KEY REFERENCES exams(id) ON DELETE CASCADE,
+          teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}',
+          review_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+          updated_at timestamp with time zone DEFAULT now()
+        )
+      `);
       await sql.query(
         `ALTER TABLE exams ADD COLUMN IF NOT EXISTS teacher_id text NOT NULL DEFAULT '${ROOT_TEACHER_ID}'`
       );
@@ -1593,6 +1612,9 @@ export async function updateStudentNeon(
     student_code?: string;
     access_code?: string | null;
     order_index?: number;
+    handwriting_sample_url?: string | null;
+    handwriting_sample_note?: string | null;
+    handwriting_sample_updated_at?: string | null;
   },
   teacherId = ROOT_TEACHER_ID
 ): Promise<StudentRecord> {
@@ -1622,16 +1644,51 @@ export async function updateStudentNeon(
     patch.order_index !== undefined
       ? Math.max(0, Number(patch.order_index) || 0)
       : Number(cur.order_index ?? 0);
+  const nextSampleUrl =
+    patch.handwriting_sample_url !== undefined
+      ? patch.handwriting_sample_url?.trim() || null
+      : (cur.handwriting_sample_url as string | null) ?? null;
+  const nextSampleNote =
+    patch.handwriting_sample_note !== undefined
+      ? patch.handwriting_sample_note?.trim() || null
+      : (cur.handwriting_sample_note as string | null) ?? null;
+  const nextSampleUpdatedAt =
+    patch.handwriting_sample_updated_at !== undefined
+      ? patch.handwriting_sample_updated_at
+      : patch.handwriting_sample_url !== undefined
+      ? nextSampleUrl
+        ? new Date().toISOString()
+        : null
+      : cur.handwriting_sample_updated_at
+      ? toIso(cur.handwriting_sample_updated_at)
+      : null;
 
   try {
     const rows = await sql.query(
       `
       UPDATE students
-      SET full_name = $3, student_code = $4, access_code = $5, order_index = $6
+      SET
+        full_name = $3,
+        student_code = $4,
+        access_code = $5,
+        order_index = $6,
+        handwriting_sample_url = $7,
+        handwriting_sample_note = $8,
+        handwriting_sample_updated_at = $9::timestamp with time zone
       WHERE id = $1::uuid AND teacher_id = $2
       RETURNING *
       `,
-      [studentId, teacherId, nextName, nextCode, nextAccess, nextOrder]
+      [
+        studentId,
+        teacherId,
+        nextName,
+        nextCode,
+        nextAccess,
+        nextOrder,
+        nextSampleUrl,
+        nextSampleNote,
+        nextSampleUpdatedAt,
+      ]
     );
     return mapStudentRow(rows[0] as Record<string, unknown>);
   } catch (err) {
@@ -3242,6 +3299,9 @@ export async function getSubmissionWithDetailsNeon(
           'full_name', st.full_name,
           'student_code', st.student_code,
           'access_code', st.access_code,
+          'handwriting_sample_url', st.handwriting_sample_url,
+          'handwriting_sample_note', st.handwriting_sample_note,
+          'handwriting_sample_updated_at', st.handwriting_sample_updated_at,
           'created_at', st.created_at,
           'classes', row_to_json(cl.*)
         )
@@ -3364,11 +3424,12 @@ export async function listExamResultsDataNeon(
   submissions: SubmissionRecord[];
   examsById?: Record<string, ExamRecord>;
   questionsByExamId?: Record<string, ExamQuestionRecord[]>;
+  essay_review?: EssayIntegrityReviewSummary | null;
 }> {
   const sql = getNeonSql();
   await ensureTeacherIsolationSchemaNeon(sql);
   await ensureSubmissionsAntiCheatColumnsNeon(sql);
-  const [examRows, questionRows, assignRows] = await Promise.all([
+  const [examRows, questionRows, assignRows, reviewRows] = await Promise.all([
     sql.query(`SELECT * FROM exams WHERE id = $1::uuid AND teacher_id = $2 LIMIT 1`, [
       examId,
       teacherId,
@@ -3400,6 +3461,15 @@ export async function listExamResultsDataNeon(
       `,
       [examId, teacherId]
     ),
+    sql.query(
+      `
+      SELECT review_data
+      FROM exam_essay_reviews
+      WHERE exam_id = $1::uuid AND teacher_id = $2
+      LIMIT 1
+      `,
+      [examId, teacherId]
+    ).catch(() => []),
   ]);
 
   if (examRows.length === 0) {
@@ -3440,6 +3510,9 @@ export async function listExamResultsDataNeon(
             'full_name', st.full_name,
             'student_code', st.student_code,
             'access_code', st.access_code,
+            'handwriting_sample_url', st.handwriting_sample_url,
+            'handwriting_sample_note', st.handwriting_sample_note,
+            'handwriting_sample_updated_at', st.handwriting_sample_updated_at,
             'created_at', st.created_at,
             'classes', row_to_json(cl.*)
           )
@@ -3507,6 +3580,12 @@ export async function listExamResultsDataNeon(
     }
   }
 
+  const savedReviewRaw = (reviewRows?.[0] as Record<string, unknown> | undefined)?.review_data;
+  const savedReview =
+    savedReviewRaw && typeof savedReviewRaw === 'object' && 'exam_id' in savedReviewRaw
+      ? (savedReviewRaw as EssayIntegrityReviewSummary)
+      : null;
+
   return {
     exam: primaryExam,
     questions: primaryQuestions,
@@ -3514,6 +3593,7 @@ export async function listExamResultsDataNeon(
     submissions,
     examsById,
     questionsByExamId,
+    essay_review: savedReview,
   };
 }
 
@@ -3584,6 +3664,9 @@ export async function getClassCenterDataNeon(
             'full_name', st.full_name,
             'student_code', st.student_code,
             'access_code', st.access_code,
+            'handwriting_sample_url', st.handwriting_sample_url,
+            'handwriting_sample_note', st.handwriting_sample_note,
+            'handwriting_sample_updated_at', st.handwriting_sample_updated_at,
             'created_at', st.created_at
           )
           FROM students st
@@ -4305,4 +4388,47 @@ export async function findInteractiveGameAttemptByPassCodeNeon(
     duration_seconds: Number(row.duration_seconds) || 0,
     submitted_at: row.submitted_at ? String(row.submitted_at) : new Date().toISOString(),
   };
+}
+
+export async function getExamEssayReviewNeon(
+  examId: string,
+  teacherId = ROOT_TEACHER_ID
+): Promise<EssayIntegrityReviewSummary | null> {
+  if (!UUID_RE.test(examId)) return null;
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  const rows = (await sql.query(
+    `
+    SELECT review_data
+    FROM exam_essay_reviews
+    WHERE exam_id = $1::uuid AND teacher_id = $2
+    LIMIT 1
+    `,
+    [examId, teacherId]
+  )) as Record<string, unknown>[];
+  const raw = rows[0]?.review_data;
+  if (!raw || typeof raw !== 'object' || !('exam_id' in raw)) return null;
+  return raw as EssayIntegrityReviewSummary;
+}
+
+export async function upsertExamEssayReviewNeon(
+  examId: string,
+  reviewData: EssayIntegrityReviewSummary,
+  teacherId = ROOT_TEACHER_ID
+): Promise<EssayIntegrityReviewSummary> {
+  const sql = getNeonSql();
+  await ensureTeacherIsolationSchemaNeon(sql);
+  await sql.query(
+    `
+    INSERT INTO exam_essay_reviews (exam_id, teacher_id, review_data, updated_at)
+    VALUES ($1::uuid, $2, $3::jsonb, now())
+    ON CONFLICT (exam_id)
+    DO UPDATE SET
+      teacher_id = EXCLUDED.teacher_id,
+      review_data = EXCLUDED.review_data,
+      updated_at = now()
+    `,
+    [examId, teacherId, JSON.stringify(reviewData)]
+  );
+  return reviewData;
 }
