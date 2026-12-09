@@ -201,12 +201,22 @@ export function mergeDiscoveredWithConfiguredChain<
   const merged: Array<string | GeminiModelCandidateLike> = [];
   const added = new Set<string>();
 
-  // 1. Ưu tiên tuyệt đối đúng thứ tự chuỗi model ổn định đã cấu hình (ví dụ gemini-2.5-flash -> gemini-2.5-flash-lite)
+  // 1. Ưu tiên tuyệt đối đúng thứ tự chuỗi model ổn định đã cấu hình (giữ các chế độ khác nhau của cùng model như Python vs Vision)
   for (const item of configuredChain) {
     const modelName = typeof item === 'string' ? item : item.model;
-    if (!modelName || added.has(modelName)) continue;
+    const candidateSig =
+      typeof item === 'string'
+        ? modelName
+        : `${modelName}::${
+            item.useCodeExecution === true
+              ? 'py'
+              : item.useCodeExecution === false
+              ? 'nopy'
+              : 'any'
+          }::${typeof item.thinkingBudget === 'number' ? item.thinkingBudget : ''}`;
+    if (!modelName || added.has(candidateSig)) continue;
     if (discoveredSet.has(modelName)) {
-      added.add(modelName);
+      added.add(candidateSig);
       merged.push(item);
     }
   }
@@ -217,11 +227,14 @@ export function mergeDiscoveredWithConfiguredChain<
   }
 
   // 2. Chỉ bổ sung model thuộc tập chuẩn được phép (tuyệt đối không chèn model lỗi thời/404/Pro)
+  const addedModelNames = new Set(
+    merged.map((m) => (typeof m === 'string' ? m : m.model))
+  );
   for (const modelName of discoveredModels) {
-    if (added.has(modelName) || !isAllowedGenerativeGeminiModel(modelName)) continue;
-    added.add(modelName);
+    if (addedModelNames.has(modelName) || !isAllowedGenerativeGeminiModel(modelName)) continue;
+    addedModelNames.add(modelName);
     merged.push(modelName);
-    if (merged.length >= 3) break;
+    if (merged.length >= 4) break;
   }
 
   return merged.length > 0 ? merged : Array.from(configuredChain);

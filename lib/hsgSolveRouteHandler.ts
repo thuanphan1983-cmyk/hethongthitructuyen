@@ -32,7 +32,8 @@ function isSafePublicHttpsUrl(rawUrl: string): boolean {
 
 async function buildOptionalFigureParts(
   figureUrl?: unknown,
-  figureSvg?: unknown
+  figureSvg?: unknown,
+  requestOrigin?: string
 ): Promise<Part[]> {
   const parts: Part[] = [];
 
@@ -51,37 +52,53 @@ async function buildOptionalFigureParts(
         parts.push({ text: '[Hình minh họa gốc đính kèm của câu hỏi]' });
         parts.push({ inlineData: { data: base64, mimeType } });
       }
-    } else if (isSafePublicHttpsUrl(trimmed)) {
-      try {
-        const res = await fetch(trimmed, {
-          signal: AbortSignal.timeout(6000),
-        });
-        if (res.ok) {
-          const contentType = (res.headers.get('content-type') || '').toLowerCase();
-          if (contentType.startsWith('image/')) {
-            const buf = Buffer.from(await res.arrayBuffer());
-            if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
-              parts.push({ text: '[Hình minh họa gốc đính kèm của câu hỏi]' });
-              parts.push({
-                inlineData: {
-                  data: buf.toString('base64'),
-                  mimeType: contentType.split(';')[0].trim(),
-                },
-              });
+    } else {
+      const resolvedUrl =
+        trimmed.startsWith('/') && requestOrigin && !trimmed.startsWith('//')
+          ? `${requestOrigin}${trimmed}`
+          : trimmed;
+      if (isSafePublicHttpsUrl(resolvedUrl)) {
+        try {
+          const res = await fetch(resolvedUrl, {
+            signal: AbortSignal.timeout(6000),
+          });
+          if (res.ok) {
+            const contentType = (res.headers.get('content-type') || '').toLowerCase();
+            if (contentType.startsWith('image/')) {
+              const buf = Buffer.from(await res.arrayBuffer());
+              if (buf.length > 0 && buf.length <= 4 * 1024 * 1024) {
+                parts.push({ text: '[Hình minh họa gốc đính kèm của câu hỏi]' });
+                parts.push({
+                  inlineData: {
+                    data: buf.toString('base64'),
+                    mimeType: contentType.split(';')[0].trim(),
+                  },
+                });
+              }
             }
           }
+        } catch {
+          // Bỏ qua lỗi tải ảnh ngoài để vẫn giải bằng dữ kiện văn bản
         }
-      } catch {
-        // Bỏ qua lỗi tải ảnh ngoài để vẫn giải bằng dữ kiện văn bản
       }
     }
   }
 
   if (typeof figureSvg === 'string' && figureSvg.trim()) {
     const trimmedSvg = figureSvg.trim();
-    if (trimmedSvg.length <= 12_000) {
+    if (trimmedSvg.length <= 32_000) {
       parts.push({
         text: `[Sơ đồ SVG minh họa kèm câu hỏi]\n${trimmedSvg}`,
+      });
+    } else {
+      // Giữ trích xuất nhãn văn bản và phần đầu SVG nếu quá dài
+      const textLabels = Array.from(
+        trimmedSvg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/gi)
+      )
+        .map((m) => m[1].replace(/<[^>]+>/g, '').trim())
+        .filter(Boolean);
+      parts.push({
+        text: `[Tóm tắt nhãn trên sơ đồ SVG minh họa]\nCác nhãn: ${textLabels.join(', ')}\n${trimmedSvg.slice(0, 24_000)}`,
       });
     }
   }
@@ -141,9 +158,28 @@ export async function handleSolveHsgQuestionRequest(request: NextRequest) {
       : {}) as Record<string, unknown>;
 
     const extraParts = await buildOptionalFigureParts(
-      body.figureUrl || rawQObj.figure_url,
-      body.figureSvg || rawQObj.figure_svg
+      body.figureUrl || rawQObj.figure_url || rawQObj.image_url,
+      body.figureSvg || rawQObj.figure_svg || rawQObj.svg_code,
+      request.nextUrl?.origin
     );
+
+    // Xóa sạch đáp án & lời giải cũ trước khi giải lại độc lập để triệt tiêu thiên lệch / kế thừa đáp án sai
+    const cleanSourceQuestion = {
+      ...sanitized,
+      correct_answer: undefined,
+      accepted_variants: undefined,
+      solution: undefined,
+      rubric: undefined,
+      ...(sanitized.statements
+        ? {
+            statements: sanitized.statements.map((st) => ({
+              label: st.label,
+              text: st.text,
+              is_true: false,
+            })),
+          }
+        : {}),
+    };
 
     const result = await solveHsgQuestionWithPythonGemini({
       part: body.part,
@@ -152,10 +188,10 @@ export async function handleSolveHsgQuestionRequest(request: NextRequest) {
       points,
       examTitle:
         (typeof body.examTitle === 'string' ? body.examTitle.trim() : '') ||
-        'Đề thi Học sinh giỏi',
+        'Đề thi',
       examDescription:
         typeof body.examDescription === 'string' ? body.examDescription.trim() : '',
-      question: sanitized,
+      question: cleanSourceQuestion,
       extraParts,
       teacherId: auth.session.teacherId,
       apiKey: auth.clientApiKey,
@@ -168,6 +204,8 @@ export async function handleSolveHsgQuestionRequest(request: NextRequest) {
       question: result.question,
       modelUsed: result.modelUsed,
       usedPythonTool: result.usedPythonTool,
+      verifiedBySecondPass: result.verifiedBySecondPass,
+      ...(result.discrepancyFixed ? { discrepancyFixed: result.discrepancyFixed } : {}),
     });
   } catch (err: unknown) {
     console.error('Lỗi giải câu hỏi HSG / Pro Python:', err);

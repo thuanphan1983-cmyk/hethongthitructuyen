@@ -555,6 +555,9 @@ export function ExamEditor({
     question: ParsedExamData[ExamPartKey][number];
     figureOnlyUpdated?: boolean;
     modelUsed?: string;
+    usedPythonTool?: boolean;
+    verifiedBySecondPass?: boolean;
+    discrepancyFixed?: string;
   }> => {
     const doFetch = () =>
       fetch(url, {
@@ -574,6 +577,9 @@ export function ExamEditor({
       question?: ParsedExamData[ExamPartKey][number];
       figureOnlyUpdated?: boolean;
       modelUsed?: string;
+      usedPythonTool?: boolean;
+      verifiedBySecondPass?: boolean;
+      discrepancyFixed?: string;
       error?: string;
     };
 
@@ -584,6 +590,9 @@ export function ExamEditor({
         question?: ParsedExamData[ExamPartKey][number];
         figureOnlyUpdated?: boolean;
         modelUsed?: string;
+        usedPythonTool?: boolean;
+        verifiedBySecondPass?: boolean;
+        discrepancyFixed?: string;
         error?: string;
       };
     }
@@ -603,6 +612,9 @@ export function ExamEditor({
       question: payload.question,
       figureOnlyUpdated: payload.figureOnlyUpdated,
       modelUsed: payload.modelUsed,
+      usedPythonTool: payload.usedPythonTool,
+      verifiedBySecondPass: payload.verifiedBySecondPass,
+      discrepancyFixed: payload.discrepancyFixed,
     };
   };
 
@@ -784,7 +796,31 @@ export function ExamEditor({
 
     try {
       const savedKey = getSavedGeminiKey(teacherSession?.teacherId).trim();
-      const { question: solvedRaw, modelUsed } = await postAiQuestionAction(
+      const rawSerialized = serializeQuestionForAi(targetQ, index + 1);
+      // Xóa đáp án & lời giải cũ khỏi payload gửi lên để buộc AI giải lại độc lập 100% từ đầu
+      const independentQuestionPayload = {
+        ...rawSerialized,
+        correct_answer: undefined,
+        accepted_variants: undefined,
+        solution: undefined,
+        rubric: undefined,
+        ...(rawSerialized.statements
+          ? {
+              statements: rawSerialized.statements.map((st) => ({
+                label: st.label,
+                text: st.text,
+                is_true: false,
+              })),
+            }
+          : {}),
+      };
+      const {
+        question: solvedRaw,
+        modelUsed,
+        usedPythonTool,
+        verifiedBySecondPass,
+        discrepancyFixed,
+      } = await postAiQuestionAction(
         '/api/exams/solve-hsg-question',
         {
           part,
@@ -793,7 +829,7 @@ export function ExamEditor({
           points: targetQ.points,
           examTitle: exam.title,
           examDescription: exam.description,
-          question: serializeQuestionForAi(targetQ, index + 1),
+          question: independentQuestionPayload,
           figureUrl: targetQ.figure_url,
           figureSvg: targetQ.figure_svg,
         },
@@ -803,6 +839,11 @@ export function ExamEditor({
       const nextList = [...list];
       const solvedQ = solvedRaw as typeof targetQ;
       const lvl = targetQ.cognitive_level || 'TH';
+      const verificationDesc = usedPythonTool && verifiedBySecondPass
+        ? `✓ Đã giải bằng Python & đối chiếu 2 lượt · Mức: ${COGNITIVE_LEVEL_LABEL_VI[lvl]}`
+        : verifiedBySecondPass
+        ? `✓ Đã giải chuyên sâu & kiểm chứng 2 lượt · Mức: ${COGNITIVE_LEVEL_LABEL_VI[lvl]}`
+        : `✓ Đã giải chuyên sâu & kiểm chứng · Mức: ${COGNITIVE_LEVEL_LABEL_VI[lvl]}`;
       nextList[index] = {
         ...targetQ,
         ...solvedQ,
@@ -817,11 +858,15 @@ export function ExamEditor({
           matches_spec: true,
           accuracy_ok: true,
           realism_ok: true,
-          independent_match: true,
-          summary: `✓ Đã giải chuyên sâu & kiểm chứng · Mức: ${COGNITIVE_LEVEL_LABEL_VI[lvl]}`,
-          note: `Đã giải lại độc lập và kiểm chứng đáp án bằng ${modelUsed || 'gemini-2.5-flash'}.`,
+          independent_match: Boolean(verifiedBySecondPass),
+          summary: verificationDesc,
+          note: discrepancyFixed
+            ? `Đã đối chiếu độc lập 2 lượt và hiệu chỉnh sai lệch (${discrepancyFixed}) bằng ${modelUsed || 'gemini-2.5-flash'}.`
+            : `Đã giải lại độc lập${verifiedBySecondPass ? ' & đối chiếu 2 lượt' : ''} bằng ${modelUsed || 'gemini-2.5-flash'}.`,
           checked_at: new Date().toISOString(),
         },
+        ...(targetQ.variation_table ? { variation_table: targetQ.variation_table } : {}),
+        ...(targetQ.function_graph ? { function_graph: targetQ.function_graph } : {}),
         ...(targetQ.figure_url ? { figure_url: targetQ.figure_url } : {}),
         ...(targetQ.figure_svg ? { figure_svg: targetQ.figure_svg } : {}),
         ...(targetQ.figure_handwritten ? { figure_handwritten: true } : {}),
@@ -841,15 +886,14 @@ export function ExamEditor({
           ? ` — Đáp số chốt: ${(solvedQ as ShortAnswerQuestionInput).correct_answer}`
           : '';
 
-      const examUsesPython = subjectUsesPythonCodeExecution(
-        exam.subject,
-        `${exam.title} ${exam.description}`
-      );
+      const examUsesPython =
+        Boolean(usedPythonTool) ||
+        subjectUsesPythonCodeExecution(exam.subject, `${exam.title} ${exam.description}`);
       setRegenerateNotice({
         type: 'success',
         text: examUsesPython
-          ? `Đã giải lại chuyên sâu bằng Python & Gemini (${modelUsed || 'gemini-2.5-flash (Python)'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`
-          : `Đã giải lại chuyên sâu (${modelUsed || 'gemini-2.5-flash'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`,
+          ? `Đã giải lại chuyên sâu bằng Python${verifiedBySecondPass ? ' & đối chiếu độc lập 2 lượt' : ''} (${modelUsed || 'gemini-2.5-flash (Python)'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.${discrepancyFixed ? ' (Đã phát hiện & hiệu chỉnh sai lệch ở lượt đối chiếu)' : ''}`
+          : `Đã giải lại chuyên sâu${verifiedBySecondPass ? ' & kiểm chứng 2 lượt' : ''} (${modelUsed || 'gemini-2.5-flash'}) cho ${partLabelMap[part]} — Câu ${index + 1}${answerHint}.`,
       });
     } catch (err) {
       setRegenerateNotice({

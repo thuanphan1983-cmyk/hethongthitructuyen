@@ -40,18 +40,20 @@ import type {
 const HSG_CODE_EXECUTION_ATTEMPTS: readonly GeminiModelAttempt[] = [
   {
     model: 'gemini-2.5-flash',
+    thinkingBudget: 4096,
     useCodeExecution: true,
     label: 'gemini-2.5-flash (Python)',
-  },
-  {
-    model: 'gemini-2.5-flash',
-    useCodeExecution: false,
-    label: 'gemini-2.5-flash (Vision)',
   },
   {
     model: 'gemini-2.5-flash-lite',
     useCodeExecution: true,
     label: 'gemini-2.5-flash-lite (Python)',
+  },
+  {
+    model: 'gemini-2.5-flash',
+    thinkingBudget: 4096,
+    useCodeExecution: false,
+    label: 'gemini-2.5-flash (Deep Reasoning)',
   },
   {
     model: 'gemini-2.5-flash-lite',
@@ -175,11 +177,20 @@ export async function generateCodeExecutionJsonWithValve<T>(params: {
   systemInstruction: string;
   temperature?: number;
   totalBudgetMs?: number;
+  perAttemptTimeoutMs?: number;
 }): Promise<{ data: T; modelUsed: string; usedPythonTool: boolean }> {
   const cleanParts = sanitizeParts(params.parts);
   if (cleanParts.length === 0) {
     throw new GeminiApiError('Nội dung gửi lên Gemini AI bị rỗng.', 400);
   }
+
+  const totalBudgetMs = params.totalBudgetMs ?? 45_000;
+  const maxPerAttemptMs =
+    typeof params.perAttemptTimeoutMs === 'number' && params.perAttemptTimeoutMs > 0
+      ? params.perAttemptTimeoutMs
+      : totalBudgetMs >= 30_000
+      ? 24_000
+      : 16_000;
 
   const outcome = await callGeminiSmart<{
     data: T;
@@ -195,9 +206,10 @@ export async function generateCodeExecutionJsonWithValve<T>(params: {
         temperature: params.temperature ?? 0.05,
         tools: [{ codeExecution: {} }],
       },
-      totalBudgetMs: params.totalBudgetMs ?? 45_000,
+      totalBudgetMs,
       perMinuteDelayMs: 0,
-      perAttemptTimeoutMs: (_model, remainingMs) => Math.min(remainingMs, 16_000),
+      perAttemptTimeoutMs: (_model, remainingMs) =>
+        Math.min(remainingMs, maxPerAttemptMs),
       transformResponse: (response, model, candidate) => {
         const { cleanText, usedPythonTool } = extractCleanTextFromResponse(response);
         if (!cleanText.trim()) {
@@ -955,10 +967,497 @@ function getHsgSolveJsonTemplate(part: ExamMatrixPartKey, targetPoints: number):
 }`;
 }
 
+export interface SolveConsistencyResult {
+  ok: boolean;
+  issues: string[];
+}
+
+function shouldUsePythonForSolve(resolvedSubject: ExamSubject, promptText: string): boolean {
+  if (subjectUsesPythonCodeExecution(resolvedSubject)) {
+    return true;
+  }
+  if (resolvedSubject === 'Địa lý' || resolvedSubject === 'Công nghệ') {
+    return /(?:tính|bằng\s*bao\s*nhiêu|làm\s*tròn|tỉ\s*lệ|phần\s*trăm|mật\s*độ|tốc\s*độ\s*tăng\s*trưởng|công\s*suất|điện\s*áp|cường\s*độ|hiệu\s*suất|\d+(?:[.,]\d+)?\s*(?:%|kw|kva|kv|v|a|hz|n|j|w|°))/i.test(
+      promptText || ''
+    );
+  }
+  return false;
+}
+
+function parseStrictBooleanToken(raw: unknown): boolean | null {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') {
+    if (raw === 1) return true;
+    if (raw === 0) return false;
+    return null;
+  }
+  if (typeof raw === 'string') {
+    const clean = raw.trim().toLowerCase();
+    if (['true', 'đúng', 'dung', 'đ', 'd', 't', 'yes', '1'].includes(clean)) return true;
+    if (['false', 'sai', 's', 'f', 'no', '0'].includes(clean)) return false;
+  }
+  return null;
+}
+
+function parseMcAnswerLetterStrict(
+  rawSolved: Record<string, unknown>,
+  explanation: string
+): 'A' | 'B' | 'C' | 'D' | null {
+  const candidates = [
+    rawSolved.correct_answer,
+    rawSolved.answer,
+    rawSolved.final_answer,
+    rawSolved.selected_option,
+  ];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    const match = trimmed.match(
+      /^(?:đáp\s*án(?:\s*đúng)?(?:\s*là)?|chọn|phương\s*án)?\s*[:.]?\s*\*{0,2}\(?([A-D])\)?\*{0,2}(?:\s*[.:)]|$)/i
+    );
+    if (match) {
+      return match[1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+    }
+  }
+  // Fallback cuối: chỉ suy luận từ câu chốt cuối cùng trong explanation nếu rõ ràng "Chọn B."
+  const tailMatches = Array.from(
+    (explanation || '')
+      .slice(-300)
+      .matchAll(/(?:chọn|đáp\s*án(?:\s*đúng)?(?:\s*là)?)\s*[:.]?\s*(?:\*{0,2}|\$?)\(?([A-D])\)?(?:\*{0,2}|\$?)(?=[\s.,;!?*)]|$)/gi)
+  );
+  if (tailMatches.length > 0) {
+    return tailMatches[tailMatches.length - 1][1].toUpperCase() as 'A' | 'B' | 'C' | 'D';
+  }
+  return null;
+}
+
+function parseTrueFalseStatementsStrict(
+  rawSolved: Record<string, unknown>,
+  origStatements: Array<{ label?: string; text?: string }>
+): Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string; is_true: boolean }> | null {
+  const expectedLabels = ['a', 'b', 'c', 'd'] as const;
+  const rawArr = Array.isArray(rawSolved.statements)
+    ? (rawSolved.statements as unknown[])
+    : Array.isArray(rawSolved.results)
+    ? (rawSolved.results as unknown[])
+    : Array.isArray(rawSolved.answers)
+    ? (rawSolved.answers as unknown[])
+    : null;
+
+  const rawMapObj =
+    !rawArr &&
+    rawSolved.statements &&
+    typeof rawSolved.statements === 'object' &&
+    !Array.isArray(rawSolved.statements)
+      ? (rawSolved.statements as Record<string, unknown>)
+      : rawSolved.answers &&
+        typeof rawSolved.answers === 'object' &&
+        !Array.isArray(rawSolved.answers)
+      ? (rawSolved.answers as Record<string, unknown>)
+      : null;
+
+  const parsedList: Array<{ label: 'a' | 'b' | 'c' | 'd'; text: string; is_true: boolean }> = [];
+
+  for (let idx = 0; idx < expectedLabels.length; idx += 1) {
+    const label = expectedLabels[idx];
+    const orig =
+      origStatements.find((s) => String(s?.label || '').trim().toLowerCase().startsWith(label)) ||
+      origStatements[idx];
+
+    let boolVal: boolean | null = null;
+    if (rawArr) {
+      const matched = rawArr.find((entry) => {
+        if (!entry || typeof entry !== 'object') return false;
+        const rec = entry as Record<string, unknown>;
+        const rawLbl = String(rec.label ?? rec.id ?? '').trim().toLowerCase().replace(/[^a-d]/g, '');
+        return rawLbl === label;
+      });
+      const targetEntry = matched ?? rawArr[idx];
+      if (targetEntry && typeof targetEntry === 'object') {
+        const rec = targetEntry as Record<string, unknown>;
+        boolVal = parseStrictBooleanToken(rec.is_true ?? rec.value ?? rec.answer ?? rec.correct);
+      } else {
+        boolVal = parseStrictBooleanToken(targetEntry);
+      }
+    } else if (rawMapObj) {
+      boolVal = parseStrictBooleanToken(rawMapObj[label] ?? rawMapObj[label.toUpperCase()]);
+    } else if (label in rawSolved || label.toUpperCase() in rawSolved) {
+      boolVal = parseStrictBooleanToken(rawSolved[label] ?? rawSolved[label.toUpperCase()]);
+    }
+
+    if (boolVal === null) {
+      return null;
+    }
+
+    parsedList.push({
+      label,
+      text: orig?.text || '',
+      is_true: boolVal,
+    });
+  }
+
+  return parsedList;
+}
+
+function parseShortAnswerStrict(rawSolved: Record<string, unknown>): {
+  correct_answer: string;
+  accepted_variants: string[];
+} | null {
+  const candidates = [
+    rawSolved.correct_answer,
+    rawSolved.final_answer,
+    rawSolved.answer,
+    rawSolved.result,
+  ];
+  let chosen = '';
+  for (const cand of candidates) {
+    if (cand === undefined || cand === null) continue;
+    const str = String(cand).trim();
+    if (!str || /^(?:missing|null|undefined|n\/a|none)$/i.test(str)) continue;
+    chosen = str;
+    break;
+  }
+  if (!chosen) return null;
+
+  const variants = Array.isArray(rawSolved.accepted_variants)
+    ? rawSolved.accepted_variants.map((v) => String(v ?? '').trim()).filter(Boolean)
+    : [];
+  return {
+    correct_answer: chosen,
+    accepted_variants: variants,
+  };
+}
+
 /**
- * Giải chuyên sâu 01 câu hỏi (cho nút "Giải lại chuyên sâu" & giải đề HSG) thích ứng theo Môn học:
- * - Nhóm KHTN & Tin: dùng Gemini Pro/Flash + Python codeExecution.
- * - Nhóm Ngữ văn / Tiếng Anh / Sử / Địa / GDKT&PL: dùng chuỗi Deep Reasoning không chạy Python.
+ * Kiểm tra tính nhất quán cục bộ giữa đáp án chốt (correct_answer / statements.is_true),
+ * quy tắc làm tròn yêu cầu trong đề bài và phần kết luận cuối của lời giải.
+ */
+export function auditSolvedConsistency(
+  part: ExamMatrixPartKey,
+  solvedItem: ParsedExamData[ExamMatrixPartKey][number],
+  originalPrompt: string
+): SolveConsistencyResult {
+  const issues: string[] = [];
+
+  if (part === 'multiple_choice') {
+    const mc = solvedItem as ParsedExamData['multiple_choice'][number];
+    const expl = mc.explanation || '';
+    const tail = expl.slice(-320);
+    const concludeMatches = Array.from(
+      tail.matchAll(
+        /(?:^|[\n.;])\s*(?:vậy\s+|do\s+đó\s+|=>\s*)?(?:ta\s*)?(?:chọn|đáp\s*án(?:\s*đúng)?(?:\s*là)?)\s*[:.]?\s*\*{0,2}\(?([A-D])\)?\*{0,2}(?=[\s.,;!?*)]|$)/gi
+      )
+    );
+    if (concludeMatches.length > 0) {
+      const tailLetter = concludeMatches[concludeMatches.length - 1][1].toUpperCase();
+      if (tailLetter !== mc.correct_answer) {
+        issues.push(
+          `Mâu thuẫn phần Trắc nghiệm: lời giải kết luận chọn "${tailLetter}" nhưng correct_answer đang là "${mc.correct_answer}".`
+        );
+      }
+    }
+  } else if (part === 'true_false') {
+    const tf = solvedItem as ParsedExamData['true_false'][number];
+    const expl = tf.explanation || '';
+    for (const label of ['a', 'b', 'c', 'd'] as const) {
+      const st = tf.statements.find((s) => s.label === label);
+      if (!st) continue;
+      const verdictRe = new RegExp(
+        `(?:^|[\\n.;*]\\s*)(?:[-*•]\\s*)?(?:ý\\s*|mệnh\\s*đề\\s*|phát\\s*biểu\\s*)?${label}\\s*[):.]\\s*(?:\\*{0,2})(đúng|sai)(?:\\*{0,2})(?=[\\s.,:;)]|$)`,
+        'gi'
+      );
+      const matches = Array.from(expl.matchAll(verdictRe));
+      if (matches.length > 0) {
+        const lastVerdict = matches[matches.length - 1][1].toLowerCase() === 'đúng';
+        if (lastVerdict !== Boolean(st.is_true)) {
+          issues.push(
+            `Mâu thuẫn ý ${label}): lời giải ghi "${lastVerdict ? 'Đúng' : 'Sai'}" nhưng is_true là ${st.is_true}.`
+          );
+        }
+      }
+    }
+  } else if (part === 'short_answer') {
+    const sa = solvedItem as ParsedExamData['short_answer'][number];
+    const ansClean = String(sa.correct_answer || '').trim();
+    if (!ansClean) {
+      issues.push('Thiếu con số đáp án Trả lời ngắn.');
+    } else {
+      const normalizedNumStr = ansClean.replace(/,/g, '.');
+      if (/^-?\d+(?:\.\d+)?$/.test(normalizedNumStr)) {
+        const decimalPart = normalizedNumStr.split('.')[1] || '';
+        const promptLower = (originalPrompt || '').toLowerCase();
+        if (/làm\s*tròn(?:\s*kết\s*quả)?\s*(?:đến|tới)\s*hàng\s*phần\s*mười\b/.test(promptLower)) {
+          if (decimalPart.length > 1) {
+            issues.push(
+              `Đề yêu cầu làm tròn đến hàng phần mười (tối đa 1 chữ số thập phân), nhưng đáp án "${ansClean}" có ${decimalPart.length} chữ số thập phân.`
+            );
+          }
+        } else if (
+          /làm\s*tròn(?:\s*kết\s*quả)?\s*(?:đến|tới)\s*hàng\s*phần\s*trăm\b/.test(promptLower)
+        ) {
+          if (decimalPart.length > 2) {
+            issues.push(
+              `Đề yêu cầu làm tròn đến hàng phần trăm (tối đa 2 chữ số thập phân), nhưng đáp án "${ansClean}" có ${decimalPart.length} chữ số thập phân.`
+            );
+          }
+        } else if (
+          /làm\s*tròn(?:\s*kết\s*quả)?\s*(?:đến|tới)\s*(?:hàng\s*đơn\s*vị|số\s*nguyên)\b/.test(
+            promptLower
+          )
+        ) {
+          if (decimalPart.length > 0 && Number(decimalPart) !== 0) {
+            issues.push(
+              `Đề yêu cầu làm tròn đến hàng đơn vị/số nguyên nhưng đáp án "${ansClean}" vẫn còn phần thập phân.`
+            );
+          }
+        }
+
+        const explTail = (sa.explanation || '').slice(-220);
+        const explicitAnsMatch = explTail.match(
+          /(?:đáp\s*(?:án|số)|kết\s*quả(?:\s*cuối\s*cùng)?)\s*(?:là|:|=|≈)?\s*\*{0,2}(-?\d+(?:[.,]\d+)?)\*{0,2}(?:\s*[.!]?\s*$|\s*[a-zA-Z%°])/i
+        );
+        if (explicitAnsMatch) {
+          const tailNum = Number(explicitAnsMatch[1].replace(/,/g, '.'));
+          const ansNum = Number(normalizedNumStr);
+          if (
+            Number.isFinite(tailNum) &&
+            Number.isFinite(ansNum) &&
+            Math.abs(tailNum - ansNum) > 1e-6
+          ) {
+            issues.push(
+              `Mâu thuẫn Trả lời ngắn: cuối lời giải chốt "${explicitAnsMatch[1]}" nhưng correct_answer là "${ansClean}".`
+            );
+          }
+        }
+      }
+    }
+  } else {
+    const essay = solvedItem as ParsedExamData['essay'][number];
+    if (!String(essay.solution || '').trim()) {
+      issues.push('Lời giải Tự luận bị rỗng.');
+    }
+  }
+
+  return { ok: issues.length === 0, issues };
+}
+
+export function buildSolvedCandidateStrict(params: {
+  part: ExamMatrixPartKey;
+  targetNum: number;
+  targetPoints: number;
+  examTitle: string;
+  examDescription: string;
+  resolvedSubject: ExamSubject;
+  question: SimilarSourceQuestionInput;
+  rawSolved: Record<string, unknown>;
+}): ParsedExamData[ExamMatrixPartKey][number] {
+  const { part, targetNum, targetPoints, examTitle, examDescription, resolvedSubject, question: q, rawSolved } = params;
+  const stepSolution =
+    typeof rawSolved?.step_by_step_solution === 'string'
+      ? rawSolved.step_by_step_solution.trim()
+      : '';
+  const explanationText =
+    typeof rawSolved?.explanation === 'string' && rawSolved.explanation.trim()
+      ? rawSolved.explanation.trim()
+      : stepSolution;
+
+  const partialRaw: ParsedExamData = {
+    title: examTitle,
+    description: examDescription,
+    subject: resolvedSubject,
+    multiple_choice: [],
+    true_false: [],
+    short_answer: [],
+    essay: [],
+  };
+
+  if (part === 'multiple_choice') {
+    const mcLetter = parseMcAnswerLetterStrict(rawSolved, explanationText);
+    if (!mcLetter) {
+      throw new GeminiApiError(
+        'AI chưa xác định rõ một phương án đúng (A/B/C/D). Vui lòng thử lại.',
+        500
+      );
+    }
+    partialRaw.multiple_choice = [
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        options: (['A', 'B', 'C', 'D'] as const).map((label, idx) => {
+          const found =
+            q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[idx];
+          return { label, text: found?.text || '' };
+        }),
+        correct_answer: mcLetter,
+        explanation: explanationText,
+      },
+    ];
+  } else if (part === 'true_false') {
+    const tfStatements = parseTrueFalseStatementsStrict(rawSolved, q.statements || []);
+    if (!tfStatements) {
+      throw new GeminiApiError(
+        'AI chưa trả về đầy đủ trạng thái Đúng/Sai cho cả 4 ý a, b, c, d. Vui lòng thử lại.',
+        500
+      );
+    }
+    partialRaw.true_false = [
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        statements: tfStatements,
+        explanation: explanationText,
+      },
+    ];
+  } else if (part === 'short_answer') {
+    const saParsed = parseShortAnswerStrict(rawSolved);
+    if (!saParsed) {
+      throw new GeminiApiError(
+        'AI chưa trả về con số đáp án hợp lệ cho câu Trả lời ngắn. Vui lòng thử lại.',
+        500
+      );
+    }
+    partialRaw.short_answer = [
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        correct_answer: saParsed.correct_answer,
+        accepted_variants: saParsed.accepted_variants,
+        explanation: explanationText,
+      },
+    ];
+  } else {
+    const solText =
+      typeof rawSolved?.solution === 'string' && rawSolved.solution.trim()
+        ? rawSolved.solution.trim()
+        : stepSolution;
+    if (!solText) {
+      throw new GeminiApiError(
+        'AI chưa trả về nội dung lời giải Tự luận chi tiết. Vui lòng thử lại.',
+        500
+      );
+    }
+    const rawRubric = Array.isArray(rawSolved?.rubric)
+      ? (rawSolved.rubric as Array<Record<string, unknown>>).map((r, rIdx) => ({
+          step: String(r?.step || `Bước ${rIdx + 1}`),
+          description: String(r?.description || ''),
+          points: Number(r?.points) >= 0 ? Number(r.points) : 0.25,
+        }))
+      : [];
+    partialRaw.essay = [
+      {
+        question_number: targetNum,
+        points: targetPoints,
+        prompt: q.prompt,
+        solution: solText,
+        rubric: normalizeHsgRubricToQuarterSteps(rawRubric, targetPoints),
+      },
+    ];
+  }
+
+  const normalized = normalizeParsedExam(partialRaw, examTitle, resolvedSubject);
+  const solvedItem = normalized[part]?.[0];
+  if (!solvedItem) {
+    throw new GeminiApiError(
+      'AI chưa trả về lời giải hợp lệ cho câu hỏi này. Vui lòng thử lại.',
+      500
+    );
+  }
+
+  const preservedItem = {
+    ...solvedItem,
+    prompt: q.prompt,
+    ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
+    ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
+    ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
+    ...(q.variation_table ? { variation_table: q.variation_table } : {}),
+    ...(q.function_graph ? { function_graph: q.function_graph } : {}),
+    ...(part === 'multiple_choice' && q.options
+      ? {
+          options: (['A', 'B', 'C', 'D'] as const).map((label, idx) => {
+            const orig =
+              q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[idx];
+            return { label, text: orig?.text || '' };
+          }),
+        }
+      : {}),
+    ...(part === 'true_false' && q.statements
+      ? {
+          statements: (['a', 'b', 'c', 'd'] as const).map((label, idx) => {
+            const orig =
+              q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
+              q.statements?.[idx];
+            const solvedSt = (solvedItem as ParsedExamData['true_false'][number]).statements[idx];
+            return {
+              label,
+              text: orig?.text || '',
+              is_true: Boolean(solvedSt?.is_true),
+            };
+          }),
+        }
+      : {}),
+    answer_source: 'ai' as const,
+  };
+
+  return (
+    part === 'essay'
+      ? {
+          ...enforceSingleQuestionPoints(
+            'essay',
+            preservedItem as { question_number: number; points: number },
+            targetNum,
+            targetPoints
+          ),
+          rubric: normalizeHsgRubricToQuarterSteps(
+            (preservedItem as ParsedExamData['essay'][number]).rubric,
+            targetPoints
+          ),
+        }
+      : enforceSingleQuestionPoints(
+          part,
+          preservedItem as { question_number: number; points: number },
+          targetNum,
+          targetPoints
+        )
+  ) as ParsedExamData[ExamMatrixPartKey][number];
+}
+
+function summarizeCandidateForVerification(
+  part: ExamMatrixPartKey,
+  item: ParsedExamData[ExamMatrixPartKey][number]
+): Record<string, unknown> {
+  if (part === 'multiple_choice') {
+    const mc = item as ParsedExamData['multiple_choice'][number];
+    return { correct_answer: mc.correct_answer, explanation: mc.explanation };
+  }
+  if (part === 'true_false') {
+    const tf = item as ParsedExamData['true_false'][number];
+    return {
+      statements: tf.statements.map((s) => ({ label: s.label, is_true: s.is_true })),
+      explanation: tf.explanation,
+    };
+  }
+  if (part === 'short_answer') {
+    const sa = item as ParsedExamData['short_answer'][number];
+    return {
+      correct_answer: sa.correct_answer,
+      accepted_variants: sa.accepted_variants,
+      explanation: sa.explanation,
+    };
+  }
+  const essay = item as ParsedExamData['essay'][number];
+  return { solution: essay.solution, rubric: essay.rubric };
+}
+
+/**
+ * Giải chuyên sâu 01 câu hỏi (cho nút "Giải lại (Pro)" & giải đề HSG) với quy trình 2 tầng kiểm chứng:
+ * - Tầng 1: Giải độc lập từ dữ kiện gốc (đã xóa đáp án cũ), bắt buộc tính chính xác trung gian (Fraction/sympy),
+ *   chỉ làm tròn ở bước cuối cùng theo ROUND_HALF_UP và kiểm tra điều kiện bằng Python.
+ * - Kiểm tra nhất quán cục bộ (chốt đáp án vs lời giải & quy tắc làm tròn).
+ * - Tầng 2 (Đối chiếu phản biện độc lập): tự giải lại bằng phương pháp kiểm chứng khác / thay ngược kết quả,
+ *   săn lỗi đọc đề, sai dấu/hướng vectơ, làm tròn sớm hoặc nhầm phương án, và tự sửa trước khi trả về.
  */
 export async function solveHsgQuestionWithPythonGemini(params: {
   part: ExamMatrixPartKey;
@@ -973,20 +1472,47 @@ export async function solveHsgQuestionWithPythonGemini(params: {
   apiKey?: string;
   apiKeys?: string[];
   allowSystemKeyFallback?: boolean;
+  totalBudgetMs?: number;
+  enableDualVerification?: boolean;
 }): Promise<{
   part: ExamMatrixPartKey;
   question: ParsedExamData[ExamMatrixPartKey][number];
   modelUsed: string;
   usedPythonTool: boolean;
+  verifiedBySecondPass: boolean;
+  discrepancyFixed?: string;
 }> {
   const targetNum = Math.max(1, Math.round(Number(params.questionNumber) || 1));
   const targetPoints = Number(params.points) > 0 ? Number(params.points) : 0.25;
-  const q = params.question;
+  const rawInputQ = params.question;
+  // Loại bỏ hoàn toàn đáp án & lời giải cũ để bảo đảm giải độc lập 100%
+  const cleanQuestion: SimilarSourceQuestionInput = {
+    question_number: rawInputQ.question_number,
+    points: rawInputQ.points,
+    prompt: rawInputQ.prompt,
+    ...(rawInputQ.cognitive_level ? { cognitive_level: rawInputQ.cognitive_level } : {}),
+    ...(rawInputQ.shared_passage_id ? { shared_passage_id: rawInputQ.shared_passage_id } : {}),
+    ...(rawInputQ.shared_passage_title ? { shared_passage_title: rawInputQ.shared_passage_title } : {}),
+    ...(rawInputQ.shared_passage ? { shared_passage: rawInputQ.shared_passage } : {}),
+    ...(rawInputQ.variation_table ? { variation_table: rawInputQ.variation_table } : {}),
+    ...(rawInputQ.function_graph ? { function_graph: rawInputQ.function_graph } : {}),
+    ...(rawInputQ.options ? { options: rawInputQ.options } : {}),
+    ...(rawInputQ.statements
+      ? {
+          statements: rawInputQ.statements.map((s) => ({
+            label: s.label,
+            text: s.text,
+            is_true: false,
+          })),
+        }
+      : {}),
+  };
+
   const resolvedSubject = normalizeExamSubject(
     params.subject,
-    `${params.examTitle || ''} ${params.examDescription || ''} ${q.prompt || ''}`
+    `${params.examTitle || ''} ${params.examDescription || ''} ${cleanQuestion.prompt || ''}`
   );
-  const usesPython = subjectUsesPythonCodeExecution(resolvedSubject);
+  const usesPython = shouldUsePythonForSolve(resolvedSubject, cleanQuestion.prompt);
   const persona = getSubjectExpertPersona(resolvedSubject, 'hsg');
   const solutionRules = getSubjectSolutionAndVerificationRules(resolvedSubject, false);
   const jsonTemplate = getHsgSolveJsonTemplate(params.part, targetPoints);
@@ -999,12 +1525,23 @@ export async function solveHsgQuestionWithPythonGemini(params: {
       {
         question_number: targetNum,
         points: targetPoints,
-        ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
-        ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
-        prompt: q.prompt,
-        ...(q.options ? { options: q.options } : {}),
-        ...(q.statements
-          ? { statements: q.statements.map((s) => ({ label: s.label, text: s.text })) }
+        ...(cleanQuestion.shared_passage_title
+          ? { shared_passage_title: cleanQuestion.shared_passage_title }
+          : {}),
+        ...(cleanQuestion.shared_passage ? { shared_passage: cleanQuestion.shared_passage } : {}),
+        prompt: cleanQuestion.prompt,
+        ...(cleanQuestion.variation_table
+          ? { variation_table: cleanQuestion.variation_table }
+          : {}),
+        ...(cleanQuestion.function_graph ? { function_graph: cleanQuestion.function_graph } : {}),
+        ...(cleanQuestion.options ? { options: cleanQuestion.options } : {}),
+        ...(cleanQuestion.statements
+          ? {
+              statements: cleanQuestion.statements.map((s) => ({
+                label: s.label,
+                text: s.text,
+              })),
+            }
           : {}),
       },
       null,
@@ -1017,6 +1554,13 @@ export async function solveHsgQuestionWithPythonGemini(params: {
     ...(params.extraParts || []),
   ];
 
+  const totalBudgetMs = Math.max(20_000, params.totalBudgetMs ?? 55_000);
+  const deadlineAt = Date.now() + totalBudgetMs;
+  const dualVerificationEnabled = params.enableDualVerification !== false;
+  const pass1BudgetMs = dualVerificationEnabled
+    ? Math.min(31_000, Math.max(20_000, totalBudgetMs - 17_000))
+    : totalBudgetMs;
+
   let rawSolved: Record<string, unknown>;
   let modelUsed: string;
   let usedPythonTool = false;
@@ -1027,9 +1571,12 @@ export async function solveHsgQuestionWithPythonGemini(params: {
 MÔN HỌC: ${resolvedSubject}
 NHIỆM VỤ: Giải ĐỘC LẬP & CHUYÊN SÂU từ đầu câu hỏi dưới đây (Câu số ${targetNum}, ${targetPoints} điểm, thuộc ${EXAM_PART_NAME_MAP[params.part]}), giữ nguyên 100% nội dung đề bài gốc.
 
-BẮT BUỘC SỬ DỤNG CÔNG CỤ THỰC THI MÃ PYTHON (codeExecution):
-- Hãy tự viết và chạy code Python (\`sympy\`, \`math\`, \`fractions\`, \`itertools\`) để giải phương trình, kiểm tra cân bằng/tính toán, kiểm tra điều kiện và THAY NGƯỢC kết quả vào giả thiết đề bài để kiểm chứng chính xác 100% trước khi xuất đáp án.
-- TUYỆT ĐỐI không tin vào đáp án cũ đang có sẵn trên câu hỏi (nếu có).
+BẮT BUỘC SỬ DỤNG CÔNG CỤ THỰC THI MÃ PYTHON (codeExecution) ĐỂ ĐẢM BẢO CHÍNH XÁC TUYỆT ĐỐI 100%:
+1. Hãy viết và chạy code Python (\`sympy\`, \`fractions.Fraction\`, \`decimal.Decimal\`, \`math\`) giải trực tiếp toàn bộ bài toán (đặc biệt hệ phương trình, hình học tọa độ Oxyz, lực cân bằng, đạo hàm/tích phân, xác suất, thống kê).
+2. CẤM LÀM TRÒN TRUNG GIAN: Giữ nguyên giá trị chính xác (\`Fraction\` / \`sympy\` hoặc số thực đầy đủ chữ số) trong mọi phép tính trung gian (VD: tính $T_1, T_2, T_3$ dưới dạng phân số chính xác rồi mới cộng $T_1 + T_2 + T_3$, TUYỆT ĐỐI KHÔNG làm tròn từng thành phần rồi mới cộng lại).
+3. QUY TẮC LÀM TRÒN CHUẨN SGK VIỆT NAM: Nếu đề yêu cầu làm tròn (hàng phần mười / phần trăm / đơn vị), chỉ làm tròn DUY NHẤT ở kết quả cuối cùng bằng \`Decimal(str(x)).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)\` (không dùng hàm \`round()\` mặc định của Python vì \`round()\` làm tròn chẵn/banker's rounding dễ sai lệch 0,1).
+4. TỰ KIỂM CHỨNG NGƯỢC BẰNG \`assert\` TRONG PYTHON: Kiểm tra đúng chiều/hướng vectơ, đơn vị SI (độ vs radian), điều kiện xác định, kiểm tra đúng đại lượng đề hỏi và thay ngược nghiệm vào hệ phương trình / ràng buộc ban đầu (sai số $< 10^{-9}$) trước khi kết luận.
+5. Nếu là Phần I (Trắc nghiệm), kiểm tra trong Python xem kết quả khớp duy nhất phương án nào trong A/B/C/D. Nếu là Phần II (Đúng/Sai), kiểm tra riêng trong Python cho từng ý a, b, c, d.
 
 ${solutionRules}
 - Nếu là Tự luận (essay): trình bày đầy đủ mọi bước lập luận chặt chẽ không bỏ bước, chia thang điểm \`rubric\` chi tiết tới \`0.25 điểm\` có tổng bằng ĐÚNG \`${targetPoints}\`, và in đậm dòng kết luận \`**Vậy ...**\` ở cuối \`solution\`.
@@ -1049,7 +1596,8 @@ ${jsonTemplate}
       parts: requestParts,
       systemInstruction,
       temperature: 0.05,
-      totalBudgetMs: 54_000,
+      totalBudgetMs: pass1BudgetMs,
+      perAttemptTimeoutMs: Math.min(25_000, pass1BudgetMs),
     });
     rawSolved = execResult.data;
     modelUsed = execResult.modelUsed;
@@ -1076,190 +1624,220 @@ ${jsonTemplate}`;
       parts: requestParts,
       systemInstruction,
       modelChain: GEMINI_DEEP_REASONING_CHAIN,
-      temperature: 0.2,
-      firstChunkTimeoutMs: 10_000,
-      totalBudgetMs: 45_000,
+      temperature: 0.15,
+      firstChunkTimeoutMs: 14_000,
+      totalBudgetMs: pass1BudgetMs,
     });
     rawSolved = deepResult.data;
     modelUsed = deepResult.modelUsed;
     usedPythonTool = false;
   }
 
-  const stepSolution =
-    typeof rawSolved?.step_by_step_solution === 'string'
-      ? rawSolved.step_by_step_solution.trim()
-      : '';
-
-  const partialRaw: ParsedExamData = {
-    title: params.examTitle,
-    description: params.examDescription,
-    subject: resolvedSubject,
-    multiple_choice: [],
-    true_false: [],
-    short_answer: [],
-    essay: [],
-  };
-
-  if (params.part === 'multiple_choice') {
-    partialRaw.multiple_choice = [
-      {
-        question_number: targetNum,
-        points: targetPoints,
-        prompt: q.prompt,
-        options: (['A', 'B', 'C', 'D'] as const).map((label, idx) => {
-          const found =
-            q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[idx];
-          return { label, text: found?.text || '' };
-        }),
-        correct_answer: (['A', 'B', 'C', 'D'].includes(
-          String(rawSolved?.correct_answer || '').trim().toUpperCase()
-        )
-          ? String(rawSolved.correct_answer).trim().toUpperCase()
-          : (q.correct_answer as 'A' | 'B' | 'C' | 'D') || 'A') as 'A' | 'B' | 'C' | 'D',
-        explanation:
-          typeof rawSolved?.explanation === 'string' && rawSolved.explanation.trim()
-            ? rawSolved.explanation.trim()
-            : stepSolution,
-      },
-    ];
-  } else if (params.part === 'true_false') {
-    const rawSts = Array.isArray(rawSolved?.statements)
-      ? (rawSolved.statements as Array<Record<string, unknown>>)
-      : [];
-    partialRaw.true_false = [
-      {
-        question_number: targetNum,
-        points: targetPoints,
-        prompt: q.prompt,
-        statements: (['a', 'b', 'c', 'd'] as const).map((label, idx) => {
-          const orig =
-            q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
-            q.statements?.[idx];
-          const solved =
-            rawSts.find((s) => String(s?.label || '').toLowerCase() === label) || rawSts[idx];
-          return {
-            label,
-            text: orig?.text || '',
-            is_true:
-              typeof solved?.is_true === 'boolean'
-                ? solved.is_true
-                : Boolean(orig?.is_true),
-          };
-        }),
-        explanation:
-          typeof rawSolved?.explanation === 'string' && rawSolved.explanation.trim()
-            ? rawSolved.explanation.trim()
-            : stepSolution,
-      },
-    ];
-  } else if (params.part === 'short_answer') {
-    partialRaw.short_answer = [
-      {
-        question_number: targetNum,
-        points: targetPoints,
-        prompt: q.prompt,
-        correct_answer:
-          rawSolved?.correct_answer !== undefined
-            ? String(rawSolved.correct_answer)
-            : q.correct_answer || '',
-        accepted_variants: Array.isArray(rawSolved?.accepted_variants)
-          ? rawSolved.accepted_variants.map((v) => String(v))
-          : q.accepted_variants || [],
-        explanation:
-          typeof rawSolved?.explanation === 'string' && rawSolved.explanation.trim()
-            ? rawSolved.explanation.trim()
-            : stepSolution,
-      },
-    ];
-  } else {
-    const rawRubric = Array.isArray(rawSolved?.rubric)
-      ? (rawSolved.rubric as Array<Record<string, unknown>>).map((r, rIdx) => ({
-          step: String(r?.step || `Bước ${rIdx + 1}`),
-          description: String(r?.description || ''),
-          points: Number(r?.points) >= 0 ? Number(r.points) : 0.25,
-        }))
-      : q.rubric || [];
-    partialRaw.essay = [
-      {
-        question_number: targetNum,
-        points: targetPoints,
-        prompt: q.prompt,
-        solution:
-          typeof rawSolved?.solution === 'string' && rawSolved.solution.trim()
-            ? rawSolved.solution.trim()
-            : stepSolution || q.solution || '',
-        rubric: normalizeHsgRubricToQuarterSteps(rawRubric, targetPoints),
-      },
-    ];
+  let candidateQuestion: ParsedExamData[ExamMatrixPartKey][number] | null = null;
+  let pass1Error: unknown = null;
+  try {
+    candidateQuestion = buildSolvedCandidateStrict({
+      part: params.part,
+      targetNum,
+      targetPoints,
+      examTitle: params.examTitle,
+      examDescription: params.examDescription,
+      resolvedSubject,
+      question: cleanQuestion,
+      rawSolved,
+    });
+  } catch (err) {
+    pass1Error = err;
   }
 
-  const normalized = normalizeParsedExam(partialRaw, params.examTitle, resolvedSubject);
-  const solvedItem = normalized[params.part]?.[0];
-  if (!solvedItem) {
+  const pass1Consistency = candidateQuestion
+    ? auditSolvedConsistency(params.part, candidateQuestion, cleanQuestion.prompt)
+    : { ok: false, issues: [pass1Error instanceof Error ? pass1Error.message : 'Đáp án Tầng 1 không hợp lệ.'] };
+
+  let verifiedBySecondPass = false;
+  let discrepancyFixed: string | undefined;
+
+  const remainingMsForPass2 = deadlineAt - Date.now();
+  const shouldRunPass2 =
+    dualVerificationEnabled && remainingMsForPass2 >= 12_000;
+
+  if (shouldRunPass2) {
+    const candidateSummaryText = candidateQuestion
+      ? JSON.stringify(
+          summarizeCandidateForVerification(params.part, candidateQuestion),
+          null,
+          2
+        )
+      : JSON.stringify(rawSolved || {}, null, 2);
+
+    const criticIssuesNote =
+      !pass1Consistency.ok && pass1Consistency.issues.length > 0
+        ? `\nCẢNH BÁO TỰ ĐỘNG TỪ KIỂM TRA CỤC BỘ:\n- ${pass1Consistency.issues.join('\n- ')}\n`
+        : '';
+
+    const pass2PromptText = `${promptDetails}
+
+--- BÀI GIẢI DỰ KIẾN CẦN THẨM ĐỊNH ĐỘC LẬP ---
+${candidateSummaryText}
+${criticIssuesNote}
+${!usedPythonTool && usesPython ? '[LƯU Ý QUAN TRỌNG: Lượt 1 chưa chạy công cụ Python — BẮT BUỘC lượt này phải chạy Python kiểm chứng lại toàn bộ phép tính!]\n' : ''}
+YÊU CẦU THẨM ĐỊNH PHẢN BIỆN ĐỘC LẬP:
+Hãy đóng vai GIÁM KHẢO PHẢN BIỆN CHẤM CHÉO (không tin vào kết quả dự kiến ở trên):
+1. Tự thiết lập lại mô hình/phương trình từ ĐẦU theo đề bài và hình vẽ gốc (tốt nhất dùng một cách giải hoặc kiểm chứng độc lập bằng thay ngược / tính chính xác bằng \`Fraction\` / \`sympy\`).
+2. Soi kỹ 6 lỗi dễ mắc nhất:
+   - Đọc nhầm số liệu, tọa độ, hệ số, đơn vị SI hoặc hướng/dấu vectơ (VD: độ vs radian, hướng trọng lực vs lực căng);
+   - Làm tròn số trung gian quá sớm trước khi cộng/trừ/nhân/chia (chỉ làm tròn DUY NHẤT 1 lần ở bước cuối bằng \`Decimal(..., ROUND_HALF_UP)\`);
+   - Nhầm hàm \`round()\` banker's rounding (2.35 vs 2.25);
+   - Trả lời sai đại lượng đề hỏi (VD: hỏi $T_1+T_2+T_3$ nhưng lấy $60$, hỏi đường kính nhưng lấy bán kính, hỏi số giá trị nguyên nhưng đếm sai đầu mút);
+   - Bỏ sót ĐKXĐ hoặc trường hợp dấu bằng / nghiệm biên;
+   - Kết luận trong lời giải (\`explanation\`/\`solution\`) mâu thuẫn với ký tự A/B/C/D, trạng thái Đúng/Sai của từng ý a/b/c/d hoặc con số \`correct_answer\`.
+3. Nếu kết quả độc lập của bạn KHỚP 100% bài giải dự kiến (và bài giải dự kiến không có mâu thuẫn nội bộ hay làm tròn sai): đặt \`"discrepancy_found": false\`, \`"corrected_solution": null\`.
+4. Nếu phát hiện BẤT KỲ sai lệch dù nhỏ (hoặc bài giải dự kiến có cảnh báo mâu thuẫn/lỗi làm tròn): đặt \`"discrepancy_found": true\`, nêu rõ lý do ở \`"discrepancy_reason"\` và điền ĐẦY ĐỦ lời giải + đáp án đúng 100% vào \`"corrected_solution"\`.`;
+
+    const pass2Parts: Part[] = [
+      { text: pass2PromptText },
+      ...(params.extraParts || []),
+    ];
+    const pass2BudgetMs = Math.max(10_000, remainingMsForPass2 - 1_200);
+
+    try {
+      let rawCritic: Record<string, unknown>;
+      let pass2Model = modelUsed;
+      let pass2UsedPython = false;
+
+      if (usesPython) {
+        const criticSystem = `Bạn là ${persona} đóng vai GIÁM KHẢO PHẢN BIỆN ĐỘC LẬP chấm chéo bằng Python (codeExecution).
+- BẮT BUỘC viết và chạy mã Python (\`sympy\`, \`fractions.Fraction\`, \`decimal.Decimal\`) kiểm chứng lại TỪ ĐẦU toàn bộ bài toán và thay ngược kết quả vào giả thiết gốc.
+- TUYỆT ĐỐI giữ nguyên phân số / độ chính xác đầy đủ khi cộng trừ trung gian, CHỈ làm tròn bằng \`ROUND_HALF_UP\` tại bước cuối cùng nếu đề yêu cầu làm tròn.
+- CHỈ trả về DUY NHẤT JSON sạch đặt trong thẻ <FINAL_SOLUTION>...</FINAL_SOLUTION> (ẩn code Python):
+<FINAL_SOLUTION>
+{
+  "independent_python_result": "Tóm tắt kết quả chạy Python độc lập và kiểm chứng thay ngược",
+  "discrepancy_found": false,
+  "discrepancy_reason": "",
+  "corrected_solution": null
+}
+</FINAL_SOLUTION>
+(Khi "discrepancy_found": true, đặt "corrected_solution" đúng cấu trúc JSON: ${jsonTemplate.replace(/\n/g, ' ')})`;
+
+        const criticRes = await generateCodeExecutionJsonWithValve<Record<string, unknown>>({
+          teacherId: params.teacherId,
+          apiKey: params.apiKey,
+          apiKeys: params.apiKeys,
+          allowSystemKeyFallback: params.allowSystemKeyFallback,
+          parts: pass2Parts,
+          systemInstruction: criticSystem,
+          temperature: 0.05,
+          totalBudgetMs: pass2BudgetMs,
+          perAttemptTimeoutMs: Math.min(20_000, pass2BudgetMs),
+        });
+        rawCritic = criticRes.data;
+        pass2Model = criticRes.modelUsed;
+        pass2UsedPython = criticRes.usedPythonTool;
+      } else {
+        const criticSystem = `Bạn là ${persona} đóng vai GIÁM KHẢO PHẢN BIỆN ĐỘC LẬP.
+Kiểm tra chéo từng bước suy luận, trích dẫn và tính hợp lệ của đáp án dự kiến.
+TRẢ VỀ DUY NHẤT JSON HỢP LỆ (KHÔNG BỌC MARKDOWN):
+{
+  "independent_python_result": "Tóm tắt kiểm tra độc lập",
+  "discrepancy_found": false,
+  "discrepancy_reason": "",
+  "corrected_solution": null
+}`;
+
+        const criticRes = await generateStructuredJsonWithFallback<Record<string, unknown>>({
+          teacherId: params.teacherId,
+          apiKey: params.apiKey,
+          apiKeys: params.apiKeys,
+          allowSystemKeyFallback: params.allowSystemKeyFallback,
+          parts: pass2Parts,
+          systemInstruction: criticSystem,
+          modelChain: GEMINI_DEEP_REASONING_CHAIN,
+          temperature: 0.1,
+          firstChunkTimeoutMs: 12_000,
+          totalBudgetMs: pass2BudgetMs,
+        });
+        rawCritic = criticRes.data;
+        pass2Model = criticRes.modelUsed;
+        pass2UsedPython = false;
+      }
+
+      usedPythonTool = usedPythonTool || pass2UsedPython;
+
+      const discrepancyFound = Boolean(rawCritic?.discrepancy_found);
+      const rawCorrected =
+        rawCritic?.corrected_solution &&
+        typeof rawCritic.corrected_solution === 'object' &&
+        !Array.isArray(rawCritic.corrected_solution)
+          ? (rawCritic.corrected_solution as Record<string, unknown>)
+          : rawCritic?.correct_answer !== undefined ||
+            Array.isArray(rawCritic?.statements) ||
+            typeof rawCritic?.solution === 'string'
+          ? rawCritic
+          : null;
+
+      if ((discrepancyFound || !candidateQuestion || !pass1Consistency.ok) && rawCorrected) {
+        const rebuilt = buildSolvedCandidateStrict({
+          part: params.part,
+          targetNum,
+          targetPoints,
+          examTitle: params.examTitle,
+          examDescription: params.examDescription,
+          resolvedSubject,
+          question: cleanQuestion,
+          rawSolved: rawCorrected,
+        });
+        const pass2Consistency = auditSolvedConsistency(
+          params.part,
+          rebuilt,
+          cleanQuestion.prompt
+        );
+        if (pass2Consistency.ok || !candidateQuestion || !pass1Consistency.ok) {
+          candidateQuestion = rebuilt;
+          modelUsed = pass2Model || modelUsed;
+          discrepancyFixed =
+            typeof rawCritic?.discrepancy_reason === 'string' &&
+            rawCritic.discrepancy_reason.trim()
+              ? rawCritic.discrepancy_reason.trim()
+              : 'Đã đối chiếu và hiệu chỉnh kết quả ở lượt kiểm chứng độc lập.';
+          verifiedBySecondPass = pass2Consistency.ok;
+        }
+      } else if (discrepancyFound && !pass1Consistency.ok) {
+        throw new GeminiApiError(
+          'Phát hiện sai lệch giữa đáp án và lời giải trong quá trình đối chiếu. Vui lòng thử giải lại.',
+          500
+        );
+      } else if (discrepancyFound) {
+        // Discrepancy được báo nhưng critic không xuất corrected_solution -> hạ cờ xác thực để không gắn nhãn đã kiểm chứng 2 lượt
+        verifiedBySecondPass = false;
+      } else if (!discrepancyFound && candidateQuestion && pass1Consistency.ok) {
+        verifiedBySecondPass = true;
+        if (!usedPythonTool && pass2UsedPython) {
+          modelUsed = pass2Model;
+        }
+      }
+    } catch (pass2Err) {
+      // Nếu Tầng 1 đã hợp lệ & nhất quán hoàn toàn, giữ kết quả Tầng 1 khi Tầng 2 gặp lỗi mạng/rate-limit tạm thời
+      console.warn('[solveHsgQuestionWithPythonGemini] Pass 2 verification fallback:', pass2Err);
+    }
+  }
+
+  if (!candidateQuestion) {
+    if (pass1Error instanceof Error) {
+      throw pass1Error;
+    }
     throw new GeminiApiError(
-      'AI chưa trả về lời giải hợp lệ cho câu hỏi này. Vui lòng thử lại.',
+      'AI chưa trả về đáp án & lời giải hợp lệ cho câu hỏi này. Vui lòng thử lại.',
       500
     );
   }
 
-  const preservedItem = {
-    ...solvedItem,
-    prompt: q.prompt,
-    ...(q.shared_passage_id ? { shared_passage_id: q.shared_passage_id } : {}),
-    ...(q.shared_passage_title ? { shared_passage_title: q.shared_passage_title } : {}),
-    ...(q.shared_passage ? { shared_passage: q.shared_passage } : {}),
-    ...(params.part === 'multiple_choice' && q.options
-      ? {
-          options: (['A', 'B', 'C', 'D'] as const).map((label, idx) => {
-            const orig =
-              q.options?.find((o) => String(o.label).toUpperCase() === label) || q.options?.[idx];
-            return { label, text: orig?.text || '' };
-          }),
-        }
-      : {}),
-    ...(params.part === 'true_false' && q.statements
-      ? {
-          statements: (['a', 'b', 'c', 'd'] as const).map((label, idx) => {
-            const orig =
-              q.statements?.find((s) => String(s.label).toLowerCase() === label) ||
-              q.statements?.[idx];
-            const solvedSt = (solvedItem as ParsedExamData['true_false'][number]).statements[idx];
-            return {
-              label,
-              text: orig?.text || '',
-              is_true: solvedSt ? Boolean(solvedSt.is_true) : Boolean(orig?.is_true),
-            };
-          }),
-        }
-      : {}),
-    answer_source: 'ai' as const,
-  };
-
-  const fixedQuestion =
-    params.part === 'essay'
-      ? {
-          ...enforceSingleQuestionPoints(
-            'essay',
-            preservedItem as { question_number: number; points: number },
-            targetNum,
-            targetPoints
-          ),
-          rubric: normalizeHsgRubricToQuarterSteps(
-            (preservedItem as ParsedExamData['essay'][number]).rubric,
-            targetPoints
-          ),
-        }
-      : enforceSingleQuestionPoints(
-          params.part,
-          preservedItem as { question_number: number; points: number },
-          targetNum,
-          targetPoints
-        );
-
   return {
     part: params.part,
-    question: fixedQuestion as ParsedExamData[ExamMatrixPartKey][number],
+    question: candidateQuestion,
     modelUsed,
     usedPythonTool,
+    verifiedBySecondPass,
+    ...(discrepancyFixed ? { discrepancyFixed } : {}),
   };
 }
